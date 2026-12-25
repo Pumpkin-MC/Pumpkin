@@ -14,7 +14,9 @@ use std::{
 
 use bytes::Bytes;
 use deserializer::NbtReadHelper;
-use serializer::{NbtWriteHelper, NbtWriteHelperBedrock, NbtWriteHelperJava};
+use serializer::{
+    NbtWriteHelper, NbtWriteHelperBedrock, NbtWriteHelperJava, NbtWriteHelperLittleEndian,
+};
 use thiserror::Error;
 
 /// CESU-8 string conversion helpers.
@@ -227,6 +229,12 @@ impl Nbt {
     /// Writes this document in the Bedrock network representation.
     pub fn write_to_writer_bedrock<W: Write>(self, mut writer: W) -> io::Result<()> {
         writer.write_all(&self.try_write_bedrock().map_err(io::Error::other)?)
+    }
+
+    /// Writes this document as fixed-width little-endian NBT, see [`NbtWriteHelperLittleEndian`].
+    pub fn write_to_writer_little_endian<W: Write>(self, writer: W) -> io::Result<()> {
+        self.write_named(&mut NbtWriteHelperLittleEndian::new(writer))
+            .map_err(io::Error::other)
     }
 
     /// Writes this document without the root compound's name.

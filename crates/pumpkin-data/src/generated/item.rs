@@ -159284,7 +159284,7 @@ impl JavaToBedrockItemMapping {
     pub const ACACIA_FENCE: Self = Self {
         java_item: &Item::ACACIA_FENCE,
         bedrock_item: &BedrockItem::ACACIA_FENCE,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ACACIA_FENCE_GATE: Self = Self {
@@ -159314,7 +159314,7 @@ impl JavaToBedrockItemMapping {
     pub const ACACIA_PLANKS: Self = Self {
         java_item: &Item::ACACIA_PLANKS,
         bedrock_item: &BedrockItem::ACACIA_PLANKS,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ACACIA_PRESSURE_PLATE: Self = Self {
@@ -159362,7 +159362,7 @@ impl JavaToBedrockItemMapping {
     pub const ACACIA_WOOD: Self = Self {
         java_item: &Item::ACACIA_WOOD,
         bedrock_item: &BedrockItem::ACACIA_WOOD,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ACTIVATOR_RAIL: Self = Self {
@@ -159416,7 +159416,7 @@ impl JavaToBedrockItemMapping {
     pub const ANDESITE: Self = Self {
         java_item: &Item::ANDESITE,
         bedrock_item: &BedrockItem::ANDESITE,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ANDESITE_SLAB: Self = Self {
@@ -159434,7 +159434,7 @@ impl JavaToBedrockItemMapping {
     pub const ANDESITE_WALL: Self = Self {
         java_item: &Item::ANDESITE_WALL,
         bedrock_item: &BedrockItem::ANDESITE_WALL,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ANGLER_POTTERY_SHERD: Self = Self {
@@ -159758,7 +159758,7 @@ impl JavaToBedrockItemMapping {
     pub const BIRCH_FENCE: Self = Self {
         java_item: &Item::BIRCH_FENCE,
         bedrock_item: &BedrockItem::BIRCH_FENCE,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BIRCH_FENCE_GATE: Self = Self {
@@ -159776,19 +159776,19 @@ impl JavaToBedrockItemMapping {
     pub const BIRCH_LEAVES: Self = Self {
         java_item: &Item::BIRCH_LEAVES,
         bedrock_item: &BedrockItem::BIRCH_LEAVES,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BIRCH_LOG: Self = Self {
         java_item: &Item::BIRCH_LOG,
         bedrock_item: &BedrockItem::BIRCH_LOG,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BIRCH_PLANKS: Self = Self {
         java_item: &Item::BIRCH_PLANKS,
         bedrock_item: &BedrockItem::BIRCH_PLANKS,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BIRCH_PRESSURE_PLATE: Self = Self {
@@ -159836,7 +159836,7 @@ impl JavaToBedrockItemMapping {
     pub const BIRCH_WOOD: Self = Self {
         java_item: &Item::BIRCH_WOOD,
         bedrock_item: &BedrockItem::BIRCH_WOOD,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLACK_BANNER: Self = Self {
@@ -159866,19 +159866,19 @@ impl JavaToBedrockItemMapping {
     pub const BLACK_CARPET: Self = Self {
         java_item: &Item::BLACK_CARPET,
         bedrock_item: &BedrockItem::BLACK_CARPET,
-        bedrock_data: 15,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLACK_CONCRETE: Self = Self {
         java_item: &Item::BLACK_CONCRETE,
         bedrock_item: &BedrockItem::BLACK_CONCRETE,
-        bedrock_data: 15,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLACK_CONCRETE_POWDER: Self = Self {
         java_item: &Item::BLACK_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::BLACK_CONCRETE_POWDER,
-        bedrock_data: 15,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLACK_CONCRETE_SLAB: Self = Self {
@@ -159920,25 +159920,25 @@ impl JavaToBedrockItemMapping {
     pub const BLACK_SHULKER_BOX: Self = Self {
         java_item: &Item::BLACK_SHULKER_BOX,
         bedrock_item: &BedrockItem::BLACK_SHULKER_BOX,
-        bedrock_data: 15,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLACK_STAINED_GLASS: Self = Self {
         java_item: &Item::BLACK_STAINED_GLASS,
         bedrock_item: &BedrockItem::BLACK_STAINED_GLASS,
-        bedrock_data: 15,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLACK_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::BLACK_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::BLACK_STAINED_GLASS_PANE,
-        bedrock_data: 15,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLACK_TERRACOTTA: Self = Self {
         java_item: &Item::BLACK_TERRACOTTA,
         bedrock_item: &BedrockItem::BLACK_TERRACOTTA,
-        bedrock_data: 15,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLACK_WOOL: Self = Self {
@@ -160040,19 +160040,19 @@ impl JavaToBedrockItemMapping {
     pub const BLUE_CARPET: Self = Self {
         java_item: &Item::BLUE_CARPET,
         bedrock_item: &BedrockItem::BLUE_CARPET,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLUE_CONCRETE: Self = Self {
         java_item: &Item::BLUE_CONCRETE,
         bedrock_item: &BedrockItem::BLUE_CONCRETE,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLUE_CONCRETE_POWDER: Self = Self {
         java_item: &Item::BLUE_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::BLUE_CONCRETE_POWDER,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLUE_CONCRETE_SLAB: Self = Self {
@@ -160112,25 +160112,25 @@ impl JavaToBedrockItemMapping {
     pub const BLUE_SHULKER_BOX: Self = Self {
         java_item: &Item::BLUE_SHULKER_BOX,
         bedrock_item: &BedrockItem::BLUE_SHULKER_BOX,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLUE_STAINED_GLASS: Self = Self {
         java_item: &Item::BLUE_STAINED_GLASS,
         bedrock_item: &BedrockItem::BLUE_STAINED_GLASS,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLUE_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::BLUE_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::BLUE_STAINED_GLASS_PANE,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLUE_TERRACOTTA: Self = Self {
         java_item: &Item::BLUE_TERRACOTTA,
         bedrock_item: &BedrockItem::BLUE_TERRACOTTA,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLUE_WOOL: Self = Self {
@@ -160214,7 +160214,7 @@ impl JavaToBedrockItemMapping {
     pub const BRAIN_CORAL: Self = Self {
         java_item: &Item::BRAIN_CORAL,
         bedrock_item: &BedrockItem::BRAIN_CORAL,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BRAIN_CORAL_BLOCK: Self = Self {
@@ -160280,7 +160280,7 @@ impl JavaToBedrockItemMapping {
     pub const BRICK_WALL: Self = Self {
         java_item: &Item::BRICK_WALL,
         bedrock_item: &BedrockItem::BRICK_WALL,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BRICKS: Self = Self {
@@ -160322,19 +160322,19 @@ impl JavaToBedrockItemMapping {
     pub const BROWN_CARPET: Self = Self {
         java_item: &Item::BROWN_CARPET,
         bedrock_item: &BedrockItem::BROWN_CARPET,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BROWN_CONCRETE: Self = Self {
         java_item: &Item::BROWN_CONCRETE,
         bedrock_item: &BedrockItem::BROWN_CONCRETE,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BROWN_CONCRETE_POWDER: Self = Self {
         java_item: &Item::BROWN_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::BROWN_CONCRETE_POWDER,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BROWN_CONCRETE_SLAB: Self = Self {
@@ -160388,31 +160388,31 @@ impl JavaToBedrockItemMapping {
     pub const BROWN_MUSHROOM_BLOCK: Self = Self {
         java_item: &Item::BROWN_MUSHROOM_BLOCK,
         bedrock_item: &BedrockItem::BROWN_MUSHROOM_BLOCK,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BROWN_SHULKER_BOX: Self = Self {
         java_item: &Item::BROWN_SHULKER_BOX,
         bedrock_item: &BedrockItem::BROWN_SHULKER_BOX,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BROWN_STAINED_GLASS: Self = Self {
         java_item: &Item::BROWN_STAINED_GLASS,
         bedrock_item: &BedrockItem::BROWN_STAINED_GLASS,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BROWN_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::BROWN_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::BROWN_STAINED_GLASS_PANE,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BROWN_TERRACOTTA: Self = Self {
         java_item: &Item::BROWN_TERRACOTTA,
         bedrock_item: &BedrockItem::BROWN_TERRACOTTA,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BROWN_WOOL: Self = Self {
@@ -160442,7 +160442,7 @@ impl JavaToBedrockItemMapping {
     pub const BUBBLE_CORAL: Self = Self {
         java_item: &Item::BUBBLE_CORAL,
         bedrock_item: &BedrockItem::BUBBLE_CORAL,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BUBBLE_CORAL_BLOCK: Self = Self {
@@ -161078,7 +161078,7 @@ impl JavaToBedrockItemMapping {
     pub const COCOA_BEANS: Self = Self {
         java_item: &Item::COCOA_BEANS,
         bedrock_item: &BedrockItem::COCOA_BEANS,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const COD: Self = Self {
@@ -161612,19 +161612,19 @@ impl JavaToBedrockItemMapping {
     pub const CYAN_CARPET: Self = Self {
         java_item: &Item::CYAN_CARPET,
         bedrock_item: &BedrockItem::CYAN_CARPET,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const CYAN_CONCRETE: Self = Self {
         java_item: &Item::CYAN_CONCRETE,
         bedrock_item: &BedrockItem::CYAN_CONCRETE,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const CYAN_CONCRETE_POWDER: Self = Self {
         java_item: &Item::CYAN_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::CYAN_CONCRETE_POWDER,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const CYAN_CONCRETE_SLAB: Self = Self {
@@ -161666,25 +161666,25 @@ impl JavaToBedrockItemMapping {
     pub const CYAN_SHULKER_BOX: Self = Self {
         java_item: &Item::CYAN_SHULKER_BOX,
         bedrock_item: &BedrockItem::CYAN_SHULKER_BOX,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const CYAN_STAINED_GLASS: Self = Self {
         java_item: &Item::CYAN_STAINED_GLASS,
         bedrock_item: &BedrockItem::CYAN_STAINED_GLASS,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const CYAN_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::CYAN_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::CYAN_STAINED_GLASS_PANE,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const CYAN_TERRACOTTA: Self = Self {
         java_item: &Item::CYAN_TERRACOTTA,
         bedrock_item: &BedrockItem::CYAN_TERRACOTTA,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const CYAN_WOOL: Self = Self {
@@ -161750,7 +161750,7 @@ impl JavaToBedrockItemMapping {
     pub const DARK_OAK_FENCE: Self = Self {
         java_item: &Item::DARK_OAK_FENCE,
         bedrock_item: &BedrockItem::DARK_OAK_FENCE,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DARK_OAK_FENCE_GATE: Self = Self {
@@ -161768,19 +161768,19 @@ impl JavaToBedrockItemMapping {
     pub const DARK_OAK_LEAVES: Self = Self {
         java_item: &Item::DARK_OAK_LEAVES,
         bedrock_item: &BedrockItem::DARK_OAK_LEAVES,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DARK_OAK_LOG: Self = Self {
         java_item: &Item::DARK_OAK_LOG,
         bedrock_item: &BedrockItem::DARK_OAK_LOG,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DARK_OAK_PLANKS: Self = Self {
         java_item: &Item::DARK_OAK_PLANKS,
         bedrock_item: &BedrockItem::DARK_OAK_PLANKS,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DARK_OAK_PRESSURE_PLATE: Self = Self {
@@ -161828,7 +161828,7 @@ impl JavaToBedrockItemMapping {
     pub const DARK_OAK_WOOD: Self = Self {
         java_item: &Item::DARK_OAK_WOOD,
         bedrock_item: &BedrockItem::DARK_OAK_WOOD,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DARK_PRISMARINE: Self = Self {
@@ -161858,7 +161858,7 @@ impl JavaToBedrockItemMapping {
     pub const DEAD_BRAIN_CORAL: Self = Self {
         java_item: &Item::DEAD_BRAIN_CORAL,
         bedrock_item: &BedrockItem::DEAD_BRAIN_CORAL,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DEAD_BRAIN_CORAL_BLOCK: Self = Self {
@@ -161876,7 +161876,7 @@ impl JavaToBedrockItemMapping {
     pub const DEAD_BUBBLE_CORAL: Self = Self {
         java_item: &Item::DEAD_BUBBLE_CORAL,
         bedrock_item: &BedrockItem::DEAD_BUBBLE_CORAL,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DEAD_BUBBLE_CORAL_BLOCK: Self = Self {
@@ -161900,7 +161900,7 @@ impl JavaToBedrockItemMapping {
     pub const DEAD_FIRE_CORAL: Self = Self {
         java_item: &Item::DEAD_FIRE_CORAL,
         bedrock_item: &BedrockItem::DEAD_FIRE_CORAL,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DEAD_FIRE_CORAL_BLOCK: Self = Self {
@@ -161918,7 +161918,7 @@ impl JavaToBedrockItemMapping {
     pub const DEAD_HORN_CORAL: Self = Self {
         java_item: &Item::DEAD_HORN_CORAL,
         bedrock_item: &BedrockItem::DEAD_HORN_CORAL,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DEAD_HORN_CORAL_BLOCK: Self = Self {
@@ -161936,7 +161936,7 @@ impl JavaToBedrockItemMapping {
     pub const DEAD_TUBE_CORAL: Self = Self {
         java_item: &Item::DEAD_TUBE_CORAL,
         bedrock_item: &BedrockItem::DEAD_TUBE_CORAL,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DEAD_TUBE_CORAL_BLOCK: Self = Self {
@@ -162176,7 +162176,7 @@ impl JavaToBedrockItemMapping {
     pub const DIORITE: Self = Self {
         java_item: &Item::DIORITE,
         bedrock_item: &BedrockItem::DIORITE,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DIORITE_SLAB: Self = Self {
@@ -162194,7 +162194,7 @@ impl JavaToBedrockItemMapping {
     pub const DIORITE_WALL: Self = Self {
         java_item: &Item::DIORITE_WALL,
         bedrock_item: &BedrockItem::DIORITE_WALL,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DIRT: Self = Self {
@@ -162218,7 +162218,7 @@ impl JavaToBedrockItemMapping {
     pub const DISPENSER: Self = Self {
         java_item: &Item::DISPENSER,
         bedrock_item: &BedrockItem::DISPENSER,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DOLPHIN_SPAWN_EGG: Self = Self {
@@ -162278,7 +162278,7 @@ impl JavaToBedrockItemMapping {
     pub const DROPPER: Self = Self {
         java_item: &Item::DROPPER,
         bedrock_item: &BedrockItem::DROPPER,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DROWNED_SPAWN_EGG: Self = Self {
@@ -162392,7 +162392,7 @@ impl JavaToBedrockItemMapping {
     pub const END_STONE_BRICK_WALL: Self = Self {
         java_item: &Item::END_STONE_BRICK_WALL,
         bedrock_item: &BedrockItem::END_STONE_BRICK_WALL,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const END_STONE_BRICKS: Self = Self {
@@ -162596,7 +162596,7 @@ impl JavaToBedrockItemMapping {
     pub const FIRE_CORAL: Self = Self {
         java_item: &Item::FIRE_CORAL,
         bedrock_item: &BedrockItem::FIRE_CORAL,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const FIRE_CORAL_BLOCK: Self = Self {
@@ -162956,7 +162956,7 @@ impl JavaToBedrockItemMapping {
     pub const GRANITE: Self = Self {
         java_item: &Item::GRANITE,
         bedrock_item: &BedrockItem::GRANITE,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRANITE_SLAB: Self = Self {
@@ -162974,7 +162974,7 @@ impl JavaToBedrockItemMapping {
     pub const GRANITE_WALL: Self = Self {
         java_item: &Item::GRANITE_WALL,
         bedrock_item: &BedrockItem::GRANITE_WALL,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRASS_BLOCK: Self = Self {
@@ -163016,19 +163016,19 @@ impl JavaToBedrockItemMapping {
     pub const GRAY_CARPET: Self = Self {
         java_item: &Item::GRAY_CARPET,
         bedrock_item: &BedrockItem::GRAY_CARPET,
-        bedrock_data: 7,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRAY_CONCRETE: Self = Self {
         java_item: &Item::GRAY_CONCRETE,
         bedrock_item: &BedrockItem::GRAY_CONCRETE,
-        bedrock_data: 7,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRAY_CONCRETE_POWDER: Self = Self {
         java_item: &Item::GRAY_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::GRAY_CONCRETE_POWDER,
-        bedrock_data: 7,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRAY_CONCRETE_SLAB: Self = Self {
@@ -163070,25 +163070,25 @@ impl JavaToBedrockItemMapping {
     pub const GRAY_SHULKER_BOX: Self = Self {
         java_item: &Item::GRAY_SHULKER_BOX,
         bedrock_item: &BedrockItem::GRAY_SHULKER_BOX,
-        bedrock_data: 7,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRAY_STAINED_GLASS: Self = Self {
         java_item: &Item::GRAY_STAINED_GLASS,
         bedrock_item: &BedrockItem::GRAY_STAINED_GLASS,
-        bedrock_data: 7,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRAY_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::GRAY_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::GRAY_STAINED_GLASS_PANE,
-        bedrock_data: 7,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRAY_TERRACOTTA: Self = Self {
         java_item: &Item::GRAY_TERRACOTTA,
         bedrock_item: &BedrockItem::GRAY_TERRACOTTA,
-        bedrock_data: 7,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRAY_WOOL: Self = Self {
@@ -163136,19 +163136,19 @@ impl JavaToBedrockItemMapping {
     pub const GREEN_CARPET: Self = Self {
         java_item: &Item::GREEN_CARPET,
         bedrock_item: &BedrockItem::GREEN_CARPET,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GREEN_CONCRETE: Self = Self {
         java_item: &Item::GREEN_CONCRETE,
         bedrock_item: &BedrockItem::GREEN_CONCRETE,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GREEN_CONCRETE_POWDER: Self = Self {
         java_item: &Item::GREEN_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::GREEN_CONCRETE_POWDER,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GREEN_CONCRETE_SLAB: Self = Self {
@@ -163190,25 +163190,25 @@ impl JavaToBedrockItemMapping {
     pub const GREEN_SHULKER_BOX: Self = Self {
         java_item: &Item::GREEN_SHULKER_BOX,
         bedrock_item: &BedrockItem::GREEN_SHULKER_BOX,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GREEN_STAINED_GLASS: Self = Self {
         java_item: &Item::GREEN_STAINED_GLASS,
         bedrock_item: &BedrockItem::GREEN_STAINED_GLASS,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GREEN_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::GREEN_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::GREEN_STAINED_GLASS_PANE,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GREEN_TERRACOTTA: Self = Self {
         java_item: &Item::GREEN_TERRACOTTA,
         bedrock_item: &BedrockItem::GREEN_TERRACOTTA,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GREEN_WOOL: Self = Self {
@@ -163352,7 +163352,7 @@ impl JavaToBedrockItemMapping {
     pub const HORN_CORAL: Self = Self {
         java_item: &Item::HORN_CORAL,
         bedrock_item: &BedrockItem::HORN_CORAL,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const HORN_CORAL_BLOCK: Self = Self {
@@ -163640,7 +163640,7 @@ impl JavaToBedrockItemMapping {
     pub const JUNGLE_FENCE: Self = Self {
         java_item: &Item::JUNGLE_FENCE,
         bedrock_item: &BedrockItem::JUNGLE_FENCE,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const JUNGLE_FENCE_GATE: Self = Self {
@@ -163658,19 +163658,19 @@ impl JavaToBedrockItemMapping {
     pub const JUNGLE_LEAVES: Self = Self {
         java_item: &Item::JUNGLE_LEAVES,
         bedrock_item: &BedrockItem::JUNGLE_LEAVES,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const JUNGLE_LOG: Self = Self {
         java_item: &Item::JUNGLE_LOG,
         bedrock_item: &BedrockItem::JUNGLE_LOG,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const JUNGLE_PLANKS: Self = Self {
         java_item: &Item::JUNGLE_PLANKS,
         bedrock_item: &BedrockItem::JUNGLE_PLANKS,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const JUNGLE_PRESSURE_PLATE: Self = Self {
@@ -163724,7 +163724,7 @@ impl JavaToBedrockItemMapping {
     pub const JUNGLE_WOOD: Self = Self {
         java_item: &Item::JUNGLE_WOOD,
         bedrock_item: &BedrockItem::JUNGLE_WOOD,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const KELP: Self = Self {
@@ -163880,19 +163880,19 @@ impl JavaToBedrockItemMapping {
     pub const LIGHT_BLUE_CARPET: Self = Self {
         java_item: &Item::LIGHT_BLUE_CARPET,
         bedrock_item: &BedrockItem::LIGHT_BLUE_CARPET,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_BLUE_CONCRETE: Self = Self {
         java_item: &Item::LIGHT_BLUE_CONCRETE,
         bedrock_item: &BedrockItem::LIGHT_BLUE_CONCRETE,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_BLUE_CONCRETE_POWDER: Self = Self {
         java_item: &Item::LIGHT_BLUE_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::LIGHT_BLUE_CONCRETE_POWDER,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_BLUE_CONCRETE_SLAB: Self = Self {
@@ -163934,25 +163934,25 @@ impl JavaToBedrockItemMapping {
     pub const LIGHT_BLUE_SHULKER_BOX: Self = Self {
         java_item: &Item::LIGHT_BLUE_SHULKER_BOX,
         bedrock_item: &BedrockItem::LIGHT_BLUE_SHULKER_BOX,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_BLUE_STAINED_GLASS: Self = Self {
         java_item: &Item::LIGHT_BLUE_STAINED_GLASS,
         bedrock_item: &BedrockItem::LIGHT_BLUE_STAINED_GLASS,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_BLUE_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::LIGHT_BLUE_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::LIGHT_BLUE_STAINED_GLASS_PANE,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_BLUE_TERRACOTTA: Self = Self {
         java_item: &Item::LIGHT_BLUE_TERRACOTTA,
         bedrock_item: &BedrockItem::LIGHT_BLUE_TERRACOTTA,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_BLUE_WOOL: Self = Self {
@@ -164000,19 +164000,19 @@ impl JavaToBedrockItemMapping {
     pub const LIGHT_GRAY_CARPET: Self = Self {
         java_item: &Item::LIGHT_GRAY_CARPET,
         bedrock_item: &BedrockItem::LIGHT_GRAY_CARPET,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_GRAY_CONCRETE: Self = Self {
         java_item: &Item::LIGHT_GRAY_CONCRETE,
         bedrock_item: &BedrockItem::LIGHT_GRAY_CONCRETE,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_GRAY_CONCRETE_POWDER: Self = Self {
         java_item: &Item::LIGHT_GRAY_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::LIGHT_GRAY_CONCRETE_POWDER,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_GRAY_CONCRETE_SLAB: Self = Self {
@@ -164054,31 +164054,31 @@ impl JavaToBedrockItemMapping {
     pub const LIGHT_GRAY_SHULKER_BOX: Self = Self {
         java_item: &Item::LIGHT_GRAY_SHULKER_BOX,
         bedrock_item: &BedrockItem::LIGHT_GRAY_SHULKER_BOX,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_GRAY_STAINED_GLASS: Self = Self {
         java_item: &Item::LIGHT_GRAY_STAINED_GLASS,
         bedrock_item: &BedrockItem::LIGHT_GRAY_STAINED_GLASS,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_GRAY_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::LIGHT_GRAY_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::LIGHT_GRAY_STAINED_GLASS_PANE,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_GRAY_TERRACOTTA: Self = Self {
         java_item: &Item::LIGHT_GRAY_TERRACOTTA,
         bedrock_item: &BedrockItem::LIGHT_GRAY_TERRACOTTA,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_GRAY_WOOL: Self = Self {
         java_item: &Item::LIGHT_GRAY_WOOL,
         bedrock_item: &BedrockItem::LIGHT_GRAY_WOOL,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_GRAY_WOOL_SLAB: Self = Self {
@@ -164150,19 +164150,19 @@ impl JavaToBedrockItemMapping {
     pub const LIME_CARPET: Self = Self {
         java_item: &Item::LIME_CARPET,
         bedrock_item: &BedrockItem::LIME_CARPET,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIME_CONCRETE: Self = Self {
         java_item: &Item::LIME_CONCRETE,
         bedrock_item: &BedrockItem::LIME_CONCRETE,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIME_CONCRETE_POWDER: Self = Self {
         java_item: &Item::LIME_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::LIME_CONCRETE_POWDER,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIME_CONCRETE_SLAB: Self = Self {
@@ -164204,25 +164204,25 @@ impl JavaToBedrockItemMapping {
     pub const LIME_SHULKER_BOX: Self = Self {
         java_item: &Item::LIME_SHULKER_BOX,
         bedrock_item: &BedrockItem::LIME_SHULKER_BOX,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIME_STAINED_GLASS: Self = Self {
         java_item: &Item::LIME_STAINED_GLASS,
         bedrock_item: &BedrockItem::LIME_STAINED_GLASS,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIME_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::LIME_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::LIME_STAINED_GLASS_PANE,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIME_TERRACOTTA: Self = Self {
         java_item: &Item::LIME_TERRACOTTA,
         bedrock_item: &BedrockItem::LIME_TERRACOTTA,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIME_WOOL: Self = Self {
@@ -164300,19 +164300,19 @@ impl JavaToBedrockItemMapping {
     pub const MAGENTA_CARPET: Self = Self {
         java_item: &Item::MAGENTA_CARPET,
         bedrock_item: &BedrockItem::MAGENTA_CARPET,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MAGENTA_CONCRETE: Self = Self {
         java_item: &Item::MAGENTA_CONCRETE,
         bedrock_item: &BedrockItem::MAGENTA_CONCRETE,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MAGENTA_CONCRETE_POWDER: Self = Self {
         java_item: &Item::MAGENTA_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::MAGENTA_CONCRETE_POWDER,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MAGENTA_CONCRETE_SLAB: Self = Self {
@@ -164354,25 +164354,25 @@ impl JavaToBedrockItemMapping {
     pub const MAGENTA_SHULKER_BOX: Self = Self {
         java_item: &Item::MAGENTA_SHULKER_BOX,
         bedrock_item: &BedrockItem::MAGENTA_SHULKER_BOX,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MAGENTA_STAINED_GLASS: Self = Self {
         java_item: &Item::MAGENTA_STAINED_GLASS,
         bedrock_item: &BedrockItem::MAGENTA_STAINED_GLASS,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MAGENTA_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::MAGENTA_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::MAGENTA_STAINED_GLASS_PANE,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MAGENTA_TERRACOTTA: Self = Self {
         java_item: &Item::MAGENTA_TERRACOTTA,
         bedrock_item: &BedrockItem::MAGENTA_TERRACOTTA,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MAGENTA_WOOL: Self = Self {
@@ -164618,7 +164618,7 @@ impl JavaToBedrockItemMapping {
     pub const MOSSY_COBBLESTONE_WALL: Self = Self {
         java_item: &Item::MOSSY_COBBLESTONE_WALL,
         bedrock_item: &BedrockItem::MOSSY_COBBLESTONE_WALL,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MOSSY_STONE_BRICK_SLAB: Self = Self {
@@ -164636,7 +164636,7 @@ impl JavaToBedrockItemMapping {
     pub const MOSSY_STONE_BRICK_WALL: Self = Self {
         java_item: &Item::MOSSY_STONE_BRICK_WALL,
         bedrock_item: &BedrockItem::MOSSY_STONE_BRICK_WALL,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MOSSY_STONE_BRICKS: Self = Self {
@@ -164900,7 +164900,7 @@ impl JavaToBedrockItemMapping {
     pub const NETHER_BRICK_WALL: Self = Self {
         java_item: &Item::NETHER_BRICK_WALL,
         bedrock_item: &BedrockItem::NETHER_BRICK_WALL,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const NETHER_BRICKS: Self = Self {
@@ -165236,19 +165236,19 @@ impl JavaToBedrockItemMapping {
     pub const ORANGE_CARPET: Self = Self {
         java_item: &Item::ORANGE_CARPET,
         bedrock_item: &BedrockItem::ORANGE_CARPET,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ORANGE_CONCRETE: Self = Self {
         java_item: &Item::ORANGE_CONCRETE,
         bedrock_item: &BedrockItem::ORANGE_CONCRETE,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ORANGE_CONCRETE_POWDER: Self = Self {
         java_item: &Item::ORANGE_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::ORANGE_CONCRETE_POWDER,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ORANGE_CONCRETE_SLAB: Self = Self {
@@ -165296,25 +165296,25 @@ impl JavaToBedrockItemMapping {
     pub const ORANGE_SHULKER_BOX: Self = Self {
         java_item: &Item::ORANGE_SHULKER_BOX,
         bedrock_item: &BedrockItem::ORANGE_SHULKER_BOX,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ORANGE_STAINED_GLASS: Self = Self {
         java_item: &Item::ORANGE_STAINED_GLASS,
         bedrock_item: &BedrockItem::ORANGE_STAINED_GLASS,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ORANGE_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::ORANGE_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::ORANGE_STAINED_GLASS_PANE,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ORANGE_TERRACOTTA: Self = Self {
         java_item: &Item::ORANGE_TERRACOTTA,
         bedrock_item: &BedrockItem::ORANGE_TERRACOTTA,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ORANGE_TULIP: Self = Self {
@@ -165722,19 +165722,19 @@ impl JavaToBedrockItemMapping {
     pub const PINK_CARPET: Self = Self {
         java_item: &Item::PINK_CARPET,
         bedrock_item: &BedrockItem::PINK_CARPET,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PINK_CONCRETE: Self = Self {
         java_item: &Item::PINK_CONCRETE,
         bedrock_item: &BedrockItem::PINK_CONCRETE,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PINK_CONCRETE_POWDER: Self = Self {
         java_item: &Item::PINK_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::PINK_CONCRETE_POWDER,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PINK_CONCRETE_SLAB: Self = Self {
@@ -165782,25 +165782,25 @@ impl JavaToBedrockItemMapping {
     pub const PINK_SHULKER_BOX: Self = Self {
         java_item: &Item::PINK_SHULKER_BOX,
         bedrock_item: &BedrockItem::PINK_SHULKER_BOX,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PINK_STAINED_GLASS: Self = Self {
         java_item: &Item::PINK_STAINED_GLASS,
         bedrock_item: &BedrockItem::PINK_STAINED_GLASS,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PINK_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::PINK_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::PINK_STAINED_GLASS_PANE,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PINK_TERRACOTTA: Self = Self {
         java_item: &Item::PINK_TERRACOTTA,
         bedrock_item: &BedrockItem::PINK_TERRACOTTA,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PINK_TULIP: Self = Self {
@@ -165830,7 +165830,7 @@ impl JavaToBedrockItemMapping {
     pub const PISTON: Self = Self {
         java_item: &Item::PISTON,
         bedrock_item: &BedrockItem::PISTON,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PITCHER_PLANT: Self = Self {
@@ -165890,7 +165890,7 @@ impl JavaToBedrockItemMapping {
     pub const POLISHED_ANDESITE: Self = Self {
         java_item: &Item::POLISHED_ANDESITE,
         bedrock_item: &BedrockItem::POLISHED_ANDESITE,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const POLISHED_ANDESITE_SLAB: Self = Self {
@@ -166070,7 +166070,7 @@ impl JavaToBedrockItemMapping {
     pub const POLISHED_DIORITE: Self = Self {
         java_item: &Item::POLISHED_DIORITE,
         bedrock_item: &BedrockItem::POLISHED_DIORITE,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const POLISHED_DIORITE_SLAB: Self = Self {
@@ -166088,7 +166088,7 @@ impl JavaToBedrockItemMapping {
     pub const POLISHED_GRANITE: Self = Self {
         java_item: &Item::POLISHED_GRANITE,
         bedrock_item: &BedrockItem::POLISHED_GRANITE,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const POLISHED_GRANITE_SLAB: Self = Self {
@@ -166352,7 +166352,7 @@ impl JavaToBedrockItemMapping {
     pub const PRISMARINE_WALL: Self = Self {
         java_item: &Item::PRISMARINE_WALL,
         bedrock_item: &BedrockItem::PRISMARINE_WALL,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PRIZE_POTTERY_SHERD: Self = Self {
@@ -166424,19 +166424,19 @@ impl JavaToBedrockItemMapping {
     pub const PURPLE_CARPET: Self = Self {
         java_item: &Item::PURPLE_CARPET,
         bedrock_item: &BedrockItem::PURPLE_CARPET,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PURPLE_CONCRETE: Self = Self {
         java_item: &Item::PURPLE_CONCRETE,
         bedrock_item: &BedrockItem::PURPLE_CONCRETE,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PURPLE_CONCRETE_POWDER: Self = Self {
         java_item: &Item::PURPLE_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::PURPLE_CONCRETE_POWDER,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PURPLE_CONCRETE_SLAB: Self = Self {
@@ -166478,25 +166478,25 @@ impl JavaToBedrockItemMapping {
     pub const PURPLE_SHULKER_BOX: Self = Self {
         java_item: &Item::PURPLE_SHULKER_BOX,
         bedrock_item: &BedrockItem::PURPLE_SHULKER_BOX,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PURPLE_STAINED_GLASS: Self = Self {
         java_item: &Item::PURPLE_STAINED_GLASS,
         bedrock_item: &BedrockItem::PURPLE_STAINED_GLASS,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PURPLE_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::PURPLE_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::PURPLE_STAINED_GLASS_PANE,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PURPLE_TERRACOTTA: Self = Self {
         java_item: &Item::PURPLE_TERRACOTTA,
         bedrock_item: &BedrockItem::PURPLE_TERRACOTTA,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PURPLE_WOOL: Self = Self {
@@ -166526,7 +166526,7 @@ impl JavaToBedrockItemMapping {
     pub const PURPUR_PILLAR: Self = Self {
         java_item: &Item::PURPUR_PILLAR,
         bedrock_item: &BedrockItem::PURPUR_PILLAR,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PURPUR_SLAB: Self = Self {
@@ -166694,19 +166694,19 @@ impl JavaToBedrockItemMapping {
     pub const RED_CARPET: Self = Self {
         java_item: &Item::RED_CARPET,
         bedrock_item: &BedrockItem::RED_CARPET,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_CONCRETE: Self = Self {
         java_item: &Item::RED_CONCRETE,
         bedrock_item: &BedrockItem::RED_CONCRETE,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_CONCRETE_POWDER: Self = Self {
         java_item: &Item::RED_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::RED_CONCRETE_POWDER,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_CONCRETE_SLAB: Self = Self {
@@ -166754,7 +166754,7 @@ impl JavaToBedrockItemMapping {
     pub const RED_MUSHROOM_BLOCK: Self = Self {
         java_item: &Item::RED_MUSHROOM_BLOCK,
         bedrock_item: &BedrockItem::RED_MUSHROOM_BLOCK,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_NETHER_BRICK_SLAB: Self = Self {
@@ -166772,7 +166772,7 @@ impl JavaToBedrockItemMapping {
     pub const RED_NETHER_BRICK_WALL: Self = Self {
         java_item: &Item::RED_NETHER_BRICK_WALL,
         bedrock_item: &BedrockItem::RED_NETHER_BRICK_WALL,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_NETHER_BRICKS: Self = Self {
@@ -166814,7 +166814,7 @@ impl JavaToBedrockItemMapping {
     pub const RED_SANDSTONE_WALL: Self = Self {
         java_item: &Item::RED_SANDSTONE_WALL,
         bedrock_item: &BedrockItem::RED_SANDSTONE_WALL,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_SHRUB: Self = Self {
@@ -166826,25 +166826,25 @@ impl JavaToBedrockItemMapping {
     pub const RED_SHULKER_BOX: Self = Self {
         java_item: &Item::RED_SHULKER_BOX,
         bedrock_item: &BedrockItem::RED_SHULKER_BOX,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_STAINED_GLASS: Self = Self {
         java_item: &Item::RED_STAINED_GLASS,
         bedrock_item: &BedrockItem::RED_STAINED_GLASS,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::RED_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::RED_STAINED_GLASS_PANE,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_TERRACOTTA: Self = Self {
         java_item: &Item::RED_TERRACOTTA,
         bedrock_item: &BedrockItem::RED_TERRACOTTA,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_TULIP: Self = Self {
@@ -167042,7 +167042,7 @@ impl JavaToBedrockItemMapping {
     pub const SANDSTONE_WALL: Self = Self {
         java_item: &Item::SANDSTONE_WALL,
         bedrock_item: &BedrockItem::SANDSTONE_WALL,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const SAVANNA_VILLAGE_MAP: Self = Self {
@@ -167534,7 +167534,7 @@ impl JavaToBedrockItemMapping {
     pub const SPRUCE_FENCE: Self = Self {
         java_item: &Item::SPRUCE_FENCE,
         bedrock_item: &BedrockItem::SPRUCE_FENCE,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const SPRUCE_FENCE_GATE: Self = Self {
@@ -167552,19 +167552,19 @@ impl JavaToBedrockItemMapping {
     pub const SPRUCE_LEAVES: Self = Self {
         java_item: &Item::SPRUCE_LEAVES,
         bedrock_item: &BedrockItem::SPRUCE_LEAVES,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const SPRUCE_LOG: Self = Self {
         java_item: &Item::SPRUCE_LOG,
         bedrock_item: &BedrockItem::SPRUCE_LOG,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const SPRUCE_PLANKS: Self = Self {
         java_item: &Item::SPRUCE_PLANKS,
         bedrock_item: &BedrockItem::SPRUCE_PLANKS,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const SPRUCE_PRESSURE_PLATE: Self = Self {
@@ -167612,7 +167612,7 @@ impl JavaToBedrockItemMapping {
     pub const SPRUCE_WOOD: Self = Self {
         java_item: &Item::SPRUCE_WOOD,
         bedrock_item: &BedrockItem::SPRUCE_WOOD,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const SPYGLASS: Self = Self {
@@ -167636,7 +167636,7 @@ impl JavaToBedrockItemMapping {
     pub const STICKY_PISTON: Self = Self {
         java_item: &Item::STICKY_PISTON,
         bedrock_item: &BedrockItem::STICKY_PISTON,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const STONE: Self = Self {
@@ -167666,7 +167666,7 @@ impl JavaToBedrockItemMapping {
     pub const STONE_BRICK_WALL: Self = Self {
         java_item: &Item::STONE_BRICK_WALL,
         bedrock_item: &BedrockItem::STONE_BRICK_WALL,
-        bedrock_data: 7,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const STONE_BRICKS: Self = Self {
@@ -167768,7 +167768,7 @@ impl JavaToBedrockItemMapping {
     pub const STRIPPED_ACACIA_WOOD: Self = Self {
         java_item: &Item::STRIPPED_ACACIA_WOOD,
         bedrock_item: &BedrockItem::STRIPPED_ACACIA_WOOD,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const STRIPPED_BAMBOO_BLOCK: Self = Self {
@@ -167786,7 +167786,7 @@ impl JavaToBedrockItemMapping {
     pub const STRIPPED_BIRCH_WOOD: Self = Self {
         java_item: &Item::STRIPPED_BIRCH_WOOD,
         bedrock_item: &BedrockItem::STRIPPED_BIRCH_WOOD,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const STRIPPED_CHERRY_LOG: Self = Self {
@@ -167822,7 +167822,7 @@ impl JavaToBedrockItemMapping {
     pub const STRIPPED_DARK_OAK_WOOD: Self = Self {
         java_item: &Item::STRIPPED_DARK_OAK_WOOD,
         bedrock_item: &BedrockItem::STRIPPED_DARK_OAK_WOOD,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const STRIPPED_JUNGLE_LOG: Self = Self {
@@ -167834,7 +167834,7 @@ impl JavaToBedrockItemMapping {
     pub const STRIPPED_JUNGLE_WOOD: Self = Self {
         java_item: &Item::STRIPPED_JUNGLE_WOOD,
         bedrock_item: &BedrockItem::STRIPPED_JUNGLE_WOOD,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const STRIPPED_MANGROVE_LOG: Self = Self {
@@ -167858,7 +167858,7 @@ impl JavaToBedrockItemMapping {
     pub const STRIPPED_OAK_WOOD: Self = Self {
         java_item: &Item::STRIPPED_OAK_WOOD,
         bedrock_item: &BedrockItem::STRIPPED_OAK_WOOD,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const STRIPPED_PALE_OAK_LOG: Self = Self {
@@ -167894,7 +167894,7 @@ impl JavaToBedrockItemMapping {
     pub const STRIPPED_SPRUCE_WOOD: Self = Self {
         java_item: &Item::STRIPPED_SPRUCE_WOOD,
         bedrock_item: &BedrockItem::STRIPPED_SPRUCE_WOOD,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const STRIPPED_WARPED_HYPHAE: Self = Self {
@@ -168944,7 +168944,7 @@ impl JavaToBedrockItemMapping {
     pub const WET_SPONGE: Self = Self {
         java_item: &Item::WET_SPONGE,
         bedrock_item: &BedrockItem::WET_SPONGE,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const WHEAT: Self = Self {
@@ -169226,19 +169226,19 @@ impl JavaToBedrockItemMapping {
     pub const YELLOW_CARPET: Self = Self {
         java_item: &Item::YELLOW_CARPET,
         bedrock_item: &BedrockItem::YELLOW_CARPET,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const YELLOW_CONCRETE: Self = Self {
         java_item: &Item::YELLOW_CONCRETE,
         bedrock_item: &BedrockItem::YELLOW_CONCRETE,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const YELLOW_CONCRETE_POWDER: Self = Self {
         java_item: &Item::YELLOW_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::YELLOW_CONCRETE_POWDER,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const YELLOW_CONCRETE_SLAB: Self = Self {
@@ -169286,25 +169286,25 @@ impl JavaToBedrockItemMapping {
     pub const YELLOW_SHULKER_BOX: Self = Self {
         java_item: &Item::YELLOW_SHULKER_BOX,
         bedrock_item: &BedrockItem::YELLOW_SHULKER_BOX,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const YELLOW_STAINED_GLASS: Self = Self {
         java_item: &Item::YELLOW_STAINED_GLASS,
         bedrock_item: &BedrockItem::YELLOW_STAINED_GLASS,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const YELLOW_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::YELLOW_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::YELLOW_STAINED_GLASS_PANE,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const YELLOW_TERRACOTTA: Self = Self {
         java_item: &Item::YELLOW_TERRACOTTA,
         bedrock_item: &BedrockItem::YELLOW_TERRACOTTA,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const YELLOW_WOOL: Self = Self {
@@ -171067,12 +171067,12 @@ impl JavaToBedrockItemMapping {
             (-140, 0) => Some(&Self::ACACIA_BUTTON),
             (657, 0) => Some(&Self::ACACIA_CHEST_BOAT),
             (566, 0) => Some(&Self::ACACIA_DOOR),
-            (-575, 4) => Some(&Self::ACACIA_FENCE),
+            (-575, 0) => Some(&Self::ACACIA_FENCE),
             (187, 0) => Some(&Self::ACACIA_FENCE_GATE),
             (-504, 0) => Some(&Self::ACACIA_HANGING_SIGN),
             (161, 0) => Some(&Self::ACACIA_LEAVES),
             (162, 0) => Some(&Self::ACACIA_LOG),
-            (-742, 4) => Some(&Self::ACACIA_PLANKS),
+            (-742, 0) => Some(&Self::ACACIA_PLANKS),
             (-150, 0) => Some(&Self::ACACIA_PRESSURE_PLATE),
             (-828, 0) => Some(&Self::ACACIA_SAPLING),
             (-1051, 0) => Some(&Self::ACACIA_SHELF),
@@ -171080,7 +171080,7 @@ impl JavaToBedrockItemMapping {
             (-807, 0) => Some(&Self::ACACIA_SLAB),
             (163, 0) => Some(&Self::ACACIA_STAIRS),
             (-145, 0) => Some(&Self::ACACIA_TRAPDOOR),
-            (-817, 4) => Some(&Self::ACACIA_WOOD),
+            (-817, 0) => Some(&Self::ACACIA_WOOD),
             (126, 0) => Some(&Self::ACTIVATOR_RAIL),
             (-158, 0) => Some(&Self::AIR),
             (646, 0) => Some(&Self::ALLAY_SPAWN_EGG),
@@ -171089,10 +171089,10 @@ impl JavaToBedrockItemMapping {
             (-329, 0) => Some(&Self::AMETHYST_CLUSTER),
             (639, 0) => Some(&Self::AMETHYST_SHARD),
             (-271, 0) => Some(&Self::ANCIENT_DEBRIS),
-            (-594, 5) => Some(&Self::ANDESITE),
+            (-594, 0) => Some(&Self::ANDESITE),
             (-893, 0) => Some(&Self::ANDESITE_SLAB),
             (-171, 0) => Some(&Self::ANDESITE_STAIRS),
-            (-974, 4) => Some(&Self::ANDESITE_WALL),
+            (-974, 0) => Some(&Self::ANDESITE_WALL),
             (672, 0) => Some(&Self::ANGLER_POTTERY_SHERD),
             (145, 0) => Some(&Self::ANVIL),
             (887, 0) => Some(&Self::APPLE),
@@ -171146,12 +171146,12 @@ impl JavaToBedrockItemMapping {
             (-141, 0) => Some(&Self::BIRCH_BUTTON),
             (654, 0) => Some(&Self::BIRCH_CHEST_BOAT),
             (564, 0) => Some(&Self::BIRCH_DOOR),
-            (-576, 2) => Some(&Self::BIRCH_FENCE),
+            (-576, 0) => Some(&Self::BIRCH_FENCE),
             (184, 0) => Some(&Self::BIRCH_FENCE_GATE),
             (-502, 0) => Some(&Self::BIRCH_HANGING_SIGN),
-            (-801, 2) => Some(&Self::BIRCH_LEAVES),
-            (-570, 2) => Some(&Self::BIRCH_LOG),
-            (-740, 2) => Some(&Self::BIRCH_PLANKS),
+            (-801, 0) => Some(&Self::BIRCH_LEAVES),
+            (-570, 0) => Some(&Self::BIRCH_LOG),
+            (-740, 0) => Some(&Self::BIRCH_PLANKS),
             (-151, 0) => Some(&Self::BIRCH_PRESSURE_PLATE),
             (-826, 0) => Some(&Self::BIRCH_SAPLING),
             (-1049, 0) => Some(&Self::BIRCH_SHELF),
@@ -171159,24 +171159,24 @@ impl JavaToBedrockItemMapping {
             (-805, 0) => Some(&Self::BIRCH_SLAB),
             (135, 0) => Some(&Self::BIRCH_STAIRS),
             (-146, 0) => Some(&Self::BIRCH_TRAPDOOR),
-            (-815, 2) => Some(&Self::BIRCH_WOOD),
+            (-815, 0) => Some(&Self::BIRCH_WOOD),
             (577, 0) => Some(&Self::BLACK_BANNER),
             (421, 15) => Some(&Self::BLACK_BED),
             (866, 0) => Some(&Self::BLACK_BUNDLE),
             (-428, 0) => Some(&Self::BLACK_CANDLE),
-            (-611, 15) => Some(&Self::BLACK_CARPET),
-            (-642, 15) => Some(&Self::BLACK_CONCRETE),
-            (-723, 15) => Some(&Self::BLACK_CONCRETE_POWDER),
+            (-611, 0) => Some(&Self::BLACK_CARPET),
+            (-642, 0) => Some(&Self::BLACK_CONCRETE),
+            (-723, 0) => Some(&Self::BLACK_CONCRETE_POWDER),
             (-1218, 0) => Some(&Self::BLACK_CONCRETE_SLAB),
             (-1214, 0) => Some(&Self::BLACK_CONCRETE_STAIRS),
             (775, 0) => Some(&Self::BLACK_CUSHION),
             (398, 0) => Some(&Self::BLACK_DYE),
             (235, 0) => Some(&Self::BLACK_GLAZED_TERRACOTTA),
             (732, 0) => Some(&Self::BLACK_HARNESS),
-            (-627, 15) => Some(&Self::BLACK_SHULKER_BOX),
-            (-687, 15) => Some(&Self::BLACK_STAINED_GLASS),
-            (-657, 15) => Some(&Self::BLACK_STAINED_GLASS_PANE),
-            (-738, 15) => Some(&Self::BLACK_TERRACOTTA),
+            (-627, 0) => Some(&Self::BLACK_SHULKER_BOX),
+            (-687, 0) => Some(&Self::BLACK_STAINED_GLASS),
+            (-657, 0) => Some(&Self::BLACK_STAINED_GLASS_PANE),
+            (-738, 0) => Some(&Self::BLACK_TERRACOTTA),
             (-554, 0) => Some(&Self::BLACK_WOOL),
             (-1168, 0) => Some(&Self::BLACK_WOOL_SLAB),
             (-1164, 0) => Some(&Self::BLACK_WOOL_STAIRS),
@@ -171193,9 +171193,9 @@ impl JavaToBedrockItemMapping {
             (421, 11) => Some(&Self::BLUE_BED),
             (867, 0) => Some(&Self::BLUE_BUNDLE),
             (-424, 0) => Some(&Self::BLUE_CANDLE),
-            (-607, 11) => Some(&Self::BLUE_CARPET),
-            (-638, 11) => Some(&Self::BLUE_CONCRETE),
-            (-719, 11) => Some(&Self::BLUE_CONCRETE_POWDER),
+            (-607, 0) => Some(&Self::BLUE_CARPET),
+            (-638, 0) => Some(&Self::BLUE_CONCRETE),
+            (-719, 0) => Some(&Self::BLUE_CONCRETE_POWDER),
             (-1227, 0) => Some(&Self::BLUE_CONCRETE_SLAB),
             (-1201, 0) => Some(&Self::BLUE_CONCRETE_STAIRS),
             (776, 0) => Some(&Self::BLUE_CUSHION),
@@ -171205,10 +171205,10 @@ impl JavaToBedrockItemMapping {
             (733, 0) => Some(&Self::BLUE_HARNESS),
             (-11, 0) => Some(&Self::BLUE_ICE),
             (-830, 0) => Some(&Self::BLUE_ORCHID),
-            (-623, 11) => Some(&Self::BLUE_SHULKER_BOX),
-            (-683, 11) => Some(&Self::BLUE_STAINED_GLASS),
-            (-653, 11) => Some(&Self::BLUE_STAINED_GLASS_PANE),
-            (-734, 11) => Some(&Self::BLUE_TERRACOTTA),
+            (-623, 0) => Some(&Self::BLUE_SHULKER_BOX),
+            (-683, 0) => Some(&Self::BLUE_STAINED_GLASS),
+            (-653, 0) => Some(&Self::BLUE_STAINED_GLASS_PANE),
+            (-734, 0) => Some(&Self::BLUE_TERRACOTTA),
             (-563, 0) => Some(&Self::BLUE_WOOL),
             (-1177, 0) => Some(&Self::BLUE_WOOL_SLAB),
             (-1151, 0) => Some(&Self::BLUE_WOOL_STAIRS),
@@ -171222,7 +171222,7 @@ impl JavaToBedrockItemMapping {
             (596, 0) => Some(&Self::BORDURE_INDENTED_BANNER_PATTERN),
             (302, 0) => Some(&Self::BOW),
             (324, 0) => Some(&Self::BOWL),
-            (-581, 1) => Some(&Self::BRAIN_CORAL),
+            (-581, 0) => Some(&Self::BRAIN_CORAL),
             (-849, 0) => Some(&Self::BRAIN_CORAL_BLOCK),
             (-840, 0) => Some(&Self::BRAIN_CORAL_FAN),
             (261, 0) => Some(&Self::BREAD),
@@ -171233,16 +171233,16 @@ impl JavaToBedrockItemMapping {
             (386, 0) => Some(&Self::BRICK),
             (-874, 0) => Some(&Self::BRICK_SLAB),
             (108, 0) => Some(&Self::BRICK_STAIRS),
-            (-976, 6) => Some(&Self::BRICK_WALL),
+            (-976, 0) => Some(&Self::BRICK_WALL),
             (45, 0) => Some(&Self::BRICKS),
             (-1249, 0) => Some(&Self::BRITTLE_ICE),
             (577, 3) => Some(&Self::BROWN_BANNER),
             (421, 12) => Some(&Self::BROWN_BED),
             (868, 0) => Some(&Self::BROWN_BUNDLE),
             (-425, 0) => Some(&Self::BROWN_CANDLE),
-            (-608, 12) => Some(&Self::BROWN_CARPET),
-            (-639, 12) => Some(&Self::BROWN_CONCRETE),
-            (-720, 12) => Some(&Self::BROWN_CONCRETE_POWDER),
+            (-608, 0) => Some(&Self::BROWN_CARPET),
+            (-639, 0) => Some(&Self::BROWN_CONCRETE),
+            (-720, 0) => Some(&Self::BROWN_CONCRETE_POWDER),
             (-1219, 0) => Some(&Self::BROWN_CONCRETE_SLAB),
             (-1213, 0) => Some(&Self::BROWN_CONCRETE_STAIRS),
             (777, 0) => Some(&Self::BROWN_CUSHION),
@@ -171251,16 +171251,16 @@ impl JavaToBedrockItemMapping {
             (232, 0) => Some(&Self::BROWN_GLAZED_TERRACOTTA),
             (734, 0) => Some(&Self::BROWN_HARNESS),
             (39, 0) => Some(&Self::BROWN_MUSHROOM),
-            (99, 14) => Some(&Self::BROWN_MUSHROOM_BLOCK),
-            (-624, 12) => Some(&Self::BROWN_SHULKER_BOX),
-            (-684, 12) => Some(&Self::BROWN_STAINED_GLASS),
-            (-654, 12) => Some(&Self::BROWN_STAINED_GLASS_PANE),
-            (-735, 12) => Some(&Self::BROWN_TERRACOTTA),
+            (99, 0) => Some(&Self::BROWN_MUSHROOM_BLOCK),
+            (-624, 0) => Some(&Self::BROWN_SHULKER_BOX),
+            (-684, 0) => Some(&Self::BROWN_STAINED_GLASS),
+            (-654, 0) => Some(&Self::BROWN_STAINED_GLASS_PANE),
+            (-735, 0) => Some(&Self::BROWN_TERRACOTTA),
             (-555, 0) => Some(&Self::BROWN_WOOL),
             (-1169, 0) => Some(&Self::BROWN_WOOL_SLAB),
             (-1163, 0) => Some(&Self::BROWN_WOOL_STAIRS),
             (695, 0) => Some(&Self::BRUSH),
-            (-582, 2) => Some(&Self::BUBBLE_CORAL),
+            (-582, 0) => Some(&Self::BUBBLE_CORAL),
             (-850, 0) => Some(&Self::BUBBLE_CORAL_BLOCK),
             (-841, 0) => Some(&Self::BUBBLE_CORAL_FAN),
             (363, 0) => Some(&Self::BUCKET),
@@ -171362,7 +171362,7 @@ impl JavaToBedrockItemMapping {
             (67, 0) => Some(&Self::COBBLESTONE_STAIRS),
             (139, 0) => Some(&Self::COBBLESTONE_WALL),
             (30, 0) => Some(&Self::COBWEB),
-            (415, 3) => Some(&Self::COCOA_BEANS),
+            (415, 0) => Some(&Self::COCOA_BEANS),
             (264, 0) => Some(&Self::COD),
             (367, 0) => Some(&Self::COD_BUCKET),
             (485, 0) => Some(&Self::COD_SPAWN_EGG),
@@ -171451,19 +171451,19 @@ impl JavaToBedrockItemMapping {
             (421, 9) => Some(&Self::CYAN_BED),
             (870, 0) => Some(&Self::CYAN_BUNDLE),
             (-422, 0) => Some(&Self::CYAN_CANDLE),
-            (-605, 9) => Some(&Self::CYAN_CARPET),
-            (-636, 9) => Some(&Self::CYAN_CONCRETE),
-            (-717, 9) => Some(&Self::CYAN_CONCRETE_POWDER),
+            (-605, 0) => Some(&Self::CYAN_CARPET),
+            (-636, 0) => Some(&Self::CYAN_CONCRETE),
+            (-717, 0) => Some(&Self::CYAN_CONCRETE_POWDER),
             (-1225, 0) => Some(&Self::CYAN_CONCRETE_SLAB),
             (-1210, 0) => Some(&Self::CYAN_CONCRETE_STAIRS),
             (778, 0) => Some(&Self::CYAN_CUSHION),
             (404, 0) => Some(&Self::CYAN_DYE),
             (229, 0) => Some(&Self::CYAN_GLAZED_TERRACOTTA),
             (735, 0) => Some(&Self::CYAN_HARNESS),
-            (-621, 9) => Some(&Self::CYAN_SHULKER_BOX),
-            (-681, 9) => Some(&Self::CYAN_STAINED_GLASS),
-            (-651, 9) => Some(&Self::CYAN_STAINED_GLASS_PANE),
-            (-732, 9) => Some(&Self::CYAN_TERRACOTTA),
+            (-621, 0) => Some(&Self::CYAN_SHULKER_BOX),
+            (-681, 0) => Some(&Self::CYAN_STAINED_GLASS),
+            (-651, 0) => Some(&Self::CYAN_STAINED_GLASS_PANE),
+            (-732, 0) => Some(&Self::CYAN_TERRACOTTA),
             (-561, 0) => Some(&Self::CYAN_WOOL),
             (-1175, 0) => Some(&Self::CYAN_WOOL_SLAB),
             (-1160, 0) => Some(&Self::CYAN_WOOL_STAIRS),
@@ -171474,12 +171474,12 @@ impl JavaToBedrockItemMapping {
             (-142, 0) => Some(&Self::DARK_OAK_BUTTON),
             (658, 0) => Some(&Self::DARK_OAK_CHEST_BOAT),
             (567, 0) => Some(&Self::DARK_OAK_DOOR),
-            (-577, 5) => Some(&Self::DARK_OAK_FENCE),
+            (-577, 0) => Some(&Self::DARK_OAK_FENCE),
             (186, 0) => Some(&Self::DARK_OAK_FENCE_GATE),
             (-505, 0) => Some(&Self::DARK_OAK_HANGING_SIGN),
-            (-803, 1) => Some(&Self::DARK_OAK_LEAVES),
-            (-572, 1) => Some(&Self::DARK_OAK_LOG),
-            (-743, 5) => Some(&Self::DARK_OAK_PLANKS),
+            (-803, 0) => Some(&Self::DARK_OAK_LEAVES),
+            (-572, 0) => Some(&Self::DARK_OAK_LOG),
+            (-743, 0) => Some(&Self::DARK_OAK_PLANKS),
             (-152, 0) => Some(&Self::DARK_OAK_PRESSURE_PLATE),
             (-829, 0) => Some(&Self::DARK_OAK_SAPLING),
             (-1052, 0) => Some(&Self::DARK_OAK_SHELF),
@@ -171487,25 +171487,25 @@ impl JavaToBedrockItemMapping {
             (-808, 0) => Some(&Self::DARK_OAK_SLAB),
             (164, 0) => Some(&Self::DARK_OAK_STAIRS),
             (-147, 0) => Some(&Self::DARK_OAK_TRAPDOOR),
-            (-818, 5) => Some(&Self::DARK_OAK_WOOD),
+            (-818, 0) => Some(&Self::DARK_OAK_WOOD),
             (-947, 0) => Some(&Self::DARK_PRISMARINE),
             (-886, 0) => Some(&Self::DARK_PRISMARINE_SLAB),
             (-3, 0) => Some(&Self::DARK_PRISMARINE_STAIRS),
             (151, 0) => Some(&Self::DAYLIGHT_DETECTOR),
-            (-586, 9) => Some(&Self::DEAD_BRAIN_CORAL),
+            (-586, 0) => Some(&Self::DEAD_BRAIN_CORAL),
             (-854, 0) => Some(&Self::DEAD_BRAIN_CORAL_BLOCK),
             (-844, 0) => Some(&Self::DEAD_BRAIN_CORAL_FAN),
-            (-587, 10) => Some(&Self::DEAD_BUBBLE_CORAL),
+            (-587, 0) => Some(&Self::DEAD_BUBBLE_CORAL),
             (-855, 0) => Some(&Self::DEAD_BUBBLE_CORAL_BLOCK),
             (-845, 0) => Some(&Self::DEAD_BUBBLE_CORAL_FAN),
             (32, 0) => Some(&Self::DEAD_BUSH),
-            (-588, 11) => Some(&Self::DEAD_FIRE_CORAL),
+            (-588, 0) => Some(&Self::DEAD_FIRE_CORAL),
             (-856, 0) => Some(&Self::DEAD_FIRE_CORAL_BLOCK),
             (-846, 0) => Some(&Self::DEAD_FIRE_CORAL_FAN),
-            (-589, 12) => Some(&Self::DEAD_HORN_CORAL),
+            (-589, 0) => Some(&Self::DEAD_HORN_CORAL),
             (-857, 0) => Some(&Self::DEAD_HORN_CORAL_BLOCK),
             (-847, 0) => Some(&Self::DEAD_HORN_CORAL_FAN),
-            (-585, 8) => Some(&Self::DEAD_TUBE_CORAL),
+            (-585, 0) => Some(&Self::DEAD_TUBE_CORAL),
             (-853, 0) => Some(&Self::DEAD_TUBE_CORAL_BLOCK),
             (-134, 0) => Some(&Self::DEAD_TUBE_CORAL_FAN),
             (323, 0) => Some(&Self::DEBUG_STICK),
@@ -171543,14 +171543,14 @@ impl JavaToBedrockItemMapping {
             (319, 0) => Some(&Self::DIAMOND_SHOVEL),
             (860, 0) => Some(&Self::DIAMOND_SPEAR),
             (318, 0) => Some(&Self::DIAMOND_SWORD),
-            (-592, 3) => Some(&Self::DIORITE),
+            (-592, 0) => Some(&Self::DIORITE),
             (-894, 0) => Some(&Self::DIORITE_SLAB),
             (-170, 0) => Some(&Self::DIORITE_STAIRS),
-            (-973, 3) => Some(&Self::DIORITE_WALL),
+            (-973, 0) => Some(&Self::DIORITE_WALL),
             (3, 0) => Some(&Self::DIRT),
             (198, 0) => Some(&Self::DIRT_PATH),
             (652, 0) => Some(&Self::DISC_FRAGMENT_5),
-            (23, 3) => Some(&Self::DISPENSER),
+            (23, 0) => Some(&Self::DISPENSER),
             (489, 0) => Some(&Self::DOLPHIN_SPAWN_EGG),
             (470, 0) => Some(&Self::DONKEY_SPAWN_EGG),
             (570, 0) => Some(&Self::DRAGON_BREATH),
@@ -171560,7 +171560,7 @@ impl JavaToBedrockItemMapping {
             (270, 0) => Some(&Self::DRIED_KELP),
             (-139, 0) => Some(&Self::DRIED_KELP_BLOCK),
             (-317, 0) => Some(&Self::DRIPSTONE_BLOCK),
-            (125, 3) => Some(&Self::DROPPER),
+            (125, 0) => Some(&Self::DROPPER),
             (488, 0) => Some(&Self::DROWNED_SPAWN_EGG),
             (698, 0) => Some(&Self::DUNE_ARMOR_TRIM_SMITHING_TEMPLATE),
             (662, 0) => Some(&Self::ECHO_SHARD),
@@ -171579,7 +171579,7 @@ impl JavaToBedrockItemMapping {
             (121, 0) => Some(&Self::END_STONE),
             (-162, 0) => Some(&Self::END_STONE_BRICK_SLAB),
             (-178, 0) => Some(&Self::END_STONE_BRICK_STAIRS),
-            (-980, 10) => Some(&Self::END_STONE_BRICK_WALL),
+            (-980, 0) => Some(&Self::END_STONE_BRICK_WALL),
             (206, 0) => Some(&Self::END_STONE_BRICKS),
             (130, 0) => Some(&Self::ENDER_CHEST),
             (512, 0) => Some(&Self::ENDER_DRAGON_SPAWN_EGG),
@@ -171612,7 +171612,7 @@ impl JavaToBedrockItemMapping {
             (-848, 0) => Some(&Self::FERN),
             (595, 0) => Some(&Self::FIELD_MASONED_BANNER_PATTERN),
             (520, 0) => Some(&Self::FIRE_CHARGE),
-            (-583, 3) => Some(&Self::FIRE_CORAL),
+            (-583, 0) => Some(&Self::FIRE_CORAL),
             (-851, 0) => Some(&Self::FIRE_CORAL_BLOCK),
             (-842, 0) => Some(&Self::FIRE_CORAL_FAN),
             (-1025, 0) => Some(&Self::FIREFLY_BUSH),
@@ -171672,29 +171672,29 @@ impl JavaToBedrockItemMapping {
             (326, 0) => Some(&Self::GOLDEN_SHOVEL),
             (861, 0) => Some(&Self::GOLDEN_SPEAR),
             (325, 0) => Some(&Self::GOLDEN_SWORD),
-            (-590, 1) => Some(&Self::GRANITE),
+            (-590, 0) => Some(&Self::GRANITE),
             (-896, 0) => Some(&Self::GRANITE_SLAB),
             (-169, 0) => Some(&Self::GRANITE_STAIRS),
-            (-972, 2) => Some(&Self::GRANITE_WALL),
+            (-972, 0) => Some(&Self::GRANITE_WALL),
             (2, 0) => Some(&Self::GRASS_BLOCK),
             (13, 0) => Some(&Self::GRAVEL),
             (577, 8) => Some(&Self::GRAY_BANNER),
             (421, 7) => Some(&Self::GRAY_BED),
             (871, 0) => Some(&Self::GRAY_BUNDLE),
             (-420, 0) => Some(&Self::GRAY_CANDLE),
-            (-603, 7) => Some(&Self::GRAY_CARPET),
-            (-634, 7) => Some(&Self::GRAY_CONCRETE),
-            (-715, 7) => Some(&Self::GRAY_CONCRETE_POWDER),
+            (-603, 0) => Some(&Self::GRAY_CARPET),
+            (-634, 0) => Some(&Self::GRAY_CONCRETE),
+            (-715, 0) => Some(&Self::GRAY_CONCRETE_POWDER),
             (-1217, 0) => Some(&Self::GRAY_CONCRETE_SLAB),
             (-1208, 0) => Some(&Self::GRAY_CONCRETE_STAIRS),
             (779, 0) => Some(&Self::GRAY_CUSHION),
             (406, 0) => Some(&Self::GRAY_DYE),
             (227, 0) => Some(&Self::GRAY_GLAZED_TERRACOTTA),
             (736, 0) => Some(&Self::GRAY_HARNESS),
-            (-619, 7) => Some(&Self::GRAY_SHULKER_BOX),
-            (-679, 7) => Some(&Self::GRAY_STAINED_GLASS),
-            (-649, 7) => Some(&Self::GRAY_STAINED_GLASS_PANE),
-            (-730, 7) => Some(&Self::GRAY_TERRACOTTA),
+            (-619, 0) => Some(&Self::GRAY_SHULKER_BOX),
+            (-679, 0) => Some(&Self::GRAY_STAINED_GLASS),
+            (-649, 0) => Some(&Self::GRAY_STAINED_GLASS_PANE),
+            (-730, 0) => Some(&Self::GRAY_TERRACOTTA),
             (-553, 0) => Some(&Self::GRAY_WOOL),
             (-1167, 0) => Some(&Self::GRAY_WOOL_SLAB),
             (-1158, 0) => Some(&Self::GRAY_WOOL_STAIRS),
@@ -171702,19 +171702,19 @@ impl JavaToBedrockItemMapping {
             (421, 13) => Some(&Self::GREEN_BED),
             (872, 0) => Some(&Self::GREEN_BUNDLE),
             (-426, 0) => Some(&Self::GREEN_CANDLE),
-            (-609, 13) => Some(&Self::GREEN_CARPET),
-            (-640, 13) => Some(&Self::GREEN_CONCRETE),
-            (-721, 13) => Some(&Self::GREEN_CONCRETE_POWDER),
+            (-609, 0) => Some(&Self::GREEN_CARPET),
+            (-640, 0) => Some(&Self::GREEN_CONCRETE),
+            (-721, 0) => Some(&Self::GREEN_CONCRETE_POWDER),
             (-1224, 0) => Some(&Self::GREEN_CONCRETE_SLAB),
             (-1212, 0) => Some(&Self::GREEN_CONCRETE_STAIRS),
             (780, 0) => Some(&Self::GREEN_CUSHION),
             (400, 0) => Some(&Self::GREEN_DYE),
             (233, 0) => Some(&Self::GREEN_GLAZED_TERRACOTTA),
             (737, 0) => Some(&Self::GREEN_HARNESS),
-            (-625, 13) => Some(&Self::GREEN_SHULKER_BOX),
-            (-685, 13) => Some(&Self::GREEN_STAINED_GLASS),
-            (-655, 13) => Some(&Self::GREEN_STAINED_GLASS_PANE),
-            (-736, 13) => Some(&Self::GREEN_TERRACOTTA),
+            (-625, 0) => Some(&Self::GREEN_SHULKER_BOX),
+            (-685, 0) => Some(&Self::GREEN_STAINED_GLASS),
+            (-655, 0) => Some(&Self::GREEN_STAINED_GLASS_PANE),
+            (-736, 0) => Some(&Self::GREEN_TERRACOTTA),
             (-560, 0) => Some(&Self::GREEN_WOOL),
             (-1174, 0) => Some(&Self::GREEN_WOOL_SLAB),
             (-1162, 0) => Some(&Self::GREEN_WOOL_STAIRS),
@@ -171737,7 +171737,7 @@ impl JavaToBedrockItemMapping {
             (603, 0) => Some(&Self::HONEYCOMB),
             (-221, 0) => Some(&Self::HONEYCOMB_BLOCK),
             (537, 0) => Some(&Self::HOPPER),
-            (-584, 4) => Some(&Self::HORN_CORAL),
+            (-584, 0) => Some(&Self::HORN_CORAL),
             (-852, 0) => Some(&Self::HORN_CORAL_BLOCK),
             (-843, 0) => Some(&Self::HORN_CORAL_FAN),
             (462, 0) => Some(&Self::HORSE_SPAWN_EGG),
@@ -171785,12 +171785,12 @@ impl JavaToBedrockItemMapping {
             (-143, 0) => Some(&Self::JUNGLE_BUTTON),
             (655, 0) => Some(&Self::JUNGLE_CHEST_BOAT),
             (565, 0) => Some(&Self::JUNGLE_DOOR),
-            (-578, 3) => Some(&Self::JUNGLE_FENCE),
+            (-578, 0) => Some(&Self::JUNGLE_FENCE),
             (185, 0) => Some(&Self::JUNGLE_FENCE_GATE),
             (-503, 0) => Some(&Self::JUNGLE_HANGING_SIGN),
-            (-802, 3) => Some(&Self::JUNGLE_LEAVES),
-            (-571, 3) => Some(&Self::JUNGLE_LOG),
-            (-741, 3) => Some(&Self::JUNGLE_PLANKS),
+            (-802, 0) => Some(&Self::JUNGLE_LEAVES),
+            (-571, 0) => Some(&Self::JUNGLE_LOG),
+            (-741, 0) => Some(&Self::JUNGLE_PLANKS),
             (-153, 0) => Some(&Self::JUNGLE_PRESSURE_PLATE),
             (-827, 0) => Some(&Self::JUNGLE_SAPLING),
             (-1050, 0) => Some(&Self::JUNGLE_SHELF),
@@ -171798,7 +171798,7 @@ impl JavaToBedrockItemMapping {
             (-806, 0) => Some(&Self::JUNGLE_SLAB),
             (136, 0) => Some(&Self::JUNGLE_STAIRS),
             (-148, 0) => Some(&Self::JUNGLE_TRAPDOOR),
-            (-816, 3) => Some(&Self::JUNGLE_WOOD),
+            (-816, 0) => Some(&Self::JUNGLE_WOOD),
             (385, 0) => Some(&Self::KELP),
             (65, 0) => Some(&Self::LADDER),
             (-208, 0) => Some(&Self::LANTERN),
@@ -171823,19 +171823,19 @@ impl JavaToBedrockItemMapping {
             (421, 3) => Some(&Self::LIGHT_BLUE_BED),
             (873, 0) => Some(&Self::LIGHT_BLUE_BUNDLE),
             (-416, 0) => Some(&Self::LIGHT_BLUE_CANDLE),
-            (-599, 3) => Some(&Self::LIGHT_BLUE_CARPET),
-            (-630, 3) => Some(&Self::LIGHT_BLUE_CONCRETE),
-            (-711, 3) => Some(&Self::LIGHT_BLUE_CONCRETE_POWDER),
+            (-599, 0) => Some(&Self::LIGHT_BLUE_CARPET),
+            (-630, 0) => Some(&Self::LIGHT_BLUE_CONCRETE),
+            (-711, 0) => Some(&Self::LIGHT_BLUE_CONCRETE_POWDER),
             (-1226, 0) => Some(&Self::LIGHT_BLUE_CONCRETE_SLAB),
             (-1204, 0) => Some(&Self::LIGHT_BLUE_CONCRETE_STAIRS),
             (781, 0) => Some(&Self::LIGHT_BLUE_CUSHION),
             (410, 0) => Some(&Self::LIGHT_BLUE_DYE),
             (223, 0) => Some(&Self::LIGHT_BLUE_GLAZED_TERRACOTTA),
             (738, 0) => Some(&Self::LIGHT_BLUE_HARNESS),
-            (-615, 3) => Some(&Self::LIGHT_BLUE_SHULKER_BOX),
-            (-675, 3) => Some(&Self::LIGHT_BLUE_STAINED_GLASS),
-            (-645, 3) => Some(&Self::LIGHT_BLUE_STAINED_GLASS_PANE),
-            (-726, 3) => Some(&Self::LIGHT_BLUE_TERRACOTTA),
+            (-615, 0) => Some(&Self::LIGHT_BLUE_SHULKER_BOX),
+            (-675, 0) => Some(&Self::LIGHT_BLUE_STAINED_GLASS),
+            (-645, 0) => Some(&Self::LIGHT_BLUE_STAINED_GLASS_PANE),
+            (-726, 0) => Some(&Self::LIGHT_BLUE_TERRACOTTA),
             (-562, 0) => Some(&Self::LIGHT_BLUE_WOOL),
             (-1176, 0) => Some(&Self::LIGHT_BLUE_WOOL_SLAB),
             (-1154, 0) => Some(&Self::LIGHT_BLUE_WOOL_STAIRS),
@@ -171843,20 +171843,20 @@ impl JavaToBedrockItemMapping {
             (421, 8) => Some(&Self::LIGHT_GRAY_BED),
             (874, 0) => Some(&Self::LIGHT_GRAY_BUNDLE),
             (-421, 0) => Some(&Self::LIGHT_GRAY_CANDLE),
-            (-604, 8) => Some(&Self::LIGHT_GRAY_CARPET),
-            (-635, 8) => Some(&Self::LIGHT_GRAY_CONCRETE),
-            (-716, 8) => Some(&Self::LIGHT_GRAY_CONCRETE_POWDER),
+            (-604, 0) => Some(&Self::LIGHT_GRAY_CARPET),
+            (-635, 0) => Some(&Self::LIGHT_GRAY_CONCRETE),
+            (-716, 0) => Some(&Self::LIGHT_GRAY_CONCRETE_POWDER),
             (-1216, 0) => Some(&Self::LIGHT_GRAY_CONCRETE_SLAB),
             (-1209, 0) => Some(&Self::LIGHT_GRAY_CONCRETE_STAIRS),
             (782, 0) => Some(&Self::LIGHT_GRAY_CUSHION),
             (405, 0) => Some(&Self::LIGHT_GRAY_DYE),
             (228, 0) => Some(&Self::LIGHT_GRAY_GLAZED_TERRACOTTA),
             (739, 0) => Some(&Self::LIGHT_GRAY_HARNESS),
-            (-620, 8) => Some(&Self::LIGHT_GRAY_SHULKER_BOX),
-            (-680, 8) => Some(&Self::LIGHT_GRAY_STAINED_GLASS),
-            (-650, 8) => Some(&Self::LIGHT_GRAY_STAINED_GLASS_PANE),
-            (-731, 8) => Some(&Self::LIGHT_GRAY_TERRACOTTA),
-            (-552, 8) => Some(&Self::LIGHT_GRAY_WOOL),
+            (-620, 0) => Some(&Self::LIGHT_GRAY_SHULKER_BOX),
+            (-680, 0) => Some(&Self::LIGHT_GRAY_STAINED_GLASS),
+            (-650, 0) => Some(&Self::LIGHT_GRAY_STAINED_GLASS_PANE),
+            (-731, 0) => Some(&Self::LIGHT_GRAY_TERRACOTTA),
+            (-552, 0) => Some(&Self::LIGHT_GRAY_WOOL),
             (-1166, 0) => Some(&Self::LIGHT_GRAY_WOOL_SLAB),
             (-1159, 0) => Some(&Self::LIGHT_GRAY_WOOL_STAIRS),
             (147, 0) => Some(&Self::LIGHT_WEIGHTED_PRESSURE_PLATE),
@@ -171868,19 +171868,19 @@ impl JavaToBedrockItemMapping {
             (421, 5) => Some(&Self::LIME_BED),
             (875, 0) => Some(&Self::LIME_BUNDLE),
             (-418, 0) => Some(&Self::LIME_CANDLE),
-            (-601, 5) => Some(&Self::LIME_CARPET),
-            (-632, 5) => Some(&Self::LIME_CONCRETE),
-            (-713, 5) => Some(&Self::LIME_CONCRETE_POWDER),
+            (-601, 0) => Some(&Self::LIME_CARPET),
+            (-632, 0) => Some(&Self::LIME_CONCRETE),
+            (-713, 0) => Some(&Self::LIME_CONCRETE_POWDER),
             (-1223, 0) => Some(&Self::LIME_CONCRETE_SLAB),
             (-1206, 0) => Some(&Self::LIME_CONCRETE_STAIRS),
             (783, 0) => Some(&Self::LIME_CUSHION),
             (408, 0) => Some(&Self::LIME_DYE),
             (225, 0) => Some(&Self::LIME_GLAZED_TERRACOTTA),
             (740, 0) => Some(&Self::LIME_HARNESS),
-            (-617, 5) => Some(&Self::LIME_SHULKER_BOX),
-            (-677, 5) => Some(&Self::LIME_STAINED_GLASS),
-            (-647, 5) => Some(&Self::LIME_STAINED_GLASS_PANE),
-            (-728, 5) => Some(&Self::LIME_TERRACOTTA),
+            (-617, 0) => Some(&Self::LIME_SHULKER_BOX),
+            (-677, 0) => Some(&Self::LIME_STAINED_GLASS),
+            (-647, 0) => Some(&Self::LIME_STAINED_GLASS_PANE),
+            (-728, 0) => Some(&Self::LIME_TERRACOTTA),
             (-559, 0) => Some(&Self::LIME_WOOL),
             (-1173, 0) => Some(&Self::LIME_WOOL_SLAB),
             (-1156, 0) => Some(&Self::LIME_WOOL_STAIRS),
@@ -171893,19 +171893,19 @@ impl JavaToBedrockItemMapping {
             (421, 2) => Some(&Self::MAGENTA_BED),
             (876, 0) => Some(&Self::MAGENTA_BUNDLE),
             (-415, 0) => Some(&Self::MAGENTA_CANDLE),
-            (-598, 2) => Some(&Self::MAGENTA_CARPET),
-            (-629, 2) => Some(&Self::MAGENTA_CONCRETE),
-            (-710, 2) => Some(&Self::MAGENTA_CONCRETE_POWDER),
+            (-598, 0) => Some(&Self::MAGENTA_CARPET),
+            (-629, 0) => Some(&Self::MAGENTA_CONCRETE),
+            (-710, 0) => Some(&Self::MAGENTA_CONCRETE_POWDER),
             (-1229, 0) => Some(&Self::MAGENTA_CONCRETE_SLAB),
             (-1203, 0) => Some(&Self::MAGENTA_CONCRETE_STAIRS),
             (784, 0) => Some(&Self::MAGENTA_CUSHION),
             (411, 0) => Some(&Self::MAGENTA_DYE),
             (222, 0) => Some(&Self::MAGENTA_GLAZED_TERRACOTTA),
             (741, 0) => Some(&Self::MAGENTA_HARNESS),
-            (-614, 2) => Some(&Self::MAGENTA_SHULKER_BOX),
-            (-674, 2) => Some(&Self::MAGENTA_STAINED_GLASS),
-            (-644, 2) => Some(&Self::MAGENTA_STAINED_GLASS_PANE),
-            (-725, 2) => Some(&Self::MAGENTA_TERRACOTTA),
+            (-614, 0) => Some(&Self::MAGENTA_SHULKER_BOX),
+            (-674, 0) => Some(&Self::MAGENTA_STAINED_GLASS),
+            (-644, 0) => Some(&Self::MAGENTA_STAINED_GLASS_PANE),
+            (-725, 0) => Some(&Self::MAGENTA_TERRACOTTA),
             (-565, 0) => Some(&Self::MAGENTA_WOOL),
             (-1179, 0) => Some(&Self::MAGENTA_WOOL_SLAB),
             (-1153, 0) => Some(&Self::MAGENTA_WOOL_STAIRS),
@@ -171946,10 +171946,10 @@ impl JavaToBedrockItemMapping {
             (48, 0) => Some(&Self::MOSSY_COBBLESTONE),
             (-888, 0) => Some(&Self::MOSSY_COBBLESTONE_SLAB),
             (-179, 0) => Some(&Self::MOSSY_COBBLESTONE_STAIRS),
-            (-971, 1) => Some(&Self::MOSSY_COBBLESTONE_WALL),
+            (-971, 0) => Some(&Self::MOSSY_COBBLESTONE_WALL),
             (-166, 0) => Some(&Self::MOSSY_STONE_BRICK_SLAB),
             (-175, 0) => Some(&Self::MOSSY_STONE_BRICK_STAIRS),
-            (-978, 8) => Some(&Self::MOSSY_STONE_BRICK_WALL),
+            (-978, 0) => Some(&Self::MOSSY_STONE_BRICK_WALL),
             (-868, 0) => Some(&Self::MOSSY_STONE_BRICKS),
             (687, 0) => Some(&Self::MOURNER_POTTERY_SHERD),
             (-473, 0) => Some(&Self::MUD),
@@ -171993,7 +171993,7 @@ impl JavaToBedrockItemMapping {
             (113, 0) => Some(&Self::NETHER_BRICK_FENCE),
             (-877, 0) => Some(&Self::NETHER_BRICK_SLAB),
             (114, 0) => Some(&Self::NETHER_BRICK_STAIRS),
-            (-979, 9) => Some(&Self::NETHER_BRICK_WALL),
+            (-979, 0) => Some(&Self::NETHER_BRICK_WALL),
             (112, 0) => Some(&Self::NETHER_BRICKS),
             (-288, 0) => Some(&Self::NETHER_GOLD_ORE),
             (153, 0) => Some(&Self::NETHER_QUARTZ_ORE),
@@ -172048,9 +172048,9 @@ impl JavaToBedrockItemMapping {
             (421, 1) => Some(&Self::ORANGE_BED),
             (877, 0) => Some(&Self::ORANGE_BUNDLE),
             (-414, 0) => Some(&Self::ORANGE_CANDLE),
-            (-597, 1) => Some(&Self::ORANGE_CARPET),
-            (-628, 1) => Some(&Self::ORANGE_CONCRETE),
-            (-709, 1) => Some(&Self::ORANGE_CONCRETE_POWDER),
+            (-597, 0) => Some(&Self::ORANGE_CARPET),
+            (-628, 0) => Some(&Self::ORANGE_CONCRETE),
+            (-709, 0) => Some(&Self::ORANGE_CONCRETE_POWDER),
             (-1221, 0) => Some(&Self::ORANGE_CONCRETE_SLAB),
             (-1202, 0) => Some(&Self::ORANGE_CONCRETE_STAIRS),
             (785, 0) => Some(&Self::ORANGE_CUSHION),
@@ -172058,10 +172058,10 @@ impl JavaToBedrockItemMapping {
             (221, 0) => Some(&Self::ORANGE_GLAZED_TERRACOTTA),
             (742, 0) => Some(&Self::ORANGE_HARNESS),
             (-1144, 0) => Some(&Self::ORANGE_POPLAR_LEAVES),
-            (-613, 1) => Some(&Self::ORANGE_SHULKER_BOX),
-            (-673, 1) => Some(&Self::ORANGE_STAINED_GLASS),
-            (-643, 1) => Some(&Self::ORANGE_STAINED_GLASS_PANE),
-            (-724, 1) => Some(&Self::ORANGE_TERRACOTTA),
+            (-613, 0) => Some(&Self::ORANGE_SHULKER_BOX),
+            (-673, 0) => Some(&Self::ORANGE_STAINED_GLASS),
+            (-643, 0) => Some(&Self::ORANGE_STAINED_GLASS_PANE),
+            (-724, 0) => Some(&Self::ORANGE_TERRACOTTA),
             (-834, 0) => Some(&Self::ORANGE_TULIP),
             (-557, 0) => Some(&Self::ORANGE_WOOL),
             (-1171, 0) => Some(&Self::ORANGE_WOOL_SLAB),
@@ -172129,9 +172129,9 @@ impl JavaToBedrockItemMapping {
             (421, 6) => Some(&Self::PINK_BED),
             (878, 0) => Some(&Self::PINK_BUNDLE),
             (-419, 0) => Some(&Self::PINK_CANDLE),
-            (-602, 6) => Some(&Self::PINK_CARPET),
-            (-633, 6) => Some(&Self::PINK_CONCRETE),
-            (-714, 6) => Some(&Self::PINK_CONCRETE_POWDER),
+            (-602, 0) => Some(&Self::PINK_CARPET),
+            (-633, 0) => Some(&Self::PINK_CONCRETE),
+            (-714, 0) => Some(&Self::PINK_CONCRETE_POWDER),
             (-1230, 0) => Some(&Self::PINK_CONCRETE_SLAB),
             (-1207, 0) => Some(&Self::PINK_CONCRETE_STAIRS),
             (786, 0) => Some(&Self::PINK_CUSHION),
@@ -172139,15 +172139,15 @@ impl JavaToBedrockItemMapping {
             (226, 0) => Some(&Self::PINK_GLAZED_TERRACOTTA),
             (743, 0) => Some(&Self::PINK_HARNESS),
             (-549, 0) => Some(&Self::PINK_PETALS),
-            (-618, 6) => Some(&Self::PINK_SHULKER_BOX),
-            (-678, 6) => Some(&Self::PINK_STAINED_GLASS),
-            (-648, 6) => Some(&Self::PINK_STAINED_GLASS_PANE),
-            (-729, 6) => Some(&Self::PINK_TERRACOTTA),
+            (-618, 0) => Some(&Self::PINK_SHULKER_BOX),
+            (-678, 0) => Some(&Self::PINK_STAINED_GLASS),
+            (-648, 0) => Some(&Self::PINK_STAINED_GLASS_PANE),
+            (-729, 0) => Some(&Self::PINK_TERRACOTTA),
             (-836, 0) => Some(&Self::PINK_TULIP),
             (-566, 0) => Some(&Self::PINK_WOOL),
             (-1180, 0) => Some(&Self::PINK_WOOL_SLAB),
             (-1157, 0) => Some(&Self::PINK_WOOL_STAIRS),
-            (33, 1) => Some(&Self::PISTON),
+            (33, 0) => Some(&Self::PISTON),
             (-612, 0) => Some(&Self::PITCHER_PLANT),
             (297, 0) => Some(&Self::PITCHER_POD),
             (-967, 0) => Some(&Self::PLAYER_HEAD),
@@ -172156,7 +172156,7 @@ impl JavaToBedrockItemMapping {
             (-308, 0) => Some(&Self::POINTED_DRIPSTONE),
             (282, 0) => Some(&Self::POISONOUS_POTATO),
             (477, 0) => Some(&Self::POLAR_BEAR_SPAWN_EGG),
-            (-595, 6) => Some(&Self::POLISHED_ANDESITE),
+            (-595, 0) => Some(&Self::POLISHED_ANDESITE),
             (-892, 0) => Some(&Self::POLISHED_ANDESITE_SLAB),
             (-174, 0) => Some(&Self::POLISHED_ANDESITE_STAIRS),
             (-235, 0) => Some(&Self::POLISHED_BASALT),
@@ -172186,10 +172186,10 @@ impl JavaToBedrockItemMapping {
             (-384, 0) => Some(&Self::POLISHED_DEEPSLATE_SLAB),
             (-385, 0) => Some(&Self::POLISHED_DEEPSLATE_STAIRS),
             (-386, 0) => Some(&Self::POLISHED_DEEPSLATE_WALL),
-            (-593, 4) => Some(&Self::POLISHED_DIORITE),
+            (-593, 0) => Some(&Self::POLISHED_DIORITE),
             (-895, 0) => Some(&Self::POLISHED_DIORITE_SLAB),
             (-173, 0) => Some(&Self::POLISHED_DIORITE_STAIRS),
-            (-591, 2) => Some(&Self::POLISHED_GRANITE),
+            (-591, 0) => Some(&Self::POLISHED_GRANITE),
             (-897, 0) => Some(&Self::POLISHED_GRANITE_SLAB),
             (-172, 0) => Some(&Self::POLISHED_GRANITE_STAIRS),
             (-1097, 0) => Some(&Self::POLISHED_SULFUR),
@@ -172233,7 +172233,7 @@ impl JavaToBedrockItemMapping {
             (575, 0) => Some(&Self::PRISMARINE_SHARD),
             (-885, 0) => Some(&Self::PRISMARINE_SLAB),
             (-2, 0) => Some(&Self::PRISMARINE_STAIRS),
-            (-981, 11) => Some(&Self::PRISMARINE_WALL),
+            (-981, 0) => Some(&Self::PRISMARINE_WALL),
             (689, 0) => Some(&Self::PRIZE_POTTERY_SHERD),
             (267, 0) => Some(&Self::PUFFERFISH),
             (370, 0) => Some(&Self::PUFFERFISH_BUCKET),
@@ -172245,24 +172245,24 @@ impl JavaToBedrockItemMapping {
             (421, 10) => Some(&Self::PURPLE_BED),
             (879, 0) => Some(&Self::PURPLE_BUNDLE),
             (-423, 0) => Some(&Self::PURPLE_CANDLE),
-            (-606, 10) => Some(&Self::PURPLE_CARPET),
-            (-637, 10) => Some(&Self::PURPLE_CONCRETE),
-            (-718, 10) => Some(&Self::PURPLE_CONCRETE_POWDER),
+            (-606, 0) => Some(&Self::PURPLE_CARPET),
+            (-637, 0) => Some(&Self::PURPLE_CONCRETE),
+            (-718, 0) => Some(&Self::PURPLE_CONCRETE_POWDER),
             (-1228, 0) => Some(&Self::PURPLE_CONCRETE_SLAB),
             (-1211, 0) => Some(&Self::PURPLE_CONCRETE_STAIRS),
             (787, 0) => Some(&Self::PURPLE_CUSHION),
             (403, 0) => Some(&Self::PURPLE_DYE),
             (219, 0) => Some(&Self::PURPLE_GLAZED_TERRACOTTA),
             (744, 0) => Some(&Self::PURPLE_HARNESS),
-            (-622, 10) => Some(&Self::PURPLE_SHULKER_BOX),
-            (-682, 10) => Some(&Self::PURPLE_STAINED_GLASS),
-            (-652, 10) => Some(&Self::PURPLE_STAINED_GLASS_PANE),
-            (-733, 10) => Some(&Self::PURPLE_TERRACOTTA),
+            (-622, 0) => Some(&Self::PURPLE_SHULKER_BOX),
+            (-682, 0) => Some(&Self::PURPLE_STAINED_GLASS),
+            (-652, 0) => Some(&Self::PURPLE_STAINED_GLASS_PANE),
+            (-733, 0) => Some(&Self::PURPLE_TERRACOTTA),
             (-564, 0) => Some(&Self::PURPLE_WOOL),
             (-1178, 0) => Some(&Self::PURPLE_WOOL_SLAB),
             (-1161, 0) => Some(&Self::PURPLE_WOOL_STAIRS),
             (201, 0) => Some(&Self::PURPUR_BLOCK),
-            (-951, 2) => Some(&Self::PURPUR_PILLAR),
+            (-951, 0) => Some(&Self::PURPUR_PILLAR),
             (-884, 0) => Some(&Self::PURPUR_SLAB),
             (203, 0) => Some(&Self::PURPUR_STAIRS),
             (534, 0) => Some(&Self::QUARTZ),
@@ -172290,9 +172290,9 @@ impl JavaToBedrockItemMapping {
             (421, 14) => Some(&Self::RED_BED),
             (880, 0) => Some(&Self::RED_BUNDLE),
             (-427, 0) => Some(&Self::RED_CANDLE),
-            (-610, 14) => Some(&Self::RED_CARPET),
-            (-641, 14) => Some(&Self::RED_CONCRETE),
-            (-722, 14) => Some(&Self::RED_CONCRETE_POWDER),
+            (-610, 0) => Some(&Self::RED_CARPET),
+            (-641, 0) => Some(&Self::RED_CONCRETE),
+            (-722, 0) => Some(&Self::RED_CONCRETE_POWDER),
             (-1220, 0) => Some(&Self::RED_CONCRETE_SLAB),
             (-1199, 0) => Some(&Self::RED_CONCRETE_STAIRS),
             (788, 0) => Some(&Self::RED_CUSHION),
@@ -172300,22 +172300,22 @@ impl JavaToBedrockItemMapping {
             (234, 0) => Some(&Self::RED_GLAZED_TERRACOTTA),
             (745, 0) => Some(&Self::RED_HARNESS),
             (40, 0) => Some(&Self::RED_MUSHROOM),
-            (100, 14) => Some(&Self::RED_MUSHROOM_BLOCK),
+            (100, 0) => Some(&Self::RED_MUSHROOM_BLOCK),
             (-890, 0) => Some(&Self::RED_NETHER_BRICK_SLAB),
             (-184, 0) => Some(&Self::RED_NETHER_BRICK_STAIRS),
-            (-983, 13) => Some(&Self::RED_NETHER_BRICK_WALL),
+            (-983, 0) => Some(&Self::RED_NETHER_BRICK_WALL),
             (215, 0) => Some(&Self::RED_NETHER_BRICKS),
             (-1145, 0) => Some(&Self::RED_POPLAR_LEAVES),
             (-949, 0) => Some(&Self::RED_SAND),
             (179, 0) => Some(&Self::RED_SANDSTONE),
             (182, 0) => Some(&Self::RED_SANDSTONE_SLAB),
             (180, 0) => Some(&Self::RED_SANDSTONE_STAIRS),
-            (-982, 12) => Some(&Self::RED_SANDSTONE_WALL),
+            (-982, 0) => Some(&Self::RED_SANDSTONE_WALL),
             (857, 0) => Some(&Self::RED_SHRUB),
-            (-626, 14) => Some(&Self::RED_SHULKER_BOX),
-            (-686, 14) => Some(&Self::RED_STAINED_GLASS),
-            (-656, 14) => Some(&Self::RED_STAINED_GLASS_PANE),
-            (-737, 14) => Some(&Self::RED_TERRACOTTA),
+            (-626, 0) => Some(&Self::RED_SHULKER_BOX),
+            (-686, 0) => Some(&Self::RED_STAINED_GLASS),
+            (-656, 0) => Some(&Self::RED_STAINED_GLASS_PANE),
+            (-737, 0) => Some(&Self::RED_TERRACOTTA),
             (-833, 0) => Some(&Self::RED_TULIP),
             (-556, 0) => Some(&Self::RED_WOOL),
             (-1170, 0) => Some(&Self::RED_WOOL_SLAB),
@@ -172348,7 +172348,7 @@ impl JavaToBedrockItemMapping {
             (24, 0) => Some(&Self::SANDSTONE),
             (-872, 0) => Some(&Self::SANDSTONE_SLAB),
             (128, 0) => Some(&Self::SANDSTONE_STAIRS),
-            (-975, 5) => Some(&Self::SANDSTONE_WALL),
+            (-975, 0) => Some(&Self::SANDSTONE_WALL),
             (-165, 0) => Some(&Self::SCAFFOLDING),
             (690, 0) => Some(&Self::SCRAPE_POTTERY_SHERD),
             (-458, 0) => Some(&Self::SCULK),
@@ -172427,12 +172427,12 @@ impl JavaToBedrockItemMapping {
             (-144, 0) => Some(&Self::SPRUCE_BUTTON),
             (656, 0) => Some(&Self::SPRUCE_CHEST_BOAT),
             (563, 0) => Some(&Self::SPRUCE_DOOR),
-            (-579, 1) => Some(&Self::SPRUCE_FENCE),
+            (-579, 0) => Some(&Self::SPRUCE_FENCE),
             (183, 0) => Some(&Self::SPRUCE_FENCE_GATE),
             (-501, 0) => Some(&Self::SPRUCE_HANGING_SIGN),
-            (-800, 1) => Some(&Self::SPRUCE_LEAVES),
-            (-569, 1) => Some(&Self::SPRUCE_LOG),
-            (-739, 1) => Some(&Self::SPRUCE_PLANKS),
+            (-800, 0) => Some(&Self::SPRUCE_LEAVES),
+            (-569, 0) => Some(&Self::SPRUCE_LOG),
+            (-739, 0) => Some(&Self::SPRUCE_PLANKS),
             (-154, 0) => Some(&Self::SPRUCE_PRESSURE_PLATE),
             (-825, 0) => Some(&Self::SPRUCE_SAPLING),
             (-1048, 0) => Some(&Self::SPRUCE_SHELF),
@@ -172440,15 +172440,15 @@ impl JavaToBedrockItemMapping {
             (-804, 0) => Some(&Self::SPRUCE_SLAB),
             (134, 0) => Some(&Self::SPRUCE_STAIRS),
             (-149, 0) => Some(&Self::SPRUCE_TRAPDOOR),
-            (-814, 1) => Some(&Self::SPRUCE_WOOD),
+            (-814, 0) => Some(&Self::SPRUCE_WOOD),
             (640, 0) => Some(&Self::SPYGLASS),
             (454, 0) => Some(&Self::SQUID_SPAWN_EGG),
-            (29, 1) => Some(&Self::STICKY_PISTON),
+            (29, 0) => Some(&Self::STICKY_PISTON),
             (1, 0) => Some(&Self::STONE),
             (317, 0) => Some(&Self::STONE_AXE),
             (-875, 0) => Some(&Self::STONE_BRICK_SLAB),
             (109, 0) => Some(&Self::STONE_BRICK_STAIRS),
-            (-977, 7) => Some(&Self::STONE_BRICK_WALL),
+            (-977, 0) => Some(&Self::STONE_BRICK_WALL),
             (98, 0) => Some(&Self::STONE_BRICKS),
             (77, 0) => Some(&Self::STONE_BUTTON),
             (333, 0) => Some(&Self::STONE_HOE),
@@ -172465,28 +172465,28 @@ impl JavaToBedrockItemMapping {
             (500, 0) => Some(&Self::STRIDER_SPAWN_EGG),
             (329, 0) => Some(&Self::STRING),
             (-8, 0) => Some(&Self::STRIPPED_ACACIA_LOG),
-            (-823, 12) => Some(&Self::STRIPPED_ACACIA_WOOD),
+            (-823, 0) => Some(&Self::STRIPPED_ACACIA_WOOD),
             (-528, 0) => Some(&Self::STRIPPED_BAMBOO_BLOCK),
             (-6, 0) => Some(&Self::STRIPPED_BIRCH_LOG),
-            (-821, 10) => Some(&Self::STRIPPED_BIRCH_WOOD),
+            (-821, 0) => Some(&Self::STRIPPED_BIRCH_WOOD),
             (-535, 0) => Some(&Self::STRIPPED_CHERRY_LOG),
             (-545, 0) => Some(&Self::STRIPPED_CHERRY_WOOD),
             (-300, 0) => Some(&Self::STRIPPED_CRIMSON_HYPHAE),
             (-240, 0) => Some(&Self::STRIPPED_CRIMSON_STEM),
             (-9, 0) => Some(&Self::STRIPPED_DARK_OAK_LOG),
-            (-824, 13) => Some(&Self::STRIPPED_DARK_OAK_WOOD),
+            (-824, 0) => Some(&Self::STRIPPED_DARK_OAK_WOOD),
             (-7, 0) => Some(&Self::STRIPPED_JUNGLE_LOG),
-            (-822, 11) => Some(&Self::STRIPPED_JUNGLE_WOOD),
+            (-822, 0) => Some(&Self::STRIPPED_JUNGLE_WOOD),
             (-485, 0) => Some(&Self::STRIPPED_MANGROVE_LOG),
             (-498, 0) => Some(&Self::STRIPPED_MANGROVE_WOOD),
             (-10, 0) => Some(&Self::STRIPPED_OAK_LOG),
-            (-819, 8) => Some(&Self::STRIPPED_OAK_WOOD),
+            (-819, 0) => Some(&Self::STRIPPED_OAK_WOOD),
             (-994, 0) => Some(&Self::STRIPPED_PALE_OAK_LOG),
             (-1004, 0) => Some(&Self::STRIPPED_PALE_OAK_WOOD),
             (-1131, 0) => Some(&Self::STRIPPED_POPLAR_LOG),
             (-1141, 0) => Some(&Self::STRIPPED_POPLAR_WOOD),
             (-5, 0) => Some(&Self::STRIPPED_SPRUCE_LOG),
-            (-820, 9) => Some(&Self::STRIPPED_SPRUCE_WOOD),
+            (-820, 0) => Some(&Self::STRIPPED_SPRUCE_WOOD),
             (-301, 0) => Some(&Self::STRIPPED_WARPED_HYPHAE),
             (-241, 0) => Some(&Self::STRIPPED_WARPED_STEM),
             (252, 0) => Some(&Self::STRUCTURE_BLOCK),
@@ -172656,7 +172656,7 @@ impl JavaToBedrockItemMapping {
             (-356, 0) => Some(&Self::WEATHERED_CUT_COPPER_STAIRS),
             (-1060, 0) => Some(&Self::WEATHERED_LIGHTNING_ROD),
             (-231, 0) => Some(&Self::WEEPING_VINES),
-            (-984, 1) => Some(&Self::WET_SPONGE),
+            (-984, 0) => Some(&Self::WET_SPONGE),
             (337, 0) => Some(&Self::WHEAT),
             (291, 0) => Some(&Self::WHEAT_SEEDS),
             (577, 15) => Some(&Self::WHITE_BANNER),
@@ -172702,9 +172702,9 @@ impl JavaToBedrockItemMapping {
             (421, 4) => Some(&Self::YELLOW_BED),
             (882, 0) => Some(&Self::YELLOW_BUNDLE),
             (-417, 0) => Some(&Self::YELLOW_CANDLE),
-            (-600, 4) => Some(&Self::YELLOW_CARPET),
-            (-631, 4) => Some(&Self::YELLOW_CONCRETE),
-            (-712, 4) => Some(&Self::YELLOW_CONCRETE_POWDER),
+            (-600, 0) => Some(&Self::YELLOW_CARPET),
+            (-631, 0) => Some(&Self::YELLOW_CONCRETE),
+            (-712, 0) => Some(&Self::YELLOW_CONCRETE_POWDER),
             (-1222, 0) => Some(&Self::YELLOW_CONCRETE_SLAB),
             (-1205, 0) => Some(&Self::YELLOW_CONCRETE_STAIRS),
             (790, 0) => Some(&Self::YELLOW_CUSHION),
@@ -172712,10 +172712,10 @@ impl JavaToBedrockItemMapping {
             (224, 0) => Some(&Self::YELLOW_GLAZED_TERRACOTTA),
             (747, 0) => Some(&Self::YELLOW_HARNESS),
             (-1146, 0) => Some(&Self::YELLOW_POPLAR_LEAVES),
-            (-616, 4) => Some(&Self::YELLOW_SHULKER_BOX),
-            (-676, 4) => Some(&Self::YELLOW_STAINED_GLASS),
-            (-646, 4) => Some(&Self::YELLOW_STAINED_GLASS_PANE),
-            (-727, 4) => Some(&Self::YELLOW_TERRACOTTA),
+            (-616, 0) => Some(&Self::YELLOW_SHULKER_BOX),
+            (-676, 0) => Some(&Self::YELLOW_STAINED_GLASS),
+            (-646, 0) => Some(&Self::YELLOW_STAINED_GLASS_PANE),
+            (-727, 0) => Some(&Self::YELLOW_TERRACOTTA),
             (-558, 0) => Some(&Self::YELLOW_WOOL),
             (-1172, 0) => Some(&Self::YELLOW_WOOL_SLAB),
             (-1155, 0) => Some(&Self::YELLOW_WOOL_STAIRS),

@@ -15,36 +15,27 @@ use pumpkin_inventory::{
 };
 use pumpkin_protocol::{
     bedrock::{
-        client::{
-            chunk_radius_updated::CChunkRadiusUpdated, container_open::CContainerOpen,
-            inventory_content::CInventoryContent, player_hotbar::CPlayerHotbar,
-        },
         network_item::{
             ContainerName, FullContainerName, NetworkItemDescriptor, NetworkItemStackDescriptor,
         },
-        server::{
-            actor_event::{ActorEventID, SActorEvent},
-            animate::{AnimateAction, SAnimate},
-            block_pick_request::SBlockPickRequest,
-            command_request::SCommandRequest,
-            container_close::SContainerClose,
-            emote::SEmote,
-            emote_list::SEmoteList,
-            interact::{Action, SInteract},
-            inventory_transaction::{
-                SInventoryTransaction, TransactionData, WINDOW_ID_ARMOUR, WINDOW_ID_INVENTORY,
-                WINDOW_ID_OFF_HAND,
+        packets::{
+            bidi::{
+                BActorEvent, BAnimate, BContainerClose, BEmote, BEmoteList, BMobEquipment,
+                BPlayerHotbar, BRespawn, BText,
             },
-            mob_equipment::SMobEquipment,
-            player_action::{PlayerActionType as PlayerAction, SPlayerAction},
-            player_auth_input::{InputData, SPlayerAuthInput},
-            request_chunk_radius::SRequestChunkRadius,
-            respawn::SRespawn,
-            set_local_player_as_initialized::SSetLocalPlayerAsInitialized,
-            text::SText,
+            client::{CChunkRadiusUpdated, CContainerOpen, CInventoryContent},
+            server::{
+                SBlockPickRequest, SCommandRequest, SInteract, SInventoryTransaction,
+                SPlayerAction, SPlayerAuthInput, SRequestChunkRadius, SSetLocalPlayerAsInitialized,
+                WINDOW_ID_ARMOUR, WINDOW_ID_INVENTORY, WINDOW_ID_OFF_HAND,
+            },
+        },
+        types::{
+            Action, ActorEventID, AnimateAction, InputData, PlayerActionType as PlayerAction,
+            TransactionData,
         },
     },
-    codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
+    codec::{var_int::VarInt, var_uint::VarUInt, var_ulong::VarULong},
     java::{
         client::play::{
             Animation, CEntityAnimation, CSetSelectedSlot, CSwingArm, CSystemChatMessage,
@@ -187,7 +178,7 @@ pub(crate) fn send_bedrock_inventory_slot(
     (container_id, container_name, slot): (u32, ContainerName, u32),
     stack: &ItemStack,
 ) {
-    use pumpkin_protocol::bedrock::client::{
+    use pumpkin_protocol::bedrock::packets::client::{
         inventory_content::CInventoryContent, inventory_slot::CInventorySlot,
     };
 

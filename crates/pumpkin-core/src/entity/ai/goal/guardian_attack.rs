@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityStatus;
-use pumpkin_protocol::bedrock::server::ActorEventID;
+use pumpkin_protocol::bedrock::types::ActorEventID;
 use pumpkin_util::Difficulty;
 
 use super::{Controls, Goal};

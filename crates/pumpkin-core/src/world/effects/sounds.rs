@@ -9,7 +9,7 @@ use crate::{
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_protocol::codec::data_component::data_to_proto_sound;
 use pumpkin_protocol::{
-    IdOr, bedrock::client::level_sound_event::CLevelSoundEvent, codec::var_int::VarInt,
+    IdOr, bedrock::packets::client::CLevelSoundEvent, codec::var_int::VarInt,
     java::client::play::CSoundEffect,
 };
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};

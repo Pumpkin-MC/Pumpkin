@@ -1,5 +1,5 @@
 use pumpkin_protocol::{
-    bedrock::client::CommandPermissionLevel,
+    bedrock::types::CommandPermissionLevel,
     codec::var_int::VarInt,
     java::client::play::{
         ArgumentType, CCommands, ProtoNode, ProtoNodeType, StringProtoArgBehavior,
@@ -17,7 +17,7 @@ use crate::command::node::{
 use crate::entity::player::Player;
 use crate::plugin::player::player_command_send::PlayerCommandSendEvent;
 use crate::server::Server;
-use pumpkin_protocol::bedrock::client::available_commands::{
+use pumpkin_protocol::bedrock::packets::client::available_commands::{
     CAvailableCommands, CommandData, EnumData, OverloadData, ParamData, arg_flags, arg_types,
 };
 use pumpkin_protocol::java::client::play::SuggestionProviders;

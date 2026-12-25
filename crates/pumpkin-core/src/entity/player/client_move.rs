@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use crate::block::entities::piston::PistonBlockEntity;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::translation;
-use pumpkin_protocol::bedrock::client::CMovePlayer;
+use pumpkin_protocol::bedrock::packets::client::move_player::PositionMode;
 use pumpkin_protocol::java::client::play::{
     CEntityPositionSync, CHeadRot, CPlayerPosition, CSetCamera, CUpdateEntityPos,
     CUpdateEntityPosRot, CUpdateEntityRot,
@@ -506,12 +506,12 @@ impl Player {
                     entity.head_yaw.load(),
                     on_ground,
                 ),
-                &self.bedrock_move_packet(CMovePlayer::MODE_TELEPORT, on_ground, 0),
+                &self.bedrock_move_packet(PositionMode::Teleport, on_ground, 0),
             );
             // Bedrock ignores head yaw on teleport -> a normal move re-asserts it
             world.send_to_tracking_players_bedrock(
                 entity,
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
+                &self.bedrock_move_packet(PositionMode::Normal, on_ground, 0),
             );
         } else if pos_changed && rot_changed {
             world.send_to_tracking_players_editioned(
@@ -523,19 +523,19 @@ impl Player {
                     pitch,
                     on_ground,
                 ),
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
+                &self.bedrock_move_packet(PositionMode::Normal, on_ground, 0),
             );
         } else if pos_changed {
             world.send_to_tracking_players_editioned(
                 entity,
                 &CUpdateEntityPos::new(entity_id.into(), packed_delta(last_pos, pos), on_ground),
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
+                &self.bedrock_move_packet(PositionMode::Normal, on_ground, 0),
             );
         } else if rot_changed {
             world.send_to_tracking_players_editioned(
                 entity,
                 &CUpdateEntityRot::new(entity_id.into(), yaw, pitch, on_ground),
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
+                &self.bedrock_move_packet(PositionMode::Normal, on_ground, 0),
             );
         }
 

@@ -21,9 +21,10 @@ use pumpkin_data::tag;
 use pumpkin_data::translation;
 use pumpkin_inventory::Inventory;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::bedrock::client::set_actor_data::{
-    MetadataValue, SyncedActorDataList, entity_data_flag, entity_data_key,
+use pumpkin_protocol::bedrock::packets::client::set_actor_data::{
+    entity_data_flag, entity_data_key,
 };
+use pumpkin_protocol::bedrock::types::{MetadataValue, SyncedActorDataList};
 use pumpkin_protocol::java::client::play::Metadata;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;

@@ -10,8 +10,8 @@ use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_protocol::{
     bedrock::{
-        client::level_event::{CLevelEvent, LevelEvent},
-        server::actor_event::ActorEventID,
+        packets::client::level_event::CLevelEvent,
+        types::{ActorEventID, LevelEvent},
     },
     codec::var_int::VarInt,
 };

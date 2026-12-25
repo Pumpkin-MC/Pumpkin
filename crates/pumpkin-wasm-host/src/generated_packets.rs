@@ -3207,7 +3207,7 @@ use crate::pumpkin::plugin::bedrock_packets::{
 pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
     match packet {
         BClientboundPacket::CBlockEvent(data) => {
-            let p = pumpkin_protocol::bedrock::client::CBlockEvent {
+            let p = pumpkin_protocol::bedrock::packets::client::CBlockEvent {
                 block_position: pumpkin_util::math::position::BlockPos::new(
                     data.block_position.0,
                     data.block_position.1,
@@ -3221,14 +3221,14 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CBossEvent(data) => {
-            let p = pumpkin_protocol::bedrock::client::CBossEvent {
-                boss_entity_id: pumpkin_protocol::codec::var_long::VarLong(
+            let p = pumpkin_protocol::bedrock::packets::bidi::BBossEvent {
+                target_actor_id: pumpkin_protocol::bedrock::types::ActorUniqueID(
                     data.boss_entity_id.try_into().unwrap(),
                 ),
                 event_type: data.event_type.try_into().unwrap(),
-                title: data.title.clone(),
-                filtered_title: data.filtered_title.clone(),
-                health_percentage: data.health_percentage.try_into().unwrap(),
+                name: data.title.clone(),
+                filtered_name: data.filtered_title.clone(),
+                health_percent: data.health_percentage.try_into().unwrap(),
                 color: data.color.try_into().unwrap(),
                 overlay: data.overlay.try_into().unwrap(),
             };
@@ -3237,7 +3237,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CChunkRadiusUpdated(data) => {
-            let p = pumpkin_protocol::bedrock::client::CChunkRadiusUpdated {
+            let p = pumpkin_protocol::bedrock::packets::client::CChunkRadiusUpdated {
                 chunk_radius: VarInt(data.chunk_radius),
             };
             let mut buf = Vec::new();
@@ -3245,7 +3245,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CContainerOpen(data) => {
-            let p = pumpkin_protocol::bedrock::client::CContainerOpen {
+            let p = pumpkin_protocol::bedrock::packets::client::CContainerOpen {
                 container_id: data.container_id.try_into().unwrap(),
                 container_type: data.container_type.try_into().unwrap(),
                 position: pumpkin_util::math::position::BlockPos::new(
@@ -3253,7 +3253,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                     data.position.1,
                     data.position.2,
                 ),
-                target_entity_id: pumpkin_protocol::codec::var_long::VarLong(
+                target_actor_id: pumpkin_protocol::bedrock::types::ActorUniqueID(
                     data.target_entity_id.try_into().unwrap(),
                 ),
             };
@@ -3262,7 +3262,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CContainerSetData(data) => {
-            let p = pumpkin_protocol::bedrock::client::CContainerSetData {
+            let p = pumpkin_protocol::bedrock::packets::client::CContainerSetData {
                 container_id: data.container_id.try_into().unwrap(),
                 id: VarInt(data.id),
                 value: VarInt(data.value),
@@ -3272,18 +3272,25 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CDisconnect(data) => {
-            let p = pumpkin_protocol::bedrock::client::CDisconnect {
-                reason: VarInt(data.reason),
-                skip_message: data.skip_message.try_into().unwrap(),
-                message: data.message.clone(),
-                filtered_message: data.filtered_message.clone(),
+            let p = pumpkin_protocol::bedrock::packets::bidi::BDisconnect {
+                reason: data.reason.into(),
+                messages: if data.skip_message {
+                    pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Empty
+                } else {
+                    pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Message(
+                        pumpkin_protocol::bedrock::types::DisconnectPacketMessages {
+                            message: data.message.clone(),
+                            filtered_message: data.filtered_message.clone(),
+                        },
+                    )
+                },
             };
             let mut buf = Vec::new();
             pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
             Some(buf.into())
         }
         BClientboundPacket::CLevelEvent(data) => {
-            let p = pumpkin_protocol::bedrock::client::CLevelEvent {
+            let p = pumpkin_protocol::bedrock::packets::client::CLevelEvent {
                 event_id: VarInt(data.event_id),
                 position: pumpkin_util::math::vector3::Vector3::new(
                     data.position.0 as _,
@@ -3297,8 +3304,8 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CMobEffect(data) => {
-            let p = pumpkin_protocol::bedrock::client::CMobEffect {
-                target_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
+            let p = pumpkin_protocol::bedrock::packets::client::CMobEffect {
+                target_runtime_id: pumpkin_protocol::bedrock::types::ActorRuntimeID(
                     data.target_runtime_id.try_into().unwrap(),
                 ),
                 event_id: data.event_id.try_into().unwrap(),
@@ -3306,7 +3313,9 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                 effect_amplifier: VarInt(data.effect_amplifier),
                 show_particles: data.show_particles.try_into().unwrap(),
                 effect_duration_ticks: VarInt(data.effect_duration_ticks),
-                tick: pumpkin_protocol::codec::var_ulong::VarULong(data.tick.try_into().unwrap()),
+                tick: pumpkin_protocol::bedrock::types::PlayerInputTick(
+                    data.tick.try_into().unwrap(),
+                ),
                 ambient: data.ambient.try_into().unwrap(),
             };
             let mut buf = Vec::new();
@@ -3314,7 +3323,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CModalFormRequest(data) => {
-            let p = pumpkin_protocol::bedrock::client::CModalFormRequest {
+            let p = pumpkin_protocol::bedrock::packets::client::CModalFormRequest {
                 form_id: pumpkin_protocol::codec::var_uint::VarUInt(
                     data.form_id.try_into().unwrap(),
                 ),
@@ -3325,45 +3334,51 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CMoveActorAbsolute(data) => {
-            let p = pumpkin_protocol::bedrock::client::CMoveActorAbsolute {
-                actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
-                    data.actor_runtime_id.try_into().unwrap(),
-                ),
-                header: data.header.try_into().unwrap(),
-                position: pumpkin_util::math::vector3::Vector3::new(
-                    data.position.0 as _,
-                    data.position.1 as _,
-                    data.position.2 as _,
-                ),
-                rotation_x: data.rotation_x.try_into().unwrap(),
-                rotation_y: data.rotation_y.try_into().unwrap(),
-                rotation_y_head: data.rotation_y_head.try_into().unwrap(),
+            let p = pumpkin_protocol::bedrock::packets::client::CMoveActorAbsolute {
+                move_data: pumpkin_protocol::bedrock::types::MoveActorAbsoluteData {
+                    actor_runtime_id: pumpkin_protocol::bedrock::types::ActorRuntimeID(
+                        data.actor_runtime_id.try_into().unwrap(),
+                    ),
+                    header: data.header.try_into().unwrap(),
+                    position: pumpkin_util::math::vector3::Vector3::new(
+                        data.position.0 as _,
+                        data.position.1 as _,
+                        data.position.2 as _,
+                    ),
+                    rotation_x: data.rotation_x.try_into().unwrap(),
+                    rotation_y: data.rotation_y.try_into().unwrap(),
+                    rotation_y_head: data.rotation_y_head.try_into().unwrap(),
+                },
             };
             let mut buf = Vec::new();
             pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
             Some(buf.into())
         }
         BClientboundPacket::CMoveActorDelta(data) => {
-            let p = pumpkin_protocol::bedrock::client::CMoveActorDelta {
-                entity_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
-                    data.entity_runtime_id.try_into().unwrap(),
-                ),
-                flags: data.flags.try_into().unwrap(),
-                x: data.x.try_into().unwrap(),
-                y: data.y.try_into().unwrap(),
-                z: data.z.try_into().unwrap(),
-                pitch: data.pitch.try_into().unwrap(),
-                yaw: data.yaw.try_into().unwrap(),
-                head_yaw: data.head_yaw.try_into().unwrap(),
-                tick: pumpkin_protocol::codec::var_ulong::VarULong(data.tick.try_into().unwrap()),
+            let p = pumpkin_protocol::bedrock::packets::client::CMoveActorDelta {
+                move_data: pumpkin_protocol::bedrock::types::MoveActorDeltaData {
+                    entity_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
+                        data.entity_runtime_id.try_into().unwrap(),
+                    ),
+                    flags: data.flags.try_into().unwrap(),
+                    x: data.x.try_into().unwrap(),
+                    y: data.y.try_into().unwrap(),
+                    z: data.z.try_into().unwrap(),
+                    pitch: data.pitch.try_into().unwrap(),
+                    yaw: data.yaw.try_into().unwrap(),
+                    head_yaw: data.head_yaw.try_into().unwrap(),
+                    tick: pumpkin_protocol::codec::var_ulong::VarULong(
+                        data.tick.try_into().unwrap(),
+                    ),
+                },
             };
             let mut buf = Vec::new();
             pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
             Some(buf.into())
         }
         BClientboundPacket::CMovePlayer(data) => {
-            let p = pumpkin_protocol::bedrock::client::CMovePlayer {
-                player_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
+            let p = pumpkin_protocol::bedrock::packets::client::CMovePlayer {
+                player_runtime_id: pumpkin_protocol::bedrock::types::ActorRuntimeID(
                     data.player_runtime_id.try_into().unwrap(),
                 ),
                 position: pumpkin_util::math::vector3::Vector3::new(
@@ -3371,26 +3386,33 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                     data.position.1 as _,
                     data.position.2 as _,
                 ),
-                pitch: data.pitch.try_into().unwrap(),
-                yaw: data.yaw.try_into().unwrap(),
-                head_yaw: data.head_yaw.try_into().unwrap(),
-                mode: data.mode.try_into().unwrap(),
+                rotation: pumpkin_util::math::vector2::Vector2::new(
+                    data.pitch.try_into().unwrap(),
+                    data.yaw.try_into().unwrap(),
+                ),
+                y_head_rotation: data.head_yaw.try_into().unwrap(),
+                position_mode: data.mode.try_into().unwrap(),
                 on_ground: data.on_ground.try_into().unwrap(),
-                riding_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
+                riding_runtime_id: pumpkin_protocol::bedrock::types::ActorRuntimeID(
                     data.riding_runtime_id.try_into().unwrap(),
                 ),
-                teleport_cause: data.teleport_cause.try_into().unwrap(),
-                teleport_source_entity_type: data.teleport_source_entity_type.try_into().unwrap(),
-                tick: pumpkin_protocol::codec::var_ulong::VarULong(data.tick.try_into().unwrap()),
+                teleport_data: (data.mode == (pumpkin_protocol::bedrock::packets::client::move_player::PositionMode::Teleport as u8)).then(|| {
+                    pumpkin_protocol::bedrock::types::MovePlayerTeleportData {
+                        teleport_cause: data.teleport_cause.try_into().unwrap(),
+                        teleport_source_entity_type: data.teleport_source_entity_type.try_into().unwrap(),
+                    }
+                }),
+                tick: pumpkin_protocol::bedrock::types::PlayerInputTick(data.tick.try_into().unwrap()),
             };
             let mut buf = Vec::new();
             pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
             Some(buf.into())
         }
         BClientboundPacket::CNetworkSettings(data) => {
-            let p = pumpkin_protocol::bedrock::client::CNetworkSettings {
+            let compression_algorithm_raw: u16 = data.compression_algorithm.try_into().unwrap();
+            let p = pumpkin_protocol::bedrock::packets::client::CNetworkSettings {
                 compression_threshold: data.compression_threshold.try_into().unwrap(),
-                compression_algorithm: data.compression_algorithm.try_into().unwrap(),
+                compression_algorithm: compression_algorithm_raw.try_into().unwrap(),
                 client_throttle_enabled: data.client_throttle_enabled.try_into().unwrap(),
                 client_throttle_threshold: data.client_throttle_threshold.try_into().unwrap(),
                 client_throttle_scalar: data.client_throttle_scalar.try_into().unwrap(),
@@ -3401,13 +3423,13 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::COpenSign(data) => {
-            let p = pumpkin_protocol::bedrock::client::COpenSign {
-                position: pumpkin_util::math::position::BlockPos::new(
+            let p = pumpkin_protocol::bedrock::packets::client::COpenSign {
+                pos: pumpkin_util::math::position::BlockPos::new(
                     data.position.0,
                     data.position.1,
                     data.position.2,
                 ),
-                front_side: data.front_side.try_into().unwrap(),
+                is_front_side: data.front_side.try_into().unwrap(),
             };
             let mut buf = Vec::new();
             pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
@@ -3415,23 +3437,23 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
         }
         BClientboundPacket::CPlayStatus(data) => {
             let p = match data {
-                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::LoginSuccess => pumpkin_protocol::bedrock::client::CPlayStatus::LoginSuccess,
-                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::OutdatedClient => pumpkin_protocol::bedrock::client::CPlayStatus::OutdatedClient,
-                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::OutdatedServer => pumpkin_protocol::bedrock::client::CPlayStatus::OutdatedServer,
-                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::PlayerSpawn => pumpkin_protocol::bedrock::client::CPlayStatus::PlayerSpawn,
-                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::InvalidTenant => pumpkin_protocol::bedrock::client::CPlayStatus::InvalidTenant,
-                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::EditionMismatchEduToVanilla => pumpkin_protocol::bedrock::client::CPlayStatus::EditionMismatchEduToVanilla,
-                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::EditionMismatchVanillaToEdu => pumpkin_protocol::bedrock::client::CPlayStatus::EditionMismatchVanillaToEdu,
-                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::ServerFullSubClient => pumpkin_protocol::bedrock::client::CPlayStatus::ServerFullSubClient,
-                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::EditorMismatchEditorToVanilla => pumpkin_protocol::bedrock::client::CPlayStatus::EditorMismatchEditorToVanilla,
-                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::EditorMismatchVanillaToEditor => pumpkin_protocol::bedrock::client::CPlayStatus::EditorMismatchVanillaToEditor,
+                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::LoginSuccess => pumpkin_protocol::bedrock::packets::client::CPlayStatus::LoginSuccess,
+                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::OutdatedClient => pumpkin_protocol::bedrock::packets::client::CPlayStatus::OutdatedClient,
+                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::OutdatedServer => pumpkin_protocol::bedrock::packets::client::CPlayStatus::OutdatedServer,
+                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::PlayerSpawn => pumpkin_protocol::bedrock::packets::client::CPlayStatus::PlayerSpawn,
+                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::InvalidTenant => pumpkin_protocol::bedrock::packets::client::CPlayStatus::InvalidTenant,
+                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::EditionMismatchEduToVanilla => pumpkin_protocol::bedrock::packets::client::CPlayStatus::EditionMismatchEduToVanilla,
+                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::EditionMismatchVanillaToEdu => pumpkin_protocol::bedrock::packets::client::CPlayStatus::EditionMismatchVanillaToEdu,
+                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::ServerFullSubClient => pumpkin_protocol::bedrock::packets::client::CPlayStatus::ServerFullSubClient,
+                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::EditorMismatchEditorToVanilla => pumpkin_protocol::bedrock::packets::client::CPlayStatus::EditorMismatchEditorToVanilla,
+                crate::pumpkin::plugin::bedrock_packets::CPlayStatus::EditorMismatchVanillaToEditor => pumpkin_protocol::bedrock::packets::client::CPlayStatus::EditorMismatchVanillaToEditor,
             };
             let mut buf = Vec::new();
             pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
             Some(buf.into())
         }
         BClientboundPacket::CPlayerHotbar(data) => {
-            let p = pumpkin_protocol::bedrock::client::CPlayerHotbar {
+            let p = pumpkin_protocol::bedrock::packets::bidi::BPlayerHotbar {
                 selected_slot: pumpkin_protocol::codec::var_uint::VarUInt(
                     data.selected_slot.try_into().unwrap(),
                 ),
@@ -3443,8 +3465,8 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CRemoveActor(data) => {
-            let p = pumpkin_protocol::bedrock::client::CRemoveActor {
-                target_actor_id: pumpkin_protocol::codec::var_long::VarLong(
+            let p = pumpkin_protocol::bedrock::packets::client::CRemoveActor {
+                target_actor_id: pumpkin_protocol::bedrock::types::ActorUniqueID(
                     data.target_actor_id.try_into().unwrap(),
                 ),
             };
@@ -3453,7 +3475,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CRemoveObjective(data) => {
-            let p = pumpkin_protocol::bedrock::client::CRemoveObjective {
+            let p = pumpkin_protocol::bedrock::packets::client::CRemoveObjective {
                 objective_name: data.objective_name.clone(),
             };
             let mut buf = Vec::new();
@@ -3461,8 +3483,8 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CSetActorMotion(data) => {
-            let p = pumpkin_protocol::bedrock::client::CSetActorMotion {
-                target_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
+            let p = pumpkin_protocol::bedrock::packets::client::CSetActorMotion {
+                target_runtime_id: pumpkin_protocol::bedrock::types::ActorRuntimeID(
                     data.target_runtime_id.try_into().unwrap(),
                 ),
                 motion: pumpkin_util::math::vector3::Vector3::new(
@@ -3470,14 +3492,16 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                     data.motion.1 as _,
                     data.motion.2 as _,
                 ),
-                tick: pumpkin_protocol::codec::var_ulong::VarULong(data.tick.try_into().unwrap()),
+                tick: pumpkin_protocol::bedrock::types::PlayerInputTick(
+                    data.tick.try_into().unwrap(),
+                ),
             };
             let mut buf = Vec::new();
             pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
             Some(buf.into())
         }
         BClientboundPacket::CSetDifficulty(data) => {
-            let p = pumpkin_protocol::bedrock::client::CSetDifficulty {
+            let p = pumpkin_protocol::bedrock::packets::client::CSetDifficulty {
                 difficulty: pumpkin_protocol::codec::var_uint::VarUInt(
                     data.difficulty.try_into().unwrap(),
                 ),
@@ -3487,7 +3511,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CSetDisplayObjective(data) => {
-            let p = pumpkin_protocol::bedrock::client::CSetDisplayObjective {
+            let p = pumpkin_protocol::bedrock::packets::client::CSetDisplayObjective {
                 display_slot_name: data.display_slot_name.clone(),
                 objective_name: data.objective_name.clone(),
                 objective_display_name: data.objective_display_name.clone(),
@@ -3499,7 +3523,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CSetHealth(data) => {
-            let p = pumpkin_protocol::bedrock::client::CSetHealth {
+            let p = pumpkin_protocol::bedrock::packets::client::CSetHealth {
                 health: VarInt(data.health),
             };
             let mut buf = Vec::new();
@@ -3507,7 +3531,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CSetTime(data) => {
-            let p = pumpkin_protocol::bedrock::client::CSetTime {
+            let p = pumpkin_protocol::bedrock::packets::client::CSetTime {
                 time: VarInt(data.time),
             };
             let mut buf = Vec::new();
@@ -3515,7 +3539,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CShowCredits(data) => {
-            let p = pumpkin_protocol::bedrock::client::CShowCredits {
+            let p = pumpkin_protocol::bedrock::packets::client::CShowCredits {
                 player_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
                     data.player_runtime_id.try_into().unwrap(),
                 ),
@@ -3526,7 +3550,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CStonecutterSetRecipe(data) => {
-            let p = pumpkin_protocol::bedrock::client::CStonecutterSetRecipe {
+            let p = pumpkin_protocol::bedrock::packets::client::CStonecutterSetRecipe {
                 player_unique_id: pumpkin_protocol::codec::var_long::VarLong(
                     data.player_unique_id.try_into().unwrap(),
                 ),
@@ -3538,7 +3562,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CTakeItemActor(data) => {
-            let p = pumpkin_protocol::bedrock::client::CTakeItemActor {
+            let p = pumpkin_protocol::bedrock::packets::client::CTakeItemActor {
                 item_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
                     data.item_runtime_id.try_into().unwrap(),
                 ),
@@ -3551,7 +3575,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CTransfer(data) => {
-            let p = pumpkin_protocol::bedrock::client::CTransfer {
+            let p = pumpkin_protocol::bedrock::packets::client::CTransfer {
                 server_address: data.server_address.clone(),
                 server_port: data.server_port.try_into().unwrap(),
                 reload_world: data.reload_world.try_into().unwrap(),
@@ -3561,7 +3585,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CUpdateBlock(data) => {
-            let p = pumpkin_protocol::bedrock::client::CUpdateBlock {
+            let p = pumpkin_protocol::bedrock::packets::client::CUpdateBlock {
                 block_position: pumpkin_util::math::position::BlockPos::new(
                     data.block_position.0,
                     data.block_position.1,
@@ -3587,51 +3611,55 @@ pub fn deserialize_bedrock_serverbound_packet(
     payload: &[u8],
 ) -> Option<BServerboundPacket> {
     match id {
-        id if id == <pumpkin_protocol::bedrock::server::SBlockPickRequest as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
+        id if id == <pumpkin_protocol::bedrock::packets::server::SBlockPickRequest as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
-            let p = <pumpkin_protocol::bedrock::server::SBlockPickRequest as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let p = <pumpkin_protocol::bedrock::packets::server::SBlockPickRequest as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
             Some(BServerboundPacket::SBlockPickRequest(crate::pumpkin::plugin::bedrock_packets::SBlockPickRequest {
                 position: (p.position.0.x, p.position.0.y, p.position.0.z),
                 with_data: p.with_data.try_into().ok()?,
                 max_slots: p.max_slots.try_into().ok()?,
             }))
         }
-        id if id == <pumpkin_protocol::bedrock::server::SClientCacheStatus as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
+        id if id == <pumpkin_protocol::bedrock::packets::server::SClientCacheStatus as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
-            let p = <pumpkin_protocol::bedrock::server::SClientCacheStatus as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let p = <pumpkin_protocol::bedrock::packets::server::SClientCacheStatus as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
             Some(BServerboundPacket::SClientCacheStatus(crate::pumpkin::plugin::bedrock_packets::SClientCacheStatus {
                 is_cache_supported: p.is_cache_supported.try_into().ok()?,
             }))
         }
-        id if id == <pumpkin_protocol::bedrock::server::SContainerClose as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
+        id if id == <pumpkin_protocol::bedrock::packets::bidi::BContainerClose as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
-            let p = <pumpkin_protocol::bedrock::server::SContainerClose as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let p = <pumpkin_protocol::bedrock::packets::bidi::BContainerClose as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
             Some(BServerboundPacket::SContainerClose(crate::pumpkin::plugin::bedrock_packets::SContainerClose {
                 container_id: p.container_id.try_into().ok()?,
                 container_type: p.container_type.try_into().ok()?,
                 server_initiated_close: p.server_initiated_close.try_into().ok()?,
             }))
         }
-        id if id == <pumpkin_protocol::bedrock::server::SCursorItemDrag as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
+        id if id == <pumpkin_protocol::bedrock::packets::server::SCursorItemDrag as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
-            let p = <pumpkin_protocol::bedrock::server::SCursorItemDrag as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let p = <pumpkin_protocol::bedrock::packets::server::SCursorItemDrag as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
             Some(BServerboundPacket::SCursorItemDrag(crate::pumpkin::plugin::bedrock_packets::SCursorItemDrag {
                 state: p.state.try_into().ok()?,
             }))
         }
-        id if id == <pumpkin_protocol::bedrock::server::SDisconnect as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
+        id if id == <pumpkin_protocol::bedrock::packets::bidi::BDisconnect as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
-            let p = <pumpkin_protocol::bedrock::server::SDisconnect as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let p = <pumpkin_protocol::bedrock::packets::bidi::BDisconnect as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let (skip_message, message, filtered_message) = match p.messages {
+                pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Message(m) => (false, m.message, m.filtered_message),
+                pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Empty => (true, String::new(), String::new()),
+            };
             Some(BServerboundPacket::SDisconnect(crate::pumpkin::plugin::bedrock_packets::SDisconnect {
-                reason: p.reason.0.try_into().ok()?,
-                skip_message: p.skip_message.try_into().ok()?,
-                message: p.message.into(),
-                filtered_message: p.filtered_message.into(),
+                reason: p.reason.into(),
+                skip_message,
+                message,
+                filtered_message,
             }))
         }
-        id if id == <pumpkin_protocol::bedrock::server::SPacketViolationWarning as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
+        id if id == <pumpkin_protocol::bedrock::packets::server::SPacketViolationWarning as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
-            let p = <pumpkin_protocol::bedrock::server::SPacketViolationWarning as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let p = <pumpkin_protocol::bedrock::packets::server::SPacketViolationWarning as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
             Some(BServerboundPacket::SPacketViolationWarning(crate::pumpkin::plugin::bedrock_packets::SPacketViolationWarning {
                 violation_type: p.violation_type.0.try_into().ok()?,
                 violation_severity: p.violation_severity.0.try_into().ok()?,
@@ -3639,48 +3667,48 @@ pub fn deserialize_bedrock_serverbound_packet(
                 violation_context: p.violation_context.into(),
             }))
         }
-        id if id == <pumpkin_protocol::bedrock::server::SPlayerHotbar as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
+        id if id == <pumpkin_protocol::bedrock::packets::bidi::BPlayerHotbar as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
-            let p = <pumpkin_protocol::bedrock::server::SPlayerHotbar as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let p = <pumpkin_protocol::bedrock::packets::bidi::BPlayerHotbar as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
             Some(BServerboundPacket::SPlayerHotbar(crate::pumpkin::plugin::bedrock_packets::SPlayerHotbar {
                 selected_slot: p.selected_slot.0.try_into().ok()?,
                 container_id: p.container_id.try_into().ok()?,
                 should_select_slot: p.should_select_slot.try_into().ok()?,
             }))
         }
-        id if id == <pumpkin_protocol::bedrock::server::SRequestChunkRadius as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
+        id if id == <pumpkin_protocol::bedrock::packets::server::SRequestChunkRadius as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
-            let p = <pumpkin_protocol::bedrock::server::SRequestChunkRadius as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let p = <pumpkin_protocol::bedrock::packets::server::SRequestChunkRadius as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
             Some(BServerboundPacket::SRequestChunkRadius(crate::pumpkin::plugin::bedrock_packets::SRequestChunkRadius {
                 chunk_radius: p.chunk_radius.0.try_into().ok()?,
                 max_chunk_radius: p.max_chunk_radius.try_into().ok()?,
             }))
         }
-        id if id == <pumpkin_protocol::bedrock::server::SRequestNetworkSettings as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
+        id if id == <pumpkin_protocol::bedrock::packets::server::SRequestNetworkSettings as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
-            let p = <pumpkin_protocol::bedrock::server::SRequestNetworkSettings as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let p = <pumpkin_protocol::bedrock::packets::server::SRequestNetworkSettings as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
             Some(BServerboundPacket::SRequestNetworkSettings(crate::pumpkin::plugin::bedrock_packets::SRequestNetworkSettings {
                 client_network_version: p.client_network_version.try_into().ok()?,
             }))
         }
-        id if id == <pumpkin_protocol::bedrock::server::SResourcePackChunkRequest as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
+        id if id == <pumpkin_protocol::bedrock::packets::bidi::BResourcePackChunkRequest as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
-            let p = <pumpkin_protocol::bedrock::server::SResourcePackChunkRequest as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let p = <pumpkin_protocol::bedrock::packets::bidi::BResourcePackChunkRequest as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
             Some(BServerboundPacket::SResourcePackChunkRequest(crate::pumpkin::plugin::bedrock_packets::SResourcePackChunkRequest {
                 pack_id: p.pack_id.into(),
                 chunk_index: p.chunk_index.try_into().ok()?,
             }))
         }
-        id if id == <pumpkin_protocol::bedrock::server::SSetLocalPlayerAsInitialized as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
+        id if id == <pumpkin_protocol::bedrock::packets::server::SSetLocalPlayerAsInitialized as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
-            let p = <pumpkin_protocol::bedrock::server::SSetLocalPlayerAsInitialized as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let p = <pumpkin_protocol::bedrock::packets::server::SSetLocalPlayerAsInitialized as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
             Some(BServerboundPacket::SSetLocalPlayerAsInitialized(crate::pumpkin::plugin::bedrock_packets::SSetLocalPlayerAsInitialized {
                 player_id: p.player_id.0.try_into().ok()?,
             }))
         }
-        id if id == <pumpkin_protocol::bedrock::server::SSetPlayerInventoryOptions as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
+        id if id == <pumpkin_protocol::bedrock::packets::server::SSetPlayerInventoryOptions as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
-            let p = <pumpkin_protocol::bedrock::server::SSetPlayerInventoryOptions as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let p = <pumpkin_protocol::bedrock::packets::server::SSetPlayerInventoryOptions as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
             Some(BServerboundPacket::SSetPlayerInventoryOptions(crate::pumpkin::plugin::bedrock_packets::SSetPlayerInventoryOptions {
                 left_inventory_tab: p.left_inventory_tab.0.try_into().ok()?,
                 right_inventory_tab: p.right_inventory_tab.0.try_into().ok()?,
@@ -3689,9 +3717,9 @@ pub fn deserialize_bedrock_serverbound_packet(
                 layout_craft: p.layout_craft.0.try_into().ok()?,
             }))
         }
-        id if id == <pumpkin_protocol::bedrock::server::SStonecutterSetRecipe as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
+        id if id == <pumpkin_protocol::bedrock::packets::server::SStonecutterSetRecipe as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
-            let p = <pumpkin_protocol::bedrock::server::SStonecutterSetRecipe as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let p = <pumpkin_protocol::bedrock::packets::server::SStonecutterSetRecipe as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
             Some(BServerboundPacket::SStonecutterSetRecipe(crate::pumpkin::plugin::bedrock_packets::SStonecutterSetRecipe {
                 container_id: p.container_id.try_into().ok()?,
                 recipe_index: p.recipe_index.0.try_into().ok()?,
@@ -3705,7 +3733,7 @@ pub trait ToWitClientboundBedrock {
     fn to_wit(&self) -> BClientboundPacket;
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CBlockEvent {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CBlockEvent {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CBlockEvent(crate::pumpkin::plugin::bedrock_packets::CBlockEvent {
             block_position: (
@@ -3719,21 +3747,21 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CBlockEvent 
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CBossEvent {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::bidi::BBossEvent {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CBossEvent(crate::pumpkin::plugin::bedrock_packets::CBossEvent {
-            boss_entity_id: self.boss_entity_id.0.try_into().unwrap(),
+            boss_entity_id: self.target_actor_id.0.try_into().unwrap(),
             event_type: self.event_type.try_into().unwrap(),
-            title: self.title.to_string(),
-            filtered_title: self.filtered_title.to_string(),
-            health_percentage: self.health_percentage.try_into().unwrap(),
+            title: self.name.to_string(),
+            filtered_title: self.filtered_name.to_string(),
+            health_percentage: self.health_percent.try_into().unwrap(),
             color: self.color.try_into().unwrap(),
             overlay: self.overlay.try_into().unwrap(),
         })
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CChunkRadiusUpdated {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CChunkRadiusUpdated {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CChunkRadiusUpdated(
             crate::pumpkin::plugin::bedrock_packets::CChunkRadiusUpdated {
@@ -3743,20 +3771,20 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CChunkRadius
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CContainerOpen {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CContainerOpen {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CContainerOpen(
             crate::pumpkin::plugin::bedrock_packets::CContainerOpen {
                 container_id: self.container_id.try_into().unwrap(),
                 container_type: self.container_type.try_into().unwrap(),
                 position: (self.position.0.x, self.position.0.y, self.position.0.z),
-                target_entity_id: self.target_entity_id.0.try_into().unwrap(),
+                target_entity_id: self.target_actor_id.0.try_into().unwrap(),
             },
         )
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CContainerSetData {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CContainerSetData {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CContainerSetData(
             crate::pumpkin::plugin::bedrock_packets::CContainerSetData {
@@ -3768,18 +3796,35 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CContainerSe
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CDisconnect {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::bidi::BDisconnect {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CDisconnect(crate::pumpkin::plugin::bedrock_packets::CDisconnect {
-            reason: self.reason.0.try_into().unwrap(),
-            skip_message: self.skip_message.try_into().unwrap(),
-            message: self.message.to_string(),
-            filtered_message: self.filtered_message.to_string(),
+            reason: self.reason.into(),
+            skip_message: matches!(
+                self.messages,
+                pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Empty
+            ),
+            message: match &self.messages {
+                pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Message(msgs) => {
+                    msgs.message.to_string()
+                }
+                pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Empty => {
+                    String::new()
+                }
+            },
+            filtered_message: match &self.messages {
+                pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Message(msgs) => {
+                    msgs.filtered_message.to_string()
+                }
+                pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Empty => {
+                    String::new()
+                }
+            },
         })
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CLevelEvent {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CLevelEvent {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CLevelEvent(crate::pumpkin::plugin::bedrock_packets::CLevelEvent {
             event_id: self.event_id.0.try_into().unwrap(),
@@ -3793,7 +3838,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CLevelEvent 
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CMobEffect {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CMobEffect {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CMobEffect(crate::pumpkin::plugin::bedrock_packets::CMobEffect {
             target_runtime_id: self.target_runtime_id.0.try_into().unwrap(),
@@ -3808,7 +3853,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CMobEffect {
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CModalFormRequest {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CModalFormRequest {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CModalFormRequest(
             crate::pumpkin::plugin::bedrock_packets::CModalFormRequest {
@@ -3819,44 +3864,44 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CModalFormRe
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CMoveActorAbsolute {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CMoveActorAbsolute {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CMoveActorAbsolute(
             crate::pumpkin::plugin::bedrock_packets::CMoveActorAbsolute {
-                actor_runtime_id: self.actor_runtime_id.0.try_into().unwrap(),
-                header: self.header.try_into().unwrap(),
+                actor_runtime_id: self.move_data.actor_runtime_id.0.try_into().unwrap(),
+                header: self.move_data.header.try_into().unwrap(),
                 position: (
-                    self.position.x as _,
-                    self.position.y as _,
-                    self.position.z as _,
+                    self.move_data.position.x as _,
+                    self.move_data.position.y as _,
+                    self.move_data.position.z as _,
                 ),
-                rotation_x: self.rotation_x.try_into().unwrap(),
-                rotation_y: self.rotation_y.try_into().unwrap(),
-                rotation_y_head: self.rotation_y_head.try_into().unwrap(),
+                rotation_x: self.move_data.rotation_x.try_into().unwrap(),
+                rotation_y: self.move_data.rotation_y.try_into().unwrap(),
+                rotation_y_head: self.move_data.rotation_y_head.try_into().unwrap(),
             },
         )
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CMoveActorDelta {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CMoveActorDelta {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CMoveActorDelta(
             crate::pumpkin::plugin::bedrock_packets::CMoveActorDelta {
-                entity_runtime_id: self.entity_runtime_id.0.try_into().unwrap(),
-                flags: self.flags.try_into().unwrap(),
-                x: self.x.try_into().unwrap(),
-                y: self.y.try_into().unwrap(),
-                z: self.z.try_into().unwrap(),
-                pitch: self.pitch.try_into().unwrap(),
-                yaw: self.yaw.try_into().unwrap(),
-                head_yaw: self.head_yaw.try_into().unwrap(),
-                tick: self.tick.0.try_into().unwrap(),
+                entity_runtime_id: self.move_data.entity_runtime_id.0.try_into().unwrap(),
+                flags: self.move_data.flags.try_into().unwrap(),
+                x: self.move_data.x.try_into().unwrap(),
+                y: self.move_data.y.try_into().unwrap(),
+                z: self.move_data.z.try_into().unwrap(),
+                pitch: self.move_data.pitch.try_into().unwrap(),
+                yaw: self.move_data.yaw.try_into().unwrap(),
+                head_yaw: self.move_data.head_yaw.try_into().unwrap(),
+                tick: self.move_data.tick.0.try_into().unwrap(),
             },
         )
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CMovePlayer {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CMovePlayer {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CMovePlayer(crate::pumpkin::plugin::bedrock_packets::CMovePlayer {
             player_runtime_id: self.player_runtime_id.0.try_into().unwrap(),
@@ -3865,25 +3910,31 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CMovePlayer 
                 self.position.y as _,
                 self.position.z as _,
             ),
-            pitch: self.pitch.try_into().unwrap(),
-            yaw: self.yaw.try_into().unwrap(),
-            head_yaw: self.head_yaw.try_into().unwrap(),
-            mode: self.mode.try_into().unwrap(),
+            pitch: self.rotation.x.try_into().unwrap(),
+            yaw: self.rotation.y.try_into().unwrap(),
+            head_yaw: self.y_head_rotation.try_into().unwrap(),
+            mode: self.position_mode.try_into().unwrap(),
             on_ground: self.on_ground.try_into().unwrap(),
             riding_runtime_id: self.riding_runtime_id.0.try_into().unwrap(),
-            teleport_cause: self.teleport_cause.try_into().unwrap(),
-            teleport_source_entity_type: self.teleport_source_entity_type.try_into().unwrap(),
+            teleport_cause: self
+                .teleport_data
+                .as_ref()
+                .map_or_default(|data| data.teleport_cause),
+            teleport_source_entity_type: self
+                .teleport_data
+                .as_ref()
+                .map_or_default(|data| data.teleport_source_entity_type),
             tick: self.tick.0.try_into().unwrap(),
         })
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CNetworkSettings {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CNetworkSettings {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CNetworkSettings(
             crate::pumpkin::plugin::bedrock_packets::CNetworkSettings {
                 compression_threshold: self.compression_threshold.try_into().unwrap(),
-                compression_algorithm: self.compression_algorithm.try_into().unwrap(),
+                compression_algorithm: (self.compression_algorithm as u16).try_into().unwrap(),
                 client_throttle_enabled: self.client_throttle_enabled.try_into().unwrap(),
                 client_throttle_threshold: self.client_throttle_threshold.try_into().unwrap(),
                 client_throttle_scalar: self.client_throttle_scalar.try_into().unwrap(),
@@ -3893,16 +3944,16 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CNetworkSett
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::COpenSign {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::COpenSign {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::COpenSign(crate::pumpkin::plugin::bedrock_packets::COpenSign {
-            position: (self.position.0.x, self.position.0.y, self.position.0.z),
-            front_side: self.front_side.try_into().unwrap(),
+            position: (self.pos.0.x, self.pos.0.y, self.pos.0.z),
+            front_side: self.is_front_side.try_into().unwrap(),
         })
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CPlayStatus {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CPlayStatus {
     fn to_wit(&self) -> BClientboundPacket {
         match self {
             Self::LoginSuccess => BClientboundPacket::CPlayStatus(
@@ -3939,7 +3990,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CPlayStatus 
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CPlayerHotbar {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::bidi::BPlayerHotbar {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CPlayerHotbar(crate::pumpkin::plugin::bedrock_packets::CPlayerHotbar {
             selected_slot: self.selected_slot.0.try_into().unwrap(),
@@ -3949,7 +4000,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CPlayerHotba
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CRemoveActor {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CRemoveActor {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CRemoveActor(crate::pumpkin::plugin::bedrock_packets::CRemoveActor {
             target_actor_id: self.target_actor_id.0.try_into().unwrap(),
@@ -3957,7 +4008,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CRemoveActor
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CRemoveObjective {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CRemoveObjective {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CRemoveObjective(
             crate::pumpkin::plugin::bedrock_packets::CRemoveObjective {
@@ -3967,7 +4018,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CRemoveObjec
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CSetActorMotion {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CSetActorMotion {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CSetActorMotion(
             crate::pumpkin::plugin::bedrock_packets::CSetActorMotion {
@@ -3979,7 +4030,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CSetActorMot
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CSetDifficulty {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CSetDifficulty {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CSetDifficulty(
             crate::pumpkin::plugin::bedrock_packets::CSetDifficulty {
@@ -3989,7 +4040,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CSetDifficul
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CSetDisplayObjective {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CSetDisplayObjective {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CSetDisplayObjective(
             crate::pumpkin::plugin::bedrock_packets::CSetDisplayObjective {
@@ -4003,7 +4054,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CSetDisplayO
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CSetHealth {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CSetHealth {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CSetHealth(crate::pumpkin::plugin::bedrock_packets::CSetHealth {
             health: self.health.0.try_into().unwrap(),
@@ -4011,7 +4062,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CSetHealth {
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CSetTime {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CSetTime {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CSetTime(crate::pumpkin::plugin::bedrock_packets::CSetTime {
             time: self.time.0.try_into().unwrap(),
@@ -4019,7 +4070,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CSetTime {
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CShowCredits {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CShowCredits {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CShowCredits(crate::pumpkin::plugin::bedrock_packets::CShowCredits {
             player_runtime_id: self.player_runtime_id.0.try_into().unwrap(),
@@ -4028,7 +4079,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CShowCredits
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CStonecutterSetRecipe {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CStonecutterSetRecipe {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CStonecutterSetRecipe(
             crate::pumpkin::plugin::bedrock_packets::CStonecutterSetRecipe {
@@ -4040,7 +4091,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CStonecutter
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CTakeItemActor {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CTakeItemActor {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CTakeItemActor(
             crate::pumpkin::plugin::bedrock_packets::CTakeItemActor {
@@ -4051,7 +4102,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CTakeItemAct
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CTransfer {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CTransfer {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CTransfer(crate::pumpkin::plugin::bedrock_packets::CTransfer {
             server_address: self.server_address.to_string(),
@@ -4061,7 +4112,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CTransfer {
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CUpdateBlock {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CUpdateBlock {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CUpdateBlock(crate::pumpkin::plugin::bedrock_packets::CUpdateBlock {
             block_position: (
@@ -4078,89 +4129,117 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CUpdateBlock
 
 #[must_use]
 pub fn clientbound_bedrock_any_to_wit(any: &dyn Any) -> Option<BClientboundPacket> {
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CBlockEvent>() {
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CBlockEvent>() {
         return Some(p.to_wit());
     }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CBossEvent>() {
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::bidi::BBossEvent>() {
         return Some(p.to_wit());
     }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CChunkRadiusUpdated>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CContainerOpen>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CContainerSetData>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CDisconnect>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CLevelEvent>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CMobEffect>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CModalFormRequest>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CMoveActorAbsolute>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CMoveActorDelta>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CMovePlayer>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CNetworkSettings>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::COpenSign>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CPlayStatus>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CPlayerHotbar>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CRemoveActor>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CRemoveObjective>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CSetActorMotion>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CSetDifficulty>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CSetDisplayObjective>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CSetHealth>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CSetTime>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CShowCredits>() {
-        return Some(p.to_wit());
-    }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CStonecutterSetRecipe>()
+    if let Some(p) =
+        any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CChunkRadiusUpdated>()
     {
         return Some(p.to_wit());
     }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CTakeItemActor>() {
+    if let Some(p) =
+        any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CContainerOpen>()
+    {
         return Some(p.to_wit());
     }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CTransfer>() {
+    if let Some(p) =
+        any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CContainerSetData>()
+    {
         return Some(p.to_wit());
     }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::client::CUpdateBlock>() {
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::bidi::BDisconnect>() {
+        return Some(p.to_wit());
+    }
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CLevelEvent>() {
+        return Some(p.to_wit());
+    }
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CMobEffect>() {
+        return Some(p.to_wit());
+    }
+    if let Some(p) =
+        any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CModalFormRequest>()
+    {
+        return Some(p.to_wit());
+    }
+    if let Some(p) =
+        any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CMoveActorAbsolute>()
+    {
+        return Some(p.to_wit());
+    }
+    if let Some(p) =
+        any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CMoveActorDelta>()
+    {
+        return Some(p.to_wit());
+    }
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CMovePlayer>() {
+        return Some(p.to_wit());
+    }
+    if let Some(p) =
+        any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CNetworkSettings>()
+    {
+        return Some(p.to_wit());
+    }
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::COpenSign>() {
+        return Some(p.to_wit());
+    }
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CPlayStatus>() {
+        return Some(p.to_wit());
+    }
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::bidi::BPlayerHotbar>() {
+        return Some(p.to_wit());
+    }
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CRemoveActor>()
+    {
+        return Some(p.to_wit());
+    }
+    if let Some(p) =
+        any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CRemoveObjective>()
+    {
+        return Some(p.to_wit());
+    }
+    if let Some(p) =
+        any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CSetActorMotion>()
+    {
+        return Some(p.to_wit());
+    }
+    if let Some(p) =
+        any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CSetDifficulty>()
+    {
+        return Some(p.to_wit());
+    }
+    if let Some(p) =
+        any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CSetDisplayObjective>()
+    {
+        return Some(p.to_wit());
+    }
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CSetHealth>() {
+        return Some(p.to_wit());
+    }
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CSetTime>() {
+        return Some(p.to_wit());
+    }
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CShowCredits>()
+    {
+        return Some(p.to_wit());
+    }
+    if let Some(p) =
+        any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CStonecutterSetRecipe>()
+    {
+        return Some(p.to_wit());
+    }
+    if let Some(p) =
+        any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CTakeItemActor>()
+    {
+        return Some(p.to_wit());
+    }
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CTransfer>() {
+        return Some(p.to_wit());
+    }
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CUpdateBlock>()
+    {
         return Some(p.to_wit());
     }
     None

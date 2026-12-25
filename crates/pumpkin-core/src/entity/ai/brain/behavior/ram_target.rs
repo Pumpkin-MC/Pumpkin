@@ -6,7 +6,7 @@ use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityStatus;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::{self, Taggable};
-use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+use pumpkin_protocol::bedrock::types::ActorEventID;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;

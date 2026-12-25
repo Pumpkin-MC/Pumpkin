@@ -6,8 +6,10 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::tracked_data;
 use pumpkin_inventory::build_equipment_slots;
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
-use pumpkin_protocol::bedrock::client::take_item_actor::CTakeItemActor;
-use pumpkin_protocol::bedrock::server::actor_event::{ActorEventID, SActorEvent};
+use pumpkin_protocol::bedrock::{
+    packets::{bidi::BActorEvent, client::CTakeItemActor},
+    types::{ActorEventID, AnimateAction, MetadataValue, SyncedActorDataList},
+};
 use pumpkin_protocol::codec::var_ulong::VarULong;
 use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
@@ -795,7 +797,7 @@ impl LivingEntity {
             }
             if *slot == EquipmentSlot::MAIN_HAND || *slot == EquipmentSlot::OFF_HAND {
                 let window_id = if *slot == EquipmentSlot::OFF_HAND {
-                    pumpkin_protocol::bedrock::server::inventory_transaction::WINDOW_ID_OFF_HAND
+                    pumpkin_protocol::bedrock::packets::server::inventory_transaction::WINDOW_ID_OFF_HAND
                         as u8
                 } else {
                     0
@@ -889,8 +891,8 @@ impl LivingEntity {
         &self,
         stack: &ItemStack,
         container_id: u8,
-    ) -> pumpkin_protocol::bedrock::client::CMobEquipment {
-        pumpkin_protocol::bedrock::client::CMobEquipment {
+    ) -> pumpkin_protocol::bedrock::packets::bidi::BMobEquipment {
+        pumpkin_protocol::bedrock::packets::bidi::BMobEquipment {
             target_runtime_id: (self.entity_id() as u64).into(),
             item: stack.into(),
             slot: 0,
@@ -903,7 +905,7 @@ impl LivingEntity {
     pub fn bedrock_armor_packet(
         &self,
         overrides: &[(EquipmentSlot, ItemStack)],
-    ) -> pumpkin_protocol::bedrock::client::CMobArmorEquipment {
+    ) -> pumpkin_protocol::bedrock::packets::client::CMobArmorEquipment {
         let equipment_guard = self
             .entity_equipment
             .lock()
@@ -915,7 +917,7 @@ impl LivingEntity {
         &self,
         equipment_guard: &EntityEquipment,
         overrides: &[(EquipmentSlot, ItemStack)],
-    ) -> pumpkin_protocol::bedrock::client::CMobArmorEquipment {
+    ) -> pumpkin_protocol::bedrock::packets::client::CMobArmorEquipment {
         use pumpkin_protocol::bedrock::network_item::NetworkItemStackDescriptor;
         let slot_desc = |target: &EquipmentSlot| -> NetworkItemStackDescriptor {
             if let Some((_, stack)) = overrides.iter().rfind(|(slot, _)| slot == target) {
@@ -926,10 +928,10 @@ impl LivingEntity {
             }
         };
 
-        pumpkin_protocol::bedrock::client::CMobArmorEquipment {
+        pumpkin_protocol::bedrock::packets::client::CMobArmorEquipment {
             target_runtime_id: (self.entity_id() as u64).into(),
             head: slot_desc(&EquipmentSlot::HEAD),
-            chest: slot_desc(&EquipmentSlot::CHEST),
+            torso: slot_desc(&EquipmentSlot::CHEST),
             legs: slot_desc(&EquipmentSlot::LEGS),
             feet: slot_desc(&EquipmentSlot::FEET),
             body: slot_desc(&EquipmentSlot::BODY),
@@ -1326,10 +1328,10 @@ impl LivingEntity {
         self.livings_flags.store(b, Ordering::Relaxed);
 
         let bedrock_flag = if flag == Self::USING_ITEM_FLAG {
-            Some(pumpkin_protocol::bedrock::client::set_actor_data::entity_data_flag::USING_ITEM)
+            Some(pumpkin_protocol::bedrock::packets::client::set_actor_data::entity_data_flag::USING_ITEM)
         } else if flag == Self::USING_RIPTIDE_FLAG {
             Some(
-                pumpkin_protocol::bedrock::client::set_actor_data::entity_data_flag::DAMAGE_NEARBY_MOBS,
+                pumpkin_protocol::bedrock::packets::client::set_actor_data::entity_data_flag::DAMAGE_NEARBY_MOBS,
             )
         } else {
             None
@@ -1344,13 +1346,10 @@ impl LivingEntity {
                     .fetch_and(!mask, Ordering::Relaxed);
             }
 
-            let mut meta =
-                pumpkin_protocol::bedrock::client::set_actor_data::SyncedActorDataList::new();
+            let mut meta = SyncedActorDataList::new();
             meta.set(
-                pumpkin_protocol::bedrock::client::set_actor_data::entity_data_key::FLAGS,
-                pumpkin_protocol::bedrock::client::set_actor_data::MetadataValue::Int64(
-                    self.entity.bedrock_flags.load(Ordering::Relaxed),
-                ),
+                pumpkin_protocol::bedrock::packets::client::set_actor_data::entity_data_key::FLAGS,
+                MetadataValue::Int64(self.entity.bedrock_flags.load(Ordering::Relaxed)),
             );
             meta
         });
@@ -1363,7 +1362,8 @@ impl LivingEntity {
     }
 
     pub fn set_bedrock_blocking(&self, blocking: bool) {
-        let flag = pumpkin_protocol::bedrock::client::set_actor_data::entity_data_flag::BLOCKING;
+        let flag =
+            pumpkin_protocol::bedrock::packets::client::set_actor_data::entity_data_flag::BLOCKING;
         let index = (flag - 64) as u8;
         let mask = 1i64 << index;
         if blocking {
@@ -1376,13 +1376,10 @@ impl LivingEntity {
                 .fetch_and(!mask, Ordering::Relaxed);
         }
 
-        let mut meta =
-            pumpkin_protocol::bedrock::client::set_actor_data::SyncedActorDataList::new();
+        let mut meta = SyncedActorDataList::new();
         meta.set(
-            pumpkin_protocol::bedrock::client::set_actor_data::entity_data_key::FLAGS_TWO,
-            pumpkin_protocol::bedrock::client::set_actor_data::MetadataValue::Int64(
-                self.entity.bedrock_flags_two.load(Ordering::Relaxed),
-            ),
+            pumpkin_protocol::bedrock::packets::client::set_actor_data::entity_data_key::FLAGS_TWO,
+            MetadataValue::Int64(self.entity.bedrock_flags_two.load(Ordering::Relaxed)),
         );
         self.entity.send_bedrock_actor_data(&meta);
     }
@@ -2047,9 +2044,9 @@ impl LivingEntity {
     /// `added` marks a newly added effect, which the client blends in.
     fn send_effect_update(&self, effect: &Effect, added: bool) {
         let bedrock_event = if added {
-            pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD
+            pumpkin_protocol::bedrock::packets::client::mob_effect::Event::Add
         } else {
-            pumpkin_protocol::bedrock::client::CMobEffect::EVENT_MODIFY
+            pumpkin_protocol::bedrock::packets::client::mob_effect::Event::Update
         };
         let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
             self.entity.entity_id,
@@ -2071,7 +2068,7 @@ impl LivingEntity {
             self.entity.entity_id,
             effect,
             false,
-            pumpkin_protocol::bedrock::client::CMobEffect::EVENT_MODIFY,
+            pumpkin_protocol::bedrock::packets::client::mob_effect::Event::Update,
         );
         if let Some(player) = self
             .entity
@@ -2335,8 +2332,8 @@ impl LivingEntity {
 
         let je_packet =
             pumpkin_protocol::java::client::play::CSwingArm::new(entity_id.into(), false);
-        let be_packet = pumpkin_protocol::bedrock::server::animate::SAnimate {
-            action: pumpkin_protocol::bedrock::server::animate::AnimateAction::SwingArm,
+        let be_packet = pumpkin_protocol::bedrock::packets::bidi::BAnimate {
+            action: AnimateAction::SwingArm,
             target_actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(entity_id as u64),
             data: 0.0,
             swing_source: None,
@@ -2351,8 +2348,8 @@ impl LivingEntity {
         let entity_id = self.entity_id();
 
         let je_packet = CSwingArm::new(entity_id.into(), true);
-        let be_packet = pumpkin_protocol::bedrock::server::animate::SAnimate {
-            action: pumpkin_protocol::bedrock::server::animate::AnimateAction::SwingArm,
+        let be_packet = pumpkin_protocol::bedrock::packets::bidi::BAnimate {
+            action: AnimateAction::SwingArm,
             target_actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(entity_id as u64),
             data: 0.0,
             swing_source: None,
@@ -5001,7 +4998,7 @@ impl LivingEntity {
                 let tgt = self.entity.pos.load();
                 (src.z - tgt.z).atan2(src.x - tgt.x).to_degrees() as f32 - self.entity.yaw.load()
             });
-            let hurt_event = SActorEvent {
+            let hurt_event = BActorEvent {
                 target_runtime_id: VarULong(entity_id as u64),
                 event_id: ActorEventID::Hurt,
                 data: VarInt(0),

@@ -43,16 +43,16 @@ use pumpkin_data::{
     sound::{Sound, SoundCategory},
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-use pumpkin_protocol::bedrock::client::{CAddActor, CSetActorMotion};
+use pumpkin_protocol::bedrock::packets::client::{CAddActor, CSetActorMotion};
+use pumpkin_protocol::bedrock::types::PlayerInputTick;
 use pumpkin_protocol::codec::var_long::VarLong;
 use pumpkin_protocol::{
     PositionFlag,
-    bedrock::client::set_actor_data::{
-        CSetActorData, MetadataValue, PropertySyncData, SyncedActorDataList, entity_data_flag,
-        entity_data_key,
+    bedrock::{
+        packets::client::set_actor_data::{CSetActorData, entity_data_flag, entity_data_key},
+        types::{MetadataValue, PropertySyncData, SyncedActorDataList},
     },
     codec::var_int::VarInt,
-    codec::var_ulong::VarULong,
     java::client::play::{
         CEntityPositionSync, CEntityVelocity, CPlayerPosition, CSetEntityMetadata, CSetPassengers,
         CSpawnEntity, Metadata, MetadataSerializer,
@@ -1166,8 +1166,8 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             metadata.merge(mob_metadata);
         }
         let packet = CAddActor {
-            target_actor_id: VarLong(runtime_id as i64),
-            target_runtime_id: VarULong(runtime_id),
+            target_actor_id: (runtime_id as i64).into(),
+            target_runtime_id: runtime_id.into(),
             actor_type: identifier.to_string(),
             position: self.bedrock_pos().to_f32_lossy(),
             velocity: entity.velocity.load().to_f32_lossy(),
@@ -1180,7 +1180,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
                 .get_mob()
                 .map_or_else(PropertySyncData::default, mob::Mob::mob_bedrock_properties),
             actor_links: entity.bedrock_actor_links(),
-            passenger_of_block: None,
+            passenger_block_data: None,
         };
         if let Ok(data) = client.serialize_packet(&packet) {
             send(data);
@@ -2498,23 +2498,21 @@ impl Entity {
     }
 
     #[must_use]
-    pub fn bedrock_actor_links(&self) -> Vec<pumpkin_protocol::bedrock::client::common::ActorLink> {
+    pub fn bedrock_actor_links(&self) -> Vec<pumpkin_protocol::bedrock::types::ActorLink> {
         let Ok(passengers) = self.passengers.try_lock() else {
             return Vec::new();
         };
         passengers
             .iter()
             .enumerate()
-            .map(
-                |(idx, p)| pumpkin_protocol::bedrock::client::common::ActorLink {
-                    ridden_unique_id: VarLong(i64::from(self.entity_id)),
-                    rider_unique_id: VarLong(i64::from(p.get_entity().entity_id)),
-                    link_type: if idx == 0 { 1 } else { 2 },
-                    immediate: true,
-                    rider_initiated: false,
-                    vehicle_angular_velocity: 0.0,
-                },
-            )
+            .map(|(idx, p)| pumpkin_protocol::bedrock::types::ActorLink {
+                ridden_unique_id: VarLong(i64::from(self.entity_id)),
+                rider_unique_id: VarLong(i64::from(p.get_entity().entity_id)),
+                link_type: if idx == 0 { 1 } else { 2 },
+                immediate: true,
+                rider_initiated: false,
+                vehicle_angular_velocity: 0.0,
+            })
             .collect()
     }
 
@@ -2708,9 +2706,9 @@ impl Entity {
             self,
             &CEntityVelocity::new(self.entity_id.into(), velocity),
             &CSetActorMotion {
-                target_runtime_id: VarULong(self.entity_id as u64),
+                target_runtime_id: (self.entity_id as u64).into(),
                 motion: velocity.to_f32_lossy(),
-                tick: VarULong(0),
+                tick: PlayerInputTick(0),
             },
         );
     }
@@ -5107,7 +5105,7 @@ impl Entity {
 
         let world = self.world.load();
         let chunk_pos = self.chunk_pos.load();
-        let mut metadata = SyncedActorDataList(std::collections::HashMap::new());
+        let mut metadata = SyncedActorDataList::new();
         metadata.set(
             entity_data_key::FLAGS,
             MetadataValue::Int64(self.bedrock_flags.load(Ordering::Relaxed)),
@@ -5117,13 +5115,10 @@ impl Entity {
             MetadataValue::Int64(self.bedrock_flags_two.load(Ordering::Relaxed)),
         );
         let packet = CSetActorData {
-            target_runtime_id: VarULong(self.entity_id as u64),
+            target_runtime_id: (self.entity_id as u64).into(),
             actor_data: metadata,
-            synced_properties: PropertySyncData {
-                int_entries_list: std::collections::HashMap::new(),
-                float_entries_list: std::collections::HashMap::new(),
-            },
-            tick: VarULong(0),
+            synced_properties: PropertySyncData::default(),
+            tick: PlayerInputTick(0),
         };
         if self.entity_type == &EntityType::WARDEN {
             self.send_bedrock_actor_data(&packet.actor_data);
@@ -5180,13 +5175,10 @@ impl Entity {
                 return;
             }
             let packet = CSetActorData {
-                target_runtime_id: VarULong(self.entity_id as u64),
+                target_runtime_id: (self.entity_id as u64).into(),
                 actor_data: SyncedActorDataList(bedrock_meta.0.clone()),
-                synced_properties: PropertySyncData {
-                    int_entries_list: std::collections::HashMap::new(),
-                    float_entries_list: std::collections::HashMap::new(),
-                },
-                tick: VarULong(0),
+                synced_properties: PropertySyncData::default(),
+                tick: PlayerInputTick(0),
             };
             tracked.send_to_tracking_players_bedrock(&packet, &world);
             if let Some(client) = self_bedrock
@@ -5215,13 +5207,10 @@ impl Entity {
         }
 
         let packet = CSetActorData {
-            target_runtime_id: VarULong(self.entity_id as u64),
+            target_runtime_id: (self.entity_id as u64).into(),
             actor_data: SyncedActorDataList(bedrock_meta.0.clone()),
-            synced_properties: PropertySyncData {
-                int_entries_list: std::collections::HashMap::new(),
-                float_entries_list: std::collections::HashMap::new(),
-            },
-            tick: VarULong(0),
+            synced_properties: PropertySyncData::default(),
+            tick: PlayerInputTick(0),
         };
         for recipient in bedrock_recipients {
             if let Ok(packet_data) = recipient.serialize_packet(&packet) {
@@ -6169,10 +6158,10 @@ impl Entity {
             MetadataValue::Int64(self.bedrock_flags.load(Ordering::Relaxed)),
         );
         let be_packet = CSetActorData {
-            target_runtime_id: VarULong(self.entity_id as u64),
+            target_runtime_id: (self.entity_id as u64).into(),
             actor_data: bedrock_meta,
             synced_properties: PropertySyncData::default(),
-            tick: VarULong(0),
+            tick: PlayerInputTick(0),
         };
 
         self.leash_release_cancelled.store(false, Ordering::Relaxed);
@@ -6445,10 +6434,10 @@ impl Entity {
             MetadataValue::Int64(self.bedrock_flags.load(Ordering::Relaxed)),
         );
         let be_packet = CSetActorData {
-            target_runtime_id: VarULong(self.entity_id as u64),
+            target_runtime_id: (self.entity_id as u64).into(),
             actor_data: bedrock_meta,
             synced_properties: PropertySyncData::default(),
-            tick: VarULong(0),
+            tick: PlayerInputTick(0),
         };
 
         self.world.load().broadcast_to_chunk_editioned(
@@ -7115,8 +7104,8 @@ impl Entity {
             ));
         }
 
-        let be_link = pumpkin_protocol::bedrock::client::CSetActorLink {
-            link: pumpkin_protocol::bedrock::client::common::ActorLink {
+        let be_link = pumpkin_protocol::bedrock::packets::client::CSetActorLink {
+            link: pumpkin_protocol::bedrock::types::ActorLink {
                 ridden_unique_id: VarLong(i64::from(vehicle_entity.entity_id)),
                 rider_unique_id: VarLong(i64::from(passenger_entity_id)),
                 link_type,
@@ -7215,8 +7204,8 @@ impl Entity {
             .collect();
         drop(passengers);
 
-        let be_unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
-            link: pumpkin_protocol::bedrock::client::common::ActorLink {
+        let be_unlink = pumpkin_protocol::bedrock::packets::client::CSetActorLink {
+            link: pumpkin_protocol::bedrock::types::ActorLink {
                 ridden_unique_id: VarLong(i64::from(self.entity_id)),
                 rider_unique_id: VarLong(i64::from(passenger_id)),
                 link_type: 0,
@@ -7334,8 +7323,8 @@ impl Entity {
             // Send CSetPassengers directly to the dismounting player before broadcasting it.
             let world = self.world.load();
             let passengers_packet = CSetPassengers::new(VarInt(self.entity_id), &passenger_ids);
-            let be_unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
-                link: pumpkin_protocol::bedrock::client::common::ActorLink {
+            let be_unlink = pumpkin_protocol::bedrock::packets::client::CSetActorLink {
+                link: pumpkin_protocol::bedrock::types::ActorLink {
                     ridden_unique_id: VarLong(i64::from(self.entity_id)),
                     rider_unique_id: VarLong(i64::from(passenger_id)),
                     link_type: 0,

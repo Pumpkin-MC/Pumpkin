@@ -450,7 +450,7 @@ impl WanderingTraderEntity {
         sync_id: u8,
         offers: &[pumpkin_protocol::java::client::play::MerchantOffer],
     ) {
-        use pumpkin_protocol::{bedrock::client::CUpdateTrade, codec::var_long::VarLong};
+        use pumpkin_protocol::{bedrock::packets::client::CUpdateTrade, codec::var_long::VarLong};
 
         let java = CMerchantOffers::new(
             VarInt(i32::from(sync_id)),

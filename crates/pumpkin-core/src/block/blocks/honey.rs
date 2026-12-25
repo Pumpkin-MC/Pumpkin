@@ -2,7 +2,7 @@ use pumpkin_data::Block;
 use pumpkin_data::entity::{EntityStatus, EntityType};
 use pumpkin_data::sound::Sound;
 use pumpkin_macros::pumpkin_block;
-use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+use pumpkin_protocol::bedrock::types::ActorEventID;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;

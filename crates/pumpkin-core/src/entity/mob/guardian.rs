@@ -4,9 +4,8 @@ use std::sync::{Arc, Weak};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{damage::DamageType, sound::Sound, tracked_data};
-use pumpkin_protocol::bedrock::client::set_actor_data::{
-    MetadataValue, SyncedActorDataList, entity_data_key,
-};
+use pumpkin_protocol::bedrock::packets::client::set_actor_data::entity_data_key;
+use pumpkin_protocol::bedrock::types::{MetadataValue, SyncedActorDataList};
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;

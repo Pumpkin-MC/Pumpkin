@@ -2,13 +2,13 @@
 use super::*;
 
 impl BedrockClient {
-    pub fn handle_container_close(&self, player: &Arc<Player>, packet: &SContainerClose) {
+    pub fn handle_container_close(&self, player: &Arc<Player>, packet: &BContainerClose) {
         if packet.container_id == 0 || packet.container_id == 0xff {
             self.inventory_opened.store(false, Ordering::Relaxed);
         }
         player.on_handled_screen_closed();
 
-        self.try_enqueue_client_packet(&SContainerClose {
+        self.try_enqueue_client_packet(&BContainerClose {
             container_id: packet.container_id,
             container_type: packet.container_type,
             server_initiated_close: false,

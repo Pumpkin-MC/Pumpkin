@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use pumpkin_config::resource_pack::BedrockPack;
+use pumpkin_protocol::bedrock::types::{EditorPackType, PackInstanceId};
 
 const BEDROCK_PACK_CHUNK_SIZE: u32 = 1024 * 1024;
 
@@ -74,7 +75,7 @@ impl BedrockClient {
                         toggles: Vec::new(),
                         experiments_ever_toggled: false,
                     },
-                    editor_pack_types: CResourcePackStackPacket::EDITOR_PACK_NONE,
+                    editor_pack_types: EditorPackType::None,
                 })
                 .await;
             }
@@ -204,9 +205,9 @@ impl BedrockClient {
             ((total_size - 1) / u64::from(BEDROCK_PACK_CHUNK_SIZE) + 1) as u32
         };
         let pack_type = if pack.addon_pack {
-            CResourcePackDataInfo::TYPE_ADDON
+            BResourcePackDataInfo::TYPE_ADDON
         } else {
-            CResourcePackDataInfo::TYPE_RESOURCES
+            BResourcePackDataInfo::TYPE_RESOURCES
         };
 
         let streaming_pack = BedrockStreamingPack {
@@ -227,7 +228,7 @@ impl BedrockClient {
             lock.insert(format!("{}_{}", pack.uuid, pack.version), streaming_pack);
         };
 
-        self.enqueue_client_packet(&CResourcePackDataInfo {
+        self.enqueue_client_packet(&BResourcePackDataInfo {
             pack_id: requested_id.to_string(),
             max_chunk_size: BEDROCK_PACK_CHUNK_SIZE,
             chunk_count,
@@ -243,11 +244,11 @@ impl BedrockClient {
 
     pub async fn handle_resource_pack_chunk_request(
         &self,
-        packet: SResourcePackChunkRequest,
+        packet: BResourcePackChunkRequest,
         _server: &Arc<Server>,
     ) {
         debug!(
-            "Bedrock: SResourcePackChunkRequest for pack {} chunk {}",
+            "Bedrock: BResourcePackChunkRequest for pack {} chunk {}",
             packet.pack_id, packet.chunk_index
         );
         let streaming_pack = {
@@ -281,7 +282,7 @@ impl BedrockClient {
         let end = (start + pack.chunk_size as usize).min(pack.data.len());
         let chunk_data = pack.data[start..end].to_vec();
 
-        self.enqueue_client_packet(&CResourcePackChunkData {
+        self.enqueue_client_packet(&BResourcePackChunkData {
             pack_id: packet.pack_id,
             chunk_index: packet.chunk_index,
             data_offset: offset,

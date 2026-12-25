@@ -14,7 +14,7 @@ use pumpkin_data::{
     potion::Potion,
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-use pumpkin_protocol::bedrock::client::set_actor_data::SyncedActorDataList;
+use pumpkin_protocol::bedrock::types::SyncedActorDataList;
 
 use crate::{
     entity::{Entity, EntityBase, projectile::owner::EntityReference},

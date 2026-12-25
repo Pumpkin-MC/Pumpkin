@@ -1,3 +1,5 @@
+use pumpkin_protocol::bedrock::types::ActorUniqueID;
+
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
@@ -16,7 +18,7 @@ impl BedrockClient {
                     container_id: 0,
                     container_type: 0xff,
                     position: BlockPos::ZERO,
-                    target_entity_id: VarLong(-1),
+                    target_actor_id: ActorUniqueID(-1),
                 });
             }
             Action::StopRiding => {

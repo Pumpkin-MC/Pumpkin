@@ -1,6 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use pumpkin_protocol::bedrock::server::SShowCredits;
+use pumpkin_protocol::bedrock::packets::server::SShowCredits;
 
 impl BedrockClient {
     /// The Bedrock counterpart of Java's `PERFORM_RESPAWN` after the end credits: the

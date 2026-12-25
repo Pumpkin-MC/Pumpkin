@@ -5,17 +5,15 @@ impl BedrockClient {
     pub fn handle_request_ability(
         &self,
         player: &Arc<Player>,
-        packet: &pumpkin_protocol::bedrock::server::request_ability::SRequestAbility,
+        packet: &pumpkin_protocol::bedrock::packets::server::request_ability::SRequestAbility,
     ) {
         player.update_last_action_time();
         let ability_id = packet.ability.0;
         match ability_id {
             9 => {
                 // Flying
-                if let pumpkin_protocol::bedrock::server::request_ability::AbilityValue::Bool(
-                    requested_flying,
-                ) = packet.value
-                {
+                if packet.value_type == pumpkin_protocol::bedrock::types::AbilityValueType::Bool {
+                    let requested_flying = packet.bool_value;
                     {
                         let mut abilities = player
                             .abilities

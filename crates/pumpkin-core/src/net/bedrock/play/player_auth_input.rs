@@ -1,7 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use pumpkin_data::entity::EntityPose;
-use pumpkin_protocol::bedrock::server::player_auth_input::{InputMode, InteractionModel};
+use pumpkin_protocol::bedrock::types::{InputMode, InteractionModel};
 use pumpkin_protocol::java::server::play::SPlayerInput;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
@@ -116,7 +116,7 @@ impl BedrockClient {
         if let Some(request) = packet.item_stack_request {
             self.handle_item_stack_request(
                 player,
-                pumpkin_protocol::bedrock::server::item_stack_request::SItemStackRequest {
+                pumpkin_protocol::bedrock::packets::server::item_stack_request::SItemStackRequest {
                     requests: vec![request],
                 },
             );

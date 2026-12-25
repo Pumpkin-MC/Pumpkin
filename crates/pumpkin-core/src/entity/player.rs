@@ -7,6 +7,12 @@ pub mod simulated_player;
 pub mod statistics;
 
 pub use client_move::{ClientMove, ClientMoveOutcome};
+use pumpkin_protocol::bedrock::packets::client::move_player::PositionMode;
+use pumpkin_protocol::bedrock::types::{
+    ActorRuntimeID, ActorUniqueID, BuildPlatform, Color, CommandPermissionLevel,
+    MovePlayerTeleportData, PlayerInputTick, PlayerPermissionLevel, SerializedAbilitiesData,
+    SerializedAbilitiesDataSerializedLayer,
+};
 
 use core::f32;
 use std::collections::{HashMap, VecDeque};
@@ -31,24 +37,20 @@ use pumpkin_data::dimension::Dimension;
 use pumpkin_inventory::Inventory;
 use pumpkin_inventory::player::ender_chest_inventory::EnderChestInventory;
 use pumpkin_protocol::RawPacket;
-use pumpkin_protocol::bedrock::client::play_status::CPlayStatus;
-use pumpkin_protocol::bedrock::client::set_time::CSetTime;
-use pumpkin_protocol::bedrock::client::update_abilities::{Ability, CUpdateAbilities};
-use pumpkin_protocol::bedrock::client::{
-    CSetActorMotion, CommandPermissionLevel, PlayerPermissionLevel, SerializedAbilitiesData,
-};
-use pumpkin_protocol::bedrock::client::{
-    SerializedAbilitiesDataSerializedLayer,
-    add_player::CAddPlayer,
-    common::BuildPlatform,
-    move_player::CMovePlayer as CBedrockMovePlayer,
-    player_list::{CPlayerList, PlayerListEntry},
-    set_actor_data::PropertySyncData,
-    update_attributes::{
-        AttributeData as BedrockAttribute, CUpdateAttributes as CBedrockAttributes,
+use pumpkin_protocol::bedrock::{
+    packets::{
+        bidi::BRespawn,
+        client::{
+            CAddPlayer, CMovePlayer as CBedrockMovePlayer, CPlayStatus, CSetActorMotion, CSetTime,
+            CUpdateAbilities, CUpdateAttributes as CBedrockAttributes,
+            player_list::{self, CPlayerList},
+        },
+    },
+    types::{
+        Ability, AnimateAction, AttributeData as BedrockAttribute, MetadataValue, PropertySyncData,
+        RespawnState, Skin, SpawnPositionType, TitleType,
     },
 };
-use pumpkin_protocol::bedrock::server::respawn::{RespawnState, SRespawn as SBedrockRespawn};
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_util::translation::Locale;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -217,7 +219,9 @@ impl BedrockPlayer<'_> {
     }
 
     #[must_use]
-    pub fn client_data(&self) -> Option<Arc<pumpkin_protocol::bedrock::server::login::ClientData>> {
+    pub fn client_data(
+        &self,
+    ) -> Option<Arc<pumpkin_protocol::bedrock::packets::server::login::ClientData>> {
         if let ClientPlatform::Bedrock(client) = self.0.client.as_ref() {
             let data = client.client_data.load();
             (**data).clone()
@@ -324,10 +328,13 @@ use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::IdOr;
 use pumpkin_protocol::PositionFlag;
 use pumpkin_protocol::SoundEvent;
-use pumpkin_protocol::bedrock::client::container_open::CContainerOpen;
-use pumpkin_protocol::bedrock::client::update_block::CUpdateBlock;
-use pumpkin_protocol::bedrock::client::{CUpdateEquip, HORSE_CONTAINER_TYPE};
-use pumpkin_protocol::bedrock::server::actor_event::{ActorEventID, SActorEvent};
+use pumpkin_protocol::bedrock::{
+    packets::{
+        bidi::BActorEvent,
+        client::{CContainerOpen, CUpdateEquip, HORSE_CONTAINER_TYPE},
+    },
+    types::ActorEventID,
+};
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::codec::var_long::VarLong;
 use pumpkin_protocol::codec::var_ulong::VarULong;
@@ -479,14 +486,54 @@ pub const DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
 /// must apply the same gating.
 pub const MINE_BLOCK_EXHAUSTION: f32 = 0.005; // Vanilla: 0.005F
 
-const fn bedrock_container_slot(
+/// Bedrock keeps the slots of these screens in one shared UI container.
+const BEDROCK_UI_CONTAINER: u32 = 124;
+/// The created output slot of the UI container. Only item stack responses may change it.
+const BEDROCK_RESULT_SLOT: u8 = 50;
+
+/// Whether the slots of a screen live in the shared UI container.
+pub(crate) const fn is_bedrock_ui_screen(window_type: Option<WindowType>) -> bool {
+    matches!(
+        window_type,
+        Some(
+            WindowType::Crafting
+                | WindowType::Enchantment
+                | WindowType::Beacon
+                | WindowType::Anvil
+                | WindowType::Grindstone
+                | WindowType::Stonecutter
+                | WindowType::CartographyTable
+                | WindowType::Loom
+                | WindowType::Smithing
+                | WindowType::Merchant
+        )
+    )
+}
+
+/// The container id for slot updates, or `None` for slots the client fills itself.
+const fn bedrock_slot_update_id(
+    window_type: Option<WindowType>,
+    window_id: u32,
+    slot_id: u8,
+) -> Option<u32> {
+    if !is_bedrock_ui_screen(window_type) {
+        Some(window_id)
+    } else if slot_id == BEDROCK_RESULT_SLOT {
+        None
+    } else {
+        Some(BEDROCK_UI_CONTAINER)
+    }
+}
+
+/// The Bedrock container and slot id of a Java container slot.
+pub(crate) const fn bedrock_container_slot(
     window_type: Option<WindowType>,
     slot_idx: usize,
 ) -> Option<(pumpkin_protocol::bedrock::network_item::ContainerName, u8)> {
     use pumpkin_protocol::bedrock::network_item::ContainerName;
     match window_type {
         Some(WindowType::Crafting) => match slot_idx {
-            0 => Some((ContainerName::CreatedOutput, 0)),
+            0 => Some((ContainerName::CreatedOutput, BEDROCK_RESULT_SLOT)),
             1..=9 => Some((ContainerName::CraftingInput, (32 + slot_idx - 1) as u8)),
             _ => None,
         },
@@ -515,55 +562,58 @@ const fn bedrock_container_slot(
             _ => None,
         },
         Some(WindowType::Enchantment) => match slot_idx {
-            0 => Some((ContainerName::EnchantingInput, 0)),
-            1 => Some((ContainerName::EnchantingMaterial, 1)),
+            0 => Some((ContainerName::EnchantingInput, 14)),
+            1 => Some((ContainerName::EnchantingMaterial, 15)),
             _ => None,
         },
         Some(WindowType::Beacon) => match slot_idx {
-            0 => Some((ContainerName::BeaconPayment, 0)),
+            0 => Some((ContainerName::BeaconPayment, 27)),
             _ => None,
         },
         Some(WindowType::Anvil) => match slot_idx {
-            0 => Some((ContainerName::AnvilInput, 0)),
-            1 => Some((ContainerName::AnvilMaterial, 1)),
-            2 => Some((ContainerName::AnvilResultPreview, 2)),
+            0 => Some((ContainerName::AnvilInput, 1)),
+            1 => Some((ContainerName::AnvilMaterial, 2)),
+            2 => Some((ContainerName::AnvilResultPreview, BEDROCK_RESULT_SLOT)),
             _ => None,
         },
         Some(WindowType::Grindstone) => match slot_idx {
-            0 => Some((ContainerName::GrindstoneInput, 0)),
-            1 => Some((ContainerName::GrindstoneAdditional, 1)),
-            2 => Some((ContainerName::GrindstoneResultPreview, 2)),
+            0 => Some((ContainerName::GrindstoneInput, 16)),
+            1 => Some((ContainerName::GrindstoneAdditional, 17)),
+            2 => Some((ContainerName::GrindstoneResultPreview, BEDROCK_RESULT_SLOT)),
             _ => None,
         },
         Some(WindowType::Stonecutter) => match slot_idx {
-            0 => Some((ContainerName::StonecutterInput, 0)),
-            1 => Some((ContainerName::StonecutterResultPreview, 1)),
+            0 => Some((ContainerName::StonecutterInput, 3)),
+            1 => Some((ContainerName::StonecutterResultPreview, BEDROCK_RESULT_SLOT)),
             _ => None,
         },
         Some(WindowType::CartographyTable) => match slot_idx {
-            0 => Some((ContainerName::CartographyInput, 0)),
-            1 => Some((ContainerName::CartographyAdditional, 1)),
-            2 => Some((ContainerName::CartographyResultPreview, 2)),
+            0 => Some((ContainerName::CartographyInput, 12)),
+            1 => Some((ContainerName::CartographyAdditional, 13)),
+            2 => Some((ContainerName::CartographyResultPreview, BEDROCK_RESULT_SLOT)),
             _ => None,
         },
         Some(WindowType::Loom) => match slot_idx {
-            0 => Some((ContainerName::LoomInput, 0)),
-            1 => Some((ContainerName::LoomDye, 1)),
-            2 => Some((ContainerName::LoomMaterial, 2)),
-            3 => Some((ContainerName::LoomResultPreview, 3)),
+            0 => Some((ContainerName::LoomInput, 9)),
+            1 => Some((ContainerName::LoomDye, 10)),
+            2 => Some((ContainerName::LoomMaterial, 11)),
+            3 => Some((ContainerName::LoomResultPreview, BEDROCK_RESULT_SLOT)),
             _ => None,
         },
         Some(WindowType::Smithing) => match slot_idx {
-            0 => Some((ContainerName::SmithingTableTemplate, 0)),
-            1 => Some((ContainerName::SmithingTableInput, 1)),
-            2 => Some((ContainerName::SmithingTableMaterial, 2)),
-            3 => Some((ContainerName::SmithingTableResultPreview, 3)),
+            0 => Some((ContainerName::SmithingTableTemplate, 53)),
+            1 => Some((ContainerName::SmithingTableInput, 51)),
+            2 => Some((ContainerName::SmithingTableMaterial, 52)),
+            3 => Some((
+                ContainerName::SmithingTableResultPreview,
+                BEDROCK_RESULT_SLOT,
+            )),
             _ => None,
         },
         Some(WindowType::Merchant) => match slot_idx {
             0 => Some((ContainerName::Trade2Ingredient1, 4)),
             1 => Some((ContainerName::Trade2Ingredient2, 5)),
-            2 => Some((ContainerName::Trade2ResultPreview, 50)),
+            2 => Some((ContainerName::Trade2ResultPreview, BEDROCK_RESULT_SLOT)),
             _ => None,
         },
         Some(
@@ -853,7 +903,7 @@ pub struct Player {
     /// Ticks spent gliding, vanilla `fallFlyTicks`
     pub fall_fly_ticks: AtomicI32,
     pub fishing_bobber: AtomicI32,
-    pub bedrock_skin: arc_swap::ArcSwap<pumpkin_protocol::bedrock::client::Skin>,
+    pub bedrock_skin: arc_swap::ArcSwap<Skin>,
     pub seen_credits: AtomicBool,
     /// Vanilla `wonGame`: the credits are rolling and the client's `PERFORM_RESPAWN`
     /// takes the player out of the End.
@@ -951,9 +1001,7 @@ impl Player {
     pub const FULL_SLEEP_TICKS: u8 = 100;
     pub const SLEEP_TIMER_RESET_TICKS: u8 = 110;
 
-    pub async fn fetch_skin(
-        properties: &[Property],
-    ) -> Option<pumpkin_protocol::bedrock::client::Skin> {
+    pub async fn fetch_skin(properties: &[Property]) -> Option<Skin> {
         let textures_prop = properties.iter().find(|p| &*p.name == "textures")?;
         let decoded = BASE64_STANDARD
             .decode(textures_prop.value.as_bytes())
@@ -984,7 +1032,7 @@ impl Player {
             }
         }
 
-        let mut skin = pumpkin_protocol::bedrock::client::Skin::steve();
+        let mut skin = Skin::steve();
         skin.set_slim(is_slim);
         skin.image_width = width;
         skin.image_height = height;
@@ -1063,15 +1111,29 @@ impl Player {
         let mut abilities = Abilities::default();
         abilities.set_for_gamemode(gamemode);
 
-        let mut bedrock_skin = pumpkin_protocol::bedrock::client::Skin::steve();
-
-        // Standard_Custom is a shared placeholder. Give fallback skins a stable,
-        // per-player identity so Bedrock never sees duplicate skin IDs.
-        if bedrock_skin.skin_id == "Standard_Custom" {
+        // Clients cache skins by id, so a changed skin needs a new one.
+        let login_skin = client
+            .bedrock()
+            .and_then(|client| (**client.client_data.load()).clone())
+            .and_then(|data| {
+                let skin =
+                    Skin::from_login(&data, format!("pumpkin:{player_uuid}:{}", Uuid::new_v4()));
+                if skin.is_none() {
+                    warn!(
+                        "Bedrock player {player_uuid} sent an invalid skin, using the placeholder"
+                    );
+                }
+                skin
+            });
+        let bedrock_skin = login_skin.unwrap_or_else(|| {
+            // Standard_Custom is a shared placeholder. Give fallback skins a stable,
+            // per-player identity so Bedrock never sees duplicate skin IDs.
+            let mut skin = Skin::steve();
             let skin_id = format!("pumpkin:{player_uuid}");
-            bedrock_skin.skin_id.clone_from(&skin_id);
-            bedrock_skin.full_id = skin_id;
-        }
+            skin.skin_id.clone_from(&skin_id);
+            skin.full_id = skin_id;
+            skin
+        });
 
         let supports_player_loaded = match client.as_ref() {
             ClientPlatform::Java(client) => client.version.load() >= JavaMinecraftVersion::V_1_21_4,
@@ -1521,24 +1583,29 @@ impl Player {
         Some(player)
     }
 
+    #[must_use]
+    fn bedrock_player_list_entry(&self) -> player_list::Entry {
+        player_list::Entry::Add {
+            uuid: self.gameprofile.id,
+            actor_unique_id: i64::from(self.entity_id()).into(),
+            player_name: self.gameprofile.name.clone(),
+            xbl_xuid: String::new(),
+            playfab_id: String::new(),
+            platform_online_id: String::new(),
+            build_platform: BuildPlatform::Unknown,
+            serialized_skin: (**self.bedrock_skin.load()).clone(),
+            is_teacher: false,
+            is_host: false,
+            is_sub_client: self.client.bedrock().is_some_and(|c| c.is_sub_client()),
+            player_color: Color([0; 4]),
+        }
+    }
+
     /// Bedrock tab-list entry -> carries the skin, so it must precede `AddPlayer`.
     #[must_use]
     pub fn bedrock_player_list(&self) -> CPlayerList {
         CPlayerList {
-            action: CPlayerList::ACTION_ADD,
-            entries: vec![PlayerListEntry {
-                uuid: self.gameprofile.id,
-                entity_unique_id: VarLong(i64::from(self.entity_id())),
-                username: self.gameprofile.name.clone(),
-                xuid: String::new(),
-                platform_chat_id: String::new(),
-                build_platform: BuildPlatform::Unknown,
-                skin: (**self.bedrock_skin.load()).clone(),
-                is_teacher: false,
-                is_host: false,
-                is_sub_client: self.client.bedrock().is_some_and(|c| c.is_sub_client()),
-                player_color: [0; 4],
-            }],
+            entries: vec![self.bedrock_player_list_entry()],
         }
     }
 
@@ -1553,9 +1620,11 @@ impl Player {
     }
 
     pub(crate) fn bedrock_player_list_removal(&self) -> CPlayerList {
-        let mut packet = self.bedrock_player_list();
-        packet.action = CPlayerList::ACTION_REMOVE;
-        packet
+        CPlayerList {
+            entries: vec![player_list::Entry::Remove {
+                uuid: self.gameprofile.id,
+            }],
+        }
     }
 
     /// Bedrock remote-player spawn -> the `PlayerList` entry must precede `AddPlayer`.
@@ -1567,13 +1636,13 @@ impl Player {
         let mut entity_data = entity.bedrock_metadata();
         // name tag only shows on the crosshair without this.
         entity_data.set(
-            pumpkin_protocol::bedrock::client::set_actor_data::entity_data_key::ALWAYS_SHOW_NAME_TAG,
-            pumpkin_protocol::bedrock::client::set_actor_data::MetadataValue::Byte(1),
+            pumpkin_protocol::bedrock::packets::client::set_actor_data::entity_data_key::ALWAYS_SHOW_NAME_TAG,
+            MetadataValue::Byte(1),
         );
         let add_player = CAddPlayer {
             uuid: profile.id,
             player_name: profile.name.clone(),
-            target_runtime_id: VarULong(entity_id as u64),
+            target_runtime_id: (entity_id as u64).into(),
             platform_chat_id: String::new(),
             position: entity.pos.load().to_f32_lossy(),
             velocity: entity.velocity.load().to_f32_lossy(),
@@ -1597,7 +1666,7 @@ impl Player {
                 }],
             },
             actor_links: entity.bedrock_actor_links(),
-            passenger_of_block: None,
+            passenger_block_data: None,
             device_id: String::new(),
             build_platform: BuildPlatform::Unknown,
         };
@@ -2107,8 +2176,8 @@ impl Player {
         if matches!(attack_type, AttackType::Critical) {
             let je_packet =
                 CEntityAnimation::new(victim_entity.entity_id.into(), Animation::CriticalEffect);
-            let be_packet = pumpkin_protocol::bedrock::server::animate::SAnimate {
-                action: pumpkin_protocol::bedrock::server::animate::AnimateAction::CriticalHit,
+            let be_packet = pumpkin_protocol::bedrock::packets::bidi::BAnimate {
+                action: AnimateAction::CriticalHit,
                 target_actor_runtime_id: VarULong(victim_entity.entity_id as u64),
                 data: 0.0,
                 swing_source: None,
@@ -2124,8 +2193,8 @@ impl Player {
                 victim_entity.entity_id.into(),
                 Animation::MagicCriticaleffect,
             );
-            let be_packet = pumpkin_protocol::bedrock::server::animate::SAnimate {
-                action: pumpkin_protocol::bedrock::server::animate::AnimateAction::MagicCriticalHit,
+            let be_packet = pumpkin_protocol::bedrock::packets::bidi::BAnimate {
+                action: pumpkin_protocol::bedrock::types::AnimateAction::MagicCriticalHit,
                 target_actor_runtime_id: VarULong(victim_entity.entity_id as u64),
                 data: 0.0,
                 swing_source: None,
@@ -2601,9 +2670,8 @@ impl Player {
                 pitch,
                 dimension.minecraft_name.to_owned(),
             ),
-            &pumpkin_protocol::bedrock::client::CSetSpawnPosition {
-                spawn_position_type:
-                    pumpkin_protocol::bedrock::client::SpawnPositionType::PlayerRespawn,
+            &pumpkin_protocol::bedrock::packets::client::CSetSpawnPosition {
+                spawn_position_type: SpawnPositionType::PlayerRespawn,
                 block_position: final_block_pos,
                 dimension_type: bedrock_dimension.into(),
                 spawn_block_pos: final_block_pos,
@@ -3050,8 +3118,8 @@ impl Player {
             TitleMode::Title => {
                 self.client.try_enqueue_packet_editioned(
                     &CTitleText::new(text),
-                    &pumpkin_protocol::bedrock::client::set_title::CSetTitle::new(
-                        pumpkin_protocol::bedrock::client::TitleType::Title,
+                    &pumpkin_protocol::bedrock::packets::client::set_title::CSetTitle::new(
+                        TitleType::Title,
                         text.clone().get_text(),
                         0,
                         0,
@@ -3062,8 +3130,8 @@ impl Player {
             TitleMode::SubTitle => {
                 self.client.try_enqueue_packet_editioned(
                     &CSubtitle::new(text),
-                    &pumpkin_protocol::bedrock::client::set_title::CSetTitle::new(
-                        pumpkin_protocol::bedrock::client::TitleType::Subtitle,
+                    &pumpkin_protocol::bedrock::packets::client::set_title::CSetTitle::new(
+                        TitleType::Subtitle,
                         text.clone().get_text(),
                         0,
                         0,
@@ -3074,8 +3142,8 @@ impl Player {
             TitleMode::ActionBar => {
                 self.client.try_enqueue_packet_editioned(
                     &CActionBar::new(text),
-                    &pumpkin_protocol::bedrock::client::set_title::CSetTitle::new(
-                        pumpkin_protocol::bedrock::client::TitleType::Actionbar,
+                    &pumpkin_protocol::bedrock::packets::client::set_title::CSetTitle::new(
+                        TitleType::Actionbar,
                         text.clone().get_text(),
                         0,
                         0,
@@ -3089,8 +3157,8 @@ impl Player {
     pub fn send_title_animation(&self, fade_in: i32, stay: i32, fade_out: i32) {
         self.try_enqueue_packet_editioned(
             &CTitleAnimation::new(fade_in, stay, fade_out),
-            &pumpkin_protocol::bedrock::client::set_title::CSetTitle::new(
-                pumpkin_protocol::bedrock::client::TitleType::Times,
+            &pumpkin_protocol::bedrock::packets::client::set_title::CSetTitle::new(
+                TitleType::Times,
                 String::new(),
                 fade_in,
                 stay,
@@ -3206,7 +3274,7 @@ impl Player {
 
     pub fn send_block_change(&self, location: BlockPos, state_id: u16) {
         let je_packet = CBlockUpdate::new(location, (state_id as i32).into());
-        let be_packet = pumpkin_protocol::bedrock::client::update_block::CUpdateBlock::new(
+        let be_packet = pumpkin_protocol::bedrock::packets::client::update_block::CUpdateBlock::new(
             location,
             pumpkin_data::BlockState::to_be_network_id(pumpkin_data::BlockStateId::new_or_air(
                 state_id,
@@ -3222,7 +3290,7 @@ impl Player {
 
     pub fn send_hurt_animation(&self, yaw: f32) {
         let je_packet = CHurtAnimation::new(self.entity_id().into(), yaw);
-        let be_packet = SActorEvent {
+        let be_packet = BActorEvent {
             target_runtime_id: VarULong(self.entity_id() as u64),
             event_id: ActorEventID::Hurt,
             data: VarInt(0),
@@ -3346,7 +3414,10 @@ impl Player {
         self.reset_block_change(location);
         self.try_enqueue_packet_editioned(
             &COpenSignEditor::new(location, is_front_text),
-            &pumpkin_protocol::bedrock::client::open_sign::COpenSign::new(location, is_front_text),
+            &pumpkin_protocol::bedrock::packets::client::open_sign::COpenSign::new(
+                location,
+                is_front_text,
+            ),
         );
     }
 
@@ -3414,9 +3485,9 @@ impl Player {
         self.try_enqueue_packet_editioned(
             &CEntityVelocity::new(self.entity_id().into(), velocity),
             &CSetActorMotion {
-                target_runtime_id: VarULong(self.entity_id() as u64),
+                target_runtime_id: (self.entity_id() as u64).into(),
                 motion: velocity.to_f32_lossy(),
-                tick: VarULong(tick),
+                tick: PlayerInputTick(tick),
             },
         );
     }
@@ -4236,10 +4307,12 @@ impl Player {
                 }
             }
             ClientPlatform::Bedrock(client) => {
-                client.try_enqueue_client_packet(&CUpdateBlock::new(
-                    position,
-                    BlockState::to_be_network_id(state_id),
-                ));
+                client.try_enqueue_client_packet(
+                    &pumpkin_protocol::bedrock::packets::client::CUpdateBlock::new(
+                        position,
+                        BlockState::to_be_network_id(state_id),
+                    ),
+                );
             }
             ClientPlatform::SimulatedPlayer(_) => {}
         }
@@ -5053,7 +5126,7 @@ impl Player {
         let level_info = world.level_info.load();
         self.client.try_enqueue_packet_editioned(
             &CChangeDifficulty::new(level_info.difficulty as u8, level_info.difficulty_locked),
-            &pumpkin_protocol::bedrock::client::CSetDifficulty {
+            &pumpkin_protocol::bedrock::packets::client::CSetDifficulty {
                 difficulty: (level_info.difficulty as u32).into(),
             },
         );
@@ -5742,9 +5815,10 @@ impl Player {
         }
         let queued = self.client.try_enqueue_editioned_tracked(
             &CGameEvent::new(GameEvent::WinGame, 0.0),
-            &pumpkin_protocol::bedrock::client::CShowCredits {
+            &pumpkin_protocol::bedrock::packets::client::CShowCredits {
                 player_runtime_id: (self.entity_id() as u64).into(),
-                credits_state: pumpkin_protocol::bedrock::client::CShowCredits::START.into(),
+                credits_state: pumpkin_protocol::bedrock::packets::client::CShowCredits::START
+                    .into(),
             },
         );
         // Dropped (a plugin, a full buffer): no client would ever end the credits, so
@@ -6026,7 +6100,7 @@ impl Player {
                             0
                         };
                         let pos_f32 = Vector3::new(position.x as f32, position.y as f32, position.z as f32);
-                        let change_dim_packet = pumpkin_protocol::bedrock::client::CChangeDimension {
+                        let change_dim_packet = pumpkin_protocol::bedrock::packets::client::CChangeDimension {
                             dimension_id: bedrock_dimension.into(),
                             position: pos_f32,
                             respawn: false,
@@ -6340,21 +6414,29 @@ impl Player {
     }
 
     /// `MovePlayer` at the current position and rotation, for the own client and watchers
-    pub fn bedrock_move_packet(&self, mode: u8, on_ground: bool, tick: u64) -> CBedrockMovePlayer {
+    pub fn bedrock_move_packet(
+        &self,
+        position_mode: PositionMode,
+        on_ground: bool,
+        tick: u64,
+    ) -> CBedrockMovePlayer {
         let entity = &self.living_entity.entity;
-        CBedrockMovePlayer::new(
-            VarULong(entity.entity_id as u64),
-            self.bedrock_pos().to_f32_lossy(),
-            entity.pitch.load(),
-            entity.yaw.load(),
-            entity.head_yaw.load(),
-            mode,
+        CBedrockMovePlayer {
+            player_runtime_id: (entity.entity_id as u64).into(),
+            position: self.bedrock_pos().to_f32_lossy(),
+            rotation: Vector2::new(entity.pitch.load(), entity.yaw.load()),
+            y_head_rotation: entity.head_yaw.load(),
+            position_mode,
             on_ground,
-            VarULong(0),
-            0,
-            0,
-            VarULong(tick),
-        )
+            riding_runtime_id: ActorRuntimeID(0),
+            teleport_data: (position_mode == PositionMode::Teleport).then_some(
+                MovePlayerTeleportData {
+                    teleport_cause: 0,
+                    teleport_source_entity_type: 0,
+                },
+            ),
+            tick: tick.into(),
+        }
     }
 
     /// Teleports the Bedrock client to the current position. It has no teleport id and
@@ -6367,7 +6449,7 @@ impl Player {
             .teleport_unconfirmed_inputs
             .store(0, Ordering::Relaxed);
         let mut packet = self.bedrock_move_packet(
-            CBedrockMovePlayer::MODE_TELEPORT,
+            PositionMode::Teleport,
             false,
             client.input_tick.load(Ordering::Relaxed),
         );
@@ -6859,7 +6941,7 @@ impl Player {
 
     fn send_bedrock_respawn_state(&self, state: RespawnState) {
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
-            client.try_enqueue_client_packet(&SBedrockRespawn {
+            client.try_enqueue_client_packet(&BRespawn {
                 position: self.bedrock_pos().to_f32_lossy(),
                 state,
                 player_runtime_id: VarULong(self.entity_id() as u64),
@@ -7271,7 +7353,7 @@ impl Player {
     pub fn send_combat_death(&self, death_msg: &TextComponent) {
         self.try_enqueue_packet_editioned(
             &CCombatDeath::new(self.entity_id().into(), death_msg),
-            &SActorEvent {
+            &BActorEvent {
                 target_runtime_id: VarULong(self.entity_id() as u64),
                 event_id: ActorEventID::Death,
                 data: VarInt(0),
@@ -7434,7 +7516,7 @@ impl Player {
 
         self.client.try_enqueue_packet_editioned(
             &CGameEvent::new(GameEvent::ChangeGameMode, gamemode as i32 as f32),
-            &pumpkin_protocol::bedrock::client::set_player_gamemode::CSetPlayerGameType {
+            &pumpkin_protocol::bedrock::packets::client::set_player_game_type::CSetPlayerGameType {
                 player_game_type: gamemode.into(),
             },
         );
@@ -8069,7 +8151,7 @@ impl Player {
             self.entity_id(),
             effect,
             effect.blend,
-            pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
+            pumpkin_protocol::bedrock::packets::client::mob_effect::Event::Add,
         );
         self.try_enqueue_packet_editioned(&je_packet, &be_packet);
     }
@@ -8310,7 +8392,7 @@ impl Player {
 
         self.try_enqueue_packet_editioned(
             &CCloseContainer::new(sync_id.into()),
-            &pumpkin_protocol::bedrock::server::container_close::SContainerClose {
+            &pumpkin_protocol::bedrock::packets::bidi::BContainerClose {
                 container_id: sync_id,
                 container_type: bedrock_window_type,
                 server_initiated_close: true,
@@ -8509,7 +8591,7 @@ impl Player {
                 container_id: sync_id,
                 container_type: bedrock_window_type,
                 position: block_pos.unwrap_or(BlockPos::ZERO),
-                target_entity_id: VarLong(-1),
+                target_actor_id: ActorUniqueID(-1),
             };
 
             self.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);
@@ -8684,7 +8766,7 @@ impl Player {
             container_id: sync_id,
             container_type: bedrock_window_type,
             position: BlockPos::ZERO,
-            target_entity_id: VarLong(-1),
+            target_actor_id: ActorUniqueID(-1),
         };
 
         self.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);
@@ -9136,8 +9218,8 @@ impl Player {
             hand == Hand::Left,
         );
 
-        let be_packet = pumpkin_protocol::bedrock::server::animate::SAnimate {
-            action: pumpkin_protocol::bedrock::server::animate::AnimateAction::SwingArm,
+        let be_packet = pumpkin_protocol::bedrock::packets::bidi::BAnimate {
+            action: AnimateAction::SwingArm,
             target_actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(entity_id as u64),
             data: 0.0,
             swing_source: None,
@@ -9699,14 +9781,14 @@ impl EntityBase for Player {
         send: &mut dyn FnMut(bytes::Bytes),
     ) {
         let (player_list, add_player) = self.bedrock_spawn_packets();
-        let main_hand = pumpkin_protocol::bedrock::client::CMobEquipment {
+        let main_hand = pumpkin_protocol::bedrock::packets::bidi::BMobEquipment {
             target_runtime_id: (self.entity_id() as u64).into(),
             item: (&self.inventory.held_item()).into(),
             slot: 0,
             selected_slot: 0,
             container_id: 0,
         };
-        let off_hand = pumpkin_protocol::bedrock::client::CMobEquipment {
+        let off_hand = pumpkin_protocol::bedrock::packets::bidi::BMobEquipment {
             target_runtime_id: (self.entity_id() as u64).into(),
             item: (&self.inventory.get_slot(PlayerInventory::OFF_HAND_SLOT)).into(),
             slot: 0,
@@ -10603,10 +10685,10 @@ impl InventoryPlayer for Player {
             }
             ClientPlatform::Bedrock(bedrock) => {
                 use pumpkin_protocol::bedrock::{
-                    client::{
+                    network_item::{ContainerName, FullContainerName, NetworkItemStackDescriptor},
+                    packets::client::{
                         inventory_content::CInventoryContent, inventory_slot::CInventorySlot,
                     },
-                    network_item::{ContainerName, FullContainerName, NetworkItemStackDescriptor},
                 };
                 use pumpkin_protocol::codec::var_uint::VarUInt;
 
@@ -10744,9 +10826,12 @@ impl InventoryPlayer for Player {
                             || bedrock_container_slot(window_type, slot_idx),
                             |equip_slot| bedrock_mount_slot(equip_slot, slot_idx),
                         );
-                        if let Some((container_name, slot_id)) = bedrock_slot {
+                        if let Some((container_name, slot_id)) = bedrock_slot
+                            && let Some(container_id) =
+                                bedrock_slot_update_id(window_type, window_id, slot_id)
+                        {
                             let bedrock_packet = CInventorySlot {
-                                container_id: VarUInt(window_id),
+                                container_id: VarUInt(container_id),
                                 slot: VarUInt(u32::from(slot_id)),
                                 full_container_name: Some(FullContainerName {
                                     container_name,
@@ -10781,8 +10866,8 @@ impl InventoryPlayer for Player {
             }
             ClientPlatform::Bedrock(bedrock) => {
                 use pumpkin_protocol::bedrock::{
-                    client::inventory_slot::CInventorySlot,
                     network_item::{ContainerName, FullContainerName, NetworkItemStackDescriptor},
+                    packets::client::inventory_slot::CInventorySlot,
                 };
                 use pumpkin_protocol::codec::var_uint::VarUInt;
 
@@ -10808,8 +10893,13 @@ impl InventoryPlayer for Player {
                                     || bedrock_container_slot(window_type, slot_idx),
                                     |equip_slot| bedrock_mount_slot(equip_slot, slot_idx),
                                 )
-                                .map(|(container_name, slot_id)| {
-                                    (window_id as u32, container_name, slot_id)
+                                .and_then(|(container_name, slot_id)| {
+                                    let container_id = bedrock_slot_update_id(
+                                        window_type,
+                                        window_id as u32,
+                                        slot_id,
+                                    )?;
+                                    Some((container_id, container_name, slot_id))
                                 })
                         } else {
                             let inv_slot = slot_idx - container_slots;
@@ -10856,8 +10946,8 @@ impl InventoryPlayer for Player {
             }
             ClientPlatform::Bedrock(bedrock) => {
                 use pumpkin_protocol::bedrock::{
-                    client::inventory_content::CInventoryContent,
                     network_item::{ContainerName, FullContainerName, NetworkItemStackDescriptor},
+                    packets::client::inventory_content::CInventoryContent,
                 };
                 use pumpkin_protocol::codec::var_uint::VarUInt;
 
@@ -10892,7 +10982,7 @@ impl InventoryPlayer for Player {
                 }
             }
             ClientPlatform::Bedrock(bedrock) => {
-                use pumpkin_protocol::bedrock::client::container_set_data::CContainerSetData;
+                use pumpkin_protocol::bedrock::packets::client::container_set_data::CContainerSetData;
 
                 let container_id = packet.window_id.0 as u8;
                 let value = i32::from(packet.value);
@@ -10961,7 +11051,7 @@ impl InventoryPlayer for Player {
     fn enqueue_set_held_item_packet(&self, packet: &CSetSelectedSlot) {
         self.try_enqueue_packet_editioned(
             packet,
-            &pumpkin_protocol::bedrock::client::CPlayerHotbar {
+            &pumpkin_protocol::bedrock::packets::bidi::BPlayerHotbar {
                 selected_slot: pumpkin_protocol::codec::var_uint::VarUInt(packet.slot as u32),
                 container_id: 0,
                 should_select_slot: true,
@@ -11188,8 +11278,8 @@ impl InventoryPlayer for Player {
 #[cfg(test)]
 mod tests {
     use super::{
-        Player, bedrock_container_slot, bedrock_container_type, read_last_death_location,
-        read_root_vehicle, write_last_death_location, write_root_vehicle,
+        Player, bedrock_container_slot, bedrock_container_type, bedrock_slot_update_id,
+        read_last_death_location, read_root_vehicle, write_last_death_location, write_root_vehicle,
     };
     use crate::test_support::TestServer;
     use crate::{
@@ -11415,6 +11505,29 @@ mod tests {
         assert_eq!(
             bedrock_container_slot(Some(WindowType::BrewingStand), 3),
             Some((ContainerName::BrewingStandInput, 3))
+        );
+        assert_eq!(
+            bedrock_slot_update_id(Some(WindowType::Furnace), 7, 0),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn bedrock_ui_screens_use_the_shared_container() {
+        for (window_type, slot_idx, slot_id) in [
+            (WindowType::Stonecutter, 0, 3),
+            (WindowType::Smithing, 0, 53),
+            (WindowType::Smithing, 1, 51),
+            (WindowType::Smithing, 2, 52),
+        ] {
+            let (_, id) = bedrock_container_slot(Some(window_type), slot_idx).unwrap();
+            assert_eq!(id, slot_id);
+            assert_eq!(bedrock_slot_update_id(Some(window_type), 7, id), Some(124));
+        }
+        let (_, result) = bedrock_container_slot(Some(WindowType::Smithing), 3).unwrap();
+        assert_eq!(
+            bedrock_slot_update_id(Some(WindowType::Smithing), 7, result),
+            None
         );
     }
 

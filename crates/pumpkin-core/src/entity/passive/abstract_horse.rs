@@ -22,11 +22,12 @@ use pumpkin_inventory::inventory::{SimpleInventory, sync_read_items_from_nbt};
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
-use pumpkin_protocol::bedrock::client::set_actor_data::{
-    MetadataValue, SyncedActorDataList, entity_data_flag, entity_data_key,
+use pumpkin_protocol::bedrock::packets::client::update_equip::HORSE_CONTAINER_TYPE;
+use pumpkin_protocol::bedrock::types::ActorEventID;
+use pumpkin_protocol::bedrock::{
+    packets::client::set_actor_data::{entity_data_flag, entity_data_key},
+    types::{MetadataValue, SyncedActorDataList},
 };
-use pumpkin_protocol::bedrock::client::update_equip::HORSE_CONTAINER_TYPE;
-use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
@@ -1390,7 +1391,7 @@ macro_rules! abstract_horse_mob_hooks {
 
         fn mob_bedrock_spawn_metadata(
             &self,
-        ) -> Option<pumpkin_protocol::bedrock::client::set_actor_data::SyncedActorDataList> {
+        ) -> Option<pumpkin_protocol::bedrock::types::SyncedActorDataList> {
             let mut data = self
                 .mob_metadata()
                 .map(|meta| meta.to_bedrock_actor_data())

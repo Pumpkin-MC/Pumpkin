@@ -13,7 +13,7 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::{
-    client::level_event::CCreakingHeartTrail, server::actor_event::ActorEventID,
+    packets::client::level_event::CCreakingHeartTrail, types::ActorEventID,
 };
 use pumpkin_util::math::{
     boundingbox::BoundingBox, position::BlockPos, vector3::Vector3, wrap_degrees,

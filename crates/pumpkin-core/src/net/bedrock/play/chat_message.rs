@@ -6,7 +6,7 @@ impl BedrockClient {
         &self,
         server: &Arc<Server>,
         player: &Arc<Player>,
-        packet: SText<'_>,
+        packet: BText<'_>,
     ) {
         player.update_last_action_time();
         if player.check_chat_spam(server, crate::entity::player::SpamType::Chat) {
@@ -16,7 +16,7 @@ impl BedrockClient {
 
         send_cancellable! {{
             server;
-            PlayerChatEvent::new(player.clone(), packet.message.into_owned(), vec![], None);
+            PlayerChatEvent::new(player.clone(), packet.body.into_message().into_owned(), vec![], None);
 
             'after: {
                 info!("<chat> {}: {}", gameprofile.name, event.message);
@@ -36,7 +36,7 @@ impl BedrockClient {
 
                 // TODO: Implement secure signing for Bedrock chat.
                 let je_packet = CSystemChatMessage::new(&decorated_message, false);
-                let be_packet = SText::chat_with_xuid(
+                let be_packet = BText::chat_with_xuid(
                     message,
                     gameprofile.name.clone(),
                     String::new(),
@@ -57,7 +57,13 @@ mod tests {
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
     use pumpkin_data::dimension::Dimension;
     use pumpkin_protocol::{
-        bedrock::server::text::SText, codec::var_uint::VarUInt, packet::Packet, serial::PacketRead,
+        bedrock::{
+            packets::bidi::BText,
+            types::{AuthorAndMessageType, TextPacketBody},
+        },
+        codec::var_uint::VarUInt,
+        packet::Packet,
+        serial::PacketRead,
     };
     use pumpkin_util::{GameMode, text::TextComponent};
     use uuid::Uuid;
@@ -76,6 +82,7 @@ mod tests {
         server::Server,
     };
 
+    #[expect(clippy::too_many_lines)]
     #[tokio::test]
     async fn bedrock_chat_spans_dimensions_with_chat_reports_enabled()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -127,7 +134,7 @@ mod tests {
         };
 
         let message = "Bedrock chat across dimensions";
-        let packet = SText::chat_with_xuid(message.into(), "Sender".into(), "12345".into(), None);
+        let packet = BText::chat_with_xuid(message.into(), "Sender".into(), "12345".into(), None);
         sender_client
             .handle_chat_message(&server, sender, packet)
             .await;
@@ -137,10 +144,16 @@ mod tests {
             return Err(format!("expected one Bedrock chat packet, got {}", packets.len()).into());
         };
         let mut payload = packet.as_ref();
-        assert_eq!(VarUInt::read(&mut payload)?.0 as i32, SText::PACKET_ID);
-        let received = SText::read(&mut payload)?;
-        assert_eq!(received.message, message);
-        assert_eq!(received.source_name, "Sender");
+        assert_eq!(VarUInt::read(&mut payload)?.0 as i32, BText::PACKET_ID);
+        let received = BText::read(&mut payload)?;
+        assert_eq!(
+            received.body,
+            TextPacketBody::AuthorAndMessage {
+                r#type: AuthorAndMessageType::Chat,
+                player_name: "Sender".into(),
+                message: message.into(),
+            }
+        );
         assert!(received.xuid.is_empty());
 
         let tracked_before = viewer
@@ -166,8 +179,8 @@ mod tests {
         let packets = test_packets(recipient).await;
         assert_eq!(packets.len(), 1);
         let mut payload = packets[0].as_ref();
-        assert_eq!(VarUInt::read(&mut payload)?.0 as i32, SText::PACKET_ID);
-        assert_eq!(SText::read(&mut payload)?.message, message);
+        assert_eq!(VarUInt::read(&mut payload)?.0 as i32, BText::PACKET_ID);
+        assert_eq!(BText::read(&mut payload)?.body.into_message(), message);
         let cache = viewer
             .signature_cache
             .lock()

@@ -142,7 +142,7 @@ async fn bedrock_pairing_tracks_pose_and_the_last_synchronized_heartbeat() -> Te
     let entity = body.get_entity();
     let interval = || {
         let data = body.mob_bedrock_spawn_metadata()?;
-        match data.0.get(&key::HEARTBEAT_INTERVAL_TICKS)? {
+        match data.get(key::HEARTBEAT_INTERVAL_TICKS)? {
             MetadataValue::Int(ticks) => Some(*ticks),
             _ => None,
         }
@@ -732,7 +732,7 @@ async fn distant_projectile_primes_the_next_shot_after_the_projectile_disappears
 
 async fn sonic_packets(player: &crate::entity::player::Player) -> usize {
     use pumpkin_protocol::{
-        Packet, bedrock::client::level_event::CSonicExplosion, codec::var_uint::VarUInt,
+        Packet, bedrock::packets::client::level_event::CSonicExplosion, codec::var_uint::VarUInt,
         serial::PacketRead,
     };
     let client = player.client.bedrock().unwrap();
@@ -756,7 +756,7 @@ impl EventRwHandler<crate::plugin::server::packet::PacketSentEvent> for MoveOnBo
         event: &'a mut crate::plugin::server::packet::PacketSentEvent,
     ) -> BoxFuture<'a, ()> {
         use pumpkin_protocol::{
-            Packet, bedrock::client::level_event::CSonicExplosion, serial::PacketRead,
+            Packet, bedrock::packets::client::level_event::CSonicExplosion, serial::PacketRead,
         };
         Box::pin(async move {
             if event.packet_id == CSonicExplosion::PACKET_ID
@@ -1416,7 +1416,7 @@ async fn bedrock_retries_rejected_metadata_and_removal_during_a_swing_stops_dama
     };
     use pumpkin_protocol::{
         Packet,
-        bedrock::{client::CSetActorData, server::SActorEvent},
+        bedrock::{packets::bidi::BActorEvent, packets::client::CSetActorData},
     };
     use std::sync::atomic::AtomicUsize;
 
@@ -1440,7 +1440,7 @@ async fn bedrock_retries_rejected_metadata_and_removal_during_a_swing_stops_dama
                         assert_eq!(charging, attempt < 3);
                         event.cancelled = attempt < 2;
                     }
-                } else if event.packet_id == SActorEvent::PACKET_ID {
+                } else if event.packet_id == BActorEvent::PACKET_ID {
                     let world = self.body.get_entity().world.load_full();
                     world.remove_entity(self.body.as_ref());
                 }
@@ -1586,7 +1586,7 @@ async fn bedrock_metadata_retry_belongs_only_to_the_rejecting_pairing() -> TestR
     };
     use pumpkin_protocol::{
         Packet,
-        bedrock::client::{CAddActor, CSetActorData},
+        bedrock::packets::client::{CAddActor, CSetActorData},
         codec::var_long::VarLong,
         serial::PacketRead,
     };
@@ -1687,7 +1687,7 @@ async fn replacing_the_brain_on_charge_prevents_the_java_charge_event() -> TestR
     use pumpkin_data::packet::{CURRENT_MC_VERSION, clientbound::play::ENTITY_EVENT};
     use pumpkin_protocol::{
         Packet,
-        bedrock::client::CSetActorData,
+        bedrock::packets::client::CSetActorData,
         java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder},
     };
     use std::sync::atomic::AtomicBool;
@@ -1962,7 +1962,7 @@ async fn brain_load_during_emergence_exit_recovers_only_an_orphaned_pose() -> Te
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn brain_replaced_during_dig_metadata_releases_the_committed_pose() -> TestResult {
-    use pumpkin_protocol::{Packet, bedrock::client::CSetActorData};
+    use pumpkin_protocol::{Packet, bedrock::packets::client::CSetActorData};
     use std::sync::atomic::AtomicBool;
 
     struct Reload(Arc<WardenEntity>, NbtCompound, AtomicBool);
@@ -2155,7 +2155,7 @@ fn warden_with_restored_travel(world: &Arc<World>) -> Arc<WardenEntity> {
 
 fn is_vibration_signal(kind: i32, mut payload: &[u8]) -> bool {
     use pumpkin_protocol::{
-        Packet, bedrock::client::level_event::CVibrationSignal, serial::PacketRead,
+        Packet, bedrock::packets::client::level_event::CVibrationSignal, serial::PacketRead,
     };
     kind == CVibrationSignal::PACKET_ID
         && VarInt::read(&mut payload).is_ok_and(|event| event == CVibrationSignal::EVENT_ID)
@@ -2168,7 +2168,7 @@ impl EventRwHandler<PacketSentEvent> for ChargeOnSpawn {
         _: &'a Arc<Server>,
         event: &'a mut PacketSentEvent,
     ) -> BoxFuture<'a, ()> {
-        use pumpkin_protocol::{Packet, bedrock::client::CAddActor};
+        use pumpkin_protocol::{Packet, bedrock::packets::client::CAddActor};
         Box::pin(async move {
             if event.packet_id == CAddActor::PACKET_ID {
                 event.cancelled = !matches!(self.1, SpawnDecision::Accept);
@@ -2179,7 +2179,7 @@ impl EventRwHandler<PacketSentEvent> for ChargeOnSpawn {
                 }
                 if matches!(self.1, SpawnDecision::Unrelated) {
                     event.extra_packets.push((
-                        pumpkin_protocol::bedrock::client::CSetTime::PACKET_ID,
+                        pumpkin_protocol::bedrock::packets::client::CSetTime::PACKET_ID,
                         bytes::Bytes::from_static(&[0]),
                     ));
                 }
@@ -2194,7 +2194,7 @@ async fn check_charge_pairing(decision: SpawnDecision) -> TestResult {
     use crate::net::bedrock::nethernet::test_packets;
     use pumpkin_protocol::{
         Packet,
-        bedrock::client::{
+        bedrock::packets::client::{
             CAddActor, CSetActorData, CSetActorMotion, level_event::CVibrationSignal,
         },
         codec::var_uint::VarUInt,
@@ -2235,7 +2235,7 @@ async fn check_charge_pairing(decision: SpawnDecision) -> TestResult {
     world.send_entity_status(
         body.get_entity(),
         pumpkin_data::entity::EntityStatus::StartAttacking,
-        pumpkin_protocol::bedrock::server::ActorEventID::StartAttacking,
+        pumpkin_protocol::bedrock::types::ActorEventID::StartAttacking,
     );
     assert!(body.prepare_mob_tick());
     assert!(body.prepare_mob_tick());
@@ -2245,7 +2245,7 @@ async fn check_charge_pairing(decision: SpawnDecision) -> TestResult {
         for packet in test_packets(client).await {
             let mut payload = packet.as_ref();
             let kind = VarUInt::read(&mut payload)?.0 as i32;
-            if kind == pumpkin_protocol::bedrock::server::actor_event::SActorEvent::PACKET_ID {
+            if kind == pumpkin_protocol::bedrock::packets::bidi::BActorEvent::PACKET_ID {
                 assert!(
                     !Arc::ptr_eq(viewer, &late)
                         || matches!(decision, SpawnDecision::Accept | SpawnDecision::Replace)
@@ -2302,7 +2302,7 @@ async fn stale_vibration_extra_is_dropped_only_for_the_unpaired_actor() -> TestR
     use crate::{net::bedrock::nethernet::test_packets, plugin::server::packet::PacketSentEvent};
     use pumpkin_protocol::{
         Packet,
-        bedrock::client::level_event::{CVibrationSignal, VibrationTarget},
+        bedrock::packets::client::level_event::{CVibrationSignal, VibrationTarget},
         codec::var_uint::VarUInt,
         serial::{PacketRead, PacketWrite},
     };
@@ -2391,7 +2391,8 @@ async fn check_retry_delivery(delivery: Delivery) -> TestResult {
     };
     use pumpkin_data::dimension::Dimension;
     use pumpkin_protocol::{
-        Packet, bedrock::client::CSetActorData, codec::var_uint::VarUInt, serial::PacketRead,
+        Packet, bedrock::packets::client::CSetActorData, codec::var_uint::VarUInt,
+        serial::PacketRead,
     };
     struct DeliveryObserver {
         delivery: Delivery,

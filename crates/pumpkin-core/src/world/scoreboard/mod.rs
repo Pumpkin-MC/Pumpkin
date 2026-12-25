@@ -8,10 +8,10 @@ use std::sync::{
 use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
 use pumpkin_protocol::{
     BClientPacket, ClientPacket, NumberFormat,
-    bedrock::client::{
+    bedrock::packets::client::{
         remove_objective::CRemoveObjective as BRemoveObjective,
         set_display_objective::CSetDisplayObjective as BSetDisplayObjective,
-        set_score::{CSetScore as BSetScore, ScoreEntry as BScoreEntry},
+        set_score::{CSetScore as BSetScore, ChangeFakePlayerScore, RemoveScore, ScoreInfo},
     },
     codec::var_int::VarInt,
     java::client::play::{
@@ -864,8 +864,7 @@ impl Scoreboard {
         }
         if self.is_displayed_on_bedrock(objective_name) {
             target.send_bedrock(&BSetScore {
-                action: VarInt(1),
-                entries: vec![bedrock_score_entry(entity_name, objective_name, 0)],
+                entries: vec![bedrock_score_removal(entity_name, objective_name)],
             });
         }
     }
@@ -876,7 +875,7 @@ impl Scoreboard {
         let mut be_entries = Vec::new();
         for (obj_name, obj_scores) in &self.scores {
             if obj_scores.contains_key(entity_name) && self.is_displayed_on_bedrock(obj_name) {
-                be_entries.push(bedrock_score_entry(entity_name, obj_name, 0));
+                be_entries.push(bedrock_score_removal(entity_name, obj_name));
             }
         }
 
@@ -886,7 +885,6 @@ impl Scoreboard {
         }
         if !be_entries.is_empty() {
             target.send_bedrock(&BSetScore {
-                action: VarInt(1),
                 entries: be_entries,
             });
         }
@@ -1489,7 +1487,7 @@ pub struct BedrockScoreboard {
 }
 
 fn bedrock_score_batches(
-    entries: impl Iterator<Item = BScoreEntry>,
+    entries: impl Iterator<Item = ChangeFakePlayerScore>,
 ) -> impl Iterator<Item = BSetScore> {
     // Leave room for the batch header and worst-case Deflate expansion.
     const PAYLOAD_BUDGET: usize = MAX_FRAME_SIZE / 2;
@@ -1497,9 +1495,7 @@ fn bedrock_score_batches(
     const MAX_ROW_OVERHEAD: usize = 1 + (1 + "changefakeplayer".len()) + 10 + 2 * 5 + 4;
     let mut entries = entries
         .filter_map(|entry| {
-            let size = MAX_ROW_OVERHEAD
-                + entry.objective_name.len().max(1)
-                + entry.custom_name.len().max(1);
+            let size = MAX_ROW_OVERHEAD + entry.objective_name.len() + entry.fake_player_name.len();
             if size > PAYLOAD_BUDGET {
                 warn!("Scoreboard entry exceeds the Bedrock replay limit");
                 return None;
@@ -1509,42 +1505,52 @@ fn bedrock_score_batches(
         .peekable();
     std::iter::from_fn(move || {
         let (first, mut size) = entries.next()?;
-        let mut batch = vec![first];
+        let mut batch = vec![ScoreInfo::ChangeFakePlayer(first)];
         while let Some((entry, entry_size)) =
             entries.next_if(|(_, next_size)| size + next_size <= PAYLOAD_BUDGET)
         {
             size += entry_size;
-            batch.push(entry);
+            batch.push(ScoreInfo::ChangeFakePlayer(entry));
         }
-        Some(BSetScore {
-            action: VarInt(0),
-            entries: batch,
-        })
+        Some(BSetScore { entries: batch })
     })
 }
 
-fn bedrock_score_entry(entity_name: &str, objective_name: &str, value: i32) -> BScoreEntry {
+fn bedrock_scoreboard_id(entity_name: &str, objective_name: &str) -> i64 {
     // IDs must survive string reallocations, score changes and scoreboard replay.
     let mut hasher = DefaultHasher::new();
     (entity_name, objective_name).hash(&mut hasher);
-    BScoreEntry {
-        scoreboard_id: i64::from_ne_bytes(hasher.finish().to_ne_bytes()),
-        objective_name: objective_name.to_owned(),
-        score: VarInt(value),
-        entry_type: VarInt(3), // Fake player / Literal
-        entity_unique_id: 0,
-        custom_name: entity_name.to_owned(),
-    }
+    i64::from_ne_bytes(hasher.finish().to_ne_bytes())
+}
+
+fn bedrock_score_entry(
+    entity_name: &str,
+    objective_name: &str,
+    value: i32,
+) -> ChangeFakePlayerScore {
+    let non_empty = |name: &str| if name.is_empty() { " " } else { name }.to_owned();
+    ChangeFakePlayerScore::new(
+        bedrock_scoreboard_id(entity_name, objective_name),
+        non_empty(objective_name),
+        value,
+        non_empty(entity_name),
+    )
+}
+
+fn bedrock_score_removal(entity_name: &str, objective_name: &str) -> ScoreInfo {
+    ScoreInfo::Remove(RemoveScore::new(
+        bedrock_scoreboard_id(entity_name, objective_name),
+        (!objective_name.is_empty()).then(|| objective_name.to_owned()),
+    ))
 }
 
 fn bedrock_score_update(score: &ScoreboardScore) -> BSetScore {
     BSetScore {
-        action: VarInt(0),
-        entries: vec![bedrock_score_entry(
+        entries: vec![ScoreInfo::ChangeFakePlayer(bedrock_score_entry(
             &score.entity_name,
             &score.objective_name,
             score.value.0,
-        )],
+        ))],
     }
 }
 
@@ -1656,7 +1662,6 @@ impl BedrockScoreboard {
         let mut batches = bedrock_score_batches(rows).peekable();
         if batches.peek().is_none() {
             packets.push(BedrockObjectivePacket::Scores(BSetScore {
-                action: VarInt(0),
                 entries: Vec::new(),
             }));
         }
@@ -1769,8 +1774,11 @@ impl BedrockScoreboard {
             None,
         );
         let be_score = BSetScore {
-            action: VarInt(0),
-            entries: vec![bedrock_score_entry(entity_name, objective_name, value)],
+            entries: vec![ScoreInfo::ChangeFakePlayer(bedrock_score_entry(
+                entity_name,
+                objective_name,
+                value,
+            ))],
         };
         ScoreboardTarget::send_editioned(
             player,
@@ -1809,8 +1817,7 @@ impl BedrockScoreboard {
 
     pub fn remove_score(&mut self, player: &Player, entity_name: &str, objective_name: &str) {
         let be_score = BSetScore {
-            action: VarInt(1),
-            entries: vec![bedrock_score_entry(entity_name, objective_name, 0)],
+            entries: vec![bedrock_score_removal(entity_name, objective_name)],
         };
         ScoreboardTarget::send_editioned(
             player,
@@ -1826,12 +1833,11 @@ impl BedrockScoreboard {
 
     pub fn reset_scores_for_entity(&mut self, player: &Player, entity_name: &str) {
         let be_score = BSetScore {
-            action: VarInt(1),
             entries: self
                 .scores
-                .iter()
-                .filter(|((entity, _), _)| entity == entity_name)
-                .map(|((entity, objective), value)| bedrock_score_entry(entity, objective, *value))
+                .keys()
+                .filter(|(entity, _)| entity == entity_name)
+                .map(|(entity, objective)| bedrock_score_removal(entity, objective))
                 .collect(),
         };
         ScoreboardTarget::send_editioned(
@@ -2085,8 +2091,8 @@ mod tests {
             "Kills",
             BedrockSortOrder::Ascending,
         );
-        for value in 0..3 {
-            board = board.score(format!("{value}{}", "é".repeat(450_000)), "kills", value);
+        for value in 0..60 {
+            board = board.score(format!("{value}{}", "é".repeat(16_000)), "kills", value);
         }
         let packets = board.build().objective_packets("kills");
         let [
@@ -2108,10 +2114,13 @@ mod tests {
             let mut frame = Vec::new();
             encoder.write_packet(batch, &mut frame)?;
             assert!(frame.len() - 1 <= MAX_FRAME_SIZE);
-            scores.extend(batch.entries.iter().map(|entry| entry.score.0));
+            scores.extend(batch.entries.iter().filter_map(|entry| match entry {
+                ScoreInfo::ChangeFakePlayer(score) => Some(score.score_value),
+                _ => None,
+            }));
         }
         scores.sort_unstable();
-        assert_eq!(scores, [0, 1, 2]);
+        assert!(scores.into_iter().eq(0..60));
         Ok(())
     }
 
@@ -2132,9 +2141,8 @@ mod tests {
             bedrock_score_entry("§fRank: None", "voxel_board", 7).scoreboard_id
         );
         assert_eq!(original.objective_name, "voxel_board");
-        assert_eq!(original.custom_name, name);
-        assert_eq!(original.score.0, 7);
-        assert_eq!(original.entry_type.0, 3);
+        assert_eq!(original.fake_player_name, name);
+        assert_eq!(original.score_value, 7);
     }
 
     #[test]
@@ -2195,18 +2203,19 @@ mod tests {
                 assert_eq!(display.objective_display_name, title);
                 assert_eq!(display.sort_order.0, 1);
             }
-            assert_eq!(scores.action.0, 0);
             assert_eq!(scores.entries.len(), rows.len());
             let mut ids = FxHashMap::default();
             for entry in &scores.entries {
+                let ScoreInfo::ChangeFakePlayer(entry) = entry else {
+                    return Err("Expected a fake player score row".into());
+                };
                 assert_eq!(entry.objective_name, "voxel_board");
                 let expected = rows
                     .iter()
-                    .find(|(name, _)| *name == entry.custom_name)
+                    .find(|(name, _)| *name == entry.fake_player_name)
                     .ok_or("Unexpected score row")?;
-                assert_eq!(entry.score.0, expected.1);
-                assert_eq!(entry.entry_type.0, 3);
-                ids.insert(entry.custom_name.clone(), entry.scoreboard_id);
+                assert_eq!(entry.score_value, expected.1);
+                ids.insert(entry.fake_player_name.clone(), entry.scoreboard_id);
             }
             if let Some(previous) = previous_ids {
                 assert_eq!(ids, previous);

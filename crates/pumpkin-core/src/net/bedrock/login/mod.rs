@@ -8,21 +8,15 @@ use crate::{
 use arc_swap::ArcSwap;
 use pumpkin_auth::jwt::AuthError;
 use pumpkin_protocol::bedrock::{
-    client::{
-        network_settings::CNetworkSettings, play_status::CPlayStatus,
-        resource_pack_chunk_data::CResourcePackChunkData,
-        resource_pack_data_info::CResourcePackDataInfo,
-        resource_pack_stack::CResourcePackStackPacket, resource_packs_info::CResourcePacksInfo,
-        start_game::Experiments,
+    packets::{
+        bidi::{BResourcePackChunkData, BResourcePackChunkRequest, BResourcePackDataInfo},
+        client::{CNetworkSettings, CPlayStatus, CResourcePackStackPacket, CResourcePacksInfo},
+        server::{
+            ClientData, SLogin, SRequestNetworkSettings, SResourcePackClientResponse,
+            SSubClientLogin,
+        },
     },
-    server::{
-        login::SLogin, request_network_settings::SRequestNetworkSettings,
-        resource_pack_chunk_request::SResourcePackChunkRequest, sub_client_login::SSubClientLogin,
-    },
-};
-use pumpkin_protocol::bedrock::{
-    client::{resource_pack_stack::PackInstanceId, resource_packs_info::PackInfoData},
-    server::{login::ClientData, resource_pack_client_response::SResourcePackClientResponse},
+    types::{Experiments, PackInfoData},
 };
 use pumpkin_util::version::BedrockMinecraftVersion;
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};

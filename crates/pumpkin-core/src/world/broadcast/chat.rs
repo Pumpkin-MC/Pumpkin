@@ -6,7 +6,7 @@ use pumpkin_data::world::RAW;
 use pumpkin_protocol::java::client::play::CDisguisedChatMessage;
 use pumpkin_protocol::java::client::play::CSystemChatMessage;
 use pumpkin_protocol::{
-    bedrock::server::text::SText, codec::var_int::VarInt, java::server::play::SChatMessage,
+    bedrock::packets::bidi::BText, codec::var_int::VarInt, java::server::play::SChatMessage,
 };
 use pumpkin_util::text::TextComponent;
 use std::sync::Arc;
@@ -23,7 +23,7 @@ impl World {
     pub(crate) fn component_to_bedrock_text(
         message: &TextComponent,
         locale: pumpkin_util::translation::Locale,
-    ) -> SText<'static> {
+    ) -> BText<'static> {
         match &*message.0.content {
             pumpkin_util::text::TextContent::Translate {
                 translate,
@@ -36,12 +36,12 @@ impl World {
                         .iter()
                         .map(pumpkin_util::text::TextComponentBase::to_bedrock_string)
                         .collect();
-                    SText::translation(message.0.to_bedrock_translation_message(key), parameters)
+                    BText::translation(message.0.to_bedrock_translation_message(key), parameters)
                 } else {
-                    SText::system_message(message.0.to_bedrock_legacy(locale))
+                    BText::system_message(message.0.to_bedrock_legacy(locale))
                 }
             }
-            _ => SText::system_message(message.0.to_bedrock_legacy(locale)),
+            _ => BText::system_message(message.0.to_bedrock_legacy(locale)),
         }
     }
 
@@ -52,7 +52,7 @@ impl World {
         chat_type: u8,
         target_name: Option<&TextComponent>,
     ) {
-        let be_packet = SText::new(message.clone().get_text(), sender_name.clone().get_text());
+        let be_packet = BText::new(message.clone().get_text(), sender_name.clone().get_text());
         let je_packet =
             CDisguisedChatMessage::new(message, (chat_type + 1).into(), sender_name, target_name);
 

@@ -21,37 +21,26 @@ use pumpkin_protocol::{
     BClientPacket, PacketDecodeError, RawPacket,
     bedrock::{
         BEDROCK_GAME_PACKET, SubClient,
-        client::{
-            client_cache_miss_response::{CClientCacheMissResponse, MissingBlobData},
-            disconnect::CDisconnect,
-        },
-        network_stack_latency::NetworkStackLatency,
         packet_decoder::BedrockBatchDecoder,
         packet_encoder::BedrockBatchEncoder,
-        server::{
-            actor_event::SActorEvent, animate::SAnimate, block_actor_data::SBlockActorData,
-            block_pick_request::SBlockPickRequest,
-            client_cache_blob_status::SClientCacheBlobStatus,
-            client_cache_status::SClientCacheStatus,
-            client_movement_prediction_sync::SClientMovementPredictionSync,
-            command_request::SCommandRequest, container_close::SContainerClose,
-            cursor_item_drag::SCursorItemDrag, disconnect::SDisconnect, emote::SEmote,
-            emote_list::SEmoteList, interact::SInteract,
-            inventory_transaction::SInventoryTransaction, item_stack_request::SItemStackRequest,
-            loading_screen::SLoadingScreen, login::SLogin, matchmaking_cancel::SMatchmakingCancel,
-            mob_equipment::SMobEquipment, modal_form_response::SModalFormResponse,
-            packet_violation_warning::SPacketViolationWarning, player_action::SPlayerAction,
-            player_auth_input::SPlayerAuthInput, player_hotbar::SPlayerHotbar,
-            register_audio_content::SRegisterAudioContent, request_ability::SRequestAbility,
-            request_chunk_radius::SRequestChunkRadius,
-            request_network_settings::SRequestNetworkSettings,
-            resource_pack_chunk_request::SResourcePackChunkRequest,
-            resource_pack_client_response::SResourcePackClientResponse, respawn::SRespawn,
-            set_local_player_as_initialized::SSetLocalPlayerAsInitialized,
-            set_player_inventory_options::SSetPlayerInventoryOptions, show_credits::SShowCredits,
-            stonecutter_set_recipe::SStonecutterSetRecipe, sub_client_login::SSubClientLogin,
-            text::SText,
+        packets::{
+            bidi::{
+                BActorEvent, BAnimate, BBlockActorData, BContainerClose, BDisconnect, BEmote,
+                BEmoteList, BMobEquipment, BNetworkStackLatency, BPlayerHotbar,
+                BResourcePackChunkRequest, BRespawn, BText, DisconnectMessages,
+            },
+            client::CClientCacheMissResponse,
+            server::{
+                SBlockPickRequest, SClientCacheBlobStatus, SClientCacheStatus,
+                SClientMovementPredictionSync, SCommandRequest, SCursorItemDrag, SInteract,
+                SInventoryTransaction, SItemStackRequest, SLoadingScreen, SLogin,
+                SMatchmakingCancel, SModalFormResponse, SPacketViolationWarning, SPlayerAction,
+                SPlayerAuthInput, SRegisterAudioContent, SRequestAbility, SRequestChunkRadius,
+                SRequestNetworkSettings, SResourcePackClientResponse, SSetLocalPlayerAsInitialized,
+                SSetPlayerInventoryOptions, SShowCredits, SStonecutterSetRecipe, SSubClientLogin,
+            },
         },
+        types::{DisconnectPacketMessages, MissingBlobData},
     },
     packet::Packet,
     serial::{PacketRead, PacketReadSlice, PacketWrite},
@@ -90,7 +79,7 @@ use crate::{
     server::Server,
 };
 use arc_swap::ArcSwap;
-use pumpkin_protocol::{bedrock::server::login::ClientData, codec::var_uint::VarUInt};
+use pumpkin_protocol::{bedrock::packets::server::ClientData, codec::var_uint::VarUInt};
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::version::BedrockMinecraftVersion;
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, level::SyncChunk};
@@ -236,7 +225,7 @@ pub struct BedrockClient {
     pub own_motion_tick: AtomicU64,
     /// Push velocity the client carries from the server's motions.
     pub push_residual: std::sync::Mutex<crate::entity::player::client_push::PushResidual>,
-    /// Ids and send times of unanswered `NetworkStackLatency` probes, oldest first.
+    /// Ids and send times of unanswered `BNetworkStackLatency` probes, oldest first.
     pending_latencies: std::sync::Mutex<VecDeque<(u64, Instant)>>,
     next_latency_id: AtomicU64,
     last_latency_send: AtomicCell<Instant>,
@@ -536,7 +525,7 @@ impl BedrockClient {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         subs.get(&packet.target_sub_client).map_or_else(
-            || i32::from(packet_id) != CDisconnect::PACKET_ID && packet.sender_client_id != self.id,
+            || i32::from(packet_id) != BDisconnect::PACKET_ID && packet.sender_client_id != self.id,
             |active| active.id != packet.sender_client_id,
         )
     }
@@ -595,7 +584,7 @@ impl BedrockClient {
 
     pub fn try_kick(&self, reason: DisconnectReason, message: String) {
         warn!("Closing connection for {}: {message}", self.address);
-        let packet = CDisconnect::new(reason as i32, message);
+        let packet = BDisconnect::new(reason.into(), message);
         if let Some(data) = self
             .serialize_packet(&packet)
             .ok()
@@ -616,25 +605,25 @@ impl BedrockClient {
 
     pub async fn kick(self: &Arc<Self>, reason: DisconnectReason, message: String) {
         warn!("Closing connection for {}: {message}", self.address);
-        self.send_disconnect_and_close(CDisconnect::new(reason as i32, message))
+        self.send_disconnect_and_close(BDisconnect::new(reason.into(), message))
             .await;
     }
 
     pub async fn kick_explicit(
         self: &Arc<Self>,
         reason: DisconnectReason,
-        message: String,
-        skip_message: bool,
-        filtered_message: String,
+        messages: Option<DisconnectPacketMessages>,
         send_packet: bool,
     ) {
-        warn!("Closing connection for {}: {message}", self.address);
+        warn!(
+            "Closing connection for {}: {}",
+            self.address,
+            messages.as_ref().map_or("", |msgs| msgs.message.as_str())
+        );
         if send_packet {
-            self.send_disconnect_and_close(CDisconnect {
-                reason: pumpkin_protocol::codec::var_int::VarInt(reason as i32),
-                skip_message,
-                message,
-                filtered_message,
+            self.send_disconnect_and_close(BDisconnect {
+                reason: reason.into(),
+                messages: messages.map_or(DisconnectMessages::Empty, DisconnectMessages::Message),
             })
             .await;
         } else {
@@ -642,7 +631,7 @@ impl BedrockClient {
         }
     }
 
-    async fn send_disconnect_and_close(self: &Arc<Self>, packet: CDisconnect) {
+    async fn send_disconnect_and_close(self: &Arc<Self>, packet: BDisconnect) {
         if self.is_in_writer_callback() {
             let client = Arc::clone(self);
             self.spawn_task(async move {
@@ -655,7 +644,7 @@ impl BedrockClient {
         }
     }
 
-    async fn finish_disconnect(&self, packet: CDisconnect) {
+    async fn finish_disconnect(&self, packet: BDisconnect) {
         self.send_packet(&packet).await;
         let _ = self
             .session
@@ -1376,7 +1365,7 @@ impl BedrockClient {
             }
 
             if game_packet.sender_sub_client == SubClient::Main {
-                if game_packet.packet.id == SDisconnect::PACKET_ID {
+                if game_packet.packet.id == BDisconnect::PACKET_ID {
                     self.close().await;
                     return Ok(());
                 }
@@ -1440,7 +1429,7 @@ impl BedrockClient {
             return;
         }
 
-        if packet.id == SDisconnect::PACKET_ID {
+        if packet.id == BDisconnect::PACKET_ID {
             sub_client.close().await;
             return;
         }
@@ -1474,7 +1463,7 @@ impl BedrockClient {
         reason: DisconnectReason,
         message: String,
     ) {
-        let packet = CDisconnect::new(reason as i32, message);
+        let packet = BDisconnect::new(reason.into(), message);
         if let Ok(data) = self.serialize_packet(&packet) {
             let packet_len = data.len();
             if let Some(reserved) = self.reserve_bytes(packet_len) {
@@ -1789,8 +1778,8 @@ impl BedrockClient {
                         .await;
                 });
             }
-            SResourcePackChunkRequest::PACKET_ID => {
-                let packet = SResourcePackChunkRequest::read(reader)?;
+            BResourcePackChunkRequest::PACKET_ID => {
+                let packet = BResourcePackChunkRequest::read(reader)?;
                 let client = self.clone();
                 let server_c = server.clone();
                 server.spawn_task(async move {
@@ -1819,12 +1808,12 @@ impl BedrockClient {
                 let packet = SInteract::read(reader)?;
                 self.handle_interaction(player, &packet);
             }
-            SContainerClose::PACKET_ID => {
-                let packet = SContainerClose::read(reader)?;
+            BContainerClose::PACKET_ID => {
+                let packet = BContainerClose::read(reader)?;
                 self.handle_container_close(player, &packet);
             }
-            SText::PACKET_ID => {
-                let text = SText::read(reader)?;
+            BText::PACKET_ID => {
+                let text = BText::read(reader)?;
                 let client = self.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
@@ -1875,21 +1864,21 @@ impl BedrockClient {
                 let packet = SPlayerAction::read(reader)?;
                 self.handle_player_action(player, server, &packet);
             }
-            SRespawn::PACKET_ID => {
-                let packet = SRespawn::read(reader)?;
+            BRespawn::PACKET_ID => {
+                let packet = BRespawn::read(reader)?;
                 self.handle_respawn(player, &packet);
             }
-            SAnimate::PACKET_ID => {
-                self.handle_animate(player, &SAnimate::read(reader)?);
+            BAnimate::PACKET_ID => {
+                self.handle_animate(player, &BAnimate::read(reader)?);
             }
-            SActorEvent::PACKET_ID => {
-                self.handle_actor_event(player, &SActorEvent::read(reader)?);
+            BActorEvent::PACKET_ID => {
+                self.handle_actor_event(player, &BActorEvent::read(reader)?);
             }
-            SEmote::PACKET_ID => {
-                self.handle_emote(player, SEmote::read_slice(reader)?);
+            BEmote::PACKET_ID => {
+                self.handle_emote(player, BEmote::read_slice(reader)?);
             }
-            SEmoteList::PACKET_ID => {
-                self.handle_emote_list(player, &SEmoteList::read(reader)?);
+            BEmoteList::PACKET_ID => {
+                self.handle_emote_list(player, &BEmoteList::read(reader)?);
             }
             SModalFormResponse::PACKET_ID => {
                 let form_resp = SModalFormResponse::read(reader)?;
@@ -1901,26 +1890,26 @@ impl BedrockClient {
                 let packet = SBlockPickRequest::read(reader)?;
                 self.handle_block_pick_request(player, &packet);
             }
-            SBlockActorData::PACKET_ID => {
-                let packet = SBlockActorData::read(reader)?;
+            BBlockActorData::PACKET_ID => {
+                let packet = BBlockActorData::read(reader)?;
                 self.handle_block_actor_data(player, &packet);
             }
             SRequestAbility::PACKET_ID => {
                 self.handle_request_ability(player, &SRequestAbility::read(reader)?);
             }
-            NetworkStackLatency::PACKET_ID => {
-                self.handle_network_stack_latency(player, NetworkStackLatency::read(reader)?);
+            BNetworkStackLatency::PACKET_ID => {
+                self.handle_network_stack_latency(player, BNetworkStackLatency::read(reader)?);
             }
-            SMobEquipment::PACKET_ID => {
-                let packet = SMobEquipment::read(reader)?;
+            BMobEquipment::PACKET_ID => {
+                let packet = BMobEquipment::read(reader)?;
                 self.handle_mob_equipment(server, player, &packet);
             }
-            SPlayerHotbar::PACKET_ID => {
-                let packet = SPlayerHotbar::read(reader)?;
+            BPlayerHotbar::PACKET_ID => {
+                let packet = BPlayerHotbar::read(reader)?;
                 self.handle_player_hotbar(server, player, &packet);
             }
-            SDisconnect::PACKET_ID => {
-                let _ = SDisconnect::read(reader)?;
+            BDisconnect::PACKET_ID => {
+                let _ = BDisconnect::read(reader)?;
                 self.close_token.cancel();
             }
             SPacketViolationWarning::PACKET_ID => {
@@ -2011,7 +2000,7 @@ impl BedrockClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pumpkin_protocol::bedrock::client::biome_definition_list::CBiomeDefinitionList;
+    use pumpkin_protocol::bedrock::packets::client::biome_definition_list::CBiomeDefinitionList;
 
     #[test]
     fn raw_packet_framing_roundtrips_high_and_0xfe_packet_ids() {

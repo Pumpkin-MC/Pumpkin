@@ -8,8 +8,8 @@ use pumpkin_nbt::{Nbt, NbtCompound};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
 
 use crate::{
-    codec::{var_int::VarInt, var_uint::VarUInt},
-    serial::PacketWrite,
+    codec::var_int::VarInt,
+    serial::{PacketCollectionWrite, PacketWrite},
 };
 
 impl PacketWrite for bool {
@@ -53,6 +53,9 @@ impl PacketWrite for i64 {
 impl PacketWrite for u8 {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         writer.write(&self.to_le_bytes()).map(|_| ())
+    }
+    fn write_many<W: Write>(items: &[Self], writer: &mut W) -> Result<(), Error> {
+        writer.write_all(items)
     }
 }
 
@@ -107,32 +110,52 @@ impl<T: PacketWrite, const N: usize> PacketWrite for [T; N] {
     }
 }
 
-impl<T: PacketWrite> PacketWrite for Vec<T> {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        for item in self {
-            item.write(writer)?;
-        }
-        Ok(())
+impl<T: PacketWrite> PacketCollectionWrite for Vec<T> {
+    fn collection_len(&self) -> usize {
+        self.len()
+    }
+
+    fn write_collection<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        T::write_many(self, writer)
     }
 }
 
-impl PacketWrite for String {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        VarUInt(self.len() as u32).write(writer)?;
+impl<T: PacketWrite> PacketCollectionWrite for &'_ [T] {
+    fn collection_len(&self) -> usize {
+        self.len()
+    }
+
+    fn write_collection<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        T::write_many(self, writer)
+    }
+}
+
+impl PacketCollectionWrite for String {
+    fn collection_len(&self) -> usize {
+        self.len()
+    }
+
+    fn write_collection<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         writer.write_all(self.as_bytes())
     }
 }
 
-impl PacketWrite for bytes::Bytes {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        VarUInt(self.len() as u32).write(writer)?;
+impl PacketCollectionWrite for bytes::Bytes {
+    fn collection_len(&self) -> usize {
+        self.len()
+    }
+
+    fn write_collection<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         writer.write_all(self)
     }
 }
 
-impl PacketWrite for str {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        VarUInt(self.len() as u32).write(writer)?;
+impl PacketCollectionWrite for str {
+    fn collection_len(&self) -> usize {
+        self.len()
+    }
+
+    fn write_collection<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         writer.write_all(self.as_bytes())
     }
 }
@@ -194,9 +217,13 @@ impl PacketWrite for SocketAddr {
     }
 }
 
-impl PacketWrite for Cow<'_, str> {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        self.as_ref().write(writer)
+impl PacketCollectionWrite for Cow<'_, str> {
+    fn collection_len(&self) -> usize {
+        self.as_ref().len()
+    }
+
+    fn write_collection<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        self.as_ref().write_collection(writer)
     }
 }
 

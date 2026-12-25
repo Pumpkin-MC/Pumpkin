@@ -8,7 +8,7 @@ use pumpkin_data::{
     tag::{self, Taggable},
 };
 use pumpkin_protocol::{
-    bedrock::client::{CLevelEvent, LevelEvent},
+    bedrock::{packets::client::CLevelEvent, types::LevelEvent},
     codec::var_int::VarInt,
 };
 use pumpkin_util::random::RandomImpl;

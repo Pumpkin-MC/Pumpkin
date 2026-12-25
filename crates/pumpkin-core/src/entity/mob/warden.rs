@@ -34,9 +34,10 @@ use pumpkin_data::{
     sound::Sound,
 };
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::bedrock::client::set_actor_data::{
-    MetadataValue, SyncedActorDataList, entity_data_flag as flag, entity_data_key as key,
+use pumpkin_protocol::bedrock::packets::client::set_actor_data::{
+    entity_data_flag as flag, entity_data_key as key,
 };
+use pumpkin_protocol::bedrock::types::{MetadataValue, SyncedActorDataList};
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -622,7 +623,7 @@ impl Mob for WardenEntity {
         entity.world.load().send_entity_status(
             entity,
             pumpkin_data::entity::EntityStatus::StartAttacking,
-            pumpkin_protocol::bedrock::server::ActorEventID::StartAttacking,
+            pumpkin_protocol::bedrock::types::ActorEventID::StartAttacking,
         );
         if !current() {
             return false;

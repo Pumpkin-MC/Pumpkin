@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::entity::player::{bedrock_container_slot, is_bedrock_ui_screen};
 use pumpkin_data::screen::WindowType;
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_inventory::{
@@ -9,7 +10,7 @@ use pumpkin_inventory::{
     smithing_table_screen_handler::SmithingTableScreenHandler,
     stonecutter_screen_handler::StonecutterScreenHandler,
 };
-use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestSlotInfo;
+use pumpkin_protocol::bedrock::types::{ItemStackRequestAction, ItemStackRequestSlotInfo};
 
 fn can_insert_stack(handler: &dyn ScreenHandler, index: usize, stack: &ItemStack) -> bool {
     let slot = &handler.get_behaviour().slots[index];
@@ -63,13 +64,14 @@ impl BedrockClient {
     pub fn handle_item_stack_request(
         &self,
         player: &Arc<Player>,
-        packet: pumpkin_protocol::bedrock::server::item_stack_request::SItemStackRequest,
+        packet: pumpkin_protocol::bedrock::packets::server::item_stack_request::SItemStackRequest,
     ) {
-        use pumpkin_protocol::bedrock::client::item_stack_response::{
-            CItemStackResponse, ItemStackResponseContainerInfo, ItemStackResponseInfo,
-            ItemStackResponseSlotInfo,
+        use pumpkin_protocol::bedrock::{
+            packets::client::item_stack_response::CItemStackResponse,
+            types::{
+                ItemStackResponseContainerInfo, ItemStackResponseInfo, ItemStackResponseSlotInfo,
+            },
         };
-        use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction;
 
         let (responses, inventory_updated) = {
             let current_screen_handler = player
@@ -104,6 +106,7 @@ impl BedrockClient {
                         ItemStackRequestAction::CraftCreative {
                             creative_item_id,
                             repetitions,
+                            ..
                         } => {
                             if player.gamemode.load() != GameMode::Creative {
                                 tracing::debug!(
@@ -152,11 +155,13 @@ impl BedrockClient {
                             count,
                             source,
                             destination,
+                            ..
                         }
                         | ItemStackRequestAction::Place {
                             count,
                             source,
                             destination,
+                            ..
                         } => {
                             if source.container_name.container_name
                                 == destination.container_name.container_name
@@ -284,10 +289,7 @@ impl BedrockClient {
                                         break;
                                     }
                                     slot.on_take_item(player.as_ref(), &source_stack);
-                                    record_specialized_container_input_updates(
-                                        &*screen_handler,
-                                        &mut updates,
-                                    );
+                                    record_container_inputs(&*screen_handler, &mut updates);
                                 }
 
                                 source_stack.decrement(count);
@@ -333,7 +335,7 @@ impl BedrockClient {
                                 );
                             }
                         }
-                        ItemStackRequestAction::Swap { slot1, slot2 } => {
+                        ItemStackRequestAction::Swap { slot1, slot2, .. } => {
                             if get_output_screen_slot(&*screen_handler, &slot1).is_some()
                                 || get_output_screen_slot(&*screen_handler, &slot2).is_some()
                             {
@@ -369,11 +371,7 @@ impl BedrockClient {
                                 &stack1,
                             );
                         }
-                        ItemStackRequestAction::Drop {
-                            count,
-                            source,
-                            randomly: _,
-                        } => {
+                        ItemStackRequestAction::Drop { count, source, .. } => {
                             let mut source_stack =
                                 get_slot_stack(&*screen_handler, &source, created_item.as_ref());
                             if source_stack.is_empty() {
@@ -390,10 +388,7 @@ impl BedrockClient {
                                     break;
                                 }
                                 slot.on_take_item(player.as_ref(), &source_stack);
-                                record_specialized_container_input_updates(
-                                    &*screen_handler,
-                                    &mut updates,
-                                );
+                                record_container_inputs(&*screen_handler, &mut updates);
                             }
                             let count = count.min(source_stack.item_count);
                             if count > 0 {
@@ -422,8 +417,8 @@ impl BedrockClient {
                                 );
                             }
                         }
-                        ItemStackRequestAction::Destroy { count, source }
-                        | ItemStackRequestAction::Consume { count, source } => {
+                        ItemStackRequestAction::Destroy { count, source, .. }
+                        | ItemStackRequestAction::Consume { count, source, .. } => {
                             if screen_handler.window_type()
                                 == Some(pumpkin_data::screen::WindowType::Merchant)
                                 && matches!(
@@ -489,10 +484,12 @@ impl BedrockClient {
                         ItemStackRequestAction::CraftRecipe {
                             recipe_id,
                             repetitions,
+                            ..
                         }
                         | ItemStackRequestAction::CraftRecipeAuto {
                             recipe_id,
                             repetitions,
+                            ..
                         } => {
                             if screen_handler.window_type()
                                 == Some(pumpkin_data::screen::WindowType::Merchant)
@@ -600,22 +597,13 @@ impl BedrockClient {
                                     result = 1;
                                     break;
                                 }
-                                let mut total_crafted = output_stack.clone();
+                                let mut total_crafted = output_stack;
                                 total_crafted.item_count =
                                     total_crafted.item_count.saturating_mul(crafted);
                                 created_item = Some(total_crafted);
                                 crafting_inputs_consumed = true;
 
-                                record_specialized_container_input_updates(
-                                    &*screen_handler,
-                                    &mut updates,
-                                );
-                                record_preview_update(
-                                    &mut updates,
-                                    ContainerName::StonecutterResultPreview,
-                                    1,
-                                    &output_stack,
-                                );
+                                record_container_inputs(&*screen_handler, &mut updates);
                                 continue;
                             }
 
@@ -630,28 +618,7 @@ impl BedrockClient {
                                 if (0..3).contains(&button_id)
                                     && screen_handler.on_button_click(player.as_ref(), button_id)
                                 {
-                                    let enchanted_item =
-                                        screen_handler.get_behaviour().slots[0].get_cloned_stack();
-                                    let lapis_item =
-                                        screen_handler.get_behaviour().slots[1].get_cloned_stack();
-                                    record_update(
-                                        &mut updates,
-                                        FullContainerName {
-                                            container_name: ContainerName::EnchantingInput,
-                                            dynamic_id: None,
-                                        },
-                                        0,
-                                        &enchanted_item,
-                                    );
-                                    record_update(
-                                        &mut updates,
-                                        FullContainerName {
-                                            container_name: ContainerName::EnchantingMaterial,
-                                            dynamic_id: None,
-                                        },
-                                        1,
-                                        &lapis_item,
-                                    );
+                                    record_container_inputs(&*screen_handler, &mut updates);
                                 } else {
                                     result = 1;
                                     break;
@@ -729,6 +696,7 @@ impl BedrockClient {
                         ItemStackRequestAction::BeaconPayment {
                             primary_effect_id,
                             secondary_effect_id,
+                            ..
                         } => {
                             let Some(beacon_handler) = screen_handler
                                 .as_any_mut()
@@ -744,27 +712,13 @@ impl BedrockClient {
                                     (secondary_effect_id.0 > 0).then(|| secondary_effect_id.0 - 1),
                                 )
                             {
-                                let payment_stack =
-                                    beacon_handler.get_behaviour().slots[0].get_stack();
-                                record_update(
-                                    &mut updates,
-                                    FullContainerName {
-                                        container_name: ContainerName::BeaconPayment,
-                                        dynamic_id: None,
-                                    },
-                                    0,
-                                    &payment_stack,
-                                );
+                                record_container_inputs(&*screen_handler, &mut updates);
                             } else {
                                 result = 1;
                                 break;
                             }
                         }
-                        ItemStackRequestAction::MineBlock {
-                            hotbar_slot,
-                            predicted_durability: _,
-                            stack_id: _,
-                        } => {
+                        ItemStackRequestAction::MineBlock { hotbar_slot, .. } => {
                             if (0..9).contains(&hotbar_slot.0)
                                 && let Some(screen_slot) = map_bedrock_container_slot(
                                     &*screen_handler,
@@ -787,8 +741,8 @@ impl BedrockClient {
                             }
                         }
                         ItemStackRequestAction::Optional {
-                            recipe_id: _,
                             filter_string_index,
+                            ..
                         } => {
                             if screen_handler.window_type()
                                 == Some(pumpkin_data::screen::WindowType::Anvil)
@@ -806,20 +760,9 @@ impl BedrockClient {
                                     ""
                                 };
                                 anvil.set_item_name(name, player.has_infinite_materials());
-                                let result_stack = anvil.inventory.get_stack(2);
-                                record_preview_update(
-                                    &mut updates,
-                                    ContainerName::AnvilResultPreview,
-                                    2,
-                                    &result_stack,
-                                );
                             }
                         }
-                        ItemStackRequestAction::Grindstone {
-                            recipe_id: _,
-                            repair_cost: _,
-                            repetitions: _,
-                        } => {
+                        ItemStackRequestAction::Grindstone { .. } => {
                             if screen_handler.window_type()
                                 == Some(pumpkin_data::screen::WindowType::Grindstone)
                                 && let Some(grindstone) = screen_handler
@@ -827,19 +770,9 @@ impl BedrockClient {
                                     .downcast_mut::<GrindstoneScreenHandler>()
                             {
                                 grindstone.create_result();
-                                let result_stack = grindstone.inventory.get_stack(2);
-                                record_preview_update(
-                                    &mut updates,
-                                    ContainerName::GrindstoneResultPreview,
-                                    2,
-                                    &result_stack,
-                                );
                             }
                         }
-                        ItemStackRequestAction::Loom {
-                            pattern_id,
-                            repetitions: _,
-                        } => {
+                        ItemStackRequestAction::Loom { pattern_id, .. } => {
                             if screen_handler.window_type()
                                 == Some(pumpkin_data::screen::WindowType::Loom)
                                 && let Some(loom) = screen_handler
@@ -847,20 +780,13 @@ impl BedrockClient {
                                     .downcast_mut::<LoomScreenHandler>()
                             {
                                 loom.select_pattern(&pattern_id);
-                                let result_stack = loom.output_inventory.get_stack(0);
-                                record_preview_update(
-                                    &mut updates,
-                                    ContainerName::LoomResultPreview,
-                                    3,
-                                    &result_stack,
-                                );
                             }
                         }
                         ItemStackRequestAction::CraftResultsDeprecated { .. }
                         | ItemStackRequestAction::CraftDiscPress { .. }
                         | ItemStackRequestAction::Create { .. }
-                        | ItemStackRequestAction::LabTableCombine
-                        | ItemStackRequestAction::CraftNonImplemented => {
+                        | ItemStackRequestAction::LabTableCombine { .. }
+                        | ItemStackRequestAction::CraftNonImplemented { .. } => {
                             // Successful no-ops to prevent client-side transaction rollbacks
                         }
                     }
@@ -871,7 +797,6 @@ impl BedrockClient {
                         player.as_ref(),
                         &mut *screen_handler,
                         &request.filter_strings,
-                        &mut updates,
                     );
                 }
 
@@ -890,7 +815,7 @@ impl BedrockClient {
                             amount: update.count,
                             item_stack_net_id: update.stack_id,
                             custom_name: String::new(),
-                            filtered_custom_name: String::new(),
+                            filtered_custom_name: None,
                             durability_correction: VarInt(0),
                         };
 
@@ -908,7 +833,7 @@ impl BedrockClient {
                 responses.push(ItemStackResponseInfo {
                     result,
                     client_request_id: request.request_id,
-                    containers: container_infos,
+                    containers: (!container_infos.is_empty()).then_some(container_infos),
                 });
             }
 
@@ -919,7 +844,7 @@ impl BedrockClient {
             let mut inventory_updated = false;
             for response in &responses {
                 if response.result == 0 {
-                    for info in &response.containers {
+                    for info in response.containers.iter().flatten() {
                         if info.full_container_name.container_name == ContainerName::Inventory
                             || info.full_container_name.container_name
                                 == ContainerName::CombinedHotBarAndInventory
@@ -964,9 +889,9 @@ impl BedrockClient {
 /// Such requests are rejected whole, before any stack changes.
 fn touches_unroutable_slot(
     screen_handler: &dyn ScreenHandler,
-    action: &pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction,
+    action: &ItemStackRequestAction,
 ) -> bool {
-    use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction as A;
+    use pumpkin_protocol::bedrock::types::ItemStackRequestAction as A;
     let slots = match action {
         A::Take {
             source,
@@ -978,7 +903,7 @@ fn touches_unroutable_slot(
             destination,
             ..
         } => [Some(source), Some(destination)],
-        A::Swap { slot1, slot2 } => [Some(slot1), Some(slot2)],
+        A::Swap { slot1, slot2, .. } => [Some(slot1), Some(slot2)],
         A::Drop { source, .. } | A::Destroy { source, .. } | A::Consume { source, .. } => {
             [Some(source), None]
         }
@@ -1114,7 +1039,7 @@ pub(crate) fn map_bedrock_container_slot(
             Some(pumpkin_data::screen::WindowType::Anvil)
         )
         .then_some(2),
-        ContainerName::BeaconPayment => (slot_id == 0
+        ContainerName::BeaconPayment => (matches!(slot_id, 0 | 27)
             && matches!(
                 screen_handler.window_type(),
                 Some(pumpkin_data::screen::WindowType::Beacon)
@@ -1310,7 +1235,7 @@ pub(crate) fn record_update(
 
 fn get_slot_stack(
     screen_handler: &dyn ScreenHandler,
-    slot_info: &pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestSlotInfo,
+    slot_info: &ItemStackRequestSlotInfo,
     created_item: Option<&ItemStack>,
 ) -> ItemStack {
     if let (ContainerName::CreatedOutput, Some(stack)) =
@@ -1341,7 +1266,7 @@ fn get_slot_stack(
 fn update_slot_stack(
     player: &Player,
     screen_handler: &mut dyn ScreenHandler,
-    slot_info: &pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestSlotInfo,
+    slot_info: &ItemStackRequestSlotInfo,
     new_stack: ItemStack,
 ) {
     if slot_info.container_name.container_name == ContainerName::Cursor {
@@ -1419,13 +1344,20 @@ fn get_output_screen_slot(
     }
 }
 
-fn record_preview_update(
-    updates: &mut Vec<SlotUpdate>,
-    container_name: ContainerName,
-    screen_slot: u8,
-    stack: &ItemStack,
-) {
-    for slot_id in [0, screen_slot, 50] {
+/// Reports the current input stacks of a UI screen. The client fills the result slot itself.
+fn record_container_inputs(screen_handler: &dyn ScreenHandler, updates: &mut Vec<SlotUpdate>) {
+    let window_type = screen_handler.window_type();
+    if !is_bedrock_ui_screen(window_type) {
+        return;
+    }
+    let result_slot = map_bedrock_container_slot(screen_handler, ContainerName::CreatedOutput, 0);
+    for (index, slot) in screen_handler.get_behaviour().slots.iter().enumerate() {
+        if Some(index) == result_slot {
+            continue;
+        }
+        let Some((container_name, slot_id)) = bedrock_container_slot(window_type, index) else {
+            break;
+        };
         record_update(
             updates,
             FullContainerName {
@@ -1433,195 +1365,8 @@ fn record_preview_update(
                 dynamic_id: None,
             },
             slot_id,
-            stack,
+            &slot.get_cloned_stack(),
         );
-    }
-}
-
-#[allow(clippy::too_many_lines)]
-fn record_specialized_container_input_updates(
-    screen_handler: &dyn ScreenHandler,
-    updates: &mut Vec<SlotUpdate>,
-) {
-    let Some(window_type) = screen_handler.window_type() else {
-        return;
-    };
-    match window_type {
-        WindowType::Anvil => {
-            let slot0 = screen_handler.get_behaviour().slots[0].get_cloned_stack();
-            let slot1 = screen_handler.get_behaviour().slots[1].get_cloned_stack();
-            for slot_id in [0, 1] {
-                record_update(
-                    updates,
-                    FullContainerName {
-                        container_name: ContainerName::AnvilInput,
-                        dynamic_id: None,
-                    },
-                    slot_id,
-                    &slot0,
-                );
-                record_update(
-                    updates,
-                    FullContainerName {
-                        container_name: ContainerName::AnvilMaterial,
-                        dynamic_id: None,
-                    },
-                    slot_id,
-                    &slot1,
-                );
-            }
-        }
-        WindowType::Grindstone => {
-            let slot0 = screen_handler.get_behaviour().slots[0].get_cloned_stack();
-            let slot1 = screen_handler.get_behaviour().slots[1].get_cloned_stack();
-            for slot_id in [0, 1] {
-                record_update(
-                    updates,
-                    FullContainerName {
-                        container_name: ContainerName::GrindstoneInput,
-                        dynamic_id: None,
-                    },
-                    slot_id,
-                    &slot0,
-                );
-                record_update(
-                    updates,
-                    FullContainerName {
-                        container_name: ContainerName::GrindstoneAdditional,
-                        dynamic_id: None,
-                    },
-                    slot_id,
-                    &slot1,
-                );
-            }
-        }
-        WindowType::Stonecutter => {
-            let slot0 = screen_handler.get_behaviour().slots[0].get_cloned_stack();
-            record_update(
-                updates,
-                FullContainerName {
-                    container_name: ContainerName::StonecutterInput,
-                    dynamic_id: None,
-                },
-                0,
-                &slot0,
-            );
-        }
-        WindowType::Loom => {
-            let slot0 = screen_handler.get_behaviour().slots[0].get_cloned_stack();
-            let slot1 = screen_handler.get_behaviour().slots[1].get_cloned_stack();
-            let slot2 = screen_handler.get_behaviour().slots[2].get_cloned_stack();
-            for slot_id in [0, 1, 2] {
-                record_update(
-                    updates,
-                    FullContainerName {
-                        container_name: ContainerName::LoomInput,
-                        dynamic_id: None,
-                    },
-                    slot_id,
-                    &slot0,
-                );
-                record_update(
-                    updates,
-                    FullContainerName {
-                        container_name: ContainerName::LoomDye,
-                        dynamic_id: None,
-                    },
-                    slot_id,
-                    &slot1,
-                );
-                record_update(
-                    updates,
-                    FullContainerName {
-                        container_name: ContainerName::LoomMaterial,
-                        dynamic_id: None,
-                    },
-                    slot_id,
-                    &slot2,
-                );
-            }
-        }
-        WindowType::Smithing => {
-            let slot0 = screen_handler.get_behaviour().slots[0].get_cloned_stack();
-            let slot1 = screen_handler.get_behaviour().slots[1].get_cloned_stack();
-            let slot2 = screen_handler.get_behaviour().slots[2].get_cloned_stack();
-            for slot_id in [0, 1, 2] {
-                record_update(
-                    updates,
-                    FullContainerName {
-                        container_name: ContainerName::SmithingTableTemplate,
-                        dynamic_id: None,
-                    },
-                    slot_id,
-                    &slot0,
-                );
-                record_update(
-                    updates,
-                    FullContainerName {
-                        container_name: ContainerName::SmithingTableInput,
-                        dynamic_id: None,
-                    },
-                    slot_id,
-                    &slot1,
-                );
-                record_update(
-                    updates,
-                    FullContainerName {
-                        container_name: ContainerName::SmithingTableMaterial,
-                        dynamic_id: None,
-                    },
-                    slot_id,
-                    &slot2,
-                );
-            }
-        }
-        WindowType::CartographyTable => {
-            let slot0 = screen_handler.get_behaviour().slots[0].get_cloned_stack();
-            let slot1 = screen_handler.get_behaviour().slots[1].get_cloned_stack();
-            for slot_id in [0, 1] {
-                record_update(
-                    updates,
-                    FullContainerName {
-                        container_name: ContainerName::CartographyInput,
-                        dynamic_id: None,
-                    },
-                    slot_id,
-                    &slot0,
-                );
-                record_update(
-                    updates,
-                    FullContainerName {
-                        container_name: ContainerName::CartographyAdditional,
-                        dynamic_id: None,
-                    },
-                    slot_id,
-                    &slot1,
-                );
-            }
-        }
-        WindowType::Merchant => {
-            let slot0 = screen_handler.get_behaviour().slots[0].get_cloned_stack();
-            let slot1 = screen_handler.get_behaviour().slots[1].get_cloned_stack();
-            record_update(
-                updates,
-                FullContainerName {
-                    container_name: ContainerName::Trade2Ingredient1,
-                    dynamic_id: None,
-                },
-                4,
-                &slot0,
-            );
-            record_update(
-                updates,
-                FullContainerName {
-                    container_name: ContainerName::Trade2Ingredient2,
-                    dynamic_id: None,
-                },
-                5,
-                &slot1,
-            );
-        }
-        _ => {}
     }
 }
 
@@ -1630,7 +1375,6 @@ fn refresh_specialized_screen_results(
     player: &Player,
     screen_handler: &mut dyn ScreenHandler,
     filter_strings: &[String],
-    updates: &mut Vec<SlotUpdate>,
 ) {
     let Some(window_type) = screen_handler.window_type() else {
         return;
@@ -1647,8 +1391,6 @@ fn refresh_specialized_screen_results(
                 } else {
                     anvil.create_result(has_infinite);
                 }
-                let result_stack = anvil.inventory.get_stack(2);
-                record_preview_update(updates, ContainerName::AnvilResultPreview, 2, &result_stack);
             }
         }
         WindowType::Grindstone => {
@@ -1657,13 +1399,6 @@ fn refresh_specialized_screen_results(
                 .downcast_mut::<GrindstoneScreenHandler>()
             {
                 grindstone.create_result();
-                let result_stack = grindstone.inventory.get_stack(2);
-                record_preview_update(
-                    updates,
-                    ContainerName::GrindstoneResultPreview,
-                    2,
-                    &result_stack,
-                );
             }
         }
         WindowType::Stonecutter => {
@@ -1672,13 +1407,6 @@ fn refresh_specialized_screen_results(
                 .downcast_mut::<StonecutterScreenHandler>()
             {
                 stonecutter.update_output();
-                let result_stack = stonecutter.output_inventory.get_stack(0);
-                record_preview_update(
-                    updates,
-                    ContainerName::StonecutterResultPreview,
-                    1,
-                    &result_stack,
-                );
             }
         }
         WindowType::Loom => {
@@ -1687,8 +1415,6 @@ fn refresh_specialized_screen_results(
                 .downcast_mut::<LoomScreenHandler>()
             {
                 loom.slots_changed();
-                let result_stack = loom.output_inventory.get_stack(0);
-                record_preview_update(updates, ContainerName::LoomResultPreview, 3, &result_stack);
             }
         }
         WindowType::Smithing => {
@@ -1697,13 +1423,6 @@ fn refresh_specialized_screen_results(
                 .downcast_mut::<SmithingTableScreenHandler>()
             {
                 smithing.update_output();
-                let result_stack = smithing.output_inventory.get_stack(0);
-                record_preview_update(
-                    updates,
-                    ContainerName::SmithingTableResultPreview,
-                    3,
-                    &result_stack,
-                );
             }
         }
         WindowType::CartographyTable => {
@@ -1712,13 +1431,6 @@ fn refresh_specialized_screen_results(
                 .downcast_mut::<CartographyTableScreenHandler>()
             {
                 cartography.slots_changed();
-                let result_stack = cartography.output_inventory.get_stack(0);
-                record_preview_update(
-                    updates,
-                    ContainerName::CartographyResultPreview,
-                    2,
-                    &result_stack,
-                );
             }
         }
         _ => {}

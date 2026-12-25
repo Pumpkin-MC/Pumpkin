@@ -2,7 +2,7 @@
 use super::*;
 
 impl BedrockClient {
-    pub fn handle_actor_event(&self, player: &Player, packet: &SActorEvent) {
+    pub fn handle_actor_event(&self, player: &Player, packet: &BActorEvent) {
         if packet.event_id != ActorEventID::Feed
             || !player
                 .living_entity
@@ -19,7 +19,7 @@ impl BedrockClient {
         let entity = player.get_entity();
         entity.world.load().broadcast_to_chunk_bedrock(
             entity.chunk_pos.load(),
-            &SActorEvent {
+            &BActorEvent {
                 target_runtime_id: VarULong(entity.entity_id as u64),
                 event_id: ActorEventID::Feed,
                 data: packet.data,

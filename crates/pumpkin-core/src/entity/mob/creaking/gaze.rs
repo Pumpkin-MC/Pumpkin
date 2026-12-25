@@ -347,7 +347,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn creaking_sensor_changes_pose_for_late_bedrock_observers()
     -> Result<(), Box<dyn std::error::Error>> {
-        use pumpkin_protocol::bedrock::client::set_actor_data::{CreakingState, PropertySyncData};
+        use pumpkin_protocol::bedrock::{
+            packets::client::set_actor_data::CreakingState, types::PropertySyncData,
+        };
 
         let folder = tempfile::tempdir()?;
         let server = server(&folder).await?;
