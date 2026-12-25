@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:redstone_observer_clock_bench",
+  "max_ticks": 240,
+  "setup_ticks": 0,
+  "manual_only": true
+}

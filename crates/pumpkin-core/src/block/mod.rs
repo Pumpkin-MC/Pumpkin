@@ -116,7 +116,14 @@ pub trait BlockBehaviour: Send + Sync {
         false
     }
 
-    /// onBlockAdded in source code
+    /// Vanilla `BlockBehaviour.onPlace` also runs when only properties change.
+    fn on_state_placed(&self, args: PlacedArgs<'_>) {
+        if args.old_state_id.to_block() != args.block {
+            self.placed(args);
+        }
+    }
+
+    /// Called when a different block replaces the previous one.
     fn placed(&self, _args: PlacedArgs<'_>) {}
 
     fn player_placed(&self, _args: PlayerPlacedArgs<'_>) {}
@@ -192,6 +199,8 @@ pub trait BlockBehaviour: Send + Sync {
     fn get_strong_redstone_power(&self, _args: GetRedstonePowerArgs<'_>) -> u8 {
         0
     }
+
+    fn collect_pick_item_components(&self, _state_id: BlockStateId, _stack: &mut ItemStack) {}
 
     fn get_comparator_output(&self, _args: GetComparatorOutputArgs<'_>) -> Option<u8> {
         None
@@ -466,7 +475,7 @@ pub struct PrepareArgs<'a> {
 }
 
 pub struct GetStateForNeighborUpdateArgs<'a> {
-    pub world: &'a World,
+    pub world: &'a Arc<World>,
     pub block: &'a Block,
     pub state_id: BlockStateId,
     pub position: &'a BlockPos,
@@ -538,7 +547,13 @@ pub fn collect_loot(
     pos: &BlockPos,
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
-    finish_loot(world, block, pos, roll_loot(world, block, params))
+    finish_loot(
+        world,
+        block,
+        pos,
+        params.tool.as_ref(),
+        roll_loot(world, block, params),
+    )
 }
 
 /// Evaluate predicates against the live block without firing drop callbacks.
@@ -569,36 +584,45 @@ pub(crate) fn finish_loot(
     world: &Arc<World>,
     block: &Block,
     pos: &BlockPos,
+    tool: Option<&ItemStack>,
     items: Vec<ItemStack>,
 ) -> Vec<ItemStack> {
     if items.is_empty() {
         return items;
     }
-
-    let mut event = crate::plugin::block::block_drop_item::BlockDropItemEvent {
-        block_pos: *pos,
-        world: world.clone(),
-        player: None,
-        items,
-        cancelled: false,
-    };
-    if let Some(server) = world.server.upgrade() {
-        event = server.plugin_manager.fire_blocking(&server, event);
-    }
-    if event.cancelled {
-        return Vec::new();
-    }
-
+    // A drop listener can replace the block entity at this position.
     let block_entity = world.get_block_entity(pos);
-    let mut items = event.items;
-    if let Some(block_entity) = &block_entity {
+    let mut items = fire_block_drop_event(world, pos, items);
+    if let Some(block_entity) = block_entity {
         for stack in &mut items {
-            if Block::from_item_id(stack.item.id) == Some(block) {
-                block_entity.collect_item_components(stack);
+            if block_entity.is_loot_item(block, stack) {
+                block_entity.collect_loot_components(stack, tool);
             }
         }
     }
     items
+}
+
+pub(crate) fn fire_block_drop_event(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    items: Vec<ItemStack>,
+) -> Vec<ItemStack> {
+    let Some(server) = world.server.upgrade().filter(|_| !items.is_empty()) else {
+        return items;
+    };
+    let event = crate::plugin::block::block_drop_item::BlockDropItemEvent::new(
+        *pos,
+        world.clone(),
+        None,
+        items,
+    );
+    let event = server.plugin_manager.fire_blocking(&server, event);
+    if event.cancelled {
+        Vec::new()
+    } else {
+        event.items
+    }
 }
 
 pub fn drop_loot(
@@ -620,8 +644,13 @@ pub(crate) fn drop_rolled_loot(
     params: &LootContextParameters,
     items: Vec<ItemStack>,
 ) {
-    for stack in finish_loot(world, block, pos, items) {
+    for stack in finish_loot(world, block, pos, params.tool.as_ref(), items) {
         world.drop_stack(pos, stack);
+    }
+
+    if experience && block == &Block::SPAWNER {
+        blocks::spawner::SpawnerBlock::spawn_after_break(world, pos);
+        return;
     }
 
     let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
@@ -635,19 +664,21 @@ pub(crate) fn drop_rolled_loot(
     {
         let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
         let amount = experience.experience.get(&mut random);
-        if amount > 0 {
-            let mut event = crate::plugin::block::block_exp::BlockExpEvent {
-                block_pos: *pos,
-                world: world.clone(),
-                exp: amount,
-            };
-            if let Some(server) = world.server.upgrade() {
-                event = server.plugin_manager.fire_blocking(&server, event);
-            }
-            if event.exp > 0 {
-                ExperienceOrbEntity::spawn(world, pos.to_f64(), event.exp as u32);
-            }
-        }
+        pop_experience(world, pos, pos.to_f64(), amount);
+    }
+}
+
+fn pop_experience(world: &Arc<World>, pos: &BlockPos, origin: Vector3<f64>, amount: i32) {
+    if amount <= 0 {
+        return;
+    }
+    let mut event =
+        crate::plugin::block::block_exp::BlockExpEvent::new(*pos, world.clone(), amount);
+    if let Some(server) = world.server.upgrade() {
+        event = server.plugin_manager.fire_blocking(&server, event);
+    }
+    if event.exp > 0 {
+        ExperienceOrbEntity::spawn(world, origin, event.exp as u32);
     }
 }
 

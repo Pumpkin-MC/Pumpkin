@@ -15,7 +15,11 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
 use pumpkin_world::world::BlockFlags;
 
-use crate::block::entities::block_entity_from_nbt;
+use crate::block::blocks::command::CommandBlock;
+use crate::block::entities::{
+    block_entity_from_nbt, command_block::CommandBlockEntity, mob_spawner::MobSpawnerBlockEntity,
+    trial_spawner::TrialSpawnerBlockEntity,
+};
 use crate::block::registry::BlockRegistry;
 use crate::block::{BlockIsReplacing, BlockPlaceContext};
 use crate::entity::EntityBase;
@@ -265,32 +269,6 @@ impl BlockRegistry {
             place_context,
         );
 
-        if let Some(block_state_comp) = held_stack.get_data_component::<BlockStateImpl>()
-            && let Some(props) = placed_block.properties(new_state)
-        {
-            let mut prop_list = props.to_props();
-            for (k, v) in block_state_comp.properties.iter() {
-                for p in &mut prop_list {
-                    if p.key().to_str() == k.as_ref() {
-                        for state_entry in placed_block.states {
-                            if let Some(sp) = placed_block.properties(state_entry.id)
-                                && let Some(candidate) = sp
-                                    .to_props()
-                                    .into_iter()
-                                    .find(|cp| cp.key() == p.key() && cp.value_str() == v.as_ref())
-                            {
-                                *p = candidate;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            new_state = placed_block
-                .from_properties(&prop_list)
-                .to_state_id(placed_block);
-        }
-
         // Mirror vanilla obstruction checks: only entities that block building should prevent
         // placement (e.g. arrows/xp orbs/displays/markers should not).
         let state = BlockState::from_id(new_state);
@@ -331,6 +309,19 @@ impl BlockRegistry {
             return Ok(None);
         }
 
+        // Obstruction uses the natural placement shape, before the item's state overrides.
+        if let Some(block_state_comp) = held_stack.get_data_component::<BlockStateImpl>() {
+            // Wall variants can have different properties from the item's standing block.
+            let block = new_state.to_block();
+            for (key, value) in block_state_comp.properties.iter() {
+                if let Ok(property) = block.parse_property(key, value) {
+                    new_state = block
+                        .with_property(new_state, property)
+                        .unwrap_or(new_state);
+                }
+            }
+        }
+
         // A placement callback may have replaced the validated target, even with the same block.
         if world
             .set_block_state_if(
@@ -351,7 +342,8 @@ impl BlockRegistry {
         );
 
         if !held_stack.is_empty() && placed_block.has_block_entity() {
-            if let Some(block_entity_data) = held_stack.get_data_component::<BlockEntityDataImpl>()
+            let data = held_stack.get_data_component::<BlockEntityDataImpl>();
+            if let Some(block_entity_data) = data
                 && let Some(existing_be) = world.get_block_entity(&final_block_pos)
             {
                 let expected_id = existing_be
@@ -362,7 +354,15 @@ impl BlockRegistry {
                     .nbt
                     .get_string("id")
                     .is_none_or(|id| id.strip_prefix("minecraft:").unwrap_or(id) == expected_id);
-                if id_matches {
+                if id_matches
+                    && ((!matches!(
+                        existing_be.resource_location(),
+                        CommandBlockEntity::ID
+                            | MobSpawnerBlockEntity::ID
+                            | TrialSpawnerBlockEntity::ID
+                    ) && !placed_block.has_tag(&tag::Block::MINECRAFT_ALL_SIGNS))
+                        || player.can_use_game_master_blocks())
+                {
                     let mut nbt = NbtCompound::new();
                     existing_be.write_internal(&mut nbt);
                     for (k, v) in &block_entity_data.nbt.child_tags {
@@ -377,6 +377,10 @@ impl BlockRegistry {
             }
             if let Some(block_entity) = world.get_block_entity(&final_block_pos) {
                 block_entity.apply_item_components(held_stack);
+                if let Some(command) = block_entity.as_any().downcast_ref::<CommandBlockEntity>() {
+                    CommandBlock::set_placed_by(&world, placed_block, command, data.is_some());
+                }
+                block_entity.set_changed(&world);
             }
         }
 

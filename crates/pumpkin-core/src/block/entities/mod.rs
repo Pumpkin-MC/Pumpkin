@@ -1,5 +1,6 @@
 use std::{any::Any, sync::Arc};
 
+use pumpkin_data::data_component_impl::{ContainerImpl, LockImpl};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{Block, block_properties::BLOCK_ENTITY_TYPES};
 use pumpkin_nbt::compound::NbtCompound;
@@ -59,6 +60,7 @@ pub mod sculk_sensor;
 pub mod sculk_shrieker;
 pub mod shelf;
 pub mod skull;
+pub(crate) mod spawn_data;
 pub mod structure_block;
 pub mod test_block;
 pub mod test_instance_block;
@@ -77,6 +79,9 @@ pub trait BlockEntity: Any + Send + Sync {
         false
     }
     fn tick(&self, _world: &Arc<World>) {}
+    fn requires_serial_tick(&self) -> bool {
+        self.game_event_listener().is_some()
+    }
     fn game_event_listener(&self) -> Option<&dyn crate::world::game_event::GameEventListener> {
         None
     }
@@ -139,6 +144,16 @@ pub trait BlockEntity: Any + Send + Sync {
         None
     }
 
+    /// Vanilla `Container.stillValidBlockEntity`.
+    fn still_valid_for(&self, player: &crate::entity::player::Player) -> bool {
+        let position = self.get_position();
+        player
+            .world()
+            .get_live_block_entity(&position)
+            .is_some_and(|current| std::ptr::addr_eq(current.as_ref(), self))
+            && player.can_interact_with_block_at(&position, 4.0)
+    }
+
     /// Vanilla `Container`: the inventory hoppers, droppers and crafters move items through.
     ///
     /// Hoppers on parallel threads write through `Inventory::update_stack`, so the returned
@@ -150,10 +165,25 @@ pub trait BlockEntity: Any + Send + Sync {
     /// Copies the block entity's state on the item stack dropped for it.
     fn collect_item_components(&self, _stack: &mut ItemStack) {}
 
+    fn is_loot_item(&self, block: &Block, stack: &ItemStack) -> bool {
+        Block::from_item_id(stack.item.id) == Some(block)
+    }
+
+    /// Copies components onto a loot-table block drop, with the mining tool when available.
+    fn collect_loot_components(&self, stack: &mut ItemStack, _tool: Option<&ItemStack>) {
+        self.collect_item_components(stack);
+    }
+
+    /// Components included even when picking without block entity data.
+    fn collect_clone_item_components(&self, _stack: &mut ItemStack) {}
+
     /// Copies all implicit components onto a Creative Ctrl+Pick Block item stack (`BlockEntity.collectComponents`).
     fn collect_pick_item_components(&self, stack: &mut ItemStack) {
         self.collect_item_components(stack);
     }
+
+    /// Removes NBT keys already carried as implicit item components.
+    fn remove_components_from_tag(&self, _nbt: &mut NbtCompound) {}
 
     /// Restores the state from the item stack the block was placed from.
     fn apply_item_components(&self, _stack: &ItemStack) {}
@@ -173,6 +203,9 @@ pub trait BlockEntity: Any + Send + Sync {
     fn set_block_state(&mut self, _block_state: BlockStateId) {}
 
     fn set_world(&self, _world: std::sync::Weak<World>) {}
+
+    /// Runs instance-specific `BlockEntity.setChanged` effects after a live edit.
+    fn set_changed(&self, _world: &Arc<World>) {}
 
     /// Runs post-load side effects matching vanilla `BlockEntity.loadAdditional` when NBT is
     /// applied to a live block entity in a world.
@@ -220,6 +253,9 @@ pub trait BlockEntity: Any + Send + Sync {
     fn to_experience_container(self: Arc<Self>) -> Option<Arc<dyn ExperienceContainer>> {
         None
     }
+
+    /// Called when detached, including chunk unloads and replacements that suppress drops.
+    fn set_removed(&self, _world: &World) {}
 }
 
 fn block_entity_type_ids() -> &'static rustc_hash::FxHashMap<&'static str, u32> {
@@ -241,6 +277,101 @@ pub struct ContainerMetadata {
     pub lock: std::sync::Mutex<Option<pumpkin_data::data_component_impl::LockImpl>>,
 }
 
+// NbtPredicate accepts compounds but vanilla saves custom_data predicates as SNBT.
+// Exact lock components need the same representation on both sides of the comparison.
+fn decode_lock(lock: &mut LockImpl) {
+    use pumpkin_command::{snbt::SnbtParser, string_reader::StringReader};
+    use pumpkin_nbt::tag::NbtTag;
+
+    fn decode_item(item: &mut NbtCompound) {
+        if let Some(NbtTag::Compound(components)) = item.child_tags.get_mut("components") {
+            for (name, value) in &mut components.child_tags {
+                match (name.strip_prefix("minecraft:").unwrap_or(name), value) {
+                    ("lock", NbtTag::Compound(nested)) => decode_item(nested),
+                    ("bundle_contents", NbtTag::List(items)) => {
+                        for item in items {
+                            if let NbtTag::Compound(item) = item {
+                                decode_item(item);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let Some(NbtTag::Compound(tests)) = item.child_tags.get_mut("predicates") else {
+            return;
+        };
+        for (id, value) in &mut tests.child_tags {
+            match (id.strip_prefix("minecraft:").unwrap_or(id), &mut *value) {
+                ("custom_data", NbtTag::String(snbt)) => {
+                    let mut reader = StringReader::new(snbt.as_ref());
+                    if let Ok(parsed @ NbtTag::Compound(_)) =
+                        SnbtParser::parse_for_commands(&mut reader)
+                        && reader.remaining_part().trim().is_empty()
+                    {
+                        *value = parsed;
+                    }
+                }
+                ("container" | "bundle_contents", NbtTag::Compound(contents)) => {
+                    let Some(NbtTag::Compound(items)) = contents.child_tags.get_mut("items") else {
+                        continue;
+                    };
+                    for field in ["contains", "count"] {
+                        let Some(NbtTag::List(entries)) = items.child_tags.get_mut(field) else {
+                            continue;
+                        };
+                        for entry in entries {
+                            if let NbtTag::Compound(entry) = entry {
+                                if field == "contains" {
+                                    decode_item(entry);
+                                } else if let Some(NbtTag::Compound(test)) =
+                                    entry.child_tags.get_mut("test")
+                                {
+                                    decode_item(test);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    decode_item(&mut lock.predicate);
+}
+
+pub(crate) fn can_unlock(lock: &LockImpl, mut key: ItemStack) -> bool {
+    use pumpkin_data::data_component::DataComponent;
+    use pumpkin_data::data_component_impl::{BundleContentsImpl, ContainerImpl, get_mut};
+
+    fn decode_key(stack: &mut ItemStack) {
+        // Materializing default components would change exact stack comparisons.
+        for (id, value) in &mut stack.patch {
+            let Some(value) = value.as_deref_mut() else {
+                continue;
+            };
+            match id {
+                DataComponent::Lock => decode_lock(get_mut(value)),
+                DataComponent::Container => {
+                    for (_, item) in &mut get_mut::<ContainerImpl>(value).items {
+                        decode_key(item);
+                    }
+                }
+                DataComponent::BundleContents => {
+                    for item in &mut get_mut::<BundleContentsImpl>(value).items {
+                        decode_key(item);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    decode_key(&mut key);
+    lock.unlocks_with(&key)
+}
+
 impl ContainerMetadata {
     #[must_use]
     pub fn from_nbt(nbt: &NbtCompound) -> Self {
@@ -249,10 +380,13 @@ impl ContainerMetadata {
             .or_else(|| nbt.get("custom_name"))
             .and_then(pumpkin_data::data_component_impl::CustomNameImpl::read_data)
             .map(|c| c.name);
-        let lock = nbt
+        let mut lock = nbt
             .get("lock")
             .or_else(|| nbt.get("Lock"))
-            .and_then(pumpkin_data::data_component_impl::LockImpl::read_data);
+            .and_then(LockImpl::read_data);
+        if let Some(lock) = &mut lock {
+            decode_lock(lock);
+        }
         Self {
             custom_name: std::sync::Mutex::new(custom_name),
             lock: std::sync::Mutex::new(lock),
@@ -288,13 +422,12 @@ impl ContainerMetadata {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(name.name.clone());
         }
-        if let Some(lock) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::LockImpl>()
-        {
+        if let Some(mut lock) = stack.get_data_component::<LockImpl>().cloned() {
+            decode_lock(&mut lock);
             *self
                 .lock
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(lock.clone());
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(lock);
         }
     }
 
@@ -353,17 +486,20 @@ pub fn apply_container_items_to_slice(stack: &ItemStack, items: &mut [ItemStack]
 }
 
 pub fn collect_container_items_from_slice(items: &[ItemStack], stack: &mut ItemStack) {
-    let contents: Vec<(u8, ItemStack)> = items
+    let contents = container_contents(items);
+    if !contents.items.is_empty() {
+        stack.set_data_component(contents);
+    }
+}
+
+fn container_contents(items: &[ItemStack]) -> ContainerImpl {
+    let items = items
         .iter()
         .enumerate()
         .filter(|(_, item)| !item.is_empty())
         .map(|(slot, item)| (slot as u8, item.clone()))
         .collect();
-    if !contents.is_empty() {
-        stack.set_data_component(pumpkin_data::data_component_impl::ContainerImpl {
-            items: contents,
-        });
-    }
+    ContainerImpl { items }
 }
 
 #[must_use]
@@ -783,6 +919,8 @@ mod test {
             "calibrated_sculk_sensor",
             "sculk_shrieker",
             "shulker_box",
+            "sign",
+            "hanging_sign",
             "piston",
         ];
         let pos = BlockPos::new(0, 64, 0);

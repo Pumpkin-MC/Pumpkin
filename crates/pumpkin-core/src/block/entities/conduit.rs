@@ -2,14 +2,18 @@ use super::BlockEntity;
 use crate::{entity::EntityBase, world::World};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::{
+    Block, BlockStateId,
     damage::DamageType,
     effect::StatusEffect,
+    fluid::Fluid,
     potion::Effect,
     sound::{Sound, SoundCategory},
     tag::{self, Taggable},
 };
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
+use pumpkin_util::math::{
+    boundingbox::BoundingBox, position::BlockPos, vector2::Vector2, vector3::Vector3,
+};
 use rand::{RngExt, seq::IndexedRandom};
 use std::sync::{
     Arc,
@@ -20,6 +24,7 @@ use uuid::Uuid;
 pub struct ConduitBlockEntity {
     pub position: BlockPos,
     active: AtomicBool,
+    pending_chunk: AtomicCell<Option<Vector2<i32>>>,
     destroy_target: AtomicCell<Option<Uuid>>,
     next_ambient_sound_activation: AtomicI64,
 }
@@ -37,22 +42,27 @@ impl ConduitBlockEntity {
         Self {
             position,
             active: AtomicBool::new(false),
+            pending_chunk: AtomicCell::new(None),
             destroy_target: AtomicCell::new(None),
             next_ambient_sound_activation: AtomicI64::new(0),
         }
     }
 
-    fn ensure_shape_position_loaded(world: &Arc<World>, pos: BlockPos) -> bool {
-        if !world.is_in_build_limit(pos) || world.is_loaded(&pos) {
-            return true;
+    fn frame_state(&self, world: &Arc<World>, pos: BlockPos) -> Option<BlockStateId> {
+        if !world.is_in_build_limit(pos) {
+            return Some(Block::AIR.default_state.id);
         }
-        let world = Arc::clone(world);
+        if let Some(state) = world.get_block_state_id_if_loaded(&pos) {
+            return Some(state);
+        }
+        self.pending_chunk.store(Some(pos.chunk_position()));
         if let Some(server) = world.server.upgrade() {
+            let world = Arc::clone(world);
             server.spawn_task(async move {
                 world.get_block_state_id_async(&pos).await;
             });
         }
-        false
+        None
     }
 
     fn update_shape(&self, world: &Arc<World>) -> Option<Vec<BlockPos>> {
@@ -61,10 +71,8 @@ impl ConduitBlockEntity {
             for y in -1..=1 {
                 for z in -1..=1 {
                     let pos = self.position.offset(Vector3::new(x, y, z));
-                    if !Self::ensure_shape_position_loaded(world, pos) {
-                        return None;
-                    }
-                    if !world.get_fluid(&pos).has_tag(&tag::Fluid::MINECRAFT_WATER) {
+                    let state = self.frame_state(world, pos)?;
+                    if !Fluid::of_block_state(state).has_tag(&tag::Fluid::MINECRAFT_WATER) {
                         return Some(effect_blocks);
                     }
                 }
@@ -80,11 +88,9 @@ impl ConduitBlockEntity {
                             || (z == 0 && (ax == 2 || ay == 2)))
                     {
                         let pos = self.position.offset(Vector3::new(x, y, z));
-                        if !Self::ensure_shape_position_loaded(world, pos) {
-                            return None;
-                        }
-                        if world
-                            .get_block(&pos)
+                        let state = self.frame_state(world, pos)?;
+                        if state
+                            .to_block()
                             .has_tag(&tag::Block::MINECRAFT_CONDUIT_EFFECT_BLOCK)
                         {
                             effect_blocks.push(pos);
@@ -229,9 +235,16 @@ impl BlockEntity for ConduitBlockEntity {
 
     fn tick(&self, world: &Arc<World>) {
         let game_time = world.get_world_age();
-        if game_time % (Self::BLOCK_REFRESH_RATE * 20) == 0
+        // Resume a deferred scan on the tick thread without shifting the 40-tick cadence.
+        let scheduled = game_time % (Self::BLOCK_REFRESH_RATE * 20) == 0;
+        let retry = self
+            .pending_chunk
+            .load()
+            .is_some_and(|chunk| world.level.is_chunk_loaded(&chunk));
+        if (scheduled || retry)
             && let Some(effect_blocks) = self.update_shape(world)
         {
+            self.pending_chunk.store(None);
             let active = effect_blocks.len() >= Self::MIN_ACTIVE_SIZE;
             if self.active.swap(active, Ordering::Relaxed) != active {
                 world.play_sound(
@@ -244,7 +257,8 @@ impl BlockEntity for ConduitBlockEntity {
                     &self.position.to_centered_f64(),
                 );
             }
-            if active {
+            // A late scan must not attack on consecutive ticks just before the next refresh.
+            if active && scheduled {
                 self.apply_effects(world, &effect_blocks);
                 self.update_and_attack_target(world, effect_blocks.len() >= Self::MIN_KILL_SIZE);
             }
@@ -292,6 +306,75 @@ impl BlockEntity for ConduitBlockEntity {
 mod tests {
     use super::*;
     use pumpkin_nbt::tag::NbtTag;
+
+    #[tokio::test]
+    async fn frame_scan_resumes_when_the_neighbour_loads() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(14, 64, 8);
+        let conduit = ConduitBlockEntity::new(pos);
+        let level = &world.level;
+        let east = pos.offset(Vector3::new(2, 0, 0)).chunk_position();
+        level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        level
+            .loaded_chunks
+            .insert(east, ChunkData::empty_sync(1, 0));
+        // One complete horizontal ring supplies exactly 16 frame blocks.
+        for x in -2i32..=2 {
+            for z in -2i32..=2 {
+                let column = pos.offset(Vector3::new(x, 0, z));
+                if x.abs() == 2 || z.abs() == 2 {
+                    level.set_block_state(&column, Block::PRISMARINE.default_state.id);
+                } else {
+                    for y in -1..=1 {
+                        level.set_block_state(
+                            &column.offset(Vector3::new(0, y, 0)),
+                            Block::WATER.default_state.id,
+                        );
+                    }
+                }
+            }
+        }
+        level.set_block_state(&pos, Block::CONDUIT.default_state.id);
+        let tick = |age| {
+            world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .world_age = age;
+            conduit.tick(&world);
+        };
+        let (_, neighbour) = level
+            .loaded_chunks
+            .remove(&east)
+            .ok_or("missing neighbour")?;
+        let target = Uuid::new_v4();
+        conduit.destroy_target.store(Some(target));
+        tick(40);
+        assert!(!conduit.active.load(Ordering::Relaxed));
+        level.loaded_chunks.insert(east, neighbour);
+        tick(41);
+        assert!(conduit.active.load(Ordering::Relaxed));
+        assert_eq!(conduit.destroy_target.load(), Some(target));
+        tick(80);
+        assert_eq!(conduit.destroy_target.load(), None);
+
+        level.set_block_state(
+            &pos.offset(Vector3::new(2, 0, 0)),
+            Block::AIR.default_state.id,
+        );
+        tick(81);
+        assert!(conduit.active.load(Ordering::Relaxed));
+        tick(120);
+        assert!(!conduit.active.load(Ordering::Relaxed));
+        level.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn target_nbt_uses_vanilla_uuid_format() {
