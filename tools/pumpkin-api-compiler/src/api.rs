@@ -421,6 +421,9 @@ pub struct Definition {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub flags: bool,
     pub fields: Vec<Field>,
+    /// Extra Rust unit variants that encode as an existing WIT case.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub enum_aliases: Vec<(String, String)>,
     #[serde(skip_serializing_if = "Gate::is_empty")]
     pub gate: Gate,
 }
@@ -1110,6 +1113,7 @@ impl Resolver<'_> {
                     variant: false,
                     flags,
                     fields,
+                    enum_aliases: Vec::new(),
                     gate: opts.gate,
                 })
             }
@@ -1153,6 +1157,7 @@ impl Resolver<'_> {
                     variant: true,
                     flags: false,
                     fields,
+                    enum_aliases: Vec::new(),
                     gate: self.gate(&e.attrs, names)?,
                 })
             }
@@ -2190,6 +2195,28 @@ fn analyze(
             .borrow_mut()
             .lookup(path)?;
         let mut def = resolver.definition(&item, &owner.names)?;
+        // Only an unrenamed unit case can be the canonical value on the way back.
+        if def.variant
+            && !renames.is_empty()
+            && def.fields.iter().all(|field| field.ty == Value::Unit)
+        {
+            let canonical = def
+                .fields
+                .iter()
+                .filter(|field| !renames.contains_key(&field.name))
+                .map(|field| field.name.to_kebab_case())
+                .collect::<BTreeSet<_>>();
+            def.fields.retain(|field| {
+                if let Some(wire) = renames.get(&field.name)
+                    && canonical.contains(wire)
+                {
+                    def.enum_aliases.push((field.name.clone(), wire.clone()));
+                    renames.remove(&field.name);
+                    return false;
+                }
+                true
+            });
+        }
         let mut names = BTreeSet::new();
         for field in &mut def.fields {
             if let Some(wire) = renames.remove(&field.name) {

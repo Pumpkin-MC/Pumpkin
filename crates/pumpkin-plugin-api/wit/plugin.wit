@@ -14001,8 +14001,6 @@ interface player {
         v-26-3,
         /// 26.4: Deep Freeze
         v-26-4,
-        /// 26.4.1
-        v-26-4-1,
         /// Fallback for unrecognized protocol versions.
         unknown,
     }

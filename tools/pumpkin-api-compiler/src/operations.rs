@@ -1358,7 +1358,16 @@ fn conversions(def: &Definition, host: &TokenStream, module: &syn::Ident) -> Tok
                     quote!(#from::#source_case(item) => Self::#target_case(#value))
                 }
             });
-            quote!(match value {#(#arms),*})
+            let aliases = def
+                .enum_aliases
+                .iter()
+                .filter(|_| to_guest)
+                .map(|(rust, wire)| {
+                    let rust = format_ident!("{rust}");
+                    let wire = format_ident!("{}", wire.to_upper_camel_case());
+                    quote!(#from::#rust => Self::#wire,)
+                });
+            quote!(match value {#(#aliases)* #(#arms),*})
         } else {
             let fields = def.fields.iter().map(|field| {
                 let Field { name, ty, .. } = field;

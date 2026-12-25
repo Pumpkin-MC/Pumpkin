@@ -952,6 +952,7 @@ fn structural_types_preserve_leading_and_inline_comments() -> Result<()> {
         docs: None,
         variant: false,
         flags: false,
+        enum_aliases: Vec::new(),
         fields: vec![
             crate::api::Field {
                 rust_name: None,

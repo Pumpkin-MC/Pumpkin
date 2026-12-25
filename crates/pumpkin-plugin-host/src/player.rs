@@ -774,7 +774,8 @@ impl BedrockStatusFlag {
 }
 
 /// Represents a specific version of the Minecraft Java Edition protocol.
-#[api(structural)]
+// WIT 0.2.1 predates 26.4.1. Plugins still register 26.4 for translation.
+#[api(structural(V_26_4_1 = "v-26-4"))]
 pub type JavaMinecraftVersion = pumpkin_util::version::JavaMinecraftVersion;
 
 /// Represents a specific version of the Minecraft Bedrock Edition protocol.

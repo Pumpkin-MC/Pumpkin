@@ -394,7 +394,8 @@ fn sync_used_hand_item(
 
     // Broadcast the break entity status before the slot sync; the client
     // needs the old item texture in the slot for break particles.
-    if before.is_damageable() && stack.is_empty() {
+    // A transferred tool keeps its item ID at count zero. Durability breakage clears it.
+    if before.is_damageable() && stack.is_empty() && after.item == &Item::AIR {
         let slot = if matches!(hand, Hand::Right) {
             &EquipmentSlot::MAIN_HAND
         } else {
@@ -645,6 +646,18 @@ mod tests {
         Ok(())
     }
 
+    fn use_on_top(position: BlockPos) -> SUseItemOn {
+        SUseItemOn {
+            hand: VarInt(0),
+            position,
+            face: VarInt(BlockDirection::Up.to_index().into()),
+            cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+            inside_block: false,
+            is_against_world_border: false,
+            sequence: VarInt(1),
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sign_formatting_and_applicator_statistics() -> Result<(), Box<dyn std::error::Error>> {
         use crate::block::entities::sign::SignEntityRef;
@@ -669,19 +682,10 @@ mod tests {
         player.teleport(Vector3::new(8.5, 64.0, 10.5), None, None, player.world());
         player.get_entity().set_rotation(180.0, 35.0);
         let client = player.client.java().ok_or("missing Java client")?;
-        let packet = |position| SUseItemOn {
-            hand: VarInt(0),
-            position,
-            face: VarInt(BlockDirection::Up.to_index().into()),
-            cursor_pos: Vector3::new(0.5, 1.0, 0.5),
-            inside_block: false,
-            is_against_world_border: false,
-            sequence: VarInt(1),
-        };
         player
             .inventory()
             .set_stack(0, ItemStack::new(1, &Item::OAK_SIGN));
-        client.handle_use_item_on(&player, &packet(pos.down()), &server)?;
+        client.handle_use_item_on(&player, &use_on_top(pos.down()), &server)?;
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
         assert!(client.try_send_packet(&CKeepAlive::new(1)));
         let packets =
@@ -717,13 +721,55 @@ mod tests {
             .inventory()
             .set_stack(0, ItemStack::new(2, &Item::RED_DYE));
         for _ in 0..2 {
-            client.handle_use_item_on(&player, &packet(pos), &server)?;
+            client.handle_use_item_on(&player, &use_on_top(pos), &server)?;
             assert_eq!(
                 player.get_stat(StatisticCategory::Used, i32::from(Item::RED_DYE.id)),
                 1
             );
             assert_eq!(player.inventory().get_stack(0).item_count, 1);
         }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pot_insertion_counts_only_accepted_items_and_never_breaks_tools()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::statistic::StatisticCategory;
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "PotUser")?;
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &pos,
+            Block::DECORATED_POT.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        player.set_client_loaded(true);
+        player.permission_lvl.store(PermissionLvl::Four);
+        player.teleport(Vector3::new(8.5, 64.0, 10.5), None, None, player.world());
+        player.get_entity().set_rotation(180.0, 35.0);
+        let client = player.client.java().ok_or("missing Java client")?;
+        let tool = &Item::IRON_PICKAXE;
+        for item in [tool, &Item::EMERALD] {
+            player.inventory().set_stack(0, ItemStack::new(1, item));
+            client.handle_use_item_on(&player, &use_on_top(pos), &server)?;
+        }
+        assert_eq!(
+            player.get_stat(StatisticCategory::Used, i32::from(tool.id)),
+            1
+        );
+        assert_eq!(
+            player.get_stat(StatisticCategory::Broken, i32::from(tool.id)),
+            0
+        );
+        assert_eq!(
+            player.get_stat(StatisticCategory::Used, i32::from(Item::EMERALD.id)),
+            0
+        );
         Ok(())
     }
 
