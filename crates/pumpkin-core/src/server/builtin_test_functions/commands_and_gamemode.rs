@@ -529,14 +529,35 @@ pub(super) async fn test_experience_add_negative_levels(
         .await?;
     player.set_permission_level(PermissionLvl::Two)?;
     let level = || player.experience_level();
+    let progress = || player.experience_progress();
+    let points = || player.experience_points();
 
     player.run_command("xp set @s 24 levels")?;
     test.assert_true(level() == 24, "/xp set did not give 24 levels")?;
+
+    player.run_command("xp add @s 10 points")?;
+    test.assert_true(
+        level() == 24 && progress() > 0.0 && points() > 0,
+        format!(
+            "/xp add points setup left the player at {} levels, {} progress and {} points",
+            level(),
+            progress(),
+            points()
+        ),
+    )?;
 
     player.run_command("xp add @s -100 levels")?;
     test.assert_true(
         level() == 0,
         format!("/xp add left the player at {} levels", level()),
+    )?;
+    test.assert_true(
+        progress() == 0.0 && points() == 0,
+        format!(
+            "/xp add left the player at {} progress and {} points",
+            progress(),
+            points()
+        ),
     )?;
     test.succeed();
     Ok(())

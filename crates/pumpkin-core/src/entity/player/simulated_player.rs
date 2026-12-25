@@ -80,6 +80,16 @@ impl SimulatedPlayer {
         self.player.experience_level.load(Ordering::Relaxed)
     }
 
+    #[must_use]
+    pub fn experience_progress(&self) -> f32 {
+        self.player.experience_progress.load()
+    }
+
+    #[must_use]
+    pub fn experience_points(&self) -> i32 {
+        self.player.experience_points.load(Ordering::Relaxed)
+    }
+
     pub fn set_gamemode(&self, mode: GameMode) -> SimulatedPlayerResult<()> {
         self.player.set_gamemode(mode);
         Ok(())

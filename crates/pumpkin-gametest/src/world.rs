@@ -32,6 +32,12 @@ pub trait SimulatedPlayer: Send + Sync {
     /// The player's current experience level.
     fn experience_level(&self) -> i32;
 
+    /// The player's progress towards the next experience level, from 0.0 to 1.0.
+    fn experience_progress(&self) -> f32;
+
+    /// The player's points towards the next experience level.
+    fn experience_points(&self) -> i32;
+
     fn set_gamemode(&self, mode: GameMode) -> GameTestResult<()>;
 
     fn set_permission_level(&self, level: PermissionLvl) -> GameTestResult<()>;
