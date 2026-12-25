@@ -18883,6 +18883,12 @@ interface %world {
         get-passengers: func() -> list<entity>;
         add-passenger: async func(passenger: entity);
         remove-passenger: async func(passenger: entity);
+        is-leashed: func() -> bool;
+        get-leash-holder: func() -> option<entity>;
+        get-leashed-entities: func() -> list<entity>;
+        /// Returns whether the leash holder was set or cleared. Leashing and unleashing fire
+        /// `PlayerLeashEntityEvent` and the unleash events, which a plugin can cancel.
+        set-leash-holder: async func(holder: option<entity>) -> bool;
         eject-passengers: async func();
         get-bounding-box: func() -> bounding-box;
         is-in-water: func() -> bool;

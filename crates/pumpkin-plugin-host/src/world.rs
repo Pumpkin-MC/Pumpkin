@@ -719,6 +719,32 @@ impl EntityHandle {
         self.0.get_entity().remove_passenger(passenger_id);
     }
 
+    #[must_use]
+    pub fn is_leashed(&self) -> bool {
+        self.0.get_entity().is_leashed()
+    }
+
+    #[must_use]
+    pub fn get_leash_holder(&self) -> Option<Entity> {
+        self.0.get_entity().get_leash_holder()
+    }
+
+    #[must_use]
+    pub fn get_leashed_entities(&self) -> Vec<Entity> {
+        self.0.get_entity().leashable_leashed_to()
+    }
+
+    /// Returns whether the leash holder was set or cleared. Leashing and unleashing fire
+    /// `PlayerLeashEntityEvent` and the unleash events, which a plugin can cancel.
+    #[api(blocking)]
+    pub fn set_leash_holder(&self, holder: Option<Entity>) -> bool {
+        let entity = self.0.get_entity();
+        match holder {
+            Some(holder) => entity.leash_to(holder),
+            None => entity.unleash(),
+        }
+    }
+
     #[api(blocking)]
     pub fn eject_passengers(&self) {
         let passenger_ids: Vec<i32> = self
