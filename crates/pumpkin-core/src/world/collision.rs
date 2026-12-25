@@ -2,13 +2,138 @@
 
 use super::World;
 use crate::entity::{Entity, EntityBase};
-use pumpkin_data::block_properties::blocks_movement;
 use pumpkin_data::fluid::FluidState;
 use pumpkin_data::{Block, BlockStateId, fluid::Fluid};
 use pumpkin_data::{BlockDirection, BlockState, HorizontalFacingExt};
+use pumpkin_data::{entity::EntityType, tag::Taggable};
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 
+use pumpkin_data::tag;
 impl World {
+    pub(crate) fn no_vehicle_collision(
+        &self,
+        source: &dyn EntityBase,
+        bounds: BoundingBox,
+    ) -> bool {
+        self.get_block_collisions(bounds, source).0.is_empty()
+            && self
+                .vehicle_entity_colliders(source, bounds)
+                .next()
+                .is_none()
+            && self.no_border_collision(source, bounds)
+    }
+
+    pub(crate) fn is_pushable_by_vehicle(&self, candidate: &dyn EntityBase) -> bool {
+        let entity = candidate.get_entity();
+        // Players always tick. Equines and parrots override LivingEntity.isPushable.
+        if candidate.get_living_entity().is_some()
+            && candidate.get_player().is_none()
+            && ![
+                &EntityType::HORSE,
+                &EntityType::DONKEY,
+                &EntityType::MULE,
+                &EntityType::SKELETON_HORSE,
+                &EntityType::ZOMBIE_HORSE,
+                &EntityType::CAMEL,
+                &EntityType::CAMEL_HUSK,
+                &EntityType::LLAMA,
+                &EntityType::TRADER_LLAMA,
+                &EntityType::PARROT,
+            ]
+            .contains(&entity.entity_type)
+        {
+            let chunk = entity.chunk_pos.load();
+            if !self
+                .active_chunks
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&chunk)
+                || !self.level.is_chunk_loaded(&chunk)
+            {
+                return false;
+            }
+        }
+        candidate.is_pushable()
+    }
+
+    pub(crate) fn has_vehicle_contact(&self, candidate: &Entity, bounds: &BoundingBox) -> bool {
+        !candidate.is_removed()
+            && std::ptr::eq(candidate.world.load().as_ref(), self)
+            && bounds.intersects(&candidate.bounding_box.load())
+    }
+
+    pub(crate) fn vehicle_entity_colliders<'a>(
+        &'a self,
+        source: &'a dyn EntityBase,
+        bounds: BoundingBox,
+    ) -> impl Iterator<Item = BoundingBox> + 'a {
+        let size = bounds.max - bounds.min;
+        let candidates = if (size.x + size.y + size.z) / 3.0 < 1.0E-7 {
+            Vec::new()
+        } else {
+            self.get_all_at_box(&bounds.expand_all(1.0E-7))
+        };
+        let common_vehicle = source.get_entity().uses_vehicle_collisions();
+        candidates.into_iter().filter_map(move |candidate| {
+            let other = candidate.get_entity();
+            // A ridden horse can pass through a cart. Boats and carts also collide with carts.
+            let collidable = candidate.is_collidable(Some(source))
+                && (common_vehicle || !other.entity_type.has_tag(&tag::EntityType::C_MINECARTS));
+            let eligible =
+                collidable || (common_vehicle && self.is_pushable_by_vehicle(candidate.as_ref()));
+            (!other.is_removed()
+                && !candidate.is_spectator()
+                && other.entity_type != &EntityType::CUSHION
+                && eligible
+                && !source.is_passenger_of_same_vehicle(candidate.as_ref()))
+            .then(|| other.bounding_box.load())
+        })
+    }
+
+    pub(crate) fn add_vehicle_collision_shapes(
+        &self,
+        source: &dyn EntityBase,
+        bounds: BoundingBox,
+        shapes: &mut Vec<BoundingBox>,
+    ) {
+        shapes.extend(self.vehicle_entity_colliders(source, bounds));
+        let border = self
+            .worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !border.collision_shape_contains(&bounds)
+            && border.is_inside_close_to_border(source.get_entity(), &bounds)
+        {
+            shapes.extend(border.collision_walls());
+        }
+    }
+
+    pub(crate) fn has_new_vehicle_collision(
+        &self,
+        source: &dyn EntityBase,
+        old_bounds: BoundingBox,
+        accepted_delta: Vector3<f64>,
+    ) -> bool {
+        const EPSILON: f64 = 1.0e-5f32 as f64;
+        let old_bounds = old_bounds.contract_all(EPSILON);
+        let new_bounds = old_bounds.shift(accepted_delta);
+        let (_, destination_blocks) = self.get_block_collisions(new_bounds, source);
+        if !destination_blocks.is_empty() {
+            // The contextual shape of a single block can consist of several boxes.
+            let (_, original_blocks) = self.get_block_collisions(old_bounds, source);
+            if destination_blocks
+                .iter()
+                .any(|(_, pos)| original_blocks.iter().all(|(_, old)| old != pos))
+            {
+                return true;
+            }
+        }
+        // The border participates in projection. Java's separate destination
+        // check compares entity and block shapes against the old box.
+        self.vehicle_entity_colliders(source, new_bounds)
+            .any(|shape| shape.intersects(&new_bounds) && !shape.intersects(&old_bounds))
+    }
+
     pub fn contains_any_liquid(&self, bounding_box: BoundingBox) -> bool {
         let min_x = bounding_box.min.x.floor() as i32;
         let max_x = bounding_box.max.x.ceil() as i32;
@@ -38,77 +163,64 @@ impl World {
         fluid0: &Fluid,
         state0: &FluidState,
     ) -> Vector3<f64> {
-        let mut velo = Vector3::default();
-
-        for dir in BlockDirection::horizontal() {
-            let offset = dir.to_offset();
+        let normalize = |flow: Vector3<f64>| {
+            let length = flow.length();
+            if length < f64::from(1.0e-5f32) {
+                Vector3::default()
+            } else {
+                flow / length
+            }
+        };
+        let mut flow = Vector3::default();
+        let directions = BlockDirection::horizontal_worldgen();
+        for direction in directions {
+            let offset = direction.to_offset();
             let pos = pos0.offset(offset);
-
             let (neighbor_fluid, neighbor_state) = self.get_fluid_and_fluid_state(&pos);
-
-            if neighbor_fluid.matches_type(fluid0) {
-                let mut neighbor_height = neighbor_state.height;
-                let mut amplitude = 0.0;
-
-                if neighbor_height == 0.0 {
-                    let state_id = self.get_block_state_id(&pos);
-                    let block_id = state_id.to_block_id();
-                    let block_state = state_id.to_state();
-
-                    let blocks_movement = blocks_movement(block_state, block_id);
-
-                    if !blocks_movement {
-                        let down_pos = pos.down();
-                        let (down_fluid, down_state) = self.get_fluid_and_fluid_state(&down_pos);
-
-                        if down_fluid.matches_type(fluid0) {
-                            neighbor_height = down_state.height;
-                            if neighbor_height > 0.0 {
-                                amplitude = f64::from(state0.height)
-                                    - (f64::from(neighbor_height) - 0.888_888_9);
-                            }
-                        }
-                    }
-                } else if neighbor_height > 0.0 {
-                    amplitude = f64::from(state0.height) - f64::from(neighbor_height);
-                }
-
-                if amplitude != 0.0 {
-                    velo.x += f64::from(offset.x) * amplitude;
-                    velo.z += f64::from(offset.z) * amplitude;
-                }
+            if !(neighbor_state.is_empty || neighbor_fluid.matches_type(fluid0)) {
+                continue;
             }
-        }
 
-        if state0.falling {
-            for dir in BlockDirection::horizontal() {
-                let pos = pos0.offset(dir.to_offset());
-
-                if self.is_solid_face(fluid0.id, pos, dir.to_block_direction())
-                    || self.is_solid_face(fluid0.id, pos.up(), dir.to_block_direction())
-                {
-                    if velo.length_squared() != 0.0 {
-                        velo = velo.normalize();
-                    }
-
-                    velo.y -= 6.0;
-                    break;
+            let height = neighbor_state.height;
+            let distance = if height > 0.0 {
+                state0.height - height
+            } else if !self
+                .get_block(&pos)
+                .has_tag(&tag::Block::MINECRAFT_BLOCKS_FLUID_FLOW)
+            {
+                let (lower_fluid, lower_state) = self.get_fluid_and_fluid_state(&pos.down());
+                if lower_fluid.matches_type(fluid0) && lower_state.height > 0.0 {
+                    state0.height - (lower_state.height - 0.888_888_9)
+                } else {
+                    0.0
                 }
-            }
+            } else {
+                0.0
+            };
+
+            flow.x += f64::from(offset.x) * f64::from(distance);
+            flow.z += f64::from(offset.z) * f64::from(distance);
         }
 
-        if velo.length_squared() == 0.0 {
-            velo
-        } else {
-            velo.normalize()
+        if state0.falling
+            && directions.into_iter().any(|direction| {
+                let pos = pos0.offset(direction.to_offset());
+                let direction = direction.to_block_direction();
+                self.is_solid_face(fluid0.id, pos, direction)
+                    || self.is_solid_face(fluid0.id, pos.up(), direction)
+            })
+        {
+            flow = normalize(flow).add_raw(0.0, -6.0, 0.0);
         }
+
+        normalize(flow)
     }
 
     // FlowingFluid.isSolidFace()
     fn is_solid_face(&self, fluid0_id: u16, pos: BlockPos, direction: BlockDirection) -> bool {
         let id = self.get_block_state_id(&pos);
 
-        let fluid = Fluid::from_state_id(id).unwrap_or(&Fluid::EMPTY);
+        let fluid = Fluid::of_block_state(id);
 
         if Fluid::same_fluid_type(fluid.id, fluid0_id) {
             return false;
@@ -120,8 +232,6 @@ impl World {
 
         let block = Block::from_state_id(id);
         let state = BlockState::from_id(id);
-
-        // Doesn't count blue ice or packed ice
 
         if block == &Block::ICE || block == &Block::FROSTED_ICE {
             return false;

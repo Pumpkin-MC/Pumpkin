@@ -13,11 +13,14 @@ use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::num::NonZero;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering,
+};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
+use crate::entity::attributes::{Modifier, ModifierOperation};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
 use crate::world::scoreboard::{BedrockScoreboard, Scoreboard, criteria::ObjectiveCriterion};
@@ -286,9 +289,7 @@ impl BedrockPlayer<'_> {
         self.client_data().map(|d| d.graphics_mode)
     }
 }
-use crate::net::bedrock::play::{
-    bedrock_inventory_slot, bedrock_player_inventory_slot, send_bedrock_inventory_slot,
-};
+use crate::net::bedrock::play::{bedrock_inventory_slot, bedrock_player_inventory_slot};
 use crate::net::java::Enqueued;
 use pumpkin_data::HorizontalFacingExt;
 use pumpkin_data::attributes::Attributes;
@@ -300,6 +301,7 @@ use pumpkin_data::data_component_impl::{
 };
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::{EntityPose, EntityStatus, EntityType, MovementEmission};
+use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::{DamageResult, ItemStack};
 use pumpkin_data::particle::Particle;
 use pumpkin_data::sound::{Sound, SoundCategory};
@@ -311,13 +313,14 @@ use pumpkin_data::{
 use pumpkin_inventory::beacon_screen_handler::BeaconScreenHandler;
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_inventory::player::{
-    player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler,
+    player_inventory::{PlayerInventory, PlayerInventoryDelivery},
+    player_screen_handler::PlayerScreenHandler,
 };
 use pumpkin_inventory::screen_handler::{
     ClickType, InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerFactory,
     ScreenHandlerListener, SharedScreenHandler,
 };
-use pumpkin_inventory::sync_handler::SyncHandler;
+use pumpkin_inventory::sync_handler::{ScreenPacket, ScreenUpdateContext, SyncHandler};
 use pumpkin_macros::send_cancellable;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -335,13 +338,13 @@ use pumpkin_protocol::java::client::play::{
     Animation, CAcknowledgeBlockChange, CActionBar, CAwardStats, CBlockEntityData, CBlockUpdate,
     CChangeDifficulty, CCloseContainer, CCombatDeath, CCustomPayload, CDisguisedChatMessage,
     CEntityAnimation, CEntityPositionSync, CEntityVelocity, CGameEvent, CHurtAnimation,
-    CItemCooldown, CMapItemData, COpenBook, COpenMountScreen, COpenScreen, COpenSignEditor,
-    CParticle, CPlayServerLinks, CPlayerAbilities, CPlayerInfoUpdate, CPlayerPosition,
-    CPlayerSpawnPosition, CRespawn, CSetCamera, CSetContainerContent, CSetContainerProperty,
-    CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth, CSetPlayerInventory,
-    CSetSelectedSlot, CSoundEffect, CStopSound, CSubtitle, CSystemChatMessage, CTabList,
-    CTitleAnimation, CTitleText, CUnloadChunk, CUpdateTime, GameEvent, MapIcon, MapPatch,
-    PlayerAction, PlayerInfoFlags, PlayerSpawnData, PreviousMessage, Statistic,
+    CMapItemData, COpenBook, COpenMountScreen, COpenScreen, COpenSignEditor, CParticle,
+    CPlayServerLinks, CPlayerAbilities, CPlayerInfoUpdate, CPlayerPosition, CPlayerSpawnPosition,
+    CRespawn, CSetCamera, CSetContainerContent, CSetContainerProperty, CSetContainerSlot,
+    CSetCursorItem, CSetExperience, CSetHealth, CSetPlayerInventory, CSetSelectedSlot,
+    CSoundEffect, CStopSound, CSubtitle, CSystemChatMessage, CTabList, CTitleAnimation, CTitleText,
+    CUnloadChunk, CUpdateTime, GameEvent, MapIcon, MapPatch, PlayerAction, PlayerInfoFlags,
+    PlayerSpawnData, PreviousMessage, Statistic,
 };
 use pumpkin_protocol::java::server::play::{
     SClickSlot, SContainerButtonClick, SRenameItem, SlotActionType,
@@ -368,6 +371,7 @@ use crate::command::context::command_source::CommandSource;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::{CommandSender, client_suggestions};
 use crate::data::SaveJSONConfiguration;
+use crate::item::items::vehicle_placement::PlacementRemainders;
 use crate::log_at_level;
 use crate::net::{ClientPlatform, GameProfile};
 use crate::net::{DeliveryFailure, DisconnectReason, PlayerConfig};
@@ -395,25 +399,40 @@ use super::hunger::HungerManager;
 use super::item::ItemEntity;
 use super::living::{LivingEntity, prevents_equipment_drop};
 use super::mob::warden_spawn_tracker::WardenSpawnTracker;
-use super::{Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageInit, RemovalReason};
+use super::{
+    Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageInit, PassengerTree,
+    RemovalReason,
+};
 use pumpkin_data::potion::Effect;
 const MAX_CACHED_SIGNATURES: u8 = 128; // Vanilla: 128
 const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
 /// Upper bound of Bedrock's `minecraft:player.level` attribute.
 const BEDROCK_MAX_LEVEL: i32 = 24_791;
 
+// A claimed attachment remains serializable until admission finishes.
+// A disconnect snapshot must never become another pairing attempt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SavedVehicle {
+    Pending(Uuid),
+    Embedded(Uuid),
+    Restoring(Uuid),
+    Disconnected(Uuid),
+}
+
+impl SavedVehicle {
+    const fn uuid(self) -> Uuid {
+        match self {
+            Self::Pending(id)
+            | Self::Embedded(id)
+            | Self::Restoring(id)
+            | Self::Disconnected(id) => id,
+        }
+    }
+}
+
 fn write_root_vehicle(nbt: &mut NbtCompound, uuid: Uuid) {
-    let value = uuid.as_u128();
     let mut root_vehicle = NbtCompound::new();
-    root_vehicle.put(
-        "Attach",
-        NbtTag::IntArray(vec![
-            (value >> 96) as i32,
-            (value >> 64) as i32,
-            (value >> 32) as i32,
-            value as i32,
-        ]),
-    );
+    root_vehicle.put_uuid("Attach", uuid);
     nbt.put("RootVehicle", NbtTag::Compound(root_vehicle));
 }
 
@@ -635,6 +654,62 @@ pub struct ItemCooldown {
     pub duration: i32,
 }
 
+impl ItemCooldown {
+    /// Keep vanilla resource keys in the same form as bare item registry keys.
+    pub(crate) fn group_key(group: &str) -> &str {
+        match group.split_once(':') {
+            Some(("" | "minecraft", path)) if !path.contains(':') => path,
+            _ => group,
+        }
+    }
+
+    pub(crate) const fn remaining_at(self, tick: i32) -> i32 {
+        self.duration
+            .saturating_sub(tick.saturating_sub(self.start_tick))
+    }
+
+    pub(crate) fn find_group(
+        cooldowns: &HashMap<String, Self>,
+        group: &str,
+        tick: i32,
+    ) -> Option<Self> {
+        let group = Self::group_key(group);
+        let exact = cooldowns.get(group).copied();
+        if group.contains(':') || cooldowns.len() <= usize::from(exact.is_some()) {
+            return exact;
+        }
+        // Native plugins can write either default namespace alias directly.
+        // The last matching key wins ties, so the canonical key comes last.
+        let qualified = format!("minecraft:{group}");
+        let empty_namespace = &qualified["minecraft".len()..];
+        [
+            cooldowns.get(empty_namespace).copied(),
+            cooldowns.get(&qualified).copied(),
+            exact,
+        ]
+        .into_iter()
+        .flatten()
+        .max_by_key(|cooldown| cooldown.remaining_at(tick))
+    }
+
+    pub(crate) fn set_group(cooldowns: &mut HashMap<String, Self>, group: &str, cooldown: Self) {
+        let canonical = Self::group_key(group);
+        Self::remove_aliases(cooldowns, canonical);
+        if canonical != group {
+            cooldowns.remove(canonical);
+        }
+        cooldowns.insert(group.to_owned(), cooldown);
+    }
+
+    fn remove_aliases(cooldowns: &mut HashMap<String, Self>, group: &str) {
+        if !group.contains(':') && !cooldowns.is_empty() {
+            let qualified = format!("minecraft:{group}");
+            cooldowns.remove(&qualified["minecraft".len()..]);
+            cooldowns.remove(&qualified);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayerWeather {
     Clear,
@@ -649,6 +724,105 @@ pub enum SpamType {
 
 /// Center chunk and levels of the view and simulation tickets a player holds.
 pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Option<i8>);
+
+// The attachment can change before its replacement reserves a position.
+// Keep undelivered angles through nested mount and dismount callbacks.
+pub(super) struct LegacyAttachmentChange<P: std::ops::Deref<Target = Player>>(P);
+
+impl<P: std::ops::Deref<Target = Player>> LegacyAttachmentChange<P> {
+    pub(super) fn begin(player: P) -> Option<Self> {
+        player.needs_legacy_rotation().then(|| {
+            player
+                .legacy_attachment_changes
+                .fetch_add(1, Ordering::AcqRel);
+            Self(player)
+        })
+    }
+}
+
+impl<P: std::ops::Deref<Target = Player>> Drop for LegacyAttachmentChange<P> {
+    fn drop(&mut self) {
+        let player = &self.0;
+        let awaiting = player
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if player
+            .legacy_attachment_changes
+            .fetch_sub(1, Ordering::AcqRel)
+            == 1
+            && awaiting.is_none()
+            && player.riding_teleport.load() == RidingTeleport::Retired
+        {
+            player.clear_legacy_look();
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RidingTeleport {
+    Ordinary,
+    PlacingExit,
+    PlacingArrival { turned: bool },
+    Provisional,
+    Retired,
+    Accepted(u64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TeleportKind {
+    Arrival { generation: i32, revision: u64 },
+    LegacyRotation,
+    Login,
+    Correction,
+    Independent,
+    Passenger,
+}
+
+#[derive(Clone, Copy)]
+enum TeleportObservers {
+    Passenger,
+    Independent(Vector3<f64>),
+    Correction(Vector3<f64>),
+}
+
+struct TeleportClaim<'a> {
+    owner: &'a AtomicI32,
+    generation: i32,
+    wire_id: i32,
+    revision: u64,
+    detaching: bool,
+}
+
+struct CommittedTeleport {
+    yaw: Option<f32>,
+    pitch: Option<f32>,
+    publish_arrival_look: bool,
+    packet_id: i32,
+    generation: i32,
+    position: Vector3<f64>,
+}
+
+/// Ownership of a portal entrant or detached passenger until the dimension changes.
+pub(crate) struct VehicleTransfer {
+    pub(super) handoff: Option<LegacyAttachmentChange<Arc<Player>>>,
+    destination_vehicle: Option<i32>,
+    source: Arc<World>,
+    revision: u64,
+    teleport_id: i32,
+}
+
+impl VehicleTransfer {
+    pub(crate) fn capture(player: &Player, source: &Arc<World>, revision: u64) -> Self {
+        Self {
+            handoff: None,
+            destination_vehicle: None,
+            source: source.clone(),
+            revision,
+            teleport_id: player.position_teleport_id.load(Ordering::Acquire),
+        }
+    }
+}
 
 /// The result of queueing a player transfer.
 pub struct PendingTransfer {
@@ -682,6 +856,23 @@ impl PendingTransfer {
         };
         sent.then_some((self.host, self.port))
     }
+}
+
+pub(crate) struct ScreenOwner {
+    pub(crate) handler: SharedScreenHandler,
+    generation: u64,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct MountInput {
+    client_tick: u64,
+    revision: u64,
+    teleport_id: i32,
+    tick: i32,
+    flags: i8,
+    saddle_revision: Option<u64>,
+    jump_hold: u16,
+    released_jump: Option<(u16, u64)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -739,8 +930,8 @@ pub struct Player {
     bedrock_mount_screen: AtomicCell<Option<(u8, usize)>>,
     /// The village position where Raid Omen was triggered.
     pub raid_omen_position: AtomicCell<Option<BlockPos>>,
-    /// Starting position when riding a vehicle in lava (for advancement tracking).
-    pub entered_lava_pos: AtomicCell<Option<Vector3<f64>>>,
+    /// Riding revision and starting position for the ride-in-lava advancement.
+    pub entered_lava_pos: AtomicCell<Option<(u64, Vector3<f64>)>>,
     /// The item currently being held by the player.
     pub carried_item: Mutex<Option<ItemStack>>,
     /// The player's abilities and special powers.
@@ -770,8 +961,12 @@ pub struct Player {
     /// Start tick of the delayed destroy.
     pub delayed_tick_start: AtomicI32,
     pub last_input: AtomicI8,
+    // Clearing an already empty frame must also invalidate pending input callbacks.
+    bedrock_mount_input: AtomicCell<(u64, Option<MountInput>)>,
     /// A counter for teleport IDs used to track pending teleports.
     pub teleport_id_count: AtomicI32,
+    /// Counts destinations independently of look-only legacy packets.
+    pub(super) position_teleport_id: AtomicI32,
     /// The `tick_counter` value when the last teleport was issued.
     pub teleport_issued_tick: AtomicI32,
     /// Set while a dimension change awaits its teleport confirmation.
@@ -779,6 +974,12 @@ pub struct Player {
     pub is_changing_dimension: AtomicBool,
     /// The pending teleport information, including the teleport ID and target location.
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
+    /// State of the current Java teleport ID, protected by `awaiting_teleport`.
+    pub(crate) riding_teleport: AtomicCell<RidingTeleport>,
+    // Protected by awaiting_teleport. Writer acceptance, not a client
+    // acknowledgement, ends the need to carry a legacy turn forward.
+    pending_legacy_look: AtomicCell<(Option<f32>, Option<f32>)>,
+    legacy_attachment_changes: AtomicU32,
     /// The coordinates of the chunk section the player is currently watching.
     pub watched_section: AtomicCell<Cylindrical>,
     /// The last time the player performed an action (for idle timeout).
@@ -787,6 +988,7 @@ pub struct Player {
     pub ping: AtomicU32,
     /// The amount of ticks since the player's last attack.
     pub last_attacked_ticks: AtomicU32,
+    java_swing: std::sync::Mutex<Option<(i32, i32)>>,
     /// The player's last known experience level.
     pub last_sent_xp: AtomicI32,
     pub last_sent_health: AtomicI32,
@@ -814,6 +1016,7 @@ pub struct Player {
     pub experience_progress: AtomicCell<f32>,
     /// The player's total experience points.
     pub experience_points: AtomicI32,
+    pub(crate) placement_remainders: PlacementRemainders,
     experience_total: AtomicI32,
     pub item_cooldowns: std::sync::Mutex<HashMap<String, ItemCooldown>>,
     pub experience_pick_up_delay: Mutex<u32>,
@@ -822,15 +1025,20 @@ pub struct Player {
     pub held_chunk_tickets: Mutex<Option<HeldChunkTickets>>,
     pub chunk_send_epoch: AtomicU32,
     pub has_played_before: AtomicBool,
-    root_vehicle_uuid: AtomicCell<Option<Uuid>>,
+    saved_vehicle: AtomicCell<Option<SavedVehicle>>,
+    saved_vehicle_tree: arc_swap::ArcSwapOption<NbtCompound>,
+    disconnect_tree: arc_swap::ArcSwapOption<PassengerTree>,
+    persisted_tree: arc_swap::ArcSwapOption<NbtCompound>,
     pub chat_session: Arc<Mutex<ChatSession>>,
     pub signature_cache: Mutex<MessageCache>,
     pending_item_refunds: Mutex<Vec<ItemStack>>,
     pub player_screen_handler: Arc<std::sync::Mutex<PlayerScreenHandler>>,
     pub current_screen_handler: std::sync::Mutex<Arc<std::sync::Mutex<dyn ScreenHandler>>>,
     pub screen_handler_sync_id: AtomicU8,
+    screen_handler_generation: AtomicU64,
     pub screen_handler_listener: Arc<dyn ScreenHandlerListener>,
     pub inventory_changed: Arc<AtomicBool>,
+    pub(crate) inventory_packet_repair_pending: AtomicBool,
     pub screen_handler_sync_handler: Arc<SyncHandler>,
     pub tab_list_header: Mutex<TextComponent>,
     pub tab_list_footer: Mutex<TextComponent>,
@@ -848,7 +1056,8 @@ pub struct Player {
     pub hidden_players: Mutex<std::collections::HashSet<uuid::Uuid>>,
     pub advancements: Arc<Mutex<PlayerAdvancement>>,
     pending_kills: tokio::sync::RwLock<PendingKills>,
-    disconnecting_simulated: AtomicBool,
+    disconnecting: AtomicBool,
+    changing_world: AtomicBool,
     pub enchantment_seed: AtomicI32,
     /// Ticks spent gliding, vanilla `fallFlyTicks`
     pub fall_fly_ticks: AtomicI32,
@@ -1045,6 +1254,9 @@ impl Player {
                 .store(false, Ordering::Relaxed);
         }
 
+        if client.java().is_some() && gamemode == GameMode::Creative {
+            Self::update_creative_reach(&living_entity, gamemode);
+        }
         let inventory = Arc::new(PlayerInventory::new(
             living_entity.entity_equipment.clone(),
             living_entity.equipment_slots.clone(),
@@ -1085,7 +1297,8 @@ impl Player {
             shoulders: Mutex::new(shoulders::Shoulders::default()),
             config: ArcSwap::new(Arc::new(config)),
             pending_kills: tokio::sync::RwLock::default(),
-            disconnecting_simulated: AtomicBool::new(false),
+            disconnecting: AtomicBool::new(false),
+            changing_world: AtomicBool::new(false),
             advancements: Arc::new(Mutex::new(
                 server
                     .advancement_manager
@@ -1095,6 +1308,9 @@ impl Player {
             gameprofile,
             client,
             awaiting_teleport: Mutex::new(None),
+            riding_teleport: AtomicCell::new(RidingTeleport::Ordinary),
+            pending_legacy_look: AtomicCell::default(),
+            legacy_attachment_changes: AtomicU32::new(0),
             breath_manager: BreathManager::default(),
             // TODO: Load this from previous instance
             hunger_manager: HungerManager::default(),
@@ -1110,9 +1326,11 @@ impl Player {
             tick_counter: AtomicI32::new(0),
             start_mining_time: AtomicI32::new(0),
             last_input: AtomicI8::new(0),
+            bedrock_mount_input: AtomicCell::new((0, None)),
             carried_item: Mutex::new(None),
             experience_pick_up_delay: Mutex::new(0),
             teleport_id_count: AtomicI32::new(0),
+            position_teleport_id: AtomicI32::new(0),
             teleport_issued_tick: AtomicI32::new(0),
             is_changing_dimension: AtomicBool::new(false),
             mining: AtomicBool::new(false),
@@ -1146,6 +1364,7 @@ impl Player {
             last_action_time: AtomicCell::new(std::time::Instant::now()),
             ping: AtomicU32::new(0),
             last_attacked_ticks: AtomicU32::new(0),
+            java_swing: std::sync::Mutex::new(None),
             client_loaded: AtomicBool::new(initially_loaded),
             bedrock_spawned: AtomicBool::new(false),
             client_loaded_timeout: AtomicU32::new(if initially_loaded { 0 } else { 60 }),
@@ -1171,6 +1390,7 @@ impl Player {
             experience_level: AtomicI32::new(0),
             experience_progress: AtomicCell::new(0.0),
             experience_points: AtomicI32::new(0),
+            placement_remainders: PlacementRemainders::default(),
             experience_total: AtomicI32::new(0),
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
             chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
@@ -1183,15 +1403,20 @@ impl Player {
             last_food_saturation: AtomicBool::new(true),
             subscribed_debug_sample: AtomicBool::new(false),
             has_played_before: AtomicBool::new(false),
-            root_vehicle_uuid: AtomicCell::new(None),
+            saved_vehicle: AtomicCell::new(None),
+            saved_vehicle_tree: arc_swap::ArcSwapOption::empty(),
+            disconnect_tree: arc_swap::ArcSwapOption::empty(),
+            persisted_tree: arc_swap::ArcSwapOption::empty(),
             chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
             signature_cache: Mutex::new(MessageCache::default()),
             pending_item_refunds: Mutex::default(),
             player_screen_handler: player_screen_handler.clone(),
             current_screen_handler: std::sync::Mutex::new(player_screen_handler),
             screen_handler_sync_id: AtomicU8::new(0),
+            screen_handler_generation: AtomicU64::new(0),
             screen_handler_listener: Arc::new(ScreenListener(inventory_changed.clone())),
             inventory_changed,
+            inventory_packet_repair_pending: AtomicBool::new(false),
             screen_handler_sync_handler: Arc::new(SyncHandler::new()),
             tab_list_header: Mutex::new(TextComponent::text("")),
             tab_list_footer: Mutex::new(TextComponent::text("")),
@@ -1342,19 +1567,24 @@ impl Player {
         }
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "Preserve the public Player API for native plugins"
+    )]
     pub fn start_cooldown(&self, group: String, duration: i32) {
-        let mut cooldowns = self
-            .item_cooldowns
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cooldowns.insert(
-            group.clone(),
-            ItemCooldown {
+        let cooldown = {
+            let mut cooldowns = self
+                .item_cooldowns
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cooldown = ItemCooldown {
                 start_tick: self.tick_counter.load(Ordering::Relaxed),
                 duration,
-            },
-        );
-        self.try_send_client_packet(&CItemCooldown::new(group, VarInt(duration)));
+            };
+            ItemCooldown::set_group(&mut cooldowns, &group, cooldown);
+            cooldown
+        };
+        crate::item::items::vehicle_placement::publish_placement_cooldown(self, &group, cooldown);
     }
 
     pub fn get_cooldown(&self, group: &str) -> f32 {
@@ -1362,26 +1592,29 @@ impl Player {
             .item_cooldowns
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(cooldown) = cooldowns.get(group) {
-            let current_tick = self.tick_counter.load(Ordering::Relaxed);
-            let elapsed = current_tick - cooldown.start_tick;
-            if elapsed < cooldown.duration {
-                return 1.0 - (elapsed as f32 / cooldown.duration as f32);
+        let tick = self.tick_counter.load(Ordering::Relaxed);
+        ItemCooldown::find_group(&cooldowns, group, tick).map_or(0.0, |cooldown| {
+            let remaining = cooldown.remaining_at(tick);
+            if remaining > 0 {
+                remaining as f32 / cooldown.duration as f32
+            } else {
+                0.0
             }
-        }
-        0.0
+        })
     }
 
     pub fn is_on_cooldown(&self, group: &str) -> bool {
+        let group = ItemCooldown::group_key(group);
         let mut cooldowns = self
             .item_cooldowns
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(cooldown) = cooldowns.get(group) {
-            let current_tick = self.tick_counter.load(Ordering::Relaxed);
-            if current_tick - cooldown.start_tick < cooldown.duration {
+        let tick = self.tick_counter.load(Ordering::Relaxed);
+        if let Some(cooldown) = ItemCooldown::find_group(&cooldowns, group, tick) {
+            if cooldown.remaining_at(tick) > 0 {
                 return true;
             }
+            ItemCooldown::remove_aliases(&mut cooldowns, group);
             cooldowns.remove(group);
         }
         false
@@ -1561,6 +1794,10 @@ impl Player {
     /// Bedrock remote-player spawn -> the `PlayerList` entry must precede `AddPlayer`.
     #[must_use]
     pub fn bedrock_spawn_packets(&self) -> (CPlayerList, CAddPlayer) {
+        self.build_bedrock_spawn_packets(false)
+    }
+
+    fn build_bedrock_spawn_packets(&self, tracked: bool) -> (CPlayerList, CAddPlayer) {
         let entity = self.get_entity();
         let entity_id = i64::from(self.entity_id());
         let profile = &self.gameprofile;
@@ -1579,7 +1816,11 @@ impl Player {
             velocity: entity.velocity.load().to_f32_lossy(),
             rotation: Vector2::new(entity.pitch.load(), entity.yaw.load()),
             y_head_rotation: entity.head_yaw.load(),
-            carried_item: (&self.inventory.held_item()).into(),
+            carried_item: if tracked {
+                ItemStack::EMPTY.into()
+            } else {
+                (&self.inventory.held_item()).into()
+            },
             player_game_type: self.gamemode.load().into(),
             entity_data,
             synced_properties: PropertySyncData::default(),
@@ -1596,7 +1837,11 @@ impl Player {
                     walk_speed: 0.1,
                 }],
             },
-            actor_links: entity.bedrock_actor_links(),
+            actor_links: if tracked {
+                Vec::new()
+            } else {
+                entity.bedrock_actor_links()
+            },
             passenger_of_block: None,
             device_id: String::new(),
             build_platform: BuildPlatform::Unknown,
@@ -1643,10 +1888,16 @@ impl Player {
             .world()
             .get_player_by_uuid(self.gameprofile.id)
             .is_some_and(|current| Arc::ptr_eq(&current, self))
-            || self.disconnecting_simulated.swap(true, Ordering::AcqRel)
+            || self.disconnecting.swap(true, Ordering::AcqRel)
         {
             return Ok(());
         }
+        let Some(_departure) = server
+            .player_data_storage
+            .begin_departure(self.gameprofile.id)
+        else {
+            return Ok(());
+        };
         // Inventory-close callbacks can still credit kills until removal finishes.
         self.remove().await;
         let result = if persist {
@@ -1699,6 +1950,29 @@ impl Player {
 
     /// Removes the [`Player`] out of the current [`World`].
     pub async fn remove(self: &Arc<Self>) {
+        self.remove_from_world().await;
+        self.release_watched_chunks().await;
+    }
+
+    /// Keep the last viewer's tickets until player storage has accepted the
+    /// tree. Otherwise chunk unload can persist the same root during logout.
+    pub(crate) async fn disconnect_and_save(self: &Arc<Self>, server: &Arc<Server>) {
+        let Some(_departure) = server
+            .player_data_storage
+            .begin_departure(self.gameprofile.id)
+        else {
+            return;
+        };
+        self.remove_from_world().await;
+        self.save_on_disconnect(server).await;
+        self.release_watched_chunks().await;
+    }
+
+    async fn remove_from_world(self: &Arc<Self>) {
+        // Admission checks this under the same vehicle lock used by get_vehicle
+        // below. An earlier attachment is captured, a later one cannot commit.
+        self.disconnecting.store(true, Ordering::Release);
+        self.placement_remainders.settle_on_departure(self);
         if !self
             .current_screen_handler
             .lock()
@@ -1713,11 +1987,9 @@ impl Player {
 
         let vehicle = self.living_entity.entity.get_vehicle();
         if let Some(vehicle) = vehicle {
-            self.root_vehicle_uuid
-                .store(Some(vehicle.get_entity().entity_uuid));
             vehicle
                 .get_entity()
-                .remove_passenger_on_disconnect(self.entity_id());
+                .detach_passenger(self.entity_id(), Some(self));
         }
 
         self.record_stat_increments(
@@ -1738,7 +2010,10 @@ impl Player {
         {
             entity.removed.store(true, Ordering::Release);
         }
+    }
 
+    async fn release_watched_chunks(&self) {
+        let world = self.world();
         if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             return;
         }
@@ -1790,20 +2065,419 @@ impl Player {
         //self.world().level.list_cached();
     }
 
+    // Called with the rider's vehicle lock held once a new attachment has committed.
+    pub(super) fn clear_pending_vehicle(&self) {
+        self.saved_vehicle.store(None);
+        self.saved_vehicle_tree.store(None);
+    }
+
+    pub(crate) fn is_disconnecting(&self) -> bool {
+        self.disconnecting.load(Ordering::Acquire)
+    }
+
+    pub(super) fn leaving_world(&self) -> bool {
+        self.disconnecting.load(Ordering::Acquire)
+            || self
+                .get_entity()
+                .transferring_riders
+                .load(Ordering::Acquire)
+    }
+
+    pub(super) fn restoring_vehicle(&self, id: Uuid) -> bool {
+        self.saved_vehicle.load() == Some(SavedVehicle::Restoring(id))
+    }
+
+    pub(crate) fn cancel_vehicle_restore(&self) {
+        if self.saved_vehicle.load().is_none() {
+            return;
+        }
+        // Serialize with the final restoration check, preserving disconnect saves.
+        let _vehicle = self
+            .get_entity()
+            .vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.cancel_vehicle_restore_locked();
+    }
+
+    fn cancel_vehicle_restore_locked(&self) {
+        if !self.disconnecting.load(Ordering::Acquire) {
+            self.clear_pending_vehicle();
+        }
+    }
+
+    // Caller holds the world's riding commit lock.
+    pub(super) fn capture_vehicle(&self) -> Option<(Uuid, PassengerTree)> {
+        let carrier = self.get_entity().get_vehicle()?;
+        let id = carrier.get_entity().sole_player_attachment(self)?;
+        let root = carrier.get_entity().get_root_vehicle().unwrap_or(carrier);
+        if root.get_player().is_some() || root.get_entity().is_removed() {
+            return None;
+        }
+        Some((id, PassengerTree::capture(root)))
+    }
+
+    pub(super) fn save_disconnected_vehicle(&self, attachment: Option<(Uuid, PassengerTree)>) {
+        self.saved_vehicle.store(attachment.map(|(id, tree)| {
+            self.disconnect_tree.store(Some(Arc::new(tree)));
+            SavedVehicle::Disconnected(id)
+        }));
+    }
+
+    pub(super) fn freeze_disconnected_vehicle(&self) {
+        if let Some(tree) = self.disconnect_tree.load_full() {
+            self.saved_vehicle_tree
+                .store(Some(Arc::new(tree.serialize())));
+        }
+    }
+
+    pub(crate) fn owns_saved_tree(&self, tree: &PassengerTree) -> bool {
+        self.persisted_tree.load().as_ref().is_some_and(|saved| {
+            tree.matches(saved) && tree.lock_cargo(saved, &mut Vec::new()).is_some()
+        })
+    }
+
+    /// Only a graph loaded from player storage can replace a world save on login.
+    pub(crate) fn record_loaded_vehicle(&self) {
+        self.record_saved_tree(self.saved_vehicle_tree.load_full());
+    }
+
+    pub(crate) fn record_saved_tree(&self, tree: Option<Arc<NbtCompound>>) {
+        self.persisted_tree.store(tree);
+    }
+
+    /// False means the live world kept ownership and the player file must
+    /// be rewritten without the stale attachment.
+    pub(crate) fn finish_vehicle_disconnect(&self) -> bool {
+        let Some(tree) = self.disconnect_tree.swap(None) else {
+            return true;
+        };
+        // Entity serializers may run arbitrary code. Never call them under
+        // the riding lock. A busy inventory is not proof of an empty chest.
+        let mut locked = Vec::new();
+        let saved = self
+            .persisted_tree
+            .load_full()
+            .filter(|saved| tree.matches(saved));
+        let root = tree.entity.get_entity();
+        let world = self.world();
+        let nodes = {
+            let _guard = world
+                .riding_link_commits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut nodes = Vec::new();
+            // Mount eligibility reads equipment under the riding lock. Follow that
+            // order here and only try-lock the cargo, as chunk unload does.
+            if root.has_vehicle()
+                || !tree.collect_attached_instances(&mut nodes)
+                || saved
+                    .as_ref()
+                    .and_then(|saved| tree.lock_cargo(saved, &mut locked))
+                    .is_none()
+                || !world.claim_vehicle_removal(&nodes)
+            {
+                self.clear_pending_vehicle();
+                return false;
+            }
+            nodes
+        };
+        for inventory in locked {
+            inventory.retire();
+        }
+        for node in nodes.iter().rev() {
+            world.finish_removal(node.as_ref(), RemovalReason::UnloadedWithPlayer);
+        }
+        true
+    }
+
+    fn write_respawn_point(&self, nbt: &mut NbtCompound) {
+        if let Some(respawn) = self
+            .respawn_point
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            nbt.put_int("SpawnX", respawn.position.0.x);
+            nbt.put_int("SpawnY", respawn.position.0.y);
+            nbt.put_int("SpawnZ", respawn.position.0.z);
+            nbt.put_string(
+                "SpawnDimension",
+                respawn.dimension.minecraft_name.to_owned(),
+            );
+            nbt.put_bool("SpawnForced", respawn.force);
+
+            let mut respawn_compound = NbtCompound::new();
+            respawn_compound.put_string("dimension", respawn.dimension.minecraft_name.to_string());
+            respawn_compound.put(
+                "pos",
+                NbtTag::IntArray(vec![
+                    respawn.position.0.x,
+                    respawn.position.0.y,
+                    respawn.position.0.z,
+                ]),
+            );
+            respawn_compound.put_float("angle", respawn.yaw);
+            respawn_compound.put_float("pitch", respawn.pitch);
+            respawn_compound.put_bool("forced", respawn.force);
+            nbt.put_compound("respawn", respawn_compound);
+        }
+    }
+
+    fn write_vehicle(&self, nbt: &mut NbtCompound) {
+        let (id, tree) = loop {
+            let world = self.world();
+            let guard = world
+                .riding_link_commits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !Arc::ptr_eq(&world, &self.world()) {
+                continue;
+            }
+            if let Some((id, tree)) = self.capture_vehicle() {
+                let revision = self.get_entity().riding_revision();
+                drop(guard);
+                let tag = tree.serialize();
+                // Serializers can change the passenger graph. Recheck the sole
+                // owner and each branch without invoking callbacks under lock.
+                let _guard = world
+                    .riding_link_commits
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !Arc::ptr_eq(&world, &self.world()) {
+                    return;
+                }
+                let Some((current_id, current)) = self.capture_vehicle() else {
+                    return;
+                };
+                if current_id != id || !Arc::ptr_eq(&tree.entity, &current.entity) {
+                    return;
+                }
+                // A sole rider who remounted the same carrier can still use its
+                // live UUID. Never embed a stale graph or rerun plugin serializers.
+                let complete = revision == self.get_entity().riding_revision()
+                    && tree.matches(&tag)
+                    && current.matches(&tag);
+                break (id, complete.then_some(tag));
+            }
+            let Some(saved) = self.saved_vehicle.load() else {
+                return;
+            };
+            let frozen = self.saved_vehicle_tree.load_full();
+            let pending = self.disconnect_tree.load_full();
+            drop(guard);
+            let tag = frozen
+                .as_deref()
+                .cloned()
+                .or_else(|| pending.as_ref().map(|tree| tree.serialize()));
+            break (
+                saved.uuid(),
+                tag.filter(|tag| pending.as_ref().is_none_or(|tree| tree.matches(tag))),
+            );
+        };
+        write_root_vehicle(nbt, id);
+        if let Some(tree) = tree
+            && let Some(NbtTag::Compound(root)) = nbt.child_tags.get_mut("RootVehicle")
+        {
+            root.put_compound("Entity", tree);
+        }
+    }
+
+    /// Vanilla stores a complete, private graph. A live entity with the same
+    /// UUID is never an eligible substitute for a node of that graph.
+    pub(crate) fn restore_embedded_vehicle(self: &Arc<Self>) {
+        use crate::entity::r#type::{load_entity_from_nbt, self_and_passengers};
+
+        let Some(SavedVehicle::Embedded(id)) = self.saved_vehicle.load() else {
+            return;
+        };
+        let Some(tree) = self.saved_vehicle_tree.load_full() else {
+            return;
+        };
+        let world = self.world();
+        let revision = self.get_entity().riding_revision();
+        let claimed = Some(SavedVehicle::Restoring(id));
+        if self.leaving_world()
+            || self
+                .saved_vehicle
+                .compare_exchange(Some(SavedVehicle::Embedded(id)), claimed)
+                .is_err()
+        {
+            return;
+        }
+        let restore = || {
+            let root = load_entity_from_nbt(&tree, self.position(), &world)?;
+            let nodes = self_and_passengers(&root);
+            let carrier = nodes
+                .iter()
+                .find(|node| node.get_entity().entity_uuid == id)?;
+            let mut registered = 0;
+            for node in &nodes {
+                if !self.restoring_vehicle(id)
+                    || self.leaving_world()
+                    || node.get_player().is_some()
+                {
+                    break;
+                }
+                match node.get_mob() {
+                    Some(mob) => mob.mob_init_data_tracker(),
+                    None => node.init_data_tracker(),
+                }
+                if !world.add_entity_silent(node.clone()) {
+                    break;
+                }
+                registered += 1;
+            }
+            if registered == nodes.len()
+                && nodes.iter().all(|node| !node.get_entity().is_removed())
+                && carrier.get_entity().restore_player_passenger(
+                    carrier.clone(),
+                    self,
+                    revision,
+                    true,
+                )
+            {
+                return Some(());
+            }
+            for node in nodes[..registered].iter().rev() {
+                world.unload_player_vehicle(node.as_ref());
+            }
+            None
+        };
+        if restore().is_none()
+            && !self.leaving_world()
+            && self.saved_vehicle.compare_exchange(claimed, None).is_ok()
+        {
+            self.saved_vehicle_tree.store(None);
+        }
+    }
+
     pub(crate) fn try_restore_vehicle(self: &Arc<Self>, vehicle: &Arc<dyn EntityBase>) {
-        // Claim the UUID atomically, otherwise blank it
-        // between a non-matching swap and restore.
-        if self
-            .root_vehicle_uuid
-            .compare_exchange(Some(vehicle.get_entity().entity_uuid), None)
-            .is_err()
+        let id = vehicle.get_entity().entity_uuid;
+        let revision = self.get_entity().riding_revision();
+        let claimed = Some(SavedVehicle::Restoring(id));
+        if self.leaving_world()
+            || self
+                .saved_vehicle
+                .compare_exchange(Some(SavedVehicle::Pending(id)), claimed)
+                .is_err()
         {
             return;
         }
 
         vehicle
             .get_entity()
-            .add_passenger(vehicle.clone(), self.clone());
+            .restore_player_passenger(vehicle.clone(), self, revision, false);
+        // A successful attachment already cleared the claim. Consume a rejected
+        // attempt only if disconnect did not interrupt it or replace its UUID.
+        if !self.leaving_world() {
+            let _ = self.saved_vehicle.compare_exchange(claimed, None);
+        }
+    }
+
+    fn owns_exit(&self, world: &World, generation: i32, revision: u64) -> bool {
+        let entity = self.get_entity();
+        self.teleport_id_count.load(Ordering::Acquire) == generation
+            && std::ptr::eq(world, entity.world.load().as_ref())
+            && !entity.is_removed()
+            && entity.riding_revision() == revision
+    }
+
+    pub(crate) fn sync_detached_exit(&self, world: &World, generation: i32, revision: u64) {
+        if !self.get_entity().has_vehicle() && self.owns_exit(world, generation, revision) {
+            self.sync_vehicle_exit(self.get_entity().pos.load());
+        }
+    }
+
+    /// Bedrock observers can remount or teleport the rider during translation.
+    /// Run them unlocked and revalidate the detached position through enqueue.
+    pub(crate) fn finish_vehicle_exit(
+        &self,
+        world: &World,
+        generation: i32,
+        revision: u64,
+        before: Vector3<f64>,
+    ) {
+        let entity = self.get_entity();
+        let Some(tracked) = world.entity_tracker.get_tracked_entity(entity.entity_id) else {
+            return;
+        };
+        for (viewer, session) in tracked.bedrock_viewer_sessions() {
+            let Some(client) = viewer.client.bedrock() else {
+                continue;
+            };
+            let send = |mode| {
+                use pumpkin_protocol::{packet::Packet, serial::PacketRead};
+                // A listener may turn the rider while translating the exit.
+                // Rebuild once; a rotation alone does not carry the exit.
+                for _ in 0..2 {
+                    if entity.has_vehicle() || !self.owns_exit(world, generation, revision) {
+                        break;
+                    }
+                    let packet =
+                        self.bedrock_move_packet(mode, entity.on_ground.load(Ordering::Relaxed), 0);
+                    let Ok(data) = client.serialize_packet(&packet) else {
+                        break;
+                    };
+                    let mut changed = false;
+                    client.try_enqueue_packet_data_if(
+                        data,
+                        CBedrockMovePlayer::PACKET_ID,
+                        |mut payload| {
+                            VarULong::read(&mut payload)
+                                .is_ok_and(|id| id.0 == packet.player_runtime_id.0)
+                        },
+                        || {
+                            let awaiting = self
+                                .awaiting_teleport
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let vehicle = entity
+                                .vehicle
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if vehicle.is_some() || !self.owns_exit(world, generation, revision) {
+                                return None;
+                            }
+                            let pairing = tracked.lock_pairing_session(session)?;
+                            changed = self.bedrock_pos().to_f32_lossy() != packet.position
+                                || entity.yaw.load() != packet.yaw
+                                || entity.pitch.load() != packet.pitch
+                                || entity.head_yaw.load() != packet.head_yaw;
+                            (!changed).then_some((awaiting, vehicle, pairing))
+                        },
+                    );
+                    if !changed {
+                        break;
+                    }
+                }
+            };
+            if (entity.pos.load() - before).length_squared() >= 64.0 {
+                send(CBedrockMovePlayer::MODE_TELEPORT);
+            }
+            send(CBedrockMovePlayer::MODE_NORMAL);
+        }
+    }
+
+    /// Queue the observer baseline after unlink and before releasing the
+    /// pending teleport, so a relative step cannot overtake the exit.
+    pub(crate) fn sync_vehicle_exit(&self, destination: Vector3<f64>) {
+        let entity = self.get_entity();
+        if let Some(tracked) = self
+            .world()
+            .entity_tracker
+            .get_tracked_entity(entity.entity_id)
+        {
+            tracked.send_to_java_observers(&CEntityPositionSync::new(
+                entity.entity_id.into(),
+                destination,
+                entity.velocity.load(),
+                entity.yaw.load(),
+                entity.pitch.load(),
+                entity.head_yaw.load(),
+                entity.on_ground.load(Ordering::Relaxed),
+            ));
+        }
     }
 
     pub fn clean_up_chunk_tickets(&self, level: &Arc<pumpkin_world::level::Level>) {
@@ -2229,42 +2903,228 @@ impl Player {
     /// applied to the local hotbar on later 1.21.x clients. Screen-handler slot
     /// updates are the vanilla path and (should) work on every supported version.
     pub fn sync_inventory_to_client(&self) {
-        if let Ok(mut handler) = self.player_screen_handler.try_lock() {
-            handler.send_content_updates();
+        let personal: Arc<std::sync::Mutex<dyn ScreenHandler>> = self.player_screen_handler.clone();
+        self.try_sync_screen(&personal, false);
+        if let Ok(current) = self
+            .current_screen_handler
+            .try_lock()
+            .map(|guard| guard.clone())
+            && !Arc::ptr_eq(&personal, &current)
+        {
+            self.try_sync_screen(&current, true);
         }
+    }
 
-        let Ok(current_guard) = self.current_screen_handler.try_lock() else {
-            return;
+    fn try_sync_screen(
+        &self,
+        screen: &Arc<std::sync::Mutex<dyn ScreenHandler>>,
+        require_current: bool,
+    ) {
+        if let Ok(mut handler) = screen.try_lock() {
+            let (sync, epoch) = Self::capture_screen_updates(&mut *handler, |handler| {
+                handler.send_content_updates();
+            });
+            drop(handler);
+            self.flush_screen_updates(screen, epoch, sync, require_current);
+        }
+    }
+
+    fn capture_screen_updates(
+        handler: &mut dyn ScreenHandler,
+        update: impl FnOnce(&mut dyn ScreenHandler),
+    ) -> (Option<Arc<SyncHandler>>, u64) {
+        let previous_sync = handler.get_behaviour_mut().defer_updates();
+        update(handler);
+        let epoch = handler.get_behaviour().sync_epoch();
+        let sync = handler
+            .get_behaviour_mut()
+            .finish_deferred_updates(previous_sync);
+        (sync, epoch)
+    }
+
+    pub(crate) fn is_active_screen(
+        &self,
+        screen: &Arc<std::sync::Mutex<dyn ScreenHandler>>,
+    ) -> bool {
+        Arc::ptr_eq(
+            screen,
+            &self
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    pub(crate) fn resync_active_inventory_screen(&self) {
+        let screen = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        self.resync_inventory_screen(&screen, true);
+    }
+
+    pub(crate) fn resync_player_inventory_screen(&self) {
+        let screen: SharedScreenHandler = self.player_screen_handler.clone();
+        self.resync_inventory_screen(&screen, false);
+    }
+
+    fn resync_inventory_screen(&self, screen: &SharedScreenHandler, require_current: bool) {
+        let (sync, epoch) = {
+            let mut handler = screen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Self::capture_screen_updates(&mut *handler, |handler| handler.update_to_client())
         };
-        let current = current_guard.clone();
-        drop(current_guard);
+        self.flush_screen_updates(screen, epoch, sync, require_current);
+    }
 
-        let player_screen_ptr = Arc::as_ptr(&self.player_screen_handler).cast::<()>();
-        let current_ptr = Arc::as_ptr(&current).cast::<()>();
-        if player_screen_ptr == current_ptr {
-            return;
-        }
-
-        if let Ok(mut handler) = current.try_lock() {
-            handler.send_content_updates();
+    pub(crate) fn flush_screen_updates(
+        &self,
+        screen: &Arc<std::sync::Mutex<dyn ScreenHandler>>,
+        epoch: u64,
+        sync: Option<Arc<SyncHandler>>,
+        require_current: bool,
+    ) {
+        if let Some(sync) = sync {
+            sync.flush(ScreenUpdateContext {
+                screen,
+                active: require_current.then_some(&self.current_screen_handler),
+                epoch,
+            });
         }
     }
 
     pub fn try_send_slot_set_packet(&self, packet: &CSetPlayerInventory) {
+        let Ok(index) = usize::try_from(packet.slot.0) else {
+            return;
+        };
+        let validate = || {
+            self.inventory
+                .lock_matching_slots([(index, &*packet.item.0)])
+        };
         match self.client.as_ref() {
             ClientPlatform::Java(java) => {
-                if let Ok(data) = java.serialize_packet(packet) {
-                    java.try_enqueue_packet(data);
-                }
+                java.try_enqueue_inventory_update_validated(packet, None, validate);
             }
             ClientPlatform::Bedrock(bedrock) => {
-                if let Some(target) = bedrock_player_inventory_slot(packet.slot.0 as usize) {
-                    send_bedrock_inventory_slot(bedrock, target, &packet.item.0);
+                if let Some(target) = bedrock_player_inventory_slot(index) {
+                    crate::net::bedrock::play::send_bedrock_inventory_slot_validated(
+                        bedrock,
+                        target,
+                        &packet.item.0,
+                        None,
+                        validate,
+                    );
                 }
             }
 
             ClientPlatform::SimulatedPlayer(_) => {}
         }
+    }
+
+    pub(crate) const SCREEN_EQUIPMENT: [EquipmentSlot; 8] = [
+        EquipmentSlot::MAIN_HAND,
+        EquipmentSlot::OFF_HAND,
+        EquipmentSlot::HEAD,
+        EquipmentSlot::CHEST,
+        EquipmentSlot::LEGS,
+        EquipmentSlot::FEET,
+        EquipmentSlot::BODY,
+        EquipmentSlot::SADDLE,
+    ];
+
+    pub(crate) fn screen_equipment(&self) -> [ItemStack; 8] {
+        let stacks =
+            crate::world::entity_tracker::EquippedStacks::lock(&self.living_entity, Some(self));
+        Self::SCREEN_EQUIPMENT.map(|slot| stacks.get(&slot).unwrap_or(ItemStack::EMPTY).clone())
+    }
+
+    /// Publishes the physical slots changed by a completed screen action.
+    pub(crate) fn publish_committed_screen_equipment(
+        &self,
+        before: &[ItemStack; 8],
+        committed: &[ItemStack; 8],
+    ) {
+        let current = self.screen_equipment();
+        let transitions = Self::SCREEN_EQUIPMENT
+            .into_iter()
+            .zip(before.iter().zip(committed))
+            .enumerate()
+            .filter(|(index, (_, (_, new)))| {
+                current[*index].uid == new.uid && current[*index].are_equal(new)
+            });
+        let changes: Vec<_> = transitions
+            .clone()
+            .filter(|(_, (_, (old, new)))| {
+                !(old.is_empty() && new.is_empty()) && (old.uid != new.uid || !old.are_equal(new))
+            })
+            .map(|(_, (slot, (_, new)))| (slot, new.clone()))
+            .collect();
+        self.living_entity.send_equipment_changes(&changes);
+
+        for (_, (slot, (old, new))) in transitions {
+            if old.are_items_and_components_equal(new) {
+                continue;
+            }
+            let still_current = {
+                let stacks = crate::world::entity_tracker::EquippedStacks::lock(
+                    &self.living_entity,
+                    Some(self),
+                );
+                let stack = stacks.get(&slot).unwrap_or(ItemStack::EMPTY);
+                stack.uid == new.uid && stack.are_equal(new)
+            };
+            if still_current {
+                self.play_equipment_transition(&slot, new, true);
+            }
+        }
+    }
+
+    fn play_equipment_transition(&self, slot: &EquipmentSlot, new: &ItemStack, emit_event: bool) {
+        let entity = self.get_entity();
+        if entity.first_tick.load(Ordering::Relaxed) || self.gamemode.load() == GameMode::Spectator
+        {
+            return;
+        }
+        let equippable = new.get_data_component::<EquippableImpl>();
+        if !entity.is_silent()
+            && let Some(equippable) = equippable
+            && equippable.slot == slot
+            && let Some(sound) = equippable.equip_sound.as_ref()
+        {
+            self.world()
+                .play_sound_event(sound, SoundCategory::Players, &self.position());
+        }
+        if emit_event
+            && slot.slot_type() == pumpkin_data::data_component_impl::EquipmentType::HumanoidArmor
+            && {
+                let stacks = crate::world::entity_tracker::EquippedStacks::lock(
+                    &self.living_entity,
+                    Some(self),
+                );
+                let current = stacks.get(slot).unwrap_or(ItemStack::EMPTY);
+                current.are_equal(new) && (new.is_empty() || current.uid == new.uid)
+            }
+        {
+            let event = if equippable.is_some() {
+                pumpkin_data::game_event::GameEvent::Equip
+            } else {
+                pumpkin_data::game_event::GameEvent::Unequip
+            };
+            entity.emit_own_game_event(self, event);
+        }
+    }
+
+    pub(crate) fn send_player_screen_updates(&self) {
+        let screen: Arc<std::sync::Mutex<dyn ScreenHandler>> = self.player_screen_handler.clone();
+        let (sync, epoch) = {
+            let mut handler = screen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Self::capture_screen_updates(&mut *handler, |handler| handler.send_content_updates())
+        };
+        self.flush_screen_updates(&screen, epoch, sync, false);
     }
 
     /// Broadcasts the equipment behind a changed player screen slot (armor, offhand, held hotbar slot)
@@ -2318,6 +3178,24 @@ impl Player {
         Some(stack)
     }
 
+    /// Apply the use to the original slot without overwriting a concurrent replacement.
+    pub(crate) fn commit_used_hand_stack(
+        &self,
+        slot: usize,
+        before: &ItemStack,
+        after: &ItemStack,
+    ) -> Option<ItemStack> {
+        let inventory = self.inventory();
+        let current = inventory.get_slot(slot);
+        if current.uid != before.uid {
+            return None;
+        }
+        let stack = Self::used_hand_stack(&current, before, after)?;
+        inventory
+            .replace_slot_if_same(slot, &current, stack.clone())
+            .then_some(stack)
+    }
+
     pub fn sync_hand_slot(&self, slot_index: usize, stack: ItemStack) {
         self.try_send_slot_set_packet(&CSetPlayerInventory::new(
             (slot_index as i32).into(),
@@ -2336,7 +3214,7 @@ impl Player {
 
     /// Damages a stack through the player's item events; the caller handles inventory and break updates.
     pub fn damage_item_stack(&self, stack: &mut ItemStack, amount: i32) -> DamageResult {
-        self.damage_item_stack_internal(stack, amount, true, None)
+        self.damage_item_stack_internal(stack, amount, true)
     }
 
     /// Vanilla `hurtAndBreak` on a held stack: also counts the break and plays it for `hand`.
@@ -2365,7 +3243,7 @@ impl Player {
         stack: &mut ItemStack,
         amount: i32,
     ) -> DamageResult {
-        self.damage_item_stack_internal(stack, amount, false, None)
+        self.damage_item_stack_internal(stack, amount, false)
     }
 
     fn damage_item_stack_internal(
@@ -2373,7 +3251,19 @@ impl Player {
         stack: &mut ItemStack,
         amount: i32,
         allow_break: bool,
-        inventory_slot: Option<(usize, &ItemStack)>,
+    ) -> DamageResult {
+        let original_item = stack.item;
+        let result = self.apply_item_damage(stack, amount, allow_break);
+        self.trigger_durability_change(original_item, result);
+        self.notify_item_break(original_item, result);
+        result
+    }
+
+    fn apply_item_damage(
+        &self,
+        stack: &mut ItemStack,
+        amount: i32,
+        allow_break: bool,
     ) -> DamageResult {
         if matches!(
             self.gamemode.load(),
@@ -2399,11 +3289,7 @@ impl Player {
                     amount,
                 );
             event = server.plugin_manager.fire_blocking(server, event);
-            if event.cancelled
-                || inventory_slot.is_some_and(|(index, original)| {
-                    !self.inventory.get_slot(index).are_equal(original)
-                })
-            {
+            if event.cancelled {
                 return DamageResult::Untouched;
             }
             event.damage
@@ -2411,11 +3297,14 @@ impl Player {
             amount
         };
 
-        let result = if allow_break {
+        if allow_break {
             stack.damage_item(amount)
         } else {
             stack.damage_item_without_breaking(amount)
-        };
+        }
+    }
+
+    fn trigger_durability_change(&self, original_item: &Item, result: DamageResult) {
         if result != DamageResult::Untouched {
             let vehicle_type = self
                 .living_entity
@@ -2428,18 +3317,19 @@ impl Player {
                     vehicle_type,
                 },
             );
-            // Vanilla applies damage after the criterion and before the break callback.
-            if let Some((index, original)) = inventory_slot
-                && !self
-                    .inventory
-                    .replace_slot_if_unchanged(index, original, stack.clone())
-            {
-                return DamageResult::Untouched;
-            }
         }
-        if result == DamageResult::Broken
-            && let Some((server, player)) = player_context
-        {
+    }
+
+    fn notify_item_break(&self, original_item: &Item, result: DamageResult) {
+        if result == DamageResult::Broken {
+            let world = self.world();
+            let Some((server, player)) = world
+                .server
+                .upgrade()
+                .zip(world.get_player_by_uuid(self.gameprofile.id))
+            else {
+                return;
+            };
             let event =
                 crate::plugin::api::events::player::player_item_break::PlayerItemBreakEvent::new(
                     player,
@@ -2447,7 +3337,6 @@ impl Player {
                 );
             server.plugin_manager.fire_blocking(&server, event);
         }
-        result
     }
 
     /// Applies `amount` durability damage to the item in `slot`.
@@ -2457,12 +3346,22 @@ impl Player {
             return false;
         };
 
-        self.damage_inventory_slot(slot, slot_index, amount)
+        let expected = self.inventory.get_slot(slot_index);
+        self.damage_item_in_slot_matching(slot, slot_index, &expected, amount)
     }
 
-    fn damage_inventory_slot(&self, slot: &EquipmentSlot, slot_index: usize, amount: i32) -> bool {
-        let original = self.inventory.get_slot(slot_index);
-        let mut stack = original.clone();
+    pub(crate) fn damage_item_in_slot_matching(
+        &self,
+        slot: &EquipmentSlot,
+        slot_index: usize,
+        expected: &ItemStack,
+        amount: i32,
+    ) -> bool {
+        let current = self.inventory.get_slot(slot_index);
+        if current.uid != expected.uid || !current.are_equal(expected) {
+            return false;
+        }
+        let mut stack = current;
         let original_item = stack.item;
         let break_sound = stack
             .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
@@ -2470,49 +3369,64 @@ impl Player {
                 pumpkin_data::data_component_impl::IdOr::Id(s) => Some(s),
                 pumpkin_data::data_component_impl::IdOr::Value(_) => None,
             });
-        let result = self.damage_item_stack_internal(
-            &mut stack,
-            amount,
-            true,
-            Some((slot_index, &original)),
-        );
-        if result != DamageResult::Untouched {
-            if result == DamageResult::Broken {
-                self.increment_stat(
-                    statistics::StatisticCategory::Broken,
-                    original_item.id as i32,
-                    1,
+        let result = self.apply_item_damage(&mut stack, amount, true);
+        if result == DamageResult::Untouched {
+            return false;
+        }
+        let current = self.inventory.get_slot(slot_index);
+        if current.uid != expected.uid || !current.are_equal(expected) {
+            return false;
+        }
+        // Vanilla triggers the criterion before applying damage. Either plugin
+        // callback can replace the physical stack before the guarded write.
+        self.trigger_durability_change(original_item, result);
+        let broken_slot = (result == DamageResult::Broken).then(|| stack.clone());
+        if !self
+            .inventory
+            .replace_slot_if_same(slot_index, expected, stack)
+        {
+            return false;
+        }
+        self.notify_item_break(original_item, result);
+        if let Some(broken_slot) = broken_slot {
+            self.increment_stat(
+                statistics::StatisticCategory::Broken,
+                original_item.id as i32,
+                1,
+            );
+            if let Some(sound) = break_sound {
+                self.world().play_sound(
+                    sound,
+                    pumpkin_data::sound::SoundCategory::Players,
+                    &self.living_entity.entity.pos.load(),
                 );
-                if let Some(sound) = break_sound {
-                    self.world().play_sound(
-                        sound,
-                        pumpkin_data::sound::SoundCategory::Players,
-                        &self.living_entity.entity.pos.load(),
-                    );
-                }
+            }
+            let current = self.inventory.get_slot(slot_index);
+            if self.inventory.equipment_slot_index(slot) == Some(slot_index)
+                && current.are_equal(&broken_slot)
+                && (broken_slot.is_empty() || current.uid == broken_slot.uid)
+            {
                 self.world().send_entity_status(
                     &self.living_entity.entity,
                     super::equipment_break_status(slot),
                     ActorEventID::None,
                 );
             }
-
-            let updated_stack = self.inventory.get_slot(slot_index);
-            self.try_send_slot_set_packet(&CSetPlayerInventory::new(
-                (slot_index as i32).into(),
-                &ItemStackSerializer::from(updated_stack.clone()),
-            ));
-            self.sync_inventory_to_client();
-
-            if self.inventory.equipment_slot_index(slot) == Some(slot_index) {
-                self.living_entity
-                    .send_equipment_changes(&[(slot.clone(), updated_stack)]);
-            }
-
-            return true;
         }
 
-        false
+        let stored = self.inventory.get_slot(slot_index);
+        self.try_send_slot_set_packet(&CSetPlayerInventory::new(
+            (slot_index as i32).into(),
+            &ItemStackSerializer::from(stored.clone()),
+        ));
+        self.sync_inventory_to_client();
+
+        if self.inventory.equipment_slot_index(slot) == Some(slot_index) {
+            self.living_entity
+                .send_equipment_changes(&[(slot.clone(), stored)]);
+        }
+
+        true
     }
 
     /// Convenience wrapper – damages the currently held (main-hand) item.
@@ -2544,8 +3458,8 @@ impl Player {
             .get_data_component::<ToolImpl>()
             .map_or(0, |tool| tool.damage_per_block as i32);
 
-        if damage > 0 && self.inventory.get_slot(slot).are_equal(tool) {
-            self.damage_inventory_slot(&EquipmentSlot::MAIN_HAND, slot, damage);
+        if damage > 0 {
+            self.damage_item_in_slot_matching(&EquipmentSlot::MAIN_HAND, slot, tool, damage);
         }
     }
 
@@ -3011,16 +3925,24 @@ impl Player {
     /// Sends observers the absolute position, so their following relative moves start from it.
     fn sync_position_to_trackers(&self) {
         let entity = self.get_entity();
+        self.sync_position_to_trackers_at(
+            entity.pos.load(),
+            entity.on_ground.load(Ordering::SeqCst),
+        );
+    }
+
+    fn sync_position_to_trackers_at(&self, position: Vector3<f64>, on_ground: bool) {
+        let entity = self.get_entity();
         self.world().send_to_tracking_players(
             entity,
             &CEntityPositionSync::new(
                 entity.entity_id.into(),
-                entity.pos.load(),
+                position,
                 Vector3::default(),
                 entity.yaw.load(),
                 entity.pitch.load(),
                 entity.head_yaw.load(),
-                entity.on_ground.load(Ordering::SeqCst),
+                on_ground,
             ),
         );
     }
@@ -3428,8 +4350,101 @@ impl Player {
         entity.mark_hurt();
     }
 
+    pub(crate) fn bedrock_input_is_recent(&self, received_on: i32) -> bool {
+        const INPUT_TIMEOUT_TICKS: i32 = 5;
+        let age = self
+            .tick_counter
+            .load(Ordering::Relaxed)
+            .wrapping_sub(received_on);
+        (0..=INPUT_TIMEOUT_TICKS).contains(&age)
+    }
+
+    fn controlled_saddle(&self) -> Option<u64> {
+        let vehicle = self.get_entity().get_vehicle()?;
+        if !vehicle.get_entity().uses_horse_jump() {
+            return None;
+        }
+        let revision = vehicle
+            .get_living_entity()?
+            .saddle_revision
+            .load(Ordering::Acquire);
+        std::ptr::eq(
+            vehicle.get_controlling_passenger()?.get_entity(),
+            self.get_entity(),
+        )
+        .then_some(revision)
+    }
+
+    pub(crate) fn mount_input(&self) -> Option<i8> {
+        if self.client.java().is_some() {
+            return Some(self.last_input.load(Ordering::Relaxed));
+        }
+        let input = self.bedrock_mount_input.load().1?;
+        (input.saddle_revision == self.controlled_saddle()
+            && self.get_entity().riding_revision() == input.revision
+            && self.teleport_id_count.load(Ordering::Acquire) == input.teleport_id
+            && self.bedrock_input_is_recent(input.tick)
+            && !self.is_movement_locked())
+        .then_some(input.flags)
+    }
+
+    pub(crate) fn horse_jump_scale(&self, horse: &Entity) -> Option<f32> {
+        let rider = self.get_entity();
+        let revision = rider.riding_revision();
+        let teleport = self.teleport_id_count.load(Ordering::Acquire);
+        let saddle = self.controlled_saddle()?;
+        let current = || {
+            !self.is_movement_locked()
+                && self.controlled_saddle() == Some(saddle)
+                && rider.riding_revision() == revision
+                && self.teleport_id_count.load(Ordering::Acquire) == teleport
+                && rider
+                    .get_vehicle()
+                    .is_some_and(|vehicle| std::ptr::eq(vehicle.get_entity(), horse))
+                && horse.on_ground.load(Ordering::Relaxed)
+        };
+        if !current() {
+            return None;
+        }
+        let amount = self.take_mount_jump()?;
+        let server = horse.world.load_full().server.upgrade()?;
+        self.try_riding_jump(&server, amount, current)
+            .then(|| player_jump_pending_scale(amount))
+    }
+
+    pub(crate) fn take_mount_jump(&self) -> Option<i32> {
+        let (generation, frame) = self.bedrock_mount_input.load();
+        let mut frame = frame?;
+        let previous = frame;
+        let (held, _) = frame.released_jump.take()?;
+        self.bedrock_mount_input
+            .compare_exchange((generation, Some(previous)), (generation, Some(frame)))
+            .ok()?;
+        if self.is_movement_locked()
+            || self.get_entity().riding_revision() != frame.revision
+            || self.teleport_id_count.load(Ordering::Acquire) != frame.teleport_id
+            || frame.saddle_revision != self.controlled_saddle()
+            || !self.bedrock_input_is_recent(frame.tick)
+        {
+            return None;
+        }
+        // LocalPlayer.aiStep starts the charge at zero on the press frame.
+        let ticks = f32::from(held.saturating_sub(1));
+        let scale = if ticks < 10.0 {
+            ticks * 0.1
+        } else {
+            0.8 + 2.0 / (ticks - 9.0) * 0.1
+        };
+        Some((scale * 100.0).floor() as i32)
+    }
+
     pub fn set_movement_locked(&self, locked: bool) {
         self.is_movement_locked.store(locked, Ordering::Relaxed);
+        if locked {
+            let _ = self
+                .bedrock_mount_input
+                .fetch_update(|(generation, _)| Some((generation.wrapping_add(1), None)));
+        }
     }
 
     pub fn is_movement_locked(&self) -> bool {
@@ -3606,7 +4621,7 @@ impl Player {
         }
     }
 
-    fn get_maximum_flying_ticks(entity: &dyn EntityBase) -> i32 {
+    pub(crate) fn get_maximum_flying_ticks(entity: &dyn EntityBase) -> i32 {
         if entity.get_entity().has_no_gravity() {
             return i32::MAX;
         }
@@ -3629,7 +4644,7 @@ impl Player {
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);
 
-        // Vanilla ServerGamePacketListenerImpl#tick: floating player and vehicle kicks.
+        // Vanilla ServerGamePacketListenerImpl#tick: floating checks.
         if let ClientPlatform::Java(client) = self.client.as_ref() {
             let allow_flight = server
                 .management_hub
@@ -3681,64 +4696,9 @@ impl Player {
                 |count| (count > 0).then(|| count - 1),
             );
 
-            let root_vehicle = self.living_entity.entity.get_root_vehicle();
-            let root_id = root_vehicle.as_ref().map(|v| v.get_entity().entity_id);
-            let previous_vehicle_id = client.last_vehicle_id.swap(root_id);
-            if previous_vehicle_id != root_id {
-                client
-                    .client_vehicle_is_floating
-                    .store(false, Ordering::Relaxed);
-                client
-                    .above_ground_vehicle_tick_count
-                    .store(0, Ordering::Relaxed);
-            }
-
-            if let Some(vehicle) = root_vehicle.as_ref()
-                && vehicle
-                    .get_controlling_passenger()
-                    .map(|p| p.get_entity().entity_id)
-                    == Some(self.entity_id())
-            {
-                let vehicle_pos = vehicle.get_entity().pos.load();
-                client.vehicle_first_good_pos.store(vehicle_pos);
-            }
-
-            if let Some(vehicle) = root_vehicle
-                && !allow_flight
-                && client.client_vehicle_is_floating.load(Ordering::Relaxed)
-                && vehicle
-                    .get_controlling_passenger()
-                    .map(|p| p.get_entity().entity_id)
-                    == Some(self.entity_id())
-            {
-                let ticks = client
-                    .above_ground_vehicle_tick_count
-                    .fetch_add(1, Ordering::Relaxed)
-                    + 1;
-                if ticks > Self::get_maximum_flying_ticks(vehicle.as_ref()) {
-                    self.kick(
-                        DisconnectReason::Kicked,
-                        &TextComponent::translate(
-                            pumpkin_data::translation::java::MULTIPLAYER_DISCONNECT_FLYING,
-                            [],
-                        ),
-                    );
-                    client.reset_flying_ticks();
-                    if client.is_closed() {
-                        warn!(
-                            "{} was kicked for floating a vehicle too long!",
-                            self.gameprofile.name
-                        );
-                        return;
-                    }
-                }
-            } else {
-                client
-                    .client_vehicle_is_floating
-                    .store(false, Ordering::Relaxed);
-                client
-                    .above_ground_vehicle_tick_count
-                    .store(0, Ordering::Relaxed);
+            client.tick_vehicle_floating(self);
+            if client.is_closed() {
+                return;
             }
         }
 
@@ -3771,19 +4731,31 @@ impl Player {
             }
         }
 
-        if let Ok(current_screen_handler_guard) = self.current_screen_handler.try_lock() {
-            let current_screen_handler = current_screen_handler_guard.clone();
-            drop(current_screen_handler_guard);
-            let is_invalid = current_screen_handler
+        if self
+            .inventory_packet_repair_pending
+            .swap(false, Ordering::Relaxed)
+        {
+            if self.client.bedrock().is_some() {
+                self.resync_player_inventory_screen();
+            } else {
+                self.resync_active_inventory_screen();
+            }
+        }
+        if let Ok(active) = self.current_screen_handler.try_lock() {
+            let owner = ScreenOwner {
+                handler: active.clone(),
+                generation: self.screen_handler_generation.load(Ordering::Relaxed),
+            };
+            drop(active);
+            let is_invalid = owner
+                .handler
                 .try_lock()
                 .is_ok_and(|screen_handler| !screen_handler.can_use(self));
 
             if is_invalid {
-                if let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id) {
-                    p.close_handled_screen();
-                }
-            } else if let Ok(mut screen_handler) = current_screen_handler.try_lock() {
-                screen_handler.send_content_updates();
+                self.close_screen_with_packet(&owner);
+            } else {
+                self.try_sync_screen(&owner.handler, true);
             }
         }
 
@@ -4921,67 +5893,11 @@ impl Player {
     #[allow(clippy::too_many_lines)]
     pub fn get_movement_statistic(&self) -> statistics::CustomStatistic {
         let entity = self.get_entity();
-        if let Some(vehicle) = entity.get_vehicle() {
-            let entity_type = vehicle.get_entity().entity_type;
-            if entity_type.has_tag(&pumpkin_data::tag::EntityType::MINECRAFT_BOAT)
-                || entity_type.has_tag(&pumpkin_data::tag::EntityType::C_BOATS)
-                || entity_type == &EntityType::OAK_BOAT
-                || entity_type == &EntityType::SPRUCE_BOAT
-                || entity_type == &EntityType::BIRCH_BOAT
-                || entity_type == &EntityType::JUNGLE_BOAT
-                || entity_type == &EntityType::ACACIA_BOAT
-                || entity_type == &EntityType::DARK_OAK_BOAT
-                || entity_type == &EntityType::MANGROVE_BOAT
-                || entity_type == &EntityType::CHERRY_BOAT
-                || entity_type == &EntityType::PALE_OAK_BOAT
-                || entity_type == &EntityType::BAMBOO_RAFT
-                || entity_type == &EntityType::OAK_CHEST_BOAT
-                || entity_type == &EntityType::SPRUCE_CHEST_BOAT
-                || entity_type == &EntityType::BIRCH_CHEST_BOAT
-                || entity_type == &EntityType::JUNGLE_CHEST_BOAT
-                || entity_type == &EntityType::ACACIA_CHEST_BOAT
-                || entity_type == &EntityType::DARK_OAK_CHEST_BOAT
-                || entity_type == &EntityType::MANGROVE_CHEST_BOAT
-                || entity_type == &EntityType::CHERRY_CHEST_BOAT
-                || entity_type == &EntityType::PALE_OAK_CHEST_BOAT
-                || entity_type == &EntityType::BAMBOO_CHEST_RAFT
-            {
-                return statistics::CustomStatistic::BoatOneCm;
-            }
-            if entity_type.has_tag(&pumpkin_data::tag::EntityType::C_MINECARTS)
-                || entity_type == &EntityType::MINECART
-                || entity_type == &EntityType::CHEST_MINECART
-                || entity_type == &EntityType::FURNACE_MINECART
-                || entity_type == &EntityType::TNT_MINECART
-                || entity_type == &EntityType::HOPPER_MINECART
-                || entity_type == &EntityType::COMMAND_BLOCK_MINECART
-                || entity_type == &EntityType::SPAWNER_MINECART
-            {
-                return statistics::CustomStatistic::MinecartOneCm;
-            }
-            if entity_type == &EntityType::HORSE
-                || entity_type == &EntityType::DONKEY
-                || entity_type == &EntityType::MULE
-                || entity_type == &EntityType::SKELETON_HORSE
-                || entity_type == &EntityType::ZOMBIE_HORSE
-                || entity_type == &EntityType::CAMEL
-                || entity_type == &EntityType::LLAMA
-                || entity_type == &EntityType::TRADER_LLAMA
-            {
-                return statistics::CustomStatistic::HorseOneCm;
-            }
-            if entity_type == &EntityType::PIG {
-                return statistics::CustomStatistic::PigOneCm;
-            }
-            if entity_type == &EntityType::STRIDER {
-                return statistics::CustomStatistic::StriderOneCm;
-            }
-            if entity_type == &EntityType::HAPPY_GHAST {
-                return statistics::CustomStatistic::HappyGhastOneCm;
-            }
-            if entity_type == &EntityType::NAUTILUS || entity_type == &EntityType::ZOMBIE_NAUTILUS {
-                return statistics::CustomStatistic::NautilusOneCm;
-            }
+        if let Some(statistic) = entity
+            .get_vehicle()
+            .and_then(|vehicle| vehicle.get_entity().riding_statistic())
+        {
+            return statistic;
         }
 
         if self.is_flying() {
@@ -5507,14 +6423,10 @@ impl Player {
             .item_cooldowns
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(cooldown) = cooldowns.get(item_id) {
-            let current_tick = self.tick_counter.load(Ordering::Relaxed);
-            let elapsed = current_tick - cooldown.start_tick;
-            if elapsed < cooldown.duration {
-                return Some(cooldown.duration - elapsed);
-            }
-        }
-        None
+        let tick = self.tick_counter.load(Ordering::Relaxed);
+        ItemCooldown::find_group(&cooldowns, item_id, tick)
+            .map(|cooldown| cooldown.remaining_at(tick))
+            .filter(|&remaining| remaining > 0)
     }
 
     pub fn has_item_cooldown(&self, item_id: &str) -> bool {
@@ -5649,6 +6561,100 @@ impl Player {
         ));
     }
 
+    pub(super) fn needs_legacy_rotation(&self) -> bool {
+        self.client
+            .java()
+            .is_some_and(|client| client.version.load() < JavaMinecraftVersion::V_1_21_2)
+    }
+
+    /// Rotate without changing the passenger links.
+    pub(crate) fn force_set_rotation(&self, yaw: f32, pitch: f32) {
+        use pumpkin_protocol::java::client::play::CPlayerRotation;
+        let entity = self.get_entity();
+        if self.needs_legacy_rotation() {
+            // Only the legacy rider needs a position correction. Observers
+            // receive the same body and head rotation as on current versions.
+            let position = entity.pos.load();
+            let world = self.world();
+            let Some(committed) = self.commit_requested_teleport(
+                position,
+                Some(yaw),
+                Some(pitch),
+                TeleportKind::LegacyRotation,
+                Some(TeleportCause::Unknown),
+            ) else {
+                return;
+            };
+            if self.teleport_id_count.load(Ordering::Acquire) != committed.packet_id
+                || entity.pos.load() != committed.position
+                || !Arc::ptr_eq(&world, &self.world())
+            {
+                return;
+            }
+        } else {
+            entity.set_rotation(yaw, pitch);
+            if let Some(client) = self.client.java() {
+                client.try_send_packet(&CPlayerRotation::new(yaw, pitch));
+            }
+        }
+        // EntityTracker::update_all skips send_changes for players.
+        self.publish_forced_rotation();
+    }
+
+    pub(super) fn teleport_as_passenger(
+        &self,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        world: &Arc<World>,
+        cause: TeleportCause,
+    ) -> Option<Vector3<f64>> {
+        self.teleport_in_world(position, yaw, pitch, world, TeleportKind::Passenger, cause)
+    }
+
+    fn teleport_in_world(
+        &self,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        world: &Arc<World>,
+        kind: TeleportKind,
+        cause: TeleportCause,
+    ) -> Option<Vector3<f64>> {
+        let committed = self.commit_requested_teleport(position, yaw, pitch, kind, Some(cause))?;
+        let entity = self.get_entity();
+        let position = committed.position;
+        if self.position_teleport_id.load(Ordering::Acquire) != committed.generation
+            || entity.pos.load() != position
+            || !Arc::ptr_eq(world, &entity.world.load())
+        {
+            return None;
+        }
+        if cause == TeleportCause::EndGateway {
+            world.place_portal_ticket(BlockPos::floored_v(position));
+        }
+        Some(entity.pos.load())
+    }
+
+    fn broadcast_teleport(&self, position: Vector3<f64>) {
+        let entity = self.get_entity();
+        let (yaw, pitch) = (entity.yaw.load(), entity.pitch.load());
+        let chunk_pos = entity.chunk_pos.load();
+        entity.world.load().broadcast_to_chunk_except(
+            chunk_pos,
+            &[self.living_entity.entity.entity_uuid],
+            &CEntityPositionSync::new(
+                self.living_entity.entity.entity_id.into(),
+                position,
+                Vector3::new(0.0, 0.0, 0.0),
+                yaw,
+                pitch,
+                entity.head_yaw.load(),
+                entity.on_ground.load(Ordering::SeqCst),
+            ),
+        );
+    }
+
     /// Moves the player to another world with an unknown teleport cause. A `None`
     /// rotation axis takes the new world's spawn angle.
     pub async fn teleport_world(
@@ -5691,28 +6697,50 @@ impl Player {
         .await
     }
 
-    /// Moves the player to another world as the passenger of a vehicle that changed
-    /// world, and mounts it on `vehicle_id` there.
-    pub(crate) fn teleport_world_and_mount(
+    pub(crate) fn schedule_portal_transfer(
+        &self,
+        transition: TeleportTransition,
+        cause: TeleportCause,
+        revision: u64,
+    ) {
+        let source = self.world();
+        let origin = VehicleTransfer::capture(self, &source, revision);
+        if let Some(player) = source.get_player_by_uuid(self.gameprofile.id)
+            && std::ptr::eq(player.as_ref(), self)
+        {
+            self.spawn_task(async move {
+                player
+                    .teleport_world_with_vehicle(transition, cause, Some(origin))
+                    .await;
+            });
+        }
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn transfer_with_vehicle(
         &self,
         new_world: Arc<World>,
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
         cause: TeleportCause,
-        vehicle_id: i32,
-    ) {
-        if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
-            self.spawn_task(async move {
-                player_arc
-                    .teleport_world_with_vehicle(
-                        TeleportTransition::absolute(new_world, position, yaw, pitch),
-                        cause,
-                        Some(vehicle_id),
-                    )
-                    .await;
-            });
-        }
+        vehicle_id: Option<i32>,
+        mut origin: VehicleTransfer,
+    ) -> Option<impl Future<Output = ()> + Send + use<>> {
+        origin.destination_vehicle = vehicle_id;
+        let player = origin
+            .source
+            .get_player_by_uuid(self.gameprofile.id)
+            .filter(|registered| std::ptr::eq(registered.as_ref(), self))?;
+        Some(async move {
+            player
+                .teleport_world_with_vehicle(
+                    TeleportTransition::absolute(new_world, position, yaw, pitch),
+                    cause,
+                    Some(origin),
+                )
+                .await;
+        })
     }
 
     pub(crate) fn on_inside_end_portal(&self, block: &Block) {
@@ -5838,6 +6866,11 @@ impl Player {
                 vehicle.remove_passenger_on_disconnect(entity.entity_id);
             }
         }
+        self.leave_passengers_for_world_change();
+    }
+
+    fn leave_passengers_for_world_change(&self) {
+        let entity = &self.living_entity.entity;
         let passengers = entity
             .passengers
             .lock()
@@ -5862,7 +6895,7 @@ impl Player {
         self: &Arc<Self>,
         transition: TeleportTransition,
         cause: TeleportCause,
-        mount_vehicle_id: Option<i32>,
+        mount: Option<VehicleTransfer>,
     ) -> bool {
         let TeleportTransition {
             new_world,
@@ -5873,10 +6906,10 @@ impl Player {
             ..
         } = transition;
         let current_world = self.living_entity.entity.world.load_full();
-        // `PlayerChangeWorldEvent` needs both angles; an omitted one shows the current
-        // rotation and stays relative unless a plugin changes it.
+        // Compare plugin changes against the look the arrival would deliver,
+        // including any forced turn still waiting for the legacy writer.
         let entity = &self.living_entity.entity;
-        let (current_yaw, current_pitch) = (entity.yaw.load(), entity.pitch.load());
+        let (current_yaw, current_pitch) = self.position_look();
         let (requested_yaw, requested_pitch) = (yaw, pitch);
         let yaw = yaw.unwrap_or(current_yaw);
         let pitch = pitch.unwrap_or(current_pitch);
@@ -5884,6 +6917,38 @@ impl Player {
         let Some(server) = new_world.server.upgrade() else {
             return false;
         };
+
+        // A veto must leave pairing free to restore a saved source-world ride.
+        // Reserve the world-change event separately from the actual detach.
+        let source_generation = mount.as_ref().map_or_else(
+            || self.position_teleport_id.load(Ordering::Acquire),
+            |origin| origin.teleport_id,
+        );
+        let current = |source_generation| {
+            self.position_teleport_id.load(Ordering::Acquire) == source_generation
+                && !self.disconnecting.load(Ordering::Acquire)
+                && Arc::ptr_eq(&self.world(), &current_world)
+                && mount.as_ref().is_none_or(|origin| {
+                    Arc::ptr_eq(&origin.source, &current_world)
+                        && entity.riding_revision() == origin.revision
+                })
+                && current_world
+                    .get_online_player_by_uuid(self.gameprofile.id)
+                    .is_some_and(|registered| Arc::ptr_eq(&registered, self))
+        };
+        if !current(source_generation) || self.changing_world.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        let change = super::RidingGuard(&self.changing_world);
+        // A concurrent login must not take the UUID while a listener decides
+        // the transfer. Keep it reserved until the destination lists this session.
+        let Some(registration) = server.player_data_storage.begin_login(self.gameprofile.id) else {
+            tracing::debug!("Skipped dimension change during concurrent player registration");
+            return false;
+        };
+        if !current(source_generation) {
+            return false;
+        }
 
         send_cancellable! {{
             server;
@@ -5914,32 +6979,38 @@ impl Player {
                 if !new_world.can_enter_chunk(self, position).await {
                     return false;
                 }
-                // Another transfer may have taken the player out of `current_world`
-                // while the events ran; then this one must leave its links alone.
-                if !Arc::ptr_eq(&self.living_entity.entity.world.load(), &current_world)
-                    || current_world
-                        .get_online_player_by_uuid(self.gameprofile.id)
-                        .is_none()
-                {
+                if !current(source_generation) {
                     return false;
                 }
-                // Vanilla `ServerPlayer.teleportTo`; the bed belongs to the old world.
-                if self.is_sleeping() {
-                    self.stop_sleep_in_bed(true, true);
-                }
-                // An axis a plugin cleared stays relative to the view after waking.
-                let (event_yaw, event_pitch) = (yaw, pitch);
-                let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
-                let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
+                let source_generation = self.wake_for_teleport(source_generation);
 
-                self.reset_mining();
-                self.set_client_loaded(false);
-                // The client rebuilds its player on respawn, so health, hunger
-                // and experience go out again once the client has loaded.
-                self.last_sent_health.store(-1, Ordering::Relaxed);
-                self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
-                self.last_sent_xp.store(-1, Ordering::Relaxed);
-                self.leave_vehicle_and_passengers_for_world_change();
+                // Exclude boarding on either side until the destination owns the player.
+                let transfer = {
+                    let _commit = current_world.riding_link_commits.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if !current(source_generation) || entity.transferring_riders.swap(true, Ordering::AcqRel) {
+                        return false;
+                    }
+                    super::RidingGuard(&entity.transferring_riders)
+                };
+                let rider = self.get_entity();
+                let _handoff = self.begin_legacy_attachment_change();
+                if let Some(vehicle) = rider.get_vehicle() {
+                    // A transferring carrier already detached its passengers.
+                    // A newer ride supersedes that pending transfer.
+                    if mount.is_some()
+                        || !vehicle.get_entity().remove_passenger_before_teleport(rider.entity_id)
+                        || rider.has_vehicle()
+                    {
+                        return false;
+                    }
+                }
+                if !current(source_generation) {
+                    return false;
+                }
+                self.leave_passengers_for_world_change();
+                if !current(source_generation) {
+                    return false;
+                }
                 let Some(player) = current_world.remove_player(self, false).await else {
                     return false;
                 };
@@ -5949,36 +7020,56 @@ impl Player {
                 }
                 // A late confirmation of a teleport sent before the transfer must not end it.
                 // Both under the lock, so a racing confirm sees a stale id, not a kick.
-                {
+                let arrival_generation = {
                     let mut awaiting = self
                         .awaiting_teleport
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    self.next_teleport_id();
-                    awaiting.take()
+                    *awaiting = None;
+                    let id = self.next_teleport_id();
+                    if self.needs_legacy_rotation() {
+                        self.riding_teleport.store(RidingTeleport::PlacingArrival { turned: false });
+                    }
+                    id
                 };
                 // Clients without teleport confirmation would never clear it.
-                let confirms_teleport = match self.client.as_ref() {
-                    ClientPlatform::Java(c) => c.version.load() >= JavaMinecraftVersion::V_1_9,
-                    ClientPlatform::Bedrock(_) => true,
-                    ClientPlatform::SimulatedPlayer(_) => false,
-                };
-                if confirms_teleport {
+                if self.confirms_teleports() {
                     self.is_changing_dimension.store(true, Ordering::Relaxed);
                 }
-                new_world.players.rcu(|current_list| {
-                    let mut new_list = (**current_list).clone();
-                    new_list.push(player.clone());
-                    new_list
-                });
-                new_world.update_sleeping_player_list();
+                self.last_sent_health.store(-1, Ordering::Relaxed);
+                self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
+                self.last_sent_xp.store(-1, Ordering::Relaxed);
+                self.cancel_vehicle_restore();
+                self.reset_mining();
+                self.set_client_loaded(false);
                 self.unload_watched_chunks(&current_world).await;
-
+                if self.disconnecting.load(Ordering::Acquire) {
+                    return false;
+                }
                 self.change_world_chunks(&current_world.level, &new_world);
+                // A Bedrock observer may request a new position during dimension
+                // delivery. Keep seat links and corrections behind ChangeDimension.
+                let arrival = self.client.bedrock().and_then(|_| {
+                    new_world.entity_tracker.begin_unlink(rider.entity_id)
+                });
                 if cause == TeleportCause::EndPortal && current_world.dimension == Dimension::THE_END {
                     self.living_entity.entity.velocity.store(Vector3::default());
                 }
                 self.living_entity.entity.set_world(new_world.clone());
+                new_world.players.rcu(|current_list| {
+                    let mut new_list = (**current_list).clone();
+                    if !self.disconnecting.load(Ordering::Acquire) {
+                        new_list.push(player.clone());
+                    }
+                    new_list
+                });
+                new_world.update_sleeping_player_list();
+                let arrival_revision = mount.as_ref().map_or_else(|| rider.riding_revision(), |origin| origin.revision);
+                drop(transfer);
+                drop(registration);
+                if self.disconnecting.load(Ordering::Acquire) {
+                    return false;
+                }
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
                     self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
@@ -6041,11 +7132,36 @@ impl Player {
                     ClientPlatform::SimulatedPlayer(_) => {}
                 }
 
+                if let Some(delivery) = arrival {
+                    delivery.drain();
+                }
+                // A nested world change during dimension delivery would publish
+                // the older dimension last. Position corrections remain allowed.
+                drop(change);
                 self.send_permission_lvl_update();
 
-                player.get_entity().set_pos(position);
-                player.get_entity().set_rotation(yaw, pitch);
-                player.get_entity().last_pos.store(position);
+                // Dimension and permission packets can invoke teleport listeners.
+                // Register the player at the winner's position, even on supersession.
+                let at_destination = || !self.leaving_world()
+                    && Arc::ptr_eq(&self.world(), &new_world)
+                    && new_world.get_online_player_by_uuid(self.gameprofile.id)
+                        .is_some_and(|registered| Arc::ptr_eq(&registered, self));
+                if !at_destination() {
+                    return false;
+                }
+                {
+                    let _pending = self.awaiting_teleport.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let _vehicle = rider.vehicle.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if self.teleport_id_count.load(Ordering::Acquire) == arrival_generation
+                        && rider.riding_revision() == arrival_revision
+                    {
+                        rider.set_pos(position);
+                        if self.riding_teleport.load() != (RidingTeleport::PlacingArrival { turned: true }) {
+                            rider.set_rotation(yaw.unwrap_or_else(|| rider.yaw.load()), pitch.unwrap_or_else(|| rider.pitch.load()));
+                        }
+                        rider.last_pos.store(position);
+                    }
+                }
 
                 // Registered after positioning, so spawns carry the new position.
                 new_world.add_arriving_player(&player);
@@ -6063,29 +7179,33 @@ impl Player {
                     return false;
                 }
 
-                // TODO: a world change fires both `PlayerChangeWorldEvent` and
-                // `PlayerTeleportEvent`, so plugins see two events for one teleport.
-                player.send_teleport(position, event_yaw, event_pitch, cause);
-                if cause == TeleportCause::EndPortal && current_world.dimension != Dimension::THE_END {
-                    if let Some(client) = player.client.java() {
-                        client.try_send_packet(&pumpkin_protocol::java::client::play::CWorldEvent::new(
-                            pumpkin_data::world::WorldEvent::SoundPortalTravel as i32,
-                            BlockPos::ZERO,
-                            0,
-                            false,
-                        ));
+                if at_destination() {
+                    let teleport = player.commit_requested_teleport(
+                        position, yaw, pitch, TeleportKind::Arrival { generation: arrival_generation, revision: arrival_revision }, Some(cause),
+                    );
+                    if teleport.is_some() && cause == TeleportCause::EndPortal && current_world.dimension != Dimension::THE_END {
+                        if let Some(client) = player.client.java() {
+                            client.try_send_packet(&pumpkin_protocol::java::client::play::CWorldEvent::new(
+                                pumpkin_data::world::WorldEvent::SoundPortalTravel as i32, BlockPos::ZERO, 0, false,
+                            ));
+                        }
+                        new_world.place_portal_ticket(BlockPos::floored_v(position));
                     }
-                    new_world.place_portal_ticket(BlockPos::floored_v(position));
+                    if let (Some(origin), Some(committed)) = (mount.as_ref(), teleport)
+                        && let Some(vehicle_id) = origin.destination_vehicle
+                    {
+                        new_world.queue_pending_mount(vehicle_id, &player, committed.generation, origin.revision);
+                    }
                 }
 
-                if let Some(vehicle_id) = mount_vehicle_id {
-                    new_world.queue_pending_mount(vehicle_id, self.gameprofile.id);
+                if rider.riding_revision() != arrival_revision && at_destination() {
+                    self.recover_mounted_arrival(&new_world, arrival_generation, arrival_revision);
                 }
 
                 let changed_world_event = crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
                     player: player.clone(),
                     from_world: current_world,
-                    to_world: new_world,
+                    to_world: new_world.clone(),
                     cancelled: false,
                 };
                 server.plugin_manager.fire(&server, changed_world_event).await;
@@ -6096,15 +7216,180 @@ impl Player {
     }
 
     /// The next teleport id, like vanilla it restarts at 0 before `i32::MAX`.
+    const fn next_id(id: i32) -> i32 {
+        if id + 1 == i32::MAX { 0 } else { id + 1 }
+    }
+
+    fn wake_for_teleport(&self, generation: i32) -> i32 {
+        if self.is_sleeping() {
+            // Waking sends one position correction. Any further teleport supersedes this one.
+            self.stop_sleep_in_bed(true, true);
+            Self::next_id(generation)
+        } else {
+            generation
+        }
+    }
+
+    // A dimension packet listener can change the seat before the arrival
+    // teleport is reserved. Never replace a newer teleport from that listener.
+    fn recover_mounted_arrival(&self, world: &Arc<World>, generation: i32, revision: u64) {
+        let mut awaiting = self
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.teleport_id_count.load(Ordering::Acquire) != generation
+            || awaiting.is_some()
+            || !self.is_changing_dimension.load(Ordering::Relaxed)
+            || !Arc::ptr_eq(&self.world(), world)
+            || self.leaving_world()
+        {
+            return;
+        }
+        let id = VarInt(generation);
+        *awaiting = Some((id, self.get_entity().pos.load()));
+        if let Some(client) = self.client.bedrock() {
+            client.retry_arrival(id, revision);
+        } else {
+            self.riding_teleport.store(RidingTeleport::Retired);
+            self.mark_teleport_issued();
+        }
+    }
+
     pub fn next_teleport_id(&self) -> i32 {
-        self.teleport_issued_tick
-            .store(self.tick_counter.load(Ordering::Relaxed), Ordering::Relaxed);
-        let next = |id: i32| if id + 1 == i32::MAX { 0 } else { id + 1 };
+        let _ =
+            self.position_teleport_id
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+                    Some(Self::next_id(old))
+                });
+        self.allocate_teleport_id()
+    }
+
+    fn allocate_teleport_id(&self) -> i32 {
+        self.riding_teleport.store(RidingTeleport::Ordinary);
+        self.mark_teleport_issued();
+        let next = Self::next_id;
         match self
             .teleport_id_count
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| Some(next(id)))
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |id| Some(next(id)))
         {
             Ok(previous) | Err(previous) => next(previous),
+        }
+    }
+
+    fn mark_teleport_issued(&self) {
+        self.teleport_issued_tick
+            .store(self.tick_counter.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
+    pub(super) fn next_riding_teleport_id(&self) -> i32 {
+        let id = self.next_teleport_id();
+        if self.client.java().is_some() {
+            self.riding_teleport.store(RidingTeleport::Provisional);
+        }
+        id
+    }
+
+    pub(super) fn begin_legacy_attachment_change(&self) -> Option<LegacyAttachmentChange<&Self>> {
+        LegacyAttachmentChange::begin(self)
+    }
+
+    pub(crate) fn clear_legacy_look(&self) {
+        self.pending_legacy_look.store((None, None));
+    }
+
+    // A client look can arrive between reservation and writer acceptance.
+    // Restore only the axes that were waiting for delivery.
+    pub(crate) fn apply_legacy_look(&self) -> bool {
+        if self.pending_legacy_look.load() == (None, None) {
+            return false;
+        }
+        let entity = self.get_entity();
+        let (yaw, pitch) = self.position_look();
+        if entity.yaw.load() == yaw && entity.pitch.load() == pitch && entity.head_yaw.load() == yaw
+        {
+            return false;
+        }
+        entity.set_rotation(yaw, pitch);
+        true
+    }
+
+    pub(crate) fn publish_accepted_look(&self, id: VarInt) {
+        if self.teleport_id_count.load(Ordering::Acquire) == id.0 {
+            self.publish_forced_rotation();
+        }
+    }
+
+    // Client look packets can update the live rotation while an earlier
+    // forced angle is still waiting for translation.
+    pub(super) fn position_look(&self) -> (f32, f32) {
+        let entity = self.get_entity();
+        let (yaw, pitch) = self.pending_legacy_look.load();
+        (
+            yaw.unwrap_or_else(|| entity.yaw.load()),
+            pitch.unwrap_or_else(|| entity.pitch.load()),
+        )
+    }
+
+    // Called with the reservation locked after the writer accepts or rejects the position.
+    pub(crate) fn finish_riding_teleport(
+        &self,
+        awaiting: &mut Option<(VarInt, Vector3<f64>)>,
+        id: VarInt,
+        destination: Option<(Vector3<f64>, u64)>,
+    ) {
+        if awaiting.as_ref().is_none_or(|(pending, _)| *pending != id) {
+            return;
+        }
+        let Some(client) = self.client.java() else {
+            *awaiting = None;
+            return;
+        };
+        let version = client.version.load();
+        self.mark_teleport_issued();
+        if let Some((position, revision)) = destination {
+            self.clear_legacy_look();
+            *awaiting = (version >= JavaMinecraftVersion::V_1_9).then_some((id, position));
+            self.riding_teleport
+                .store(RidingTeleport::Accepted(revision));
+        } else {
+            self.retire_riding_teleport(awaiting, id, false);
+        }
+    }
+
+    pub(crate) fn reject_riding_position(
+        &self,
+        awaiting: &mut Option<(VarInt, Vector3<f64>)>,
+        id: VarInt,
+        revision: u64,
+    ) {
+        if awaiting.as_ref().is_none_or(|(pending, _)| *pending != id) {
+            return;
+        }
+        let handoff = self.get_entity().riding_revision() != revision
+            && self.legacy_attachment_changes.load(Ordering::Acquire) != 0;
+        if handoff {
+            self.mark_teleport_issued();
+            self.retire_riding_teleport(awaiting, id, true);
+        } else {
+            self.finish_riding_teleport(awaiting, id, None);
+        }
+    }
+
+    pub(crate) fn retire_riding_teleport(
+        &self,
+        awaiting: &mut Option<(VarInt, Vector3<f64>)>,
+        id: VarInt,
+        handoff: bool,
+    ) {
+        // Keep the generation stable for racing teleports. A dimension change still
+        // needs a fresh confirmation before the player can take damage again.
+        self.riding_teleport.store(RidingTeleport::Retired);
+        *awaiting = self
+            .is_changing_dimension
+            .load(Ordering::Relaxed)
+            .then(|| (id, self.get_entity().pos.load()));
+        if awaiting.is_none() && !handoff {
+            self.clear_legacy_look();
         }
     }
 
@@ -6117,14 +7402,54 @@ impl Player {
             .awaiting_teleport
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let teleport_id = self.next_teleport_id();
-        if !matches!(
-            self.client.as_ref(),
-            ClientPlatform::Java(c) if c.version.load() < JavaMinecraftVersion::V_1_9
-        ) {
-            *awaiting = Some((teleport_id.into(), position));
+        self.start_teleport_locked(&mut awaiting, position)
+    }
+
+    fn start_teleport_locked(
+        &self,
+        awaiting: &mut Option<(VarInt, Vector3<f64>)>,
+        position: Vector3<f64>,
+    ) -> i32 {
+        let id = self.next_teleport_id();
+        *awaiting = self.confirms_teleports().then_some((id.into(), position));
+        id
+    }
+
+    fn confirms_teleports(&self) -> bool {
+        match self.client.as_ref() {
+            ClientPlatform::Java(c) => c.version.load() >= JavaMinecraftVersion::V_1_9,
+            ClientPlatform::Bedrock(_) => true,
+            ClientPlatform::SimulatedPlayer(_) => false,
         }
-        teleport_id
+    }
+
+    pub(super) fn reserve_riding_teleport(
+        &self,
+        position: Vector3<f64>,
+        expected: i32,
+        revision: u64,
+    ) -> Option<i32> {
+        let mut awaiting = self
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let rider = self.get_entity();
+        let vehicle = rider
+            .vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.position_teleport_id.load(Ordering::Acquire) != expected
+            || rider.riding_revision() != revision
+        {
+            return None;
+        }
+        // The riding writer needs the pending target during translation, even on legacy Java.
+        let id = self.next_riding_teleport_id();
+        if self.client.java().is_some() && vehicle.is_none() {
+            self.riding_teleport.store(RidingTeleport::PlacingExit);
+        }
+        *awaiting = Some((id.into(), position));
+        Some(id)
     }
 
     /// Queues the position packet of a teleport from [`Self::start_teleport`]. A teleport
@@ -6135,7 +7460,7 @@ impl Player {
         if self.enqueue_teleport_packet(packet)
             && self.teleport_id_count.load(Ordering::Relaxed) != packet.teleport_id.0
         {
-            self.resend_pending_teleport();
+            self.resend_pending_teleport(false);
         }
     }
 
@@ -6152,6 +7477,9 @@ impl Player {
         if self.teleport_id_count.load(Ordering::Relaxed) != teleport_id {
             return false;
         }
+        if self.needs_legacy_rotation() && self.pending_legacy_look.load() != (None, None) {
+            return client.try_send_legacy_position(data, self, packet.teleport_id);
+        }
         let player = client.player.load_full();
         client.try_enqueue_packet_data_if(data, move || {
             player.as_ref().as_ref().is_none_or(|player| {
@@ -6162,34 +7490,87 @@ impl Player {
 
     /// Sends the pending teleport again with a new id, after every position packet
     /// already queued.
-    fn resend_pending_teleport(&self) {
-        if !matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
+    fn resend_pending_teleport(&self, mut require_timeout: bool) {
+        let Some(client) = self.client.java() else {
             return;
-        }
+        };
         loop {
-            let (id, position) = {
+            let (id, position, retry_riding, yaw, pitch) = {
                 let mut awaiting = self
                     .awaiting_teleport
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some((_, position)) = *awaiting else {
+                let Some((pending_id, mut position)) = *awaiting else {
                     return;
                 };
-                let id = self.next_teleport_id();
+                let state = self.riding_teleport.load();
+                if matches!(
+                    state,
+                    RidingTeleport::Provisional | RidingTeleport::PlacingExit
+                ) || (require_timeout && !self.teleport_timed_out())
+                {
+                    return;
+                }
+                require_timeout = false;
+                // A seat can move between reservation and dispatch. Keep the writer's
+                // baseline separate from any previously accepted plugin destination.
+                let retry_riding = if state == RidingTeleport::Ordinary {
+                    None
+                } else {
+                    let entity = self.get_entity();
+                    let revision = entity.riding_revision();
+                    let before = entity.pos.load();
+                    if state != RidingTeleport::Accepted(revision) {
+                        // A dismount listener can relocate the player without issuing
+                        // a new teleport. Never send the previous attachment's seat.
+                        if !self.is_changing_dimension.load(Ordering::Relaxed) {
+                            self.finish_riding_teleport(&mut awaiting, pending_id, None);
+                            return;
+                        }
+                        position = before;
+                    }
+                    Some((revision, before))
+                };
+                let (yaw, pitch) = self.position_look();
+                if self.needs_legacy_rotation() {
+                    self.pending_legacy_look.store((Some(yaw), Some(pitch)));
+                }
+                let id = if retry_riding.is_some() {
+                    self.next_riding_teleport_id()
+                } else {
+                    self.next_teleport_id()
+                };
                 *awaiting = Some((id.into(), position));
-                (id, position)
+                (id, position, retry_riding, yaw, pitch)
             };
             // Enqueueing fires `PacketSentEvent`, whose handlers may teleport this player
             // and lock `awaiting_teleport` again; then this resend is dropped.
-            let entity = self.get_entity();
-            let queued = self.enqueue_teleport_packet(&CPlayerPosition::new(
+            let packet = CPlayerPosition::new(
                 id.into(),
                 position,
                 Vector3::new(0.0, 0.0, 0.0),
-                entity.yaw.load(),
-                entity.pitch.load(),
+                yaw,
+                pitch,
                 Vec::new(),
-            ));
+            );
+            if let Some((revision, before)) = retry_riding {
+                // Cancellation can repeat. Publish only the destination the writer accepted.
+                let mut pending = super::PendingTeleport {
+                    passenger: self,
+                    id: id.into(),
+                    revision,
+                    queued: false,
+                };
+                pending.queued = client.try_send_riding_position(
+                    &packet,
+                    self,
+                    before,
+                    revision,
+                    crate::net::java::RidingPosition::Retry,
+                );
+                return;
+            }
+            let queued = self.enqueue_teleport_packet(&packet);
             // A teleport started right after the check may have gone out before this
             // resend, so the client would end at the stale position. Resend the newest
             // one after it.
@@ -6199,15 +7580,18 @@ impl Player {
         }
     }
 
+    fn teleport_timed_out(&self) -> bool {
+        self.tick_counter
+            .load(Ordering::Relaxed)
+            .wrapping_sub(self.teleport_issued_tick.load(Ordering::Relaxed))
+            > 20
+    }
+
     /// Whether a teleport is still unconfirmed. Resends it with a new id once
     /// it has been pending for more than 20 ticks.
     pub fn is_awaiting_teleport(&self) -> bool {
-        if matches!(self.client.as_ref(), ClientPlatform::Java(_))
-            && self.tick_counter.load(Ordering::Relaxed)
-                - self.teleport_issued_tick.load(Ordering::Relaxed)
-                > 20
-        {
-            self.resend_pending_teleport();
+        if matches!(self.client.as_ref(), ClientPlatform::Java(_)) && self.teleport_timed_out() {
+            self.resend_pending_teleport(true);
         }
         self.awaiting_teleport
             .lock()
@@ -6276,59 +7660,343 @@ impl Player {
         pitch: Option<f32>,
         cause: TeleportCause,
     ) -> bool {
-        let Some((position, yaw, pitch)) = self.fire_teleport_event(position, yaw, pitch, cause)
-        else {
-            return false;
-        };
-        self.send_teleport(position, yaw, pitch, cause);
-        true
+        self.commit_requested_teleport(position, yaw, pitch, TeleportKind::Correction, Some(cause))
+            .is_some()
     }
 
-    /// Moves the player and sends the position packet, without firing an event.
-    fn send_teleport(
+    pub(crate) fn send_initial_teleport(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
+        // The login position is sent before the saved vehicle is paired.
+        let _ = self.commit_requested_teleport(
+            position,
+            Some(yaw),
+            Some(pitch),
+            TeleportKind::Login,
+            Some(TeleportCause::Unknown),
+        );
+    }
+
+    // A dimension transfer already fired the teleport event before leaving the source.
+    fn commit_requested_teleport(
         &self,
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
-        cause: TeleportCause,
+        kind: TeleportKind,
+        cause: Option<TeleportCause>,
+    ) -> Option<CommittedTeleport> {
+        let entity = self.get_entity();
+        let world = self.world();
+        let arrival = matches!(kind, TeleportKind::Arrival { .. });
+        // Look-only legacy packets supersede other turns, but cannot take
+        // ownership of a teleport from a command or passenger transfer.
+        let wire_id = self.teleport_id_count.load(Ordering::Acquire);
+        let owner = if matches!(
+            kind,
+            TeleportKind::Independent | TeleportKind::Passenger | TeleportKind::Correction
+        ) {
+            &self.position_teleport_id
+        } else {
+            &self.teleport_id_count
+        };
+        let (generation, revision) = match kind {
+            TeleportKind::Arrival {
+                generation,
+                revision,
+            } => (generation, revision),
+            _ => (owner.load(Ordering::Acquire), entity.riding_revision()),
+        };
+        let ride = cause
+            .filter(|_| matches!(kind, TeleportKind::Passenger | TeleportKind::Independent))
+            .map(|cause| entity.teleport_ride_guard(cause));
+        let current = || {
+            ride.as_ref()
+                .map_or_else(|| entity.riding_revision() == revision, |check| check())
+        };
+        if world
+            .get_online_player_by_uuid(self.gameprofile.id)
+            .is_some_and(|registered| !std::ptr::eq(registered.as_ref(), self))
+        {
+            return None;
+        }
+        let requested_position = position;
+        let (position, yaw, pitch) = match cause.filter(|_| !arrival) {
+            Some(cause) => self.fire_teleport_event(position, yaw, pitch, cause)?,
+            None => (position, yaw, pitch),
+        };
+        if !current()
+            || !Arc::ptr_eq(&world, &self.world())
+            || owner.load(Ordering::Acquire) != generation
+        {
+            return None;
+        }
+        let generation = if cause.is_some() && kind == TeleportKind::Independent {
+            let expected = self.wake_for_teleport(generation);
+            if !current() || !Arc::ptr_eq(&world, &self.world()) {
+                return None;
+            }
+            expected
+        } else {
+            generation
+        };
+        // An approved dismount in a non-portal callback can leave the player
+        // on foot. Carry that attachment state through reservation and dispatch.
+        let mut revision = entity.riding_revision();
+        if owner.load(Ordering::Acquire) != generation || !current() {
+            return None;
+        }
+        let detach = entity.get_vehicle().filter(|vehicle| {
+            kind == TeleportKind::Independent
+                || (!arrival
+                    && kind != TeleportKind::Passenger
+                    && self.client.bedrock().is_some()
+                    && vehicle.get_entity().entity_type.boat.is_some())
+        });
+        // A replacement teleport may run from the exit writer after detach.
+        // It owns the observer update even if the rider is already on foot.
+        let before = entity.pos.load();
+        let _handoff = detach
+            .as_ref()
+            .and_then(|_| self.begin_legacy_attachment_change());
+        if let Some(vehicle) = &detach {
+            vehicle.get_entity().remove_passenger_internal(
+                entity.entity_id,
+                super::PassengerRemoval::Teleport,
+                Some(revision),
+            );
+            revision = revision.wrapping_add(1);
+            if !Arc::ptr_eq(&world, &self.world()) {
+                return None;
+            }
+        }
+
+        let claim = TeleportClaim {
+            owner,
+            generation,
+            wire_id,
+            revision,
+            detaching: detach.is_some(),
+        };
+        let look_only = kind == TeleportKind::LegacyRotation && position == requested_position;
+        let committed =
+            self.reserve_requested_teleport(&claim, position, yaw, pitch, kind, look_only)?;
+        self.send_requested_teleport(&world, &committed, kind, cause, revision, before);
+        Some(committed)
+    }
+
+    // Called under the teleport and attachment locks, after the last listener.
+    fn teleport_angles(
+        &self,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        state: RidingTeleport,
+        arrival: bool,
+        turned_during_exit: bool,
+    ) -> (Option<f32>, Option<f32>) {
+        let entity = self.get_entity();
+        // Several successive replacements can all precede writer acceptance.
+        let (pending_yaw, pending_pitch) = self.pending_legacy_look.load();
+        let carry_both = turned_during_exit
+            || matches!(state, RidingTeleport::PlacingArrival { .. })
+            || self
+                .client
+                .java()
+                .is_some_and(|client| client.version.load() < JavaMinecraftVersion::V_1_8);
+        // A legacy forced turn during respawn has no separate packet. It
+        // follows the destination look and must travel on the arrival itself.
+        let (yaw, pitch) = if arrival && state == (RidingTeleport::PlacingArrival { turned: true })
+        {
+            (pending_yaw, pending_pitch)
+        } else if self.needs_legacy_rotation() {
+            (
+                yaw.or(pending_yaw)
+                    .or_else(|| carry_both.then(|| entity.yaw.load())),
+                pitch
+                    .or(pending_pitch)
+                    .or_else(|| carry_both.then(|| entity.pitch.load())),
+            )
+        } else {
+            (yaw, pitch)
+        };
+        if self.needs_legacy_rotation() && (yaw.is_some() || pitch.is_some()) {
+            self.pending_legacy_look.store((yaw, pitch));
+        }
+        (yaw, pitch)
+    }
+
+    fn reserve_requested_teleport(
+        &self,
+        claim: &TeleportClaim<'_>,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        kind: TeleportKind,
+        look_only: bool,
+    ) -> Option<CommittedTeleport> {
+        let TeleportClaim {
+            owner,
+            generation,
+            wire_id,
+            revision,
+            detaching,
+        } = *claim;
+        let entity = self.get_entity();
+        let arrival = matches!(kind, TeleportKind::Arrival { .. });
+        let mut awaiting = self
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if owner.load(Ordering::Acquire) != generation {
+            return None;
+        }
+        let turned_during_exit = self.teleport_id_count.load(Ordering::Acquire) != wire_id;
+        let legacy_rotation = kind == TeleportKind::LegacyRotation;
+        let vehicle = entity
+            .vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if entity.riding_revision() != revision || (detaching && vehicle.is_some()) {
+            return None;
+        }
+        // A legacy turn is a teleport. It can replace an unpublished exit
+        // or move the rider again through a teleport listener.
+        let detached_rotation = legacy_rotation && vehicle.is_none();
+        let position = if look_only {
+            entity.pos.load()
+        } else {
+            position
+        };
+        let state = self.riding_teleport.load();
+        let (yaw, pitch) = self.teleport_angles(yaw, pitch, state, arrival, turned_during_exit);
+        let teleport_id = if look_only {
+            // A turn during placement belongs on the upcoming position packet.
+            let placing_arrival = matches!(state, RidingTeleport::PlacingArrival { .. });
+            if placing_arrival || (detached_rotation && state == RidingTeleport::PlacingExit) {
+                if placing_arrival {
+                    self.riding_teleport
+                        .store(RidingTeleport::PlacingArrival { turned: true });
+                }
+                entity.set_rotation(
+                    yaw.unwrap_or_else(|| entity.yaw.load()),
+                    pitch.unwrap_or_else(|| entity.pitch.load()),
+                );
+                return None;
+            }
+            let id = self.allocate_teleport_id();
+            self.riding_teleport.store(RidingTeleport::Provisional);
+            id
+        } else if legacy_rotation {
+            self.next_riding_teleport_id()
+        } else {
+            self.next_teleport_id()
+        };
+        if !arrival && !matches!(kind, TeleportKind::Login | TeleportKind::LegacyRotation) {
+            self.cancel_vehicle_restore_locked();
+        }
+        if !legacy_rotation {
+            self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
+        }
+        entity.set_pos(position);
+        let final_yaw = yaw.unwrap_or_else(|| entity.yaw.load());
+        let final_pitch = pitch.unwrap_or_else(|| entity.pitch.load());
+        // Pairing precedes the arrival packet. A turn in between can either
+        // be folded into it or be overwritten by an explicit destination look.
+        let publish_arrival_look = arrival
+            && (state == (RidingTeleport::PlacingArrival { turned: true })
+                || final_yaw != entity.yaw.load()
+                || final_pitch != entity.pitch.load()
+                || final_yaw != entity.head_yaw.load());
+        entity.set_rotation(final_yaw, final_pitch);
+        // A legacy rotation uses the seat writer, which also reserves the ID
+        // during translation for pre-1.9 clients and retires it on delivery.
+        let reserve = legacy_rotation || self.confirms_teleports();
+        let generation = self.position_teleport_id.load(Ordering::Acquire);
+        *awaiting = reserve.then_some((teleport_id.into(), position));
+        drop(vehicle);
+        if detached_rotation {
+            self.sync_vehicle_exit(position);
+        }
+        if matches!(kind, TeleportKind::Independent | TeleportKind::Passenger)
+            && self.client.bedrock().is_none()
+        {
+            self.broadcast_teleport(position);
+        }
+        // tick_portal checks the vehicle while holding the portal manager.
+        if !legacy_rotation {
+            entity.cancel_gateway();
+        }
+        drop(awaiting);
+        Some(CommittedTeleport {
+            packet_id: teleport_id,
+            generation,
+            position,
+            yaw,
+            pitch,
+            publish_arrival_look,
+        })
+    }
+
+    fn send_requested_teleport(
+        &self,
+        world: &Arc<World>,
+        committed: &CommittedTeleport,
+        kind: TeleportKind,
+        cause: Option<TeleportCause>,
+        revision: u64,
+        before: Vector3<f64>,
     ) {
-        self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
-        self.living_entity.entity.cancel_gateway();
-        let teleport_id = self.start_teleport(position);
-        self.living_entity.entity.set_pos(position);
-        let entity = &self.living_entity.entity;
-        let (new_yaw, new_pitch) = (
-            yaw.unwrap_or_else(|| entity.yaw.load()),
-            pitch.unwrap_or_else(|| entity.pitch.load()),
-        );
-        entity.set_rotation(new_yaw, new_pitch);
+        let entity = self.get_entity();
+        let legacy_rotation = kind == TeleportKind::LegacyRotation;
+        let CommittedTeleport {
+            packet_id: teleport_id,
+            position,
+            yaw,
+            pitch,
+            publish_arrival_look,
+            ..
+        } = *committed;
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
-                client.reset_flying_ticks();
-                let keep_delta = cause == TeleportCause::EndGateway
-                    || (cause == TeleportCause::EndPortal
-                        && self.world().dimension == Dimension::THE_END);
-                let packet = CPlayerPosition::new(
-                    teleport_id.into(),
+                let keep_delta = cause == Some(TeleportCause::EndGateway)
+                    || (cause == Some(TeleportCause::EndPortal)
+                        && world.dimension == Dimension::THE_END);
+                self.send_requested_java_teleport(
+                    client,
+                    teleport_id,
                     position,
-                    Vector3::new(0.0, 0.0, 0.0),
-                    yaw.unwrap_or(0.0),
-                    pitch.unwrap_or(0.0),
-                    [
-                        keep_delta.then_some(PositionFlag::DeltaX),
-                        keep_delta.then_some(PositionFlag::DeltaY),
-                        keep_delta.then_some(PositionFlag::DeltaZ),
-                        yaw.is_none().then_some(PositionFlag::YRot),
-                        pitch.is_none().then_some(PositionFlag::XRot),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect(),
+                    yaw,
+                    pitch,
+                    legacy_rotation.then_some(revision),
+                    keep_delta,
                 );
-                self.send_teleport_packet(&packet);
+                if kind == TeleportKind::Independent {
+                    if world.entity_tracker.unlink_pending(entity.entity_id)
+                        && let Some(rider) = (**client.player.load()).clone()
+                        && std::ptr::eq(rider.as_ref(), self)
+                    {
+                        let source = world.clone();
+                        world
+                            .entity_tracker
+                            .after_unlink(entity.entity_id, move || {
+                                rider.finish_vehicle_exit(&source, teleport_id, revision, before);
+                            });
+                    } else {
+                        self.finish_vehicle_exit(world, teleport_id, revision, before);
+                    }
+                }
             }
             ClientPlatform::Bedrock(client) => {
-                self.send_bedrock_teleport(client);
+                self.send_requested_bedrock_teleport(
+                    client,
+                    teleport_id,
+                    position,
+                    revision,
+                    match kind {
+                        TeleportKind::Independent => TeleportObservers::Independent(before),
+                        TeleportKind::Passenger => TeleportObservers::Passenger,
+                        _ => TeleportObservers::Correction(position),
+                    },
+                    false,
+                );
             }
             ClientPlatform::SimulatedPlayer(_) => {
                 *self
@@ -6337,6 +8005,124 @@ impl Player {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             }
         }
+        if publish_arrival_look && self.teleport_id_count.load(Ordering::Acquire) == teleport_id {
+            self.publish_forced_rotation();
+        }
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn send_requested_java_teleport(
+        &self,
+        client: &crate::net::java::JavaClient,
+        teleport_id: i32,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        rotation_revision: Option<u64>,
+        keep_delta: bool,
+    ) {
+        client.reset_flying_ticks();
+        let packet = CPlayerPosition::new(
+            teleport_id.into(),
+            position,
+            Vector3::new(0.0, 0.0, 0.0),
+            yaw.unwrap_or(0.0),
+            pitch.unwrap_or(0.0),
+            [
+                keep_delta.then_some(PositionFlag::DeltaX),
+                keep_delta.then_some(PositionFlag::DeltaY),
+                keep_delta.then_some(PositionFlag::DeltaZ),
+                yaw.is_none().then_some(PositionFlag::YRot),
+                pitch.is_none().then_some(PositionFlag::XRot),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        );
+        if let Some(revision) = rotation_revision {
+            let mut pending = super::PendingTeleport {
+                passenger: self,
+                revision,
+                id: packet.teleport_id,
+                queued: false,
+            };
+            pending.queued = client.try_send_riding_position(
+                &packet,
+                self,
+                position,
+                pending.revision,
+                crate::net::java::RidingPosition::Seat,
+            );
+        } else {
+            self.send_teleport_packet(&packet);
+        }
+    }
+
+    fn send_requested_bedrock_teleport(
+        &self,
+        client: &Arc<crate::net::bedrock::BedrockClient>,
+        teleport_id: i32,
+        position: Vector3<f64>,
+        revision: u64,
+        observers: TeleportObservers,
+        pending_turn: bool,
+    ) {
+        // A riding flag observer can teleport the rider after detach but
+        // before the old vehicle's unlink has reached the client.
+        let entity = self.get_entity();
+        let world = self.world();
+        let source = world.clone();
+        let dispatch = move |player: &Self,
+                             client: &crate::net::bedrock::BedrockClient,
+                             deferred: bool,
+                             queued: &mut bool| {
+            let entity = player.get_entity();
+            let active = || {
+                !deferred
+                    || (**client.player.load())
+                        .as_ref()
+                        .is_some_and(|active| std::ptr::eq(active.as_ref(), player))
+            };
+            player.dispatch_bedrock_teleport(
+                client,
+                teleport_id.into(),
+                revision,
+                position,
+                observers,
+                queued,
+                pending_turn,
+                || active() && Arc::ptr_eq(&source, &entity.world.load()),
+            );
+        };
+        let deferred = world
+            .entity_tracker
+            .unlink_pending(entity.entity_id)
+            .then(|| (**client.player.load()).clone())
+            .flatten()
+            .filter(|player| std::ptr::eq(player.as_ref(), self));
+        let Some(player) = deferred else {
+            let mut pending = super::PendingTeleport {
+                passenger: self,
+                revision,
+                id: teleport_id.into(),
+                queued: false,
+            };
+            dispatch(self, client, false, &mut pending.queued);
+            return;
+        };
+        let client = client.clone();
+        let pending = super::PendingTeleport {
+            passenger: player.clone(),
+            revision,
+            id: teleport_id.into(),
+            queued: false,
+        };
+        world
+            .entity_tracker
+            .after_unlink(entity.entity_id, move || {
+                let mut pending = pending;
+                dispatch(&player, &client, true, &mut pending.queued);
+            });
     }
 
     /// `MovePlayer` at the current position and rotation, for the own client and watchers
@@ -6357,29 +8143,119 @@ impl Player {
         )
     }
 
-    /// Teleports the Bedrock client to the current position. It has no teleport id and
-    /// confirms with `HandledTeleport` at the position.
-    /// Sends the pending teleport as a teleport `MovePlayer`. Its target, not wherever
-    /// the player stands by now, since the client handling it there is what ends the
-    /// teleport. Without a pending teleport the current position is sent.
-    pub fn send_bedrock_teleport(&self, client: &crate::net::bedrock::BedrockClient) {
-        client
-            .teleport_unconfirmed_inputs
-            .store(0, Ordering::Relaxed);
-        let mut packet = self.bedrock_move_packet(
-            CBedrockMovePlayer::MODE_TELEPORT,
+    pub(crate) fn send_pending_bedrock_teleport(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        id: VarInt,
+        revision: u64,
+    ) {
+        let mut pending = super::PendingTeleport {
+            passenger: self,
+            revision,
+            id,
+            // Cancelling a retry cannot revoke the already transmitted target.
+            queued: client.sent_teleport_revision(id) == Some(revision),
+        };
+        let entity = self.get_entity();
+        let position = entity.pos.load();
+        let world = self.world();
+        self.dispatch_bedrock_teleport(
+            client,
+            id,
+            revision,
+            position,
+            TeleportObservers::Correction(position),
+            &mut pending.queued,
             false,
-            client.input_tick.load(Ordering::Relaxed),
+            || Arc::ptr_eq(&world, &entity.world.load()),
         );
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn dispatch_bedrock_teleport(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        id: VarInt,
+        revision: u64,
+        position: Vector3<f64>,
+        observers: TeleportObservers,
+        queued: &mut bool,
+        pending_turn: bool,
+        same_session: impl Fn() -> bool,
+    ) {
+        let entity = self.get_entity();
+        let owns = || {
+            !entity.is_removed()
+                && entity.riding_revision() == revision
+                && self.teleport_id_count.load(Ordering::Acquire) == id.0
+                && same_session()
+        };
+        let current = || owns() && entity.pos.load() == position;
+        // Same-world teleports broadcast to the destination chunk. Corrections
+        // and retries only update trackers when their baseline has changed.
+        let observer_position = match observers {
+            TeleportObservers::Correction(previous) => Some(previous),
+            TeleportObservers::Independent(_) | TeleportObservers::Passenger => None,
+        };
+        let publish_java = || {
+            let live = entity.pos.load();
+            if observer_position.is_none() && live == position {
+                self.broadcast_teleport(position);
+            } else if live != position || observer_position != Some(live) {
+                self.sync_position_to_trackers();
+            }
+        };
+        let sent = current()
+            && client.try_send_teleport_position(self, id, revision, publish_java, current);
+        *queued |= sent;
+        if !sent {
+            // Translation may have relocated the player without a new teleport.
+            let _awaiting = self
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if owns() {
+                publish_java();
+            }
+        }
+        let update_bedrock = if entity.pos.load() == position {
+            observer_position.is_some_and(|old| old != position)
+        } else {
+            !sent
+        };
+        if let TeleportObservers::Independent(before) = observers {
+            if owns() {
+                self.finish_vehicle_exit(&self.world(), id.0, revision, before);
+            }
+        } else if update_bedrock && owns() {
+            self.finish_absolute_move(observer_position.unwrap_or(position), false);
+        } else if pending_turn && same_session() && !entity.is_removed() {
+            // Translation can replace the correction even after unlink deferred
+            // it. Send only the live look, outside the waiter and vehicle locks.
+            self.finish_absolute_move(entity.pos.load(), false);
+        }
+    }
+
+    /// Teleports the Bedrock client to the current position.
+    pub fn send_bedrock_teleport(&self, client: &crate::net::bedrock::BedrockClient) {
         let pending = *self
             .awaiting_teleport
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, target)) = pending {
-            packet.position = target
-                .add_raw(0.0, self.bedrock_y_offset(), 0.0)
-                .to_f32_lossy();
+        if let Some((id, _)) = pending {
+            if let Some(revision) = client.sent_teleport_revision(id)
+                && self.get_entity().riding_revision() == revision
+                && !self.world().entity_tracker.unlink_pending(self.entity_id())
+            {
+                self.send_pending_bedrock_teleport(client, id, revision);
+            }
+            return;
         }
+        let packet = self.bedrock_move_packet(
+            CBedrockMovePlayer::MODE_TELEPORT,
+            false,
+            client.input_tick.load(Ordering::Relaxed),
+        );
         client.try_enqueue_client_packet(&packet);
     }
 
@@ -6398,9 +8274,44 @@ impl Player {
         }
     }
 
+    fn update_creative_reach(living: &LivingEntity, gamemode: GameMode) {
+        const ID: &str = "minecraft:creative_mode_entity_range";
+        living.update_attribute(&Attributes::ENTITY_INTERACTION_RANGE, |instance| {
+            if gamemode == GameMode::Creative {
+                instance.add_or_replace_modifier(Modifier {
+                    id: ID.to_owned(),
+                    amount: 2.0,
+                    operation: ModifierOperation::Add,
+                });
+            } else {
+                instance.remove_modifier(ID);
+            }
+        });
+    }
+
+    /// ServerGamePacketListenerImpl.handleInteract uses the target block and
+    /// the live reach attribute. Attacks have their own range check.
+    pub(crate) fn can_use_entity(&self, target: &dyn EntityBase) -> bool {
+        let entity = target.get_entity();
+        let world = self.world();
+        if !Arc::ptr_eq(&world, &entity.world.load()) || entity.is_removed() {
+            return false;
+        }
+        if self.client.java().is_none() {
+            return self.can_interact_with_entity(target, 1.0);
+        }
+        let block = entity.block_pos.load().0;
+        world
+            .worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(f64::from(block.x), f64::from(block.z))
+            && self.can_interact_with_entity(target, 3.0)
+    }
+
     pub fn entity_interaction_range(&self) -> f64 {
         let is_bedrock = matches!(self.client.as_ref(), ClientPlatform::Bedrock(_));
-        if self.gamemode.load() == GameMode::Creative {
+        if self.client.java().is_none() && self.gamemode.load() == GameMode::Creative {
             5.0
         } else if is_bedrock {
             let attr = self
@@ -7374,6 +9285,9 @@ impl Player {
 
         let gamemode = event.new_gamemode;
         self.gamemode.store(gamemode);
+        if self.client.java().is_some() {
+            Self::update_creative_reach(&self.living_entity, gamemode);
+        }
         // TODO: Fix this when mojang fixes it
         // This is intentional to keep the pure vanilla mojang experience
         // self.previous_gamemode.store(self.previous_gamemode.load());
@@ -7647,7 +9561,8 @@ impl Player {
     }
 
     pub fn drop_held_item(&self, drop_stack: bool) {
-        let mut item_stack = self.inventory().held_item();
+        let selected_slot = usize::from(self.inventory().get_selected_slot());
+        let mut item_stack = self.inventory().get_slot(selected_slot);
 
         if item_stack.is_empty() {
             return;
@@ -7655,6 +9570,7 @@ impl Player {
 
         let drop_amount = if drop_stack { item_stack.item_count } else { 1 };
         let dropped_stack = item_stack.copy_with_count(drop_amount);
+        let original_owner = self.screen_owner();
 
         if let Some(server) = self.world().server.upgrade()
             && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
@@ -7671,25 +9587,47 @@ impl Player {
             }
         }
 
+        let before = item_stack.clone();
         item_stack.decrement(drop_amount);
-        let updated_stack = item_stack.clone();
-        self.inventory().set_held_item(updated_stack.clone());
+        if !self
+            .inventory()
+            .replace_slot_if_same(selected_slot, &before, item_stack.clone())
+        {
+            if self.client.java().is_some() {
+                self.resync_active_inventory_screen();
+            } else {
+                let current = self.inventory().get_slot(selected_slot);
+                self.try_send_slot_set_packet(&CSetPlayerInventory::new(
+                    (selected_slot as i32).into(),
+                    &ItemStackSerializer::from(current),
+                ));
+            }
+            return;
+        }
+        let updated_stack = item_stack;
 
         self.drop_item(dropped_stack);
 
         let inv: Arc<dyn Inventory> = self.inventory.clone();
-        let screen_binding = self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut screen_handler = screen_binding
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let selected_slot = self.inventory.get_selected_slot();
-        if let Some(slot_index) = screen_handler.get_slot_index(&inv, selected_slot as usize) {
-            screen_handler.set_received_stack(slot_index, updated_stack);
-            screen_handler.send_content_updates();
-        }
+        let owner = self.screen_owner();
+        let Some((active, mut handler)) = self.lock_screen_action(&owner) else {
+            return;
+        };
+        let (sync, epoch) = Self::capture_screen_updates(&mut *handler, |handler| {
+            let current = self.inventory().get_slot(selected_slot);
+            if owner.generation == original_owner.generation
+                && Arc::ptr_eq(&owner.handler, &original_owner.handler)
+                && current.are_equal(&updated_stack)
+                && (current.is_empty() || current.uid == updated_stack.uid)
+                && let Some(slot_index) = handler.get_slot_index(&inv, selected_slot)
+            {
+                handler.set_received_stack(slot_index, updated_stack);
+            }
+            handler.send_content_updates();
+        });
+        drop(handler);
+        drop(active);
+        self.flush_screen_updates(&owner.handler, epoch, sync, true);
     }
 
     pub fn swap_item(&self) {
@@ -7703,12 +9641,12 @@ impl Player {
             }
         }
         let (main_hand_item, off_hand_item) = self.inventory.swap_item();
+        self.living_entity.clear_active_hand();
         let equipment = &[
             (EquipmentSlot::MAIN_HAND, main_hand_item),
             (EquipmentSlot::OFF_HAND, off_hand_item),
         ];
         self.living_entity.send_equipment_changes(equipment);
-        // todo this.player.stopUsingItem();
     }
 
     #[must_use]
@@ -7850,10 +9788,7 @@ impl Player {
         }
 
         if any_changed {
-            self.player_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .send_content_updates();
+            self.send_player_screen_updates();
         }
     }
 
@@ -8285,14 +10220,13 @@ impl Player {
     }
 
     pub fn close_handled_screen(&self) {
+        let owner = self.screen_owner();
+        let _ = self.close_screen_with_packet(&owner);
+    }
+
+    fn close_screen_with_packet(&self, owner: &ScreenOwner) -> Option<ScreenOwner> {
         let (sync_id, bedrock_window_type) = {
-            let current_handler_guard = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let handler = current_handler_guard
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (_active, handler) = self.lock_screen_action(owner)?;
             let sync_id = handler.sync_id();
             let window_type = handler.window_type();
             let block = self
@@ -8308,7 +10242,8 @@ impl Player {
             (sync_id, bedrock_window_type)
         };
 
-        self.try_enqueue_packet_editioned(
+        self.enqueue_screen_lifecycle_packet(
+            owner,
             &CCloseContainer::new(sync_id.into()),
             &pumpkin_protocol::bedrock::server::container_close::SContainerClose {
                 container_id: sync_id,
@@ -8316,29 +10251,241 @@ impl Player {
                 server_initiated_close: true,
             },
         );
-        self.on_handled_screen_closed();
+        self.close_screen_if_current(owner)
+    }
+
+    pub(crate) fn screen_owner(&self) -> ScreenOwner {
+        let active = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ScreenOwner {
+            handler: active.clone(),
+            generation: self.screen_handler_generation.load(Ordering::Relaxed),
+        }
+    }
+
+    /// The caller holds the active menu guard until the packet is queued.
+    /// Later slot changes on the same menu must retain their FIFO order.
+    pub(crate) fn screen_delivery_check(
+        self: &Arc<Self>,
+        handler: &SharedScreenHandler,
+    ) -> impl FnOnce() -> bool + Send + 'static + use<> {
+        let player = Arc::downgrade(self);
+        let handler = Arc::downgrade(handler);
+        let generation = self.screen_handler_generation.load(Ordering::Relaxed);
+        move || {
+            let (Some(player), Some(handler)) = (player.upgrade(), handler.upgrade()) else {
+                return false;
+            };
+            player
+                .lock_screen_owner(&ScreenOwner {
+                    handler,
+                    generation,
+                })
+                .is_some()
+        }
+    }
+
+    fn lock_screen_owner(
+        &self,
+        owner: &ScreenOwner,
+    ) -> Option<std::sync::MutexGuard<'_, SharedScreenHandler>> {
+        let active = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (self.screen_handler_generation.load(Ordering::Relaxed) == owner.generation
+            && Arc::ptr_eq(&active, &owner.handler))
+        .then_some(active)
+    }
+
+    /// A click owns its menu mutex until its state changes have committed.
+    pub(crate) fn lock_screen_action<'a, 'b>(
+        &'a self,
+        owner: &'b ScreenOwner,
+    ) -> Option<(
+        std::sync::MutexGuard<'a, SharedScreenHandler>,
+        std::sync::MutexGuard<'b, dyn ScreenHandler + 'static>,
+    )> {
+        loop {
+            let active = self.lock_screen_owner(owner)?;
+            match owner.handler.try_lock() {
+                Ok(handler) => return Some((active, handler)),
+                Err(std::sync::TryLockError::Poisoned(error)) => {
+                    return Some((active, error.into_inner()));
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    // A callback in the action can still inspect the active pointer.
+                    drop(active);
+                    drop(
+                        owner
+                            .handler
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    );
+                }
+            }
+        }
+    }
+
+    fn replace_screen_handler(
+        &self,
+        active: &mut SharedScreenHandler,
+        previous: &dyn ScreenHandler,
+        next: SharedScreenHandler,
+        block_pos: Option<BlockPos>,
+        mount: Option<(u8, usize)>,
+    ) -> ScreenOwner {
+        previous.get_behaviour().invalidate_sync();
+        let generation = self
+            .screen_handler_generation
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        self.open_container_pos.store(block_pos);
+        self.bedrock_mount_screen.store(mount);
+        *active = next.clone();
+        ScreenOwner {
+            handler: next,
+            generation,
+        }
+    }
+
+    fn install_screen_handler(
+        &self,
+        previous: &ScreenOwner,
+        next: SharedScreenHandler,
+        block_pos: Option<BlockPos>,
+        mount: Option<(u8, usize)>,
+    ) -> Option<ScreenOwner> {
+        let Some((mut active, previous_handler)) = self.lock_screen_action(previous) else {
+            if !self.is_active_screen(&next) {
+                // A factory may reserve an opener when it creates a menu.
+                next.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .on_closed(self);
+            }
+            return None;
+        };
+        Some(self.replace_screen_handler(&mut active, &*previous_handler, next, block_pos, mount))
+    }
+
+    fn prepare_screen_open(&self) -> Option<ScreenOwner> {
+        let owner = self.screen_owner();
+        let personal: SharedScreenHandler = self.player_screen_handler.clone();
+        if Arc::ptr_eq(&owner.handler, &personal) {
+            Some(owner)
+        } else {
+            self.close_screen_with_packet(&owner)
+        }
+    }
+
+    fn enqueue_screen_lifecycle_packet<
+        J: pumpkin_protocol::ClientPacket,
+        B: pumpkin_protocol::BClientPacket,
+    >(
+        &self,
+        owner: &ScreenOwner,
+        java_packet: &J,
+        bedrock_packet: &B,
+    ) {
+        use pumpkin_protocol::bedrock::server::container_close::SContainerClose;
+        use pumpkin_protocol::{Packet, packet::MultiVersionJavaPacket, ser::NetworkReadExt};
+
+        match self.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                if let Ok(data) = client.serialize_packet(java_packet) {
+                    let version = client.version.load();
+                    let Some(_active) = self.lock_screen_owner(owner) else {
+                        return;
+                    };
+                    // Closing replaces this owner immediately. The validated close must stay
+                    // in FIFO order even when a listener runs after the menu has changed.
+                    if J::to_id(version) == CCloseContainer::to_id(version) {
+                        client.try_enqueue_packet_data(data);
+                        return;
+                    }
+                    let current = self
+                        .world()
+                        .get_player_by_uuid(self.gameprofile.id)
+                        .map(|player| player.screen_delivery_check(&owner.handler));
+                    client.try_enqueue_projected(data, move |frames| {
+                        if current.is_some_and(|check| check()) {
+                            return;
+                        }
+                        frames.packet = None;
+                        frames.extras.retain(|data| {
+                            !data.as_ref().get_var_int().is_ok_and(|id| {
+                                [
+                                    COpenScreen::to_id(version),
+                                    COpenMountScreen::to_id(version),
+                                    CCloseContainer::to_id(version),
+                                ]
+                                .contains(&id.0)
+                            })
+                        });
+                    });
+                }
+            }
+            ClientPlatform::Bedrock(client) => {
+                if let Ok(data) = client.serialize_packet(bedrock_packet) {
+                    client.try_enqueue_packet_data_filtering(
+                        data,
+                        |_| self.lock_screen_owner(owner),
+                        |data| {
+                            (!crate::net::bedrock::split_raw_packet(&data).is_some_and(
+                                |(id, _)| {
+                                    [
+                                        CContainerOpen::PACKET_ID,
+                                        CUpdateEquip::PACKET_ID,
+                                        SContainerClose::PACKET_ID,
+                                    ]
+                                    .contains(&i32::from(id))
+                                },
+                            ))
+                            .then_some(data)
+                        },
+                    );
+                }
+            }
+            ClientPlatform::SimulatedPlayer(_) => {}
+        }
     }
 
     pub fn on_handled_screen_closed(&self) {
-        let current_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> = self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let _ = self.close_screen_if_current(&self.screen_owner());
+    }
 
-        let (window_type, payment) = {
-            let mut handler = current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let wt = handler.window_type();
+    fn close_screen_if_current(&self, owner: &ScreenOwner) -> Option<ScreenOwner> {
+        let (closed, window_type, payment) = {
+            let (mut active, mut handler) = self.lock_screen_action(owner)?;
+            let closed = self.replace_screen_handler(
+                &mut active,
+                &*handler,
+                self.player_screen_handler.clone(),
+                None,
+                None,
+            );
+            drop(active);
+            let window_type = handler.window_type();
             handler.on_closed(self);
             let payment = handler
                 .as_any()
                 .downcast_ref::<BeaconScreenHandler>()
                 .map(BeaconScreenHandler::take_payment)
                 .filter(|stack| !stack.is_empty());
-            (wt, payment)
+            (closed, window_type, payment)
         };
+
+        if !Arc::ptr_eq(&closed.handler, &owner.handler)
+            && let Some((active, mut personal)) = self.lock_screen_action(&closed)
+        {
+            drop(active);
+            personal.copy_shared_slots(owner.handler.clone());
+            // The previous menu does not expose the personal crafting slots.
+            // A personal update may have been suppressed while that menu was active.
+            personal.get_behaviour_mut().request_full_sync();
+        }
 
         let world = self.living_entity.entity.world.load();
         let server = world.server.upgrade();
@@ -8353,40 +10500,58 @@ impl Player {
             server.plugin_manager.fire_blocking(&server, event);
         }
 
-        let player_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> =
-            self.player_screen_handler.clone();
-
-        if !Arc::ptr_eq(&player_screen_handler, &current_screen_handler) {
-            player_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .copy_shared_slots(current_screen_handler);
-        }
-
-        *self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            self.player_screen_handler.clone();
-        self.open_container_pos.store(None);
-        self.bedrock_mount_screen.store(None);
-
-        // Spawn callbacks can close the player's current menu.
         if let Some(payment) = payment {
             self.drop_or_refund(payment);
         }
+        self.lock_screen_owner(&closed).is_some().then_some(closed)
     }
 
     pub fn on_screen_handler_opened<T: ScreenHandler + ?Sized>(
         &self,
         screen_handler: &std::sync::Mutex<T>,
     ) {
-        let mut screen_handler = screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let owner = self.screen_owner();
+        if std::ptr::addr_eq(Arc::as_ptr(&owner.handler), screen_handler) {
+            self.publish_initial_screen_state(&owner);
+        } else if std::ptr::addr_eq(Arc::as_ptr(&self.player_screen_handler), screen_handler) {
+            // World setup also refreshes the personal inventory when a menu is open.
+            let personal: SharedScreenHandler = self.player_screen_handler.clone();
+            let (sync, epoch) = {
+                let mut handler = personal
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.capture_initial_screen_state(&mut *handler)
+            };
+            self.flush_screen_updates(&personal, epoch, sync, false);
+        }
+    }
 
-        screen_handler.add_listener(self.screen_handler_listener.clone());
-        screen_handler.update_sync_handler(self.screen_handler_sync_handler.clone());
+    fn publish_initial_screen_state(&self, owner: &ScreenOwner) {
+        let Some((active, mut handler)) = self.lock_screen_action(owner) else {
+            return;
+        };
+        drop(active);
+        let (sync, epoch) = self.capture_initial_screen_state(&mut *handler);
+        drop(handler);
+        self.flush_screen_updates(&owner.handler, epoch, sync, true);
+    }
+
+    fn capture_initial_screen_state(
+        &self,
+        handler: &mut dyn ScreenHandler,
+    ) -> (Option<Arc<SyncHandler>>, u64) {
+        let behaviour = handler.get_behaviour_mut();
+        if !behaviour
+            .listeners
+            .iter()
+            .any(|listener| Arc::ptr_eq(listener, &self.screen_handler_listener))
+        {
+            behaviour
+                .listeners
+                .push(self.screen_handler_listener.clone());
+        }
+        behaviour.sync_handler = Some(self.screen_handler_sync_handler.clone());
+        Self::capture_screen_updates(handler, |handler| handler.update_to_client())
     }
 
     pub fn on_rename_item(self: &Arc<Self>, packet: &SRenameItem<'_>) {
@@ -8447,17 +10612,7 @@ impl Player {
             return None;
         }
 
-        if !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
-        {
-            self.close_handled_screen();
-        }
+        let previous = self.prepare_screen_open()?;
 
         let world = self.world();
 
@@ -8512,15 +10667,10 @@ impl Player {
                 target_entity_id: VarLong(-1),
             };
 
-            self.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);
-
-            self.on_screen_handler_opened(&screen_handler);
-            *self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
-            self.open_container_pos.store(block_pos);
-            Some(self.screen_handler_sync_id.load(Ordering::Relaxed))
+            let owner = self.install_screen_handler(&previous, screen_handler, block_pos, None)?;
+            self.enqueue_screen_lifecycle_packet(&owner, &java_packet, &bedrock_packet);
+            self.publish_initial_screen_state(&owner);
+            self.lock_screen_owner(&owner).is_some().then_some(sync_id)
         } else {
             if self.is_spectator() {
                 self.send_system_message_raw(
@@ -8545,7 +10695,7 @@ impl Player {
         }
         if let Some(boat) = vehicle
             .cast_any()
-            .downcast_ref::<crate::entity::vehicle::boat::BoatEntity>()
+            .downcast_ref::<crate::entity::vehicle::boat::AbstractBoat>()
         {
             return boat.open_custom_inventory_screen(self);
         }
@@ -8554,20 +10704,26 @@ impl Player {
 
     /// Only rears/dashes and plays the sound; the rider's client simulates the jump itself.
     pub fn start_riding_jump(&self, server: &Arc<Server>, jump_scale: i32) {
-        let Some(vehicle) = self.get_entity().get_vehicle() else {
-            return;
-        };
-        if vehicle
-            .get_controlling_passenger()
-            .is_none_or(|rider| rider.get_entity().entity_id != self.entity_id())
-        {
-            return;
+        if jump_scale > 0 {
+            self.try_riding_jump(server, jump_scale, || true);
         }
-        let Some(mob) = vehicle.get_mob() else {
-            return;
+    }
+
+    fn try_riding_jump(
+        &self,
+        server: &Arc<Server>,
+        jump_scale: i32,
+        current: impl Fn() -> bool,
+    ) -> bool {
+        let revision = self.get_entity().riding_revision();
+        let Some(vehicle) = self.get_entity().get_controlled_vehicle() else {
+            return false;
         };
-        if !mob.mob_can_jump() || jump_scale <= 0 {
-            return;
+        let Some(mob) = vehicle.get_mob() else {
+            return false;
+        };
+        if !mob.mob_can_jump() || !current() {
+            return false;
         }
         if mob.as_abstract_horse().is_some() {
             let mut event = HorseJumpEvent::new(
@@ -8576,10 +10732,27 @@ impl Player {
             );
             event = server.plugin_manager.fire_blocking(server, event);
             if event.cancelled {
-                return;
+                return false;
             }
         }
-        mob.mob_handle_start_jump(jump_scale);
+        let valid = || {
+            revision == self.get_entity().riding_revision()
+                && !vehicle.get_entity().is_removed()
+                && mob.mob_can_jump()
+                && vehicle
+                    .get_controlling_passenger()
+                    .is_some_and(|rider| rider.get_entity().entity_id == self.entity_id())
+                && current()
+        };
+        if !valid() {
+            return false;
+        }
+        // A one-frame tap has minimum impulse but sends no positive
+        // Java START_RIDING_JUMP command for rearing and sound.
+        if jump_scale > 0 {
+            mob.mob_handle_start_jump(jump_scale);
+        }
+        valid()
     }
 
     pub fn open_mount_screen(
@@ -8590,17 +10763,9 @@ impl Player {
         bedrock_slots: NbtCompound,
         create_handler: impl FnOnce(u8, &Arc<PlayerInventory>) -> SharedScreenHandler,
     ) -> bool {
-        if !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
-        {
-            self.close_handled_screen();
-        }
+        let Some(previous) = self.prepare_screen_open() else {
+            return false;
+        };
 
         let world = self.world();
         if let Some(server) = world.server.upgrade()
@@ -8622,9 +10787,23 @@ impl Player {
         self.increment_screen_handler_sync_id();
         let sync_id = self.screen_handler_sync_id.load(Ordering::Relaxed);
         let screen_handler = create_handler(sync_id, &self.inventory);
-        self.bedrock_mount_screen
-            .store(Some((sync_id, bedrock_equip_slot)));
-        self.try_enqueue_packet_editioned(
+        if !screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .can_use(self)
+        {
+            return false;
+        }
+        let Some(owner) = self.install_screen_handler(
+            &previous,
+            screen_handler,
+            None,
+            Some((sync_id, bedrock_equip_slot)),
+        ) else {
+            return false;
+        };
+        self.enqueue_screen_lifecycle_packet(
+            &owner,
             &COpenMountScreen::new(sync_id, inventory_columns.into(), mount_id),
             &CUpdateEquip {
                 container_id: sync_id,
@@ -8634,13 +10813,8 @@ impl Player {
                 data: bedrock_slots,
             },
         );
-        self.on_screen_handler_opened(&screen_handler);
-        *self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
-        self.open_container_pos.store(None);
-        true
+        self.publish_initial_screen_state(&owner);
+        self.lock_screen_owner(&owner).is_some()
     }
 
     /// The Java slot shown in the single Bedrock equipment slot, if `window_id` is a mount screen.
@@ -8656,17 +10830,9 @@ impl Player {
         screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>>,
         title: &TextComponent,
     ) {
-        if !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
-        {
-            self.close_handled_screen();
-        }
+        let Some(previous) = self.prepare_screen_open() else {
+            return;
+        };
 
         let screen_handler_temp = screen_handler
             .lock()
@@ -8687,21 +10853,20 @@ impl Player {
             target_entity_id: VarLong(-1),
         };
 
-        self.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);
-
         drop(screen_handler_temp);
-        self.on_screen_handler_opened(&screen_handler);
-        *self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
-        self.open_container_pos.store(None);
+        let Some(owner) = self.install_screen_handler(&previous, screen_handler, None, None) else {
+            return;
+        };
+        self.enqueue_screen_lifecycle_packet(&owner, &java_packet, &bedrock_packet);
+        self.publish_initial_screen_state(&owner);
     }
 
     #[allow(clippy::too_many_lines)]
     pub fn on_slot_click(self: &Arc<Self>, packet: SClickSlot, server: &Arc<Server>) {
         self.update_last_action_time();
 
+        let owner = self.screen_owner();
+        let screen_handler_arc = &owner.handler;
         let (
             sync_id,
             can_use,
@@ -8711,11 +10876,6 @@ impl Player {
             cursor_item,
             window_type,
         ) = {
-            let screen_handler_arc = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
             let screen_handler = screen_handler_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -8812,16 +10972,16 @@ impl Player {
             return;
         }
 
+        let resync_screen = |update: fn(&mut dyn ScreenHandler)| {
+            if let Some((active, mut handler)) = self.lock_screen_action(&owner) {
+                let (sync, epoch) = Self::capture_screen_updates(&mut *handler, update);
+                drop(handler);
+                drop(active);
+                self.flush_screen_updates(screen_handler_arc, epoch, sync, true);
+            }
+        };
         if self.gamemode.load() == GameMode::Spectator {
-            let screen_handler_arc = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            screen_handler_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .sync_state();
+            resync_screen(|handler| handler.sync_state());
             return;
         }
 
@@ -8841,17 +11001,7 @@ impl Player {
             return;
         }
 
-        let cancel_screen = || {
-            let screen_handler_arc = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            screen_handler_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .cancel();
-        };
+        let cancel_screen = || resync_screen(|handler| handler.cancel());
 
         send_cancellable_blocking! {{
             server;
@@ -8993,14 +11143,15 @@ impl Player {
             }
         }
 
-        let screen_handler_arc = self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let mut screen_handler = screen_handler_arc
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some((active, mut screen_handler)) = self.lock_screen_action(&owner) else {
+            return;
+        };
+        drop(active);
+        if self.gamemode.load() == GameMode::Spectator || !screen_handler.can_use(self.as_ref()) {
+            drop(screen_handler);
+            resync_screen(|handler| handler.sync_state());
+            return;
+        }
 
         let not_in_sync = packet.revision.0
             != (screen_handler
@@ -9008,7 +11159,10 @@ impl Player {
                 .revision
                 .load(Ordering::Relaxed) as i32);
 
+        let equipment_before = self.screen_equipment();
+        let previous_sync = screen_handler.get_behaviour_mut().defer_updates();
         screen_handler.disable_sync();
+        screen_handler.get_behaviour().invalidate_sync();
         screen_handler.on_slot_click(
             i32::from(slot),
             i32::from(packet.button),
@@ -9028,6 +11182,18 @@ impl Player {
         } else {
             screen_handler.send_content_updates();
         }
+        let sync = screen_handler
+            .get_behaviour_mut()
+            .finish_deferred_updates(previous_sync);
+        let epoch = screen_handler.get_behaviour().sync_epoch();
+        let effects = screen_handler.get_behaviour_mut().take_deferred_effects();
+        let committed_equipment = self.screen_equipment();
+        drop(screen_handler);
+        self.flush_screen_updates(screen_handler_arc, epoch, sync, true);
+        for effect in effects {
+            effect.publish(self.as_ref());
+        }
+        self.publish_committed_screen_equipment(&equipment_before, &committed_equipment);
     }
 
     /// Handles when the player clicks a button in a container (e.g. Enchantment Table)
@@ -9126,9 +11292,118 @@ impl Player {
             && self.world().level_info.load().difficulty != Difficulty::Peaceful
     }
 
+    pub(crate) fn swing_after_vehicle_interaction(
+        &self,
+        hand: Hand,
+        stack: &ItemStack,
+        include_placer: bool,
+        world: &Arc<World>,
+    ) {
+        use pumpkin_data::data_component_impl::InteractAnimationImpl;
+
+        if !Arc::ptr_eq(world, &self.world()) {
+            return;
+        }
+        let animation = stack
+            .get_data_component::<InteractAnimationImpl>()
+            .copied()
+            .unwrap_or_default();
+        if !self.start_java_swing(animation.duration) {
+            return;
+        }
+        self.send_java_swing(hand, animation, include_placer, world);
+        self.last_attacked_ticks.store(0, Ordering::Relaxed);
+    }
+
+    pub(crate) fn swing_java_punch(&self, hand: Hand) {
+        use pumpkin_data::data_component_impl::{InteractAnimationImpl, SwingAnimationImpl};
+
+        let animation = self
+            .inventory()
+            .get_stack_in_hand(hand)
+            .get_data_component::<SwingAnimationImpl>()
+            .copied()
+            .unwrap_or_default();
+        if self.start_java_swing(animation.duration) {
+            self.send_java_swing(
+                hand,
+                InteractAnimationImpl {
+                    animation_type: animation.animation_type,
+                    duration: animation.duration,
+                },
+                false,
+                &self.world(),
+            );
+        }
+        self.last_attacked_ticks.store(0, Ordering::Relaxed);
+    }
+
+    fn send_java_swing(
+        &self,
+        hand: Hand,
+        animation: pumpkin_data::data_component_impl::InteractAnimationImpl,
+        include_actor: bool,
+        world: &Arc<World>,
+    ) {
+        let (java, bedrock) = self.swing_packets(hand);
+        let java = java.with_animation(animation);
+        if let Some(tracked) = world.entity_tracker.get_tracked_entity(self.entity_id()) {
+            tracked.send_to_tracking_players_editioned(&java, &bedrock, world);
+        }
+        if include_actor && Arc::ptr_eq(world, &self.world()) {
+            self.try_send_client_packet(&java);
+        }
+    }
+
+    fn start_java_swing(&self, animation_duration: i32) -> bool {
+        let tick = self.tick_counter.load(Ordering::Relaxed);
+        let mut swing = self
+            .java_swing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((started, duration)) = *swing {
+            let elapsed = tick.wrapping_sub(started);
+            if elapsed > 0 && elapsed <= duration / 2 {
+                return false;
+            }
+        }
+        let dig_speed = [&StatusEffect::HASTE, &StatusEffect::CONDUIT_POWER]
+            .into_iter()
+            .filter_map(|effect| self.living_entity.get_effect(effect))
+            .map(|effect| i32::from(effect.amplifier))
+            .max();
+        let duration = dig_speed.map_or_else(
+            || {
+                self.living_entity
+                    .get_effect(&StatusEffect::MINING_FATIGUE)
+                    .map_or(animation_duration, |fatigue| {
+                        animation_duration.saturating_add(2 * (1 + i32::from(fatigue.amplifier)))
+                    })
+            },
+            |amplifier| animation_duration.saturating_sub(1 + amplifier),
+        );
+        *swing = Some((tick, duration));
+        true
+    }
+
     /// Swing the hand of the player
     pub fn swing_hand(&self, hand: Hand, all: bool) {
         let world = self.world();
+        let (je_packet, be_packet) = self.swing_packets(hand);
+        if all {
+            world.broadcast_editioned(&je_packet, &be_packet);
+        } else {
+            world.broadcast_packet_except_editioned(&[self.gameprofile.id], &je_packet, &be_packet);
+        }
+    }
+
+    fn swing_packets(
+        &self,
+        hand: Hand,
+    ) -> (
+        pumpkin_protocol::java::client::play::CSwingArm,
+        pumpkin_protocol::bedrock::server::animate::SAnimate,
+    ) {
         let entity_id = self.entity_id();
 
         let je_packet = pumpkin_protocol::java::client::play::CSwingArm::new(
@@ -9144,11 +11419,7 @@ impl Player {
             hand: u8::from(hand == Hand::Left),
         };
 
-        if all {
-            world.broadcast_editioned(&je_packet, &be_packet);
-        } else {
-            world.broadcast_packet_except_editioned(&[self.gameprofile.id], &je_packet, &be_packet);
-        }
+        (je_packet, be_packet)
     }
 
     /// Start using an item (e.g. drawing a bow)
@@ -9634,36 +11905,17 @@ impl EntityBase for Player {
         cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
         if Arc::ptr_eq(&world, &self.world()) {
-            // Same world
-            let (position, yaw, pitch) = self.fire_teleport_event(position, yaw, pitch, cause)?;
-            // Vanilla `ServerPlayer.teleportTo`.
-            if self.is_sleeping() {
-                self.stop_sleep_in_bed(true, true);
-            }
-            self.send_teleport(position, yaw, pitch, cause);
-            if cause == TeleportCause::EndGateway {
-                world.place_portal_ticket(BlockPos::floored_v(position));
-            }
-            let entity = self.get_entity();
-            let position = entity.pos.load();
-            let (yaw, pitch) = (entity.yaw.load(), entity.pitch.load());
-            let chunk_pos = entity.chunk_pos.load();
-            entity.world.load().broadcast_to_chunk_except(
-                chunk_pos,
-                &[self.living_entity.entity.entity_uuid],
-                &CEntityPositionSync::new(
-                    self.living_entity.entity.entity_id.into(),
-                    position,
-                    Vector3::new(0.0, 0.0, 0.0),
-                    yaw,
-                    pitch,
-                    entity.head_yaw.load(),
-                    entity.on_ground.load(Ordering::SeqCst),
-                ),
-            );
-            Some(entity.pos.load())
-        } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
-            // No task on a closed connection, so the player stays where it is.
+            self.teleport_in_world(
+                position,
+                yaw,
+                pitch,
+                &world,
+                TeleportKind::Independent,
+                cause,
+            )
+        } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
+            && std::ptr::eq(player_arc.as_ref(), self)
+        {
             self.spawn_task(async move {
                 player_arc
                     .teleport_world_with_cause(world, position, yaw, pitch, cause)
@@ -9696,35 +11948,45 @@ impl EntityBase for Player {
     fn send_bedrock_spawn_packets(
         &self,
         client: &crate::net::bedrock::BedrockClient,
+        tracked: bool,
         send: &mut dyn FnMut(bytes::Bytes),
     ) {
-        let (player_list, add_player) = self.bedrock_spawn_packets();
-        let main_hand = pumpkin_protocol::bedrock::client::CMobEquipment {
-            target_runtime_id: (self.entity_id() as u64).into(),
-            item: (&self.inventory.held_item()).into(),
-            slot: 0,
-            selected_slot: 0,
-            container_id: 0,
-        };
-        let off_hand = pumpkin_protocol::bedrock::client::CMobEquipment {
-            target_runtime_id: (self.entity_id() as u64).into(),
-            item: (&self.inventory.get_slot(PlayerInventory::OFF_HAND_SLOT)).into(),
-            slot: 0,
-            selected_slot: 0,
-            container_id: 119,
-        };
-        let armor = self.living_entity.bedrock_armor_packet(&[]);
+        let (player_list, add_player) = self.build_bedrock_spawn_packets(tracked);
         for data in [
             client.serialize_packet(&player_list),
             client.serialize_packet(&add_player),
-            client.serialize_packet(&main_hand),
-            client.serialize_packet(&off_hand),
-            client.serialize_packet(&armor),
         ]
         .into_iter()
         .flatten()
         {
             send(data);
+        }
+        if !tracked {
+            let main_hand = pumpkin_protocol::bedrock::client::CMobEquipment {
+                target_runtime_id: (self.entity_id() as u64).into(),
+                item: (&self.inventory.held_item()).into(),
+                slot: 0,
+                selected_slot: 0,
+                container_id: 0,
+            };
+            let off_hand = pumpkin_protocol::bedrock::client::CMobEquipment {
+                target_runtime_id: (self.entity_id() as u64).into(),
+                item: (&self.inventory.get_slot(PlayerInventory::OFF_HAND_SLOT)).into(),
+                slot: 0,
+                selected_slot: 0,
+                container_id: 119,
+            };
+            let armor = self.living_entity.bedrock_armor_packet(&[]);
+            for data in [
+                client.serialize_packet(&main_hand),
+                client.serialize_packet(&off_hand),
+                client.serialize_packet(&armor),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                send(data);
+            }
         }
         if !self.tab_list_listed.load(Ordering::Relaxed)
             && let Ok(data) = client.serialize_packet(&self.bedrock_player_list_removal())
@@ -9803,7 +12065,6 @@ impl EntityBase for Player {
         self
     }
 
-    #[expect(clippy::too_many_lines)]
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.write_shoulders(nbt);
         nbt.put_int("DataVersion", DATA_VERSION);
@@ -9888,36 +12149,7 @@ impl EntityBase for Player {
             self.world().dimension.minecraft_name.to_string(),
         );
 
-        if let Some(respawn) = self
-            .respawn_point
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            nbt.put_int("SpawnX", respawn.position.0.x);
-            nbt.put_int("SpawnY", respawn.position.0.y);
-            nbt.put_int("SpawnZ", respawn.position.0.z);
-            nbt.put_string(
-                "SpawnDimension",
-                respawn.dimension.minecraft_name.to_owned(),
-            );
-            nbt.put_bool("SpawnForced", respawn.force);
-
-            let mut respawn_compound = NbtCompound::new();
-            respawn_compound.put_string("dimension", respawn.dimension.minecraft_name.to_string());
-            respawn_compound.put(
-                "pos",
-                NbtTag::IntArray(vec![
-                    respawn.position.0.x,
-                    respawn.position.0.y,
-                    respawn.position.0.z,
-                ]),
-            );
-            respawn_compound.put_float("angle", respawn.yaw);
-            respawn_compound.put_float("pitch", respawn.pitch);
-            respawn_compound.put_bool("forced", respawn.force);
-            nbt.put_compound("respawn", respawn_compound);
-        }
+        self.write_respawn_point(nbt);
 
         if let Some((dimension, pos)) = self
             .last_death_location
@@ -9928,15 +12160,7 @@ impl EntityBase for Player {
             write_last_death_location(nbt, dimension, pos);
         }
 
-        let vehicle_uuid = self
-            .living_entity
-            .entity
-            .get_vehicle()
-            .map(|vehicle| vehicle.get_entity().entity_uuid)
-            .or_else(|| self.root_vehicle_uuid.load());
-        if let Some(vehicle_uuid) = vehicle_uuid {
-            write_root_vehicle(nbt, vehicle_uuid);
-        }
+        self.write_vehicle(nbt);
         self.stats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -10018,6 +12242,9 @@ impl EntityBase for Player {
             .unwrap_or_else(|| self.gamemode.load());
 
         self.gamemode.store(gamemode);
+        if self.client.java().is_some() {
+            Self::update_creative_reach(&self.living_entity, gamemode);
+        }
 
         self.previous_gamemode.store(
             nbt.get_int("previousPlayerGameType")
@@ -10133,7 +12360,17 @@ impl EntityBase for Player {
             .last_death_location
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = read_last_death_location(nbt);
-        self.root_vehicle_uuid.store(read_root_vehicle(nbt));
+        let tree = nbt
+            .get_compound("RootVehicle")
+            .and_then(|root| root.get_compound("Entity"));
+        self.saved_vehicle_tree.store(tree.cloned().map(Arc::new));
+        self.saved_vehicle.store(read_root_vehicle(nbt).map(|id| {
+            if tree.is_some() {
+                SavedVehicle::Embedded(id)
+            } else {
+                SavedVehicle::Pending(id)
+            }
+        }));
         self.stats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -10547,219 +12784,81 @@ impl MessageCache {
     }
 }
 
-impl InventoryPlayer for Player {
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn drop_item(&self, item: ItemStack, _retain_ownership: bool) {
-        self.drop_item(item);
-    }
-
-    fn has_infinite_materials(&self) -> bool {
-        self.gamemode.load() == GameMode::Creative
-    }
-
-    fn is_creative(&self) -> bool {
-        self.gamemode.load() == GameMode::Creative
-    }
-
-    fn is_spectator(&self) -> bool {
-        self.gamemode.load() == GameMode::Spectator
-    }
-
-    fn experience_level(&self) -> i32 {
-        self.experience_level
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    fn add_experience_levels(&self, levels: i32) {
-        self.add_experience_levels(levels);
-    }
-
-    fn enchantment_seed(&self) -> i32 {
-        self.enchantment_seed.load(Ordering::Relaxed)
-    }
-
-    fn set_enchantment_seed(&self, seed: i32) {
-        self.enchantment_seed.store(seed, Ordering::Relaxed);
-    }
-
-    fn get_inventory(&self) -> Arc<PlayerInventory> {
-        self.inventory.clone()
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn enqueue_inventory_packet(
+impl Player {
+    fn send_screen_inventory(
         &self,
         packet: &CSetContainerContent,
         window_type: Option<WindowType>,
+        is_current: Option<ScreenUpdateContext<'_>>,
     ) {
         match self.client.as_ref() {
             ClientPlatform::Java(java) => {
-                if let Ok(data) = java.serialize_packet(packet) {
-                    java.try_enqueue_packet(data);
-                }
+                let physical =
+                    self.screen_player_slots(is_current, packet.slot_data.iter().enumerate());
+                java.try_enqueue_inventory_update_validated(packet, is_current, || {
+                    self.lock_screen_packet_slots(is_current, physical)
+                });
             }
             ClientPlatform::Bedrock(bedrock) => {
-                use pumpkin_protocol::bedrock::{
-                    client::{
-                        inventory_content::CInventoryContent, inventory_slot::CInventorySlot,
-                    },
-                    network_item::{ContainerName, FullContainerName, NetworkItemStackDescriptor},
-                };
-                use pumpkin_protocol::codec::var_uint::VarUInt;
+                use pumpkin_protocol::bedrock::network_item::ContainerName;
 
                 let window_id = packet.window_id.0 as u32;
                 if window_id == 0 {
-                    // Java's player screen also contains crafting, armor, and off-hand
-                    // slots. Bedrock synchronizes main inventory (container 0), armor
-                    // (container 120), and offhand (container 119) as separate containers.
-                    let slots = self
-                        .inventory
-                        .main_inventory
-                        .read()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .iter()
-                        .map(NetworkItemStackDescriptor::from)
-                        .collect();
-                    let inv_packet = CInventoryContent {
-                        container_id: VarUInt(0),
-                        slots,
-                        full_container_name: FullContainerName {
-                            container_name: ContainerName::Inventory,
-                            dynamic_id: None,
-                        },
-                        storage_item: NetworkItemStackDescriptor::default(),
-                    };
-                    if let Ok(data) = bedrock.serialize_packet(&inv_packet) {
-                        bedrock.try_enqueue_packet(data);
-                    }
-
-                    let armor_slots = if packet.slot_data.len() >= 9 {
-                        packet.slot_data[5..9]
-                            .iter()
-                            .map(|stack| NetworkItemStackDescriptor::from(&*stack.0))
-                            .collect()
-                    } else {
-                        (0..4)
-                            .map(|i| {
-                                NetworkItemStackDescriptor::from(&self.inventory.get_slot(39 - i))
-                            })
-                            .collect()
-                    };
-                    let armor_packet = CInventoryContent {
-                        container_id: VarUInt(120),
-                        slots: armor_slots,
-                        full_container_name: FullContainerName {
-                            container_name: ContainerName::Armor,
-                            dynamic_id: None,
-                        },
-                        storage_item: NetworkItemStackDescriptor::default(),
-                    };
-                    if let Ok(data) = bedrock.serialize_packet(&armor_packet) {
-                        bedrock.try_enqueue_packet(data);
-                    }
-
-                    let offhand_desc = if packet.slot_data.len() > 45 {
-                        NetworkItemStackDescriptor::from(&*packet.slot_data[45].0)
-                    } else {
-                        NetworkItemStackDescriptor::from(
-                            &self.inventory.get_slot(PlayerInventory::OFF_HAND_SLOT),
-                        )
-                    };
-                    let offhand_packet = CInventoryContent {
-                        container_id: VarUInt(119),
-                        slots: vec![offhand_desc],
-                        full_container_name: FullContainerName {
-                            container_name: ContainerName::Offhand,
-                            dynamic_id: None,
-                        },
-                        storage_item: NetworkItemStackDescriptor::default(),
-                    };
-                    if let Ok(data) = bedrock.serialize_packet(&offhand_packet) {
-                        bedrock.try_enqueue_packet(data);
-                    }
-                    // Armor and off-hand are their own containers on Bedrock
-                    for slot in (5..=8).chain([45]) {
-                        if let (Some(target), Some(stack)) = (
-                            bedrock_inventory_slot(slot),
-                            packet.slot_data.get(slot as usize),
-                        ) {
-                            send_bedrock_inventory_slot(bedrock, target, &stack.0);
-                        }
-                    }
-                } else if matches!(
-                    window_type,
-                    Some(
-                        WindowType::Generic9x1
-                            | WindowType::Generic9x2
-                            | WindowType::Generic9x3
-                            | WindowType::Generic9x4
-                            | WindowType::Generic9x5
-                            | WindowType::Generic9x6
-                            | WindowType::Generic3x3
-                            | WindowType::Crafter3x3
-                            | WindowType::Hopper
-                            | WindowType::ShulkerBox
-                    )
-                ) {
-                    // Java container screens append the player's 36 inventory slots to
-                    // the container slots (`CrafterMenu` also appends 1 preview slot).
-                    // Bedrock synchronizes those two inventories separately and addresses
-                    // generic block containers as LevelEntity.
-                    let trailing_slots = if window_type == Some(WindowType::Crafter3x3) {
-                        PlayerInventory::MAIN_SIZE + 1
-                    } else {
-                        PlayerInventory::MAIN_SIZE
-                    };
-                    let container_slot_count =
-                        packet.slot_data.len().saturating_sub(trailing_slots);
-                    let slots = packet.slot_data[..container_slot_count]
-                        .iter()
-                        .map(|stack| NetworkItemStackDescriptor::from(&*stack.0))
-                        .collect();
-                    let bedrock_packet = CInventoryContent {
-                        container_id: VarUInt(window_id),
-                        slots,
-                        full_container_name: FullContainerName {
-                            container_name: ContainerName::LevelEntity,
-                            dynamic_id: None,
-                        },
-                        storage_item: NetworkItemStackDescriptor::default(),
-                    };
-                    if let Ok(data) = bedrock.serialize_packet(&bedrock_packet) {
-                        bedrock.try_enqueue_packet(data);
-                    }
+                    self.send_bedrock_personal_inventory(bedrock, packet.slot_data, is_current);
                 } else {
-                    let container_slot_count = packet
-                        .slot_data
-                        .len()
-                        .saturating_sub(PlayerInventory::MAIN_SIZE);
-                    let mount_equip_slot = self.bedrock_mount_equip_slot(window_id);
-                    for (slot_idx, stack) in
-                        packet.slot_data[..container_slot_count].iter().enumerate()
-                    {
-                        let bedrock_slot = mount_equip_slot.map_or_else(
-                            || bedrock_container_slot(window_type, slot_idx),
-                            |equip_slot| bedrock_mount_slot(equip_slot, slot_idx),
+                    let trailing_slots = PlayerInventory::MAIN_SIZE
+                        + usize::from(window_type == Some(WindowType::Crafter3x3));
+                    let container_count = packet.slot_data.len().saturating_sub(trailing_slots);
+                    let (container, trailing) = packet.slot_data.split_at(container_count);
+                    if matches!(
+                        window_type,
+                        Some(
+                            WindowType::Generic9x1
+                                | WindowType::Generic9x2
+                                | WindowType::Generic9x3
+                                | WindowType::Generic9x4
+                                | WindowType::Generic9x5
+                                | WindowType::Generic9x6
+                                | WindowType::Generic3x3
+                                | WindowType::Crafter3x3
+                                | WindowType::Hopper
+                                | WindowType::ShulkerBox
+                        )
+                    ) {
+                        Self::send_bedrock_inventory_content(
+                            bedrock,
+                            window_id,
+                            ContainerName::LevelEntity,
+                            container.iter(),
+                            is_current,
+                            || Some(()),
                         );
-                        if let Some((container_name, slot_id)) = bedrock_slot {
-                            let bedrock_packet = CInventorySlot {
-                                container_id: VarUInt(window_id),
-                                slot: VarUInt(u32::from(slot_id)),
-                                full_container_name: Some(FullContainerName {
-                                    container_name,
-                                    dynamic_id: None,
-                                }),
-                                storage_item: None,
-                                item: NetworkItemStackDescriptor::from(&*stack.0),
-                            };
-                            if let Ok(data) = bedrock.serialize_packet(&bedrock_packet) {
-                                bedrock.try_enqueue_packet(data);
+                    } else {
+                        let mount_slot = self.bedrock_mount_equip_slot(window_id);
+                        for (index, stack) in container.iter().enumerate() {
+                            let target = mount_slot.map_or_else(
+                                || bedrock_container_slot(window_type, index),
+                                |slot| bedrock_mount_slot(slot, index),
+                            );
+                            if let Some((name, slot)) = target {
+                                crate::net::bedrock::play::send_bedrock_inventory_slot_if(
+                                    bedrock,
+                                    (window_id, name, u32::from(slot)),
+                                    &stack.0,
+                                    is_current,
+                                );
                             }
                         }
                     }
+                    if let Some(main) = trailing.get(..PlayerInventory::MAIN_SIZE) {
+                        self.send_bedrock_main_inventory(bedrock, main, is_current);
+                    }
+                }
+                if let Some(context) = is_current {
+                    self.send_screen_cursor(
+                        &CSetCursorItem::new(packet.carried_item),
+                        Some(context),
+                    );
                 }
             }
 
@@ -10767,17 +12866,181 @@ impl InventoryPlayer for Player {
         }
     }
 
-    fn enqueue_slot_packet(
+    fn send_bedrock_personal_inventory(
+        &self,
+        bedrock: &crate::net::bedrock::BedrockClient,
+        slots: &[ItemStackSerializer<'_>],
+        is_current: Option<ScreenUpdateContext<'_>>,
+    ) {
+        use pumpkin_protocol::bedrock::{
+            network_item::ContainerName,
+            server::inventory_transaction::{WINDOW_ID_ARMOUR, WINDOW_ID_OFF_HAND},
+        };
+
+        if let Some(main) = slots.get(9..45) {
+            self.send_bedrock_main_inventory(bedrock, main, is_current);
+        }
+        if let Some(armor) = slots.get(5..9) {
+            Self::send_bedrock_inventory_content(
+                bedrock,
+                WINDOW_ID_ARMOUR as u32,
+                ContainerName::Armor,
+                armor.iter(),
+                is_current,
+                || {
+                    self.lock_screen_packet_slots(
+                        is_current,
+                        armor
+                            .iter()
+                            .enumerate()
+                            .map(|(index, stack)| (39 - index, &*stack.0)),
+                    )
+                },
+            );
+        }
+        if let Some(offhand) = slots.get(45) {
+            Self::send_bedrock_inventory_content(
+                bedrock,
+                WINDOW_ID_OFF_HAND as u32,
+                ContainerName::Offhand,
+                std::iter::once(offhand),
+                is_current,
+                || {
+                    self.lock_screen_packet_slots(
+                        is_current,
+                        [(PlayerInventory::OFF_HAND_SLOT, &*offhand.0)],
+                    )
+                },
+            );
+        }
+        if let Some(context) = is_current {
+            let active = Some(ScreenUpdateContext {
+                active: Some(&self.current_screen_handler),
+                ..context
+            });
+            for (index, stack) in slots.iter().take(5).enumerate() {
+                if let Some(target) = bedrock_inventory_slot(index as i16) {
+                    crate::net::bedrock::play::send_bedrock_inventory_slot_if(
+                        bedrock, target, &stack.0, active,
+                    );
+                }
+            }
+        }
+    }
+
+    // Java appends the hotbar after the other 27 slots. Bedrock sends it first.
+    fn send_bedrock_main_inventory(
+        &self,
+        bedrock: &crate::net::bedrock::BedrockClient,
+        slots: &[ItemStackSerializer<'_>],
+        is_current: Option<ScreenUpdateContext<'_>>,
+    ) {
+        use pumpkin_protocol::bedrock::{
+            network_item::ContainerName, server::inventory_transaction::WINDOW_ID_INVENTORY,
+        };
+
+        let slots = slots[27..].iter().chain(&slots[..27]);
+        Self::send_bedrock_inventory_content(
+            bedrock,
+            WINDOW_ID_INVENTORY as u32,
+            ContainerName::Inventory,
+            slots.clone(),
+            is_current,
+            || {
+                self.lock_screen_packet_slots(
+                    is_current,
+                    slots.enumerate().map(|(index, stack)| (index, &*stack.0)),
+                )
+            },
+        );
+    }
+
+    fn send_bedrock_inventory_content<'a, T>(
+        bedrock: &crate::net::bedrock::BedrockClient,
+        id: u32,
+        name: pumpkin_protocol::bedrock::network_item::ContainerName,
+        slots: impl Iterator<Item = &'a ItemStackSerializer<'a>>,
+        is_current: Option<ScreenUpdateContext<'_>>,
+        validate: impl FnOnce() -> Option<T>,
+    ) {
+        use pumpkin_protocol::{
+            bedrock::{
+                client::inventory_content::CInventoryContent,
+                network_item::{FullContainerName, NetworkItemStackDescriptor},
+            },
+            codec::var_uint::VarUInt,
+        };
+
+        bedrock.try_enqueue_inventory_update_validated(
+            &CInventoryContent {
+                container_id: VarUInt(id),
+                slots: slots
+                    .map(|stack| NetworkItemStackDescriptor::from(&*stack.0))
+                    .collect(),
+                full_container_name: FullContainerName {
+                    container_name: name,
+                    dynamic_id: None,
+                },
+                storage_item: NetworkItemStackDescriptor::default(),
+            },
+            is_current,
+            validate,
+        );
+    }
+
+    fn screen_player_slots<'a>(
+        &self,
+        context: Option<ScreenUpdateContext<'_>>,
+        slots: impl Iterator<Item = (usize, &'a ItemStackSerializer<'a>)>,
+    ) -> Vec<(usize, &'a ItemStack)> {
+        let Some(context) = context else {
+            return Vec::new();
+        };
+        let screen = context
+            .screen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let inventory: Arc<dyn Inventory> = self.inventory.clone();
+        slots
+            .filter_map(|(index, stack)| {
+                let slot = screen.get_behaviour().slots.get(index)?;
+                Arc::ptr_eq(&slot.get_inventory(), &inventory)
+                    .then_some((slot.get_index(), &*stack.0))
+            })
+            .collect()
+    }
+
+    fn lock_screen_packet_slots<'stack>(
+        &self,
+        context: Option<ScreenUpdateContext<'_>>,
+        slots: impl IntoIterator<Item = (usize, &'stack ItemStack)>,
+    ) -> Option<PlayerInventoryDelivery<'_>> {
+        if context.is_some() {
+            self.inventory.try_lock_matching_slots(slots)
+        } else {
+            self.inventory.lock_matching_slots(slots)
+        }
+    }
+
+    fn send_screen_slot(
         &self,
         packet: &CSetContainerSlot,
         window_type: Option<WindowType>,
         total_slots: usize,
+        is_current: Option<ScreenUpdateContext<'_>>,
     ) {
         match self.client.as_ref() {
             ClientPlatform::Java(java) => {
-                if let Ok(data) = java.serialize_packet(packet) {
-                    java.try_enqueue_packet(data);
-                }
+                let physical = self.screen_player_slots(
+                    is_current,
+                    usize::try_from(packet.slot)
+                        .ok()
+                        .into_iter()
+                        .map(|slot| (slot, packet.slot_data)),
+                );
+                java.try_enqueue_inventory_update_validated(packet, is_current, || {
+                    self.lock_screen_packet_slots(is_current, physical)
+                });
             }
             ClientPlatform::Bedrock(bedrock) => {
                 use pumpkin_protocol::bedrock::{
@@ -10788,9 +13051,7 @@ impl InventoryPlayer for Player {
 
                 let window_id = packet.window_id;
                 if window_id == 0 {
-                    if let Some(target) = bedrock_inventory_slot(packet.slot) {
-                        send_bedrock_inventory_slot(bedrock, target, &packet.slot_data.0);
-                    }
+                    self.send_bedrock_personal_slot(bedrock, packet, is_current);
                 } else {
                     let slot_idx = packet.slot as usize;
                     let item_desc = NetworkItemStackDescriptor::from(&*packet.slot_data.0);
@@ -10836,9 +13097,17 @@ impl InventoryPlayer for Player {
                             storage_item: None,
                             item: item_desc,
                         };
-                        if let Ok(data) = bedrock.serialize_packet(&bedrock_packet) {
-                            bedrock.try_enqueue_packet(data);
-                        }
+                        bedrock.try_enqueue_inventory_update_validated(
+                            &bedrock_packet,
+                            is_current,
+                            || {
+                                self.lock_screen_packet_slots(
+                                    is_current,
+                                    (container_id == 0)
+                                        .then_some((slot_id as usize, &*packet.slot_data.0)),
+                                )
+                            },
+                        );
                     }
                 }
             }
@@ -10847,12 +13116,48 @@ impl InventoryPlayer for Player {
         }
     }
 
-    fn enqueue_cursor_packet(&self, packet: &CSetCursorItem) {
+    fn send_bedrock_personal_slot(
+        &self,
+        bedrock: &crate::net::bedrock::BedrockClient,
+        packet: &CSetContainerSlot,
+        is_current: Option<ScreenUpdateContext<'_>>,
+    ) {
+        if let Some(target) = bedrock_inventory_slot(packet.slot) {
+            let context = if (0..5).contains(&packet.slot) {
+                is_current.map(|context| ScreenUpdateContext {
+                    active: Some(&self.current_screen_handler),
+                    ..context
+                })
+            } else {
+                is_current
+            };
+            crate::net::bedrock::play::send_bedrock_inventory_slot_validated(
+                bedrock,
+                target,
+                &packet.slot_data.0,
+                context,
+                || {
+                    self.lock_screen_packet_slots(
+                        context,
+                        pumpkin_inventory::screen_handler::player_screen_inventory_index(
+                            i32::from(packet.slot),
+                        )
+                        .into_iter()
+                        .map(|index| (index, &*packet.slot_data.0)),
+                    )
+                },
+            );
+        }
+    }
+
+    fn send_screen_cursor(
+        &self,
+        packet: &CSetCursorItem,
+        is_current: Option<ScreenUpdateContext<'_>>,
+    ) {
         match self.client.as_ref() {
             ClientPlatform::Java(java) => {
-                if let Ok(data) = java.serialize_packet(packet) {
-                    java.try_enqueue_packet(data);
-                }
+                java.try_enqueue_inventory_update(packet, is_current);
             }
             ClientPlatform::Bedrock(bedrock) => {
                 use pumpkin_protocol::bedrock::{
@@ -10871,25 +13176,26 @@ impl InventoryPlayer for Player {
                     },
                     storage_item: NetworkItemStackDescriptor::default(),
                 };
-                if let Ok(data) = bedrock.serialize_packet(&bedrock_packet) {
-                    bedrock.try_enqueue_packet(data);
-                }
+                let active = is_current.map(|context| ScreenUpdateContext {
+                    active: Some(&self.current_screen_handler),
+                    ..context
+                });
+                bedrock.try_enqueue_inventory_update(&bedrock_packet, active);
             }
 
             ClientPlatform::SimulatedPlayer(_) => {}
         }
     }
 
-    fn enqueue_property_packet(
+    fn send_screen_property(
         &self,
         packet: &CSetContainerProperty,
         window_type: Option<WindowType>,
+        is_current: Option<ScreenUpdateContext<'_>>,
     ) {
         match self.client.as_ref() {
             ClientPlatform::Java(java) => {
-                if let Ok(data) = java.serialize_packet(packet) {
-                    java.try_enqueue_packet(data);
-                }
+                java.try_enqueue_inventory_update(packet, is_current);
             }
             ClientPlatform::Bedrock(bedrock) => {
                 use pumpkin_protocol::bedrock::client::container_set_data::CContainerSetData;
@@ -10916,9 +13222,7 @@ impl InventoryPlayer for Player {
                         };
                         if let Some((id, val)) = mapped {
                             let be_packet = CContainerSetData::new(container_id, id, val);
-                            if let Ok(data) = bedrock.serialize_packet(&be_packet) {
-                                bedrock.try_enqueue_packet(data);
-                            }
+                            bedrock.try_enqueue_inventory_update(&be_packet, is_current);
                         }
                     }
                     Some(WindowType::BrewingStand) => match packet.property {
@@ -10928,9 +13232,7 @@ impl InventoryPlayer for Player {
                                 CContainerSetData::BREWING_STAND_BREW_TIME,
                                 value,
                             );
-                            if let Ok(data) = bedrock.serialize_packet(&be_packet) {
-                                bedrock.try_enqueue_packet(data);
-                            }
+                            bedrock.try_enqueue_inventory_update(&be_packet, is_current);
                         }
                         1 => {
                             for (id, val) in [
@@ -10938,9 +13240,7 @@ impl InventoryPlayer for Player {
                                 (CContainerSetData::BREWING_STAND_FUEL_TOTAL, 20),
                             ] {
                                 let be_packet = CContainerSetData::new(container_id, id, val);
-                                if let Ok(data) = bedrock.serialize_packet(&be_packet) {
-                                    bedrock.try_enqueue_packet(data);
-                                }
+                                bedrock.try_enqueue_inventory_update(&be_packet, is_current);
                             }
                         }
                         _ => {}
@@ -10952,10 +13252,105 @@ impl InventoryPlayer for Player {
             ClientPlatform::SimulatedPlayer(_) => {}
         }
     }
+}
+
+impl InventoryPlayer for Player {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn drop_item(&self, item: ItemStack, _retain_ownership: bool) {
+        self.drop_item(item);
+    }
+
+    fn has_infinite_materials(&self) -> bool {
+        self.gamemode.load() == GameMode::Creative
+    }
+
+    fn is_creative(&self) -> bool {
+        self.gamemode.load() == GameMode::Creative
+    }
+
+    fn is_spectator(&self) -> bool {
+        self.gamemode.load() == GameMode::Spectator
+    }
+
+    fn experience_level(&self) -> i32 {
+        self.experience_level
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn add_experience_levels(&self, levels: i32) {
+        self.add_experience_levels(levels);
+    }
+
+    fn enchantment_seed(&self) -> i32 {
+        self.enchantment_seed.load(Ordering::Relaxed)
+    }
+
+    fn set_enchantment_seed(&self, seed: i32) {
+        self.enchantment_seed.store(seed, Ordering::Relaxed);
+    }
+
+    fn get_inventory(&self) -> Arc<PlayerInventory> {
+        self.inventory.clone()
+    }
+
+    fn enqueue_inventory_packet(
+        &self,
+        packet: &CSetContainerContent,
+        window_type: Option<WindowType>,
+    ) {
+        self.send_screen_inventory(packet, window_type, None);
+    }
+
+    fn enqueue_slot_packet(
+        &self,
+        packet: &CSetContainerSlot,
+        window_type: Option<WindowType>,
+        total_slots: usize,
+    ) {
+        self.send_screen_slot(packet, window_type, total_slots, None);
+    }
+
+    fn enqueue_cursor_packet(&self, packet: &CSetCursorItem) {
+        self.send_screen_cursor(packet, None);
+    }
+
+    fn enqueue_property_packet(
+        &self,
+        packet: &CSetContainerProperty,
+        window_type: Option<WindowType>,
+    ) {
+        self.send_screen_property(packet, window_type, None);
+    }
+
+    fn enqueue_screen_packet(
+        &self,
+        packet: ScreenPacket<'_>,
+        is_current: Option<ScreenUpdateContext<'_>>,
+    ) {
+        match packet {
+            ScreenPacket::Content(packet, window) => {
+                self.send_screen_inventory(&packet, window, is_current);
+            }
+            ScreenPacket::Slot(packet, window, slots) => {
+                self.send_screen_slot(&packet, window, slots, is_current);
+            }
+            ScreenPacket::Cursor(packet) => self.send_screen_cursor(&packet, is_current),
+            ScreenPacket::Property(packet, window) => {
+                self.send_screen_property(&packet, window, is_current);
+            }
+        }
+    }
 
     fn enqueue_slot_set_packet(&self, packet: &CSetPlayerInventory) {
         self.try_send_slot_set_packet(packet);
         self.sync_inventory_to_client();
+    }
+
+    fn uses_stack_network_ids(&self) -> bool {
+        self.client.bedrock().is_some()
     }
 
     fn enqueue_set_held_item_packet(&self, packet: &CSetSelectedSlot) {
@@ -10972,13 +13367,19 @@ impl InventoryPlayer for Player {
     fn enqueue_equipment_change(&self, slot: &EquipmentSlot, stack: &ItemStack) {
         self.living_entity
             .send_equipment_changes(&[(slot.clone(), stack.clone())]);
+        self.play_equipment_transition(slot, stack, false);
+    }
 
-        if let Some(equip_sound) = stack
-            .get_data_component::<EquippableImpl>()
-            .and_then(|equippable| equippable.equip_sound.as_ref())
-        {
-            self.world()
-                .play_sound_event(equip_sound, SoundCategory::Players, &self.position());
+    fn enqueue_equipment_transition(
+        &self,
+        slot: &EquipmentSlot,
+        previous: &ItemStack,
+        stack: &ItemStack,
+    ) {
+        self.living_entity
+            .send_equipment_changes(&[(slot.clone(), stack.clone())]);
+        if !previous.are_items_and_components_equal(stack) {
+            self.play_equipment_transition(slot, stack, true);
         }
     }
 

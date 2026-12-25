@@ -126,6 +126,8 @@ use pumpkin_data::{
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
+use pumpkin_util::math::vector3::Vector3;
+use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::chunk::io::Dirtiable;
 use uuid::Uuid;
 
@@ -569,6 +571,54 @@ async fn mounted_wither_ticks_in_peaceful_only_if_its_vehicle_goes_first()
 }
 
 #[tokio::test]
+async fn passenger_tick_preserves_motion_created_during_gameplay()
+-> super::vehicle_tests::TestResult {
+    use super::vehicle_tests::{CENTER, vehicle_world};
+    use crate::entity::{Entity, EntityBase, living::LivingEntity, ride_tick_riders};
+    use pumpkin_data::entity::EntityType;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    struct Rider(Entity);
+    impl EntityBase for Rider {
+        fn get_entity(&self) -> &Entity {
+            &self.0
+        }
+        fn get_living_entity(&self) -> Option<&LivingEntity> {
+            None
+        }
+        fn cast_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn tick(&self, _: &dyn EntityBase, _: &Server) {
+            assert_eq!(self.0.velocity.load(), Vector3::default());
+            self.0.velocity.store(Vector3::new(0.25, 0.5, 0.0));
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let boat = Arc::new(Entity::new(world.clone(), CENTER, &EntityType::OAK_BOAT));
+    let rider = Arc::new(Rider(Entity::new(world.clone(), CENTER, &EntityType::PIG)));
+    boat.add_passenger_silently(boat.clone(), rider.clone());
+    let ticking = std::iter::once(rider.0.entity_id).collect();
+    for ordered in [true, false] {
+        rider.0.velocity.store(Vector3::new(2.0, 1.0, 3.0));
+        if ordered {
+            super::tick_passengers(boat.as_ref(), &ticking, &server);
+        } else {
+            // Island workers tick entities before the passenger placement pass.
+            super::tick_entity(rider.as_ref(), &server);
+            ride_tick_riders(boat.as_ref());
+        }
+        assert_eq!(rider.0.velocity.load(), Vector3::new(0.25, 0.5, 0.0));
+    }
+    assert_eq!(rider.0.tick_count.load(Relaxed), 2);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn passenger_of_a_player_ticks_once_with_or_without_a_root_vehicle()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
@@ -586,11 +636,22 @@ async fn passenger_of_a_player_ticks_once_with_or_without_a_root_vehicle()
     let player_vehicle: Arc<dyn EntityBase> = player.clone();
     let passenger = from_type(&EntityType::MARKER, position, &world, Uuid::new_v4());
     assert!(world.spawn_entity(passenger.clone()));
+    // A player is not a serializable vehicle. Build the plugin-supplied link
+    // directly to exercise ticking without bypassing admission in gameplay.
     assert!(
-        player
+        !player
             .get_entity()
-            .add_passenger(player_vehicle.clone(), passenger.clone())
+            .add_passenger_forced(player_vehicle.clone(), passenger.clone())
     );
+    player
+        .get_entity()
+        .passengers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(passenger.clone());
+    passenger
+        .get_entity()
+        .set_vehicle(Some(Arc::downgrade(&player_vehicle)));
 
     server.tick();
     assert_eq!(passenger.get_entity().tick_count.load(Relaxed), 1);
@@ -679,6 +740,7 @@ async fn free_creaking_damage_listener_changes_the_island_plan()
             }
         })
         .collect::<Vec<_>>();
+    let entities = Arc::new(entities);
     let tickable: Vec<_> = entities.iter().collect();
     let config = EntityIslandsConfig::default();
     let unrelated = PluginManager::new(Vec::new());
@@ -736,6 +798,7 @@ async fn idle_linked_creaking_connects_attackers_to_remote_heart_readers()
         .collect::<Vec<_>>();
     entities.push(creaking.clone());
     // An idle protector can still be hit by the first ticking entity.
+    let entities = Arc::new(entities);
     let tickable: Vec<_> = entities[..16].iter().collect();
     let config = EntityIslandsConfig {
         unaudited_reach: 0.0,
@@ -2288,6 +2351,42 @@ fn merge_entity_records_is_idempotent_on_a_dormant_chunk() {
     assert_eq!(ids(&data), ["minecraft:piglin"]);
 }
 
+#[tokio::test]
+async fn water_current_reaches_across_a_drop_until_flow_is_blocked()
+-> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let chunk = ChunkData::empty_sync(0, 0);
+    let source = BlockPos::new(8, 64, 8);
+    chunk.set_block_absolute_y(8, 64, 8, Block::WATER.default_state.id);
+    chunk.set_block_absolute_y(9, 63, 8, Block::WATER.default_state.id);
+    world
+        .level
+        .loaded_chunks
+        .insert(source.chunk_position(), chunk);
+
+    let (water, state) = world.get_fluid_and_fluid_state(&source);
+    assert_eq!(
+        world.get_fluid_velocity(source, water, &state),
+        Vector3::new(1.0, 0.0, 0.0)
+    );
+
+    for obstruction in [&Block::STONE, &Block::LAVA] {
+        world
+            .level
+            .loaded_chunks
+            .get(&source.chunk_position())
+            .ok_or("water current test chunk is missing")?
+            .set_block_absolute_y(9, 64, 8, obstruction.default_state.id);
+        assert_eq!(
+            world.get_fluid_velocity(source, water, &state),
+            Vector3::default()
+        );
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
 #[test]
 fn a_shapeless_block_never_stops_a_ray() {
     // The ray always starts inside a block, usually air, and that block must not
@@ -2579,14 +2678,14 @@ async fn watching_during_entity_unload_restores_mobs_once() -> Result<(), Box<dy
 
     let folder = tempfile::tempdir()?;
     let world = test_world(&folder);
-    let cow = CowEntity::new(Entity::new(
+    let cow: std::sync::Arc<dyn EntityBase> = CowEntity::new(Entity::new(
         world.clone(),
         Vector3::new(0.5, 64.0, 0.5),
         &EntityType::COW,
     ));
     let pos = cow.get_entity().chunk_pos.load();
     let uuid = cow.get_entity().entity_uuid;
-    world.spawn_entity_non_save(cow);
+    world.spawn_entity_non_save(cow.clone());
 
     let save = world.dimension_data_save_lock.lock().await;
     let mut unload = std::pin::pin!(world.remove_entities_in_chunks([pos]));
@@ -2602,6 +2701,11 @@ async fn watching_during_entity_unload_restores_mobs_once() -> Result<(), Box<dy
 
     // Pause the unload at the first read of the uncached entity chunk.
     assert!(futures::poll!(&mut unload).is_pending());
+    // Unload has already released the registration, even though its
+    // removal reason is not visible until the chunk write completes.
+    assert!(!cow.get_entity().is_removed());
+    assert!(!world.claim_vehicle_removal(std::slice::from_ref(&cow)));
+    assert!(!cow.get_entity().is_removed());
     world.level.mark_chunks_as_newly_watched(&[pos]);
     world.level.spawn_entity_generation(pos);
     let chunk = world
@@ -2610,6 +2714,10 @@ async fn watching_during_entity_unload_restores_mobs_once() -> Result<(), Box<dy
         .ok_or("missing chunk")?;
     world.activate_entity_chunk(&chunk);
     unload.await;
+    assert!(
+        cow.get_entity().removal_reason.load()
+            == Some(crate::entity::RemovalReason::UnloadedToChunk)
+    );
 
     assert!(
         matches!(&world.entities.load()[..], [entity] if entity.get_entity().entity_uuid == uuid)
@@ -2731,6 +2839,7 @@ async fn removal_clears_brain_memories_after_unload_serialization()
     }
     Ok(())
 }
+
 #[tokio::test]
 async fn removing_a_wither_clears_its_bossbar_registration_without_dropping_loot()
 -> Result<(), Box<dyn std::error::Error>> {

@@ -181,7 +181,6 @@ impl BlockRegistry {
         })
     }
 
-    #[expect(clippy::too_many_lines)]
     pub fn place_block(
         &self,
         player: &Arc<Player>,
@@ -189,6 +188,27 @@ impl BlockRegistry {
         server: &Arc<Server>,
         place_context: &BlockPlaceContext,
         held_stack: &ItemStack,
+    ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
+        self.place_block_with_validated_commit(
+            player,
+            placed_block,
+            server,
+            place_context,
+            held_stack,
+            || true,
+            || true,
+        )
+    }
+    #[expect(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub(crate) fn place_block_with_validated_commit(
+        &self,
+        player: &Arc<Player>,
+        placed_block: &'static Block,
+        server: &Arc<Server>,
+        place_context: &BlockPlaceContext,
+        held_stack: &ItemStack,
+        validate_placement: impl FnOnce() -> bool,
+        commit_item: impl Fn() -> bool,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
         let entity = &player.get_entity();
         let location = place_context.clicked_pos;
@@ -269,43 +289,51 @@ impl BlockRegistry {
             place_context,
         );
 
-        // Mirror vanilla obstruction checks: only entities that block building should prevent
-        // placement (e.g. arrows/xp orbs/displays/markers should not).
         let state = BlockState::from_id(new_state);
-        let mut buildable = true;
-        for shape in state.get_block_collision_shapes_at(&final_block_pos) {
-            let placed_box = shape.at_pos(final_block_pos);
-
-            if has_blocking_entity_in_box(world.as_ref(), &placed_box) {
-                buildable = false;
-                break;
-            }
-        }
-
-        let mut can_build_event = BlockCanBuildEvent {
-            block_to_build: placed_block,
-            buildable,
-            player: player.clone(),
-            block: clicked_block,
-            cancelled: false,
+        let unobstructed = || {
+            state
+                .get_block_collision_shapes_at(&final_block_pos)
+                .all(|shape| !has_blocking_entity_in_box(&world, &shape.at_pos(final_block_pos)))
         };
-        can_build_event = server.plugin_manager.fire_blocking(server, can_build_event);
-        if can_build_event.cancelled
-            || !can_build_event.buildable
-            || !Arc::ptr_eq(&player.world(), &world)
+        let buildable = unobstructed();
+        if server.plugin_manager.has_handlers::<BlockCanBuildEvent>()
+            || server.plugin_manager.has_handlers::<BlockPlaceEvent>()
         {
-            return Ok(None);
-        }
+            let can_build = server.plugin_manager.fire_blocking(
+                server,
+                BlockCanBuildEvent {
+                    block_to_build: placed_block,
+                    buildable,
+                    player: player.clone(),
+                    block: clicked_block,
+                    cancelled: false,
+                },
+            );
+            if can_build.cancelled || !can_build.buildable || !Arc::ptr_eq(&player.world(), &world)
+            {
+                return Ok(None);
+            }
 
-        let mut event = BlockPlaceEvent::new(
-            player.clone(),
-            placed_block,
-            clicked_block,
-            final_block_pos,
-            true,
-        );
-        event = server.plugin_manager.fire_blocking(server, event);
-        if event.cancelled || !Arc::ptr_eq(&player.world(), &world) {
+            let event = server.plugin_manager.fire_blocking(
+                server,
+                BlockPlaceEvent::new(
+                    player.clone(),
+                    placed_block,
+                    clicked_block,
+                    final_block_pos,
+                    true,
+                ),
+            );
+            // Callbacks can move a vehicle into the target. Preserve an explicit
+            // BlockCanBuild override when the target was already obstructed.
+            if event.cancelled
+                || !event.can_build
+                || !Arc::ptr_eq(&world, &player.world())
+                || (buildable && !unobstructed())
+            {
+                return Ok(None);
+            }
+        } else if !buildable {
             return Ok(None);
         }
 
@@ -323,14 +351,16 @@ impl BlockRegistry {
         }
 
         // A placement callback may have replaced the validated target, even with the same block.
-        if world
-            .set_block_state_if(
-                &final_block_pos,
-                new_state,
-                BlockFlags::NOTIFY_ALL,
-                |current| current == expected && current != new_state,
-            )
-            .is_none()
+        if !Arc::ptr_eq(&world, &player.world())
+            || !validate_placement()
+            || world
+                .set_block_state_if(
+                    &final_block_pos,
+                    new_state,
+                    BlockFlags::NOTIFY_ALL,
+                    |current| current == expected && current != new_state && commit_item(),
+                )
+                .is_none()
         {
             return Ok(None);
         }

@@ -741,15 +741,15 @@ pub fn equip_on_target(mob: &dyn Mob, player: &Player, stack: &mut ItemStack) ->
     let equip_sound = equippable.equip_sound.clone();
     let mob_entity = mob.get_mob_entity();
     let living = &mob_entity.living_entity;
-    if !mob.is_equippable_in_slot(stack, slot)
-        || !mob_entity.is_slot_empty(slot)
-        || !living.entity.is_alive()
-    {
+    if !mob.is_equippable_in_slot(stack, slot) {
         return false;
     }
-
-    let equipped = stack.split_unless_creative(player.gamemode.load(), 1);
-    mob_entity.set_item_slot_and_drop_when_killed(slot, equipped);
+    let Some(equipped) = living.try_equip_empty_slot(slot, true, || {
+        stack.split_unless_creative(player.gamemode.load(), 1)
+    }) else {
+        return false;
+    };
+    living.send_equipment_changes(&[(slot.clone(), equipped)]);
     let entity = &living.entity;
     if !entity.is_silent() {
         let world = entity.world.load();
@@ -999,19 +999,39 @@ pub fn limit_for_slot(slot: &EquipmentSlot, stack: &mut ItemStack) -> ItemStack 
 
 /// One mob equipment slot as a single-slot inventory.
 pub struct EquipmentSlotContainer {
+    // Pin equipment across both halves of a menu transfer, including quick moves.
+    equipment: Option<Arc<std::sync::Mutex<pumpkin_inventory::entity_equipment::EntityEquipment>>>,
     mob: std::sync::Weak<dyn EntityBase>,
     slot: EquipmentSlot,
 }
 
 impl EquipmentSlotContainer {
     #[must_use]
-    pub const fn new(mob: std::sync::Weak<dyn EntityBase>, slot: EquipmentSlot) -> Self {
-        Self { mob, slot }
+    pub fn new(mob: std::sync::Weak<dyn EntityBase>, slot: EquipmentSlot) -> Self {
+        let equipment = mob.upgrade().and_then(|entity| {
+            let living = entity.get_living_entity()?;
+            let _guard = living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            living.is_alive().then(|| living.entity_equipment.clone())
+        });
+        Self {
+            equipment,
+            mob,
+            slot,
+        }
     }
 
     fn with_mob<R>(&self, default: R, f: impl FnOnce(&dyn Mob) -> R) -> R {
         self.mob
             .upgrade()
+            .filter(|entity| {
+                self.equipment.is_some()
+                    && entity
+                        .get_living_entity()
+                        .is_some_and(crate::entity::living::LivingEntity::is_alive)
+            })
             .and_then(|entity| entity.get_mob().map(f))
             .unwrap_or(default)
     }
@@ -1043,35 +1063,73 @@ impl pumpkin_inventory::Inventory for EquipmentSlotContainer {
         })
     }
 
-    fn remove_stack(&self, _slot: usize) -> ItemStack {
+    fn remove_stack(&self, slot: usize) -> ItemStack {
+        self.remove_stack_specific(slot, u8::MAX)
+    }
+
+    fn remove_stack_specific(&self, _slot: usize, amount: u8) -> ItemStack {
         self.with_mob(ItemStack::EMPTY.clone(), |mob| {
-            mob.get_mob_entity()
-                .set_item_slot(&self.slot, ItemStack::EMPTY.clone())
+            let living = &mob.get_mob_entity().living_entity;
+            let mut equipment = living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(stack) = equipment.equipment.get_mut(&self.slot) else {
+                return ItemStack::EMPTY.clone();
+            };
+            if amount == 0 || !living.is_alive() || stack.is_empty() {
+                return ItemStack::EMPTY.clone();
+            }
+            let removed = stack.split(amount);
+            if stack.is_empty() {
+                *stack = ItemStack::EMPTY.clone();
+            }
+            let remaining = stack.clone();
+            drop(equipment);
+            living.send_equipment_changes(&[(self.slot.clone(), remaining)]);
+            removed
         })
     }
 
-    fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
-        let mut stack = self.get_stack(slot);
-        if stack.is_empty() || amount == 0 {
-            return ItemStack::EMPTY.clone();
-        }
-        let removed = stack.split(amount);
-        self.set_stack(slot, stack);
-        removed
+    fn set_stack(&self, slot: usize, stack: ItemStack) {
+        self.update_stack(slot, &mut |current| {
+            *current = stack.clone();
+            true
+        });
     }
 
-    fn set_stack(&self, _slot: usize, stack: ItemStack) {
-        self.with_mob((), |mob| {
-            let mob_entity = mob.get_mob_entity();
-            let empty = stack.is_empty();
-            mob_entity.set_item_slot(&self.slot, stack);
-            if !empty {
-                mob_entity.set_guaranteed_drop(&self.slot);
-                mob_entity
-                    .persistence_required
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-        });
+    fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        if slot != 0 {
+            return false;
+        }
+        self.with_mob(false, |mob| {
+            let mob = mob.get_mob_entity();
+            let living = &mob.living_entity;
+            let changed = {
+                // Death reads drop chances before equipment. Publish both together.
+                let mut chances = living
+                    .equipment_drop_chances
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut equipment = living
+                    .entity_equipment
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut stack = equipment.get(&self.slot);
+                if !living.is_alive() || !update(&mut stack) {
+                    return false;
+                }
+                if !stack.is_empty() {
+                    chances.insert(self.slot.clone(), MobEntity::GUARANTEED_DROP_CHANCE);
+                    mob.persistence_required
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                equipment.put(&self.slot, stack.clone());
+                stack
+            };
+            living.send_equipment_changes(&[(self.slot.clone(), changed)]);
+            true
+        })
     }
 
     fn get_max_count_per_stack(&self) -> u8 {

@@ -353,8 +353,47 @@ impl Slot for ArmorSlot {
         }
     }
 
-    fn set_stack_prev(&self, stack: ItemStack, _previous_stack: ItemStack) {
-        self.set_stack_no_callbacks(stack);
+    fn insert_stack_count(&self, mut stack: ItemStack, count: u8) -> ItemStack {
+        if count > 0
+            && !stack.is_empty()
+            && self.can_insert(&stack)
+            && self.inventory.update_stack(self.index, &mut |current| {
+                if !current.is_empty() {
+                    return false;
+                }
+                *current = stack.split(1);
+                true
+            })
+        {
+            self.mark_dirty();
+        }
+        if stack.is_empty() {
+            ItemStack::EMPTY.clone()
+        } else {
+            stack
+        }
+    }
+
+    fn set_stack_prev(&self, stack: ItemStack, previous: ItemStack) {
+        // A take can already have removed the item. Only clear the original
+        // equipment, never a replacement installed since the take.
+        if matches!(
+            self.equipment_slot,
+            EquipmentSlot::Saddle(_) | EquipmentSlot::Body(_)
+        ) && stack.is_empty()
+            && !previous.is_empty()
+        {
+            self.inventory.update_stack(self.index, &mut |current| {
+                if !crate::mount_screen_handler::same_stack(current, &previous) {
+                    return false;
+                }
+                *current = ItemStack::EMPTY.clone();
+                true
+            });
+            self.mark_dirty();
+        } else {
+            self.set_stack_no_callbacks(stack);
+        }
     }
 
     fn mark_dirty(&self) {

@@ -9,6 +9,7 @@ use crate::item::items::ink_sac::InkSacItem;
 use crate::server::Server;
 use pumpkin_data::Block;
 use pumpkin_data::BlockDirection;
+
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_util::Hand;
@@ -50,6 +51,21 @@ impl ItemRegistry {
         }
     }
 
+    pub(crate) fn boat_item(&self, id: u16) -> Option<&crate::item::items::boat::BoatItem> {
+        self.get_pumpkin_item(id)?.as_any().downcast_ref()
+    }
+
+    pub(crate) fn minecart_item(
+        &self,
+        id: u16,
+    ) -> Option<&crate::item::items::minecart::MinecartItem> {
+        self.get_pumpkin_item(id)?.as_any().downcast_ref()
+    }
+
+    pub(crate) fn uses_boat_placement(&self, id: u16) -> bool {
+        self.boat_item(id).is_some()
+    }
+
     pub(crate) fn sign_applicator(&self, item: &Item) -> Option<SignApplicator<'_>> {
         let behavior = self.get_pumpkin_item(item.id)?.as_any();
         behavior
@@ -84,6 +100,25 @@ impl ItemRegistry {
         hand: Hand,
     ) {
         let item = stack.item;
+        if let Some(boat) = self.boat_item(item.id) {
+            boat.place_from_hand(stack, player, yaw, pitch, hand);
+            return;
+        }
+        if self.minecart_item(item.id).is_some() {
+            if let Some(slot) = player
+                .inventory()
+                .equipment_slot_index(&crate::entity::hand_equipment_slot(hand))
+            {
+                crate::item::items::cart_air_use::use_cart_in_air(
+                    player,
+                    hand,
+                    slot,
+                    stack,
+                    &player.world(),
+                );
+            }
+            return;
+        }
         let cooldown = stack.get_use_cooldown();
         let cooldown_group = cooldown
             .and_then(|c| c.cooldown_group.clone())
@@ -129,6 +164,13 @@ impl ItemRegistry {
         }
     }
 
+    pub(crate) fn release_item(&self, player: &Player) {
+        player.living_entity.release_active_hand(
+            |hand| player.inventory().get_stack_in_hand(hand),
+            |held| self.on_stopped_using(held, player),
+        );
+    }
+
     pub fn on_spear_jab(&self, stack: &ItemStack, player: &Player) {
         if let Some(behaviour) = self.get_pumpkin_item(stack.item.id) {
             behaviour.on_spear_jab(stack, player);
@@ -146,6 +188,10 @@ impl ItemRegistry {
         user: &dyn crate::entity::EntityBase,
         remaining_use_ticks: i32,
     ) {
+        // Guarded cart ticks are driven by the living entity that owns the source slot.
+        if self.minecart_item(stack.item.id).is_some() {
+            return;
+        }
         if let Some(behaviour) = self.get_pumpkin_item(stack.item.id) {
             behaviour.on_use_tick(stack, user, remaining_use_ticks);
         } else if stack
@@ -200,6 +246,10 @@ impl ItemRegistry {
         server: &Server,
         hand: Hand,
     ) -> BlockActionResult {
+        if let Some(cart) = self.minecart_item(stack.item.id) {
+            return cart.use_on_block(stack, player, location, face, cursor_pos, block, server);
+        }
+
         let cooldown = stack.get_use_cooldown().cloned();
         let cooldown_group = cooldown
             .as_ref()

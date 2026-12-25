@@ -273,8 +273,7 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                     client.close();
                     client.await_tasks().await;
                 }
-                player.remove().await;
-                player.save_on_disconnect(&server).await;
+                player.disconnect_and_save(&server).await;
                 // Unregister last: a login that waits for this player to disappear (see
                 // `receive_velocity_plugin_response`) must then read the final saved data.
                 server.remove_player(&player);
@@ -739,26 +738,23 @@ impl PumpkinServer {
     fn spawn_bedrock_client_task(&self, client: Arc<BedrockClient>, tasks: &Arc<TaskTracker>) {
         let server = self.server.clone();
         tasks.spawn(async move {
-            let login_result = client.handle_login_sequence(&server).await;
-            match login_result {
-                PacketHandlerResult::Stop => {
-                    client.close().await;
-                    client.await_tasks().await;
-                }
-                PacketHandlerResult::ReadyToPlay(profile, config) => {
-                    if let Some((player, _world)) = server.add_player(
-                        Arc::new(ClientPlatform::Bedrock(client.clone())),
-                        profile,
-                        Some(config),
-                    ) {
-                        client.progress_player_packets(&player).await;
-                        client.close().await;
-                        client.await_tasks().await;
-                        player.remove().await;
-                        player.save_on_disconnect(&server).await;
-                        server.remove_player(&player);
-                    }
-                }
+            let admitted = match client.handle_login_sequence(&server).await {
+                PacketHandlerResult::Stop => None,
+                PacketHandlerResult::ReadyToPlay(profile, config) => server.add_player(
+                    Arc::new(ClientPlatform::Bedrock(client.clone())),
+                    profile,
+                    Some(config),
+                ),
+            };
+            if let Some((player, _)) = &admitted {
+                client.progress_player_packets(player).await;
+            }
+            // Admission can fail after login, for example on a player-data read error.
+            client.close().await;
+            client.await_tasks().await;
+            if let Some((player, _)) = admitted {
+                player.disconnect_and_save(&server).await;
+                server.remove_player(&player);
             }
         });
     }

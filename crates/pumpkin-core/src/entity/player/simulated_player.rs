@@ -5,7 +5,6 @@ use pumpkin_data::{
     Block, BlockDirection, data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack,
 };
 use pumpkin_inventory::Inventory;
-use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_util::{GameMode, Hand, PermissionLvl};
 use pumpkin_world::world::BlockFlags;
@@ -15,6 +14,7 @@ use crate::entity::{
     EntityBase,
     player::{ClientMove, ClientMoveOutcome, Player},
 };
+use crate::item::items::minecart::MinecartItem;
 use crate::item::registry::should_try_block_placement;
 use crate::server::Server;
 
@@ -224,13 +224,10 @@ impl SimulatedPlayer {
             cursor_pos: &cursor_pos,
         };
         let inventory = self.player.inventory();
-        let (slot, slot_index) = match hand {
-            Hand::Right => (
-                EquipmentSlot::MAIN_HAND,
-                inventory.get_selected_slot() as usize,
-            ),
-            Hand::Left => (EquipmentSlot::OFF_HAND, PlayerInventory::OFF_HAND_SLOT),
-        };
+        let slot = crate::entity::hand_equipment_slot(hand);
+        let slot_index = inventory
+            .equipment_slot_index(&slot)
+            .ok_or("Missing hand slot")?;
         let mut held = inventory.get_stack(slot_index);
         let before = held.clone();
         let result = server.block_registry.use_with_item(
@@ -256,6 +253,17 @@ impl SimulatedPlayer {
             true
         } else if held.is_empty() || !in_world() {
             false
+        } else if server.item_registry.minecart_item(held.item.id).is_some() {
+            return MinecartItem::place_from_slot(
+                &held,
+                &self.player,
+                hand,
+                slot_index,
+                &world,
+                *position,
+            )
+            .map(|_| ())
+            .ok_or_else(|| format!("Block use was not handled at {position:?}"));
         } else {
             let item_result = server.item_registry.use_on_block_with_hand(
                 &mut held,
@@ -294,11 +302,9 @@ impl SimulatedPlayer {
         {
             inventory.set_stack(slot_index, stack);
         }
-        if handled {
-            Ok(())
-        } else {
-            Err(format!("Block use was not handled at {position:?}"))
-        }
+        handled
+            .then_some(())
+            .ok_or_else(|| format!("Block use was not handled at {position:?}"))
     }
 
     pub fn break_block(&self, position: &BlockPos) -> SimulatedPlayerResult<bool> {

@@ -1,8 +1,15 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use pumpkin_util::version::JavaMinecraftVersion;
+use crate::item::items::cart_air_use::{CartAirUseResult, use_cart_in_air};
+use pumpkin_data::data_component_impl::BlocksAttacksImpl;
+use pumpkin_inventory::screen_handler::InventoryPlayer;
+use pumpkin_util::{math::wrap_degrees, version::JavaMinecraftVersion};
 
 impl JavaClient {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The Java handler keeps the packet's source and veto in one dispatch path."
+    )]
     pub fn handle_use_item(&self, player: &Arc<Player>, use_item: &SUseItem, server: &Arc<Server>) {
         if !player.has_client_loaded() {
             return;
@@ -14,34 +21,70 @@ impl JavaClient {
             self.try_kick(&TextComponent::text("InvalidHand"));
             return;
         };
-        if self.version.load() >= JavaMinecraftVersion::V_1_21
+        let version = self.version.load();
+        if version >= JavaMinecraftVersion::V_1_21
             && (!use_item.yaw.is_finite() || !use_item.pitch.is_finite())
         {
             self.try_kick(&TextComponent::text("Invalid item use rotation"));
             return;
         }
         self.update_sequence(use_item.sequence.0);
+        if player.gamemode.load() == GameMode::Spectator {
+            return;
+        }
 
-        let mut item_in_hand = inventory.get_stack_in_hand(hand);
+        let revision = player.living_entity.item_use_revision();
+        let item_in_hand = inventory.get_stack_in_hand(hand);
+        let item_id = item_in_hand.get_item().id;
+        let boat = server.item_registry.boat_item(item_id);
+        let is_cart = server.item_registry.minecart_item(item_id).is_some();
+        let is_vehicle = boat.is_some() || is_cart;
+        let vehicle_world = is_vehicle.then(|| player.world());
+        let vehicle_slot_type = crate::entity::hand_equipment_slot(hand);
+        let vehicle_slot = inventory.equipment_slot_index(&vehicle_slot_type);
 
-        let mut consume_event =
+        let consume_event =
             crate::plugin::api::events::player::player_item_consume::PlayerItemConsumeEvent::new(
                 player.clone(),
                 item_in_hand.item.registry_key.to_string(),
             );
-        consume_event = server.plugin_manager.fire_blocking(server, consume_event);
-        if consume_event.cancelled {
+        let consume_event = server.plugin_manager.fire_blocking(server, consume_event);
+        let source_is_current = |held: &ItemStack| {
+            held.uid == item_in_hand.uid
+                && held.are_equal(&item_in_hand)
+                && vehicle_world.as_ref().is_none_or(|world| {
+                    Arc::ptr_eq(world, &player.world())
+                        && player.gamemode.load() != GameMode::Spectator
+                        && player.living_entity.item_use_revision() == revision
+                        && inventory.equipment_slot_index(&vehicle_slot_type) == vehicle_slot
+                })
+        };
+        if consume_event.cancelled
+            || (is_vehicle && !source_is_current(&inventory.get_stack_in_hand(hand)))
+        {
             return;
         }
 
-        crate::item::record_item_use(player, item_in_hand.item);
-
+        let (use_yaw, use_pitch) = if version < JavaMinecraftVersion::V_1_21 {
+            player.rotation()
+        } else if is_vehicle {
+            let yaw = wrap_degrees(use_item.yaw);
+            let pitch = wrap_degrees(use_item.pitch).clamp(-90.0, 90.0);
+            player.get_entity().set_rotation(yaw, pitch);
+            (yaw, pitch)
+        } else {
+            (use_item.yaw, use_item.pitch)
+        };
+        let (ray_yaw, ray_pitch) = if is_vehicle {
+            (use_yaw, use_pitch)
+        } else {
+            (use_item.yaw, use_item.pitch)
+        };
         let hit = player.world().clip(&pumpkin_world::clip::ClipContext::new(
             player.eye_position(),
-            player.eye_position().add(
-                &(Vector3::rotation_vector(f64::from(use_item.pitch), f64::from(use_item.yaw))
-                    * 4.5),
-            ),
+            player
+                .eye_position()
+                .add(&(Vector3::rotation_vector(f64::from(ray_pitch), f64::from(ray_yaw)) * 4.5)),
             pumpkin_world::clip::ClipBlock::Outline,
             pumpkin_world::clip::ClipFluid::None,
         ));
@@ -66,21 +109,33 @@ impl JavaClient {
                 hand,
             )
         };
-        let stack_for_use = item_in_hand.clone();
-        let (use_yaw, use_pitch) = if self.version.load() >= JavaMinecraftVersion::V_1_21 {
-            (use_item.yaw, use_item.pitch)
-        } else {
-            player.rotation()
-        };
-        Self::prepare_hand_item_for_use(player, hand, &mut item_in_hand);
-
         send_cancellable_blocking! {{
             server;
             event;
             'after: {
-                server
-                    .item_registry
-                    .on_use_with_rotation(&stack_for_use, player, use_yaw, use_pitch, hand);
+                let held = inventory.get_stack_in_hand(hand);
+                if !source_is_current(&held) {
+                    return;
+                }
+                if let Some(world) = vehicle_world.as_ref() {
+                    let Some(slot) = vehicle_slot else {
+                        return;
+                    };
+                    let swing = boat.map_or_else(
+                        || use_cart_in_air(player, hand, slot, &held, world) == CartAirUseResult::Equip,
+                        |boat| boat.place_from_hand_in_world(&held, player, use_yaw, use_pitch, hand, world),
+                    );
+                    if swing && version >= JavaMinecraftVersion::V_26_3 {
+                        player.swing_after_vehicle_interaction(hand, &held, false, world);
+                    }
+                    return;
+                }
+                crate::item::record_item_use(player,held.item);
+                if player.living_entity.item_use_revision() != revision || !source_is_current(&inventory.get_stack_in_hand(hand)) {
+                    return;
+                }
+                Self::prepare_hand_item_for_use(player, hand, &mut held.clone());
+                server.item_registry.on_use_with_rotation(&held, player, use_yaw, use_pitch, hand);
             }
         }}
     }

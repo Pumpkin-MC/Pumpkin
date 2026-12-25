@@ -63,33 +63,11 @@ impl DecoratedPotBlock {
         }
         state
     }
-}
 
-impl BlockBehaviour for DecoratedPotBlock {
-    fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
-        let mut props = DecoratedPotLikeProperties::from_state_id(args.block.default_state.id);
-        props.facing = args.player.living_entity.entity.get_horizontal_facing();
-        props.waterlogged = args.replacing.water_source();
-        props.to_state_id(args.block)
-    }
-
-    fn get_state_for_neighbor_update(
-        &self,
-        args: GetStateForNeighborUpdateArgs<'_>,
-    ) -> BlockStateId {
-        let props = DecoratedPotLikeProperties::from_state_id(args.state_id);
-        if props.waterlogged {
-            args.world.schedule_fluid_tick(
-                &Fluid::WATER,
-                *args.position,
-                pumpkin_data::fluid::Fluid::WATER.flow.tick_delay,
-                TickPriority::Normal,
-            );
-        }
-        args.state_id
-    }
-
-    fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
+    fn insert_from_hand(
+        args: &mut UseWithItemArgs<'_>,
+        source_slot: Option<usize>,
+    ) -> BlockActionResult {
         let Some(block_entity) = args.world.get_block_entity(args.position) else {
             return BlockActionResult::Pass;
         };
@@ -116,19 +94,39 @@ impl BlockBehaviour for DecoratedPotBlock {
             return BlockActionResult::PassToDefaultBlockAction;
         }
 
-        args.world.add_synced_block_event(
-            *args.position,
-            &Block::DECORATED_POT,
-            EVENT_POT_WOBBLES,
-            WOBBLE_POSITIVE,
-        );
+        let wobble = || {
+            args.world.add_synced_block_event(
+                *args.position,
+                &Block::DECORATED_POT,
+                EVENT_POT_WOBBLES,
+                WOBBLE_POSITIVE,
+            );
+        };
         let used_item_id = i32::from(args.item_stack.item.id);
-        let mut awarded = args
-            .item_stack
-            .split_unless_creative(args.player.gamemode.load(), 1);
-        let Some((new_count, max_stack)) = pot_entity.try_insert_item(&mut awarded, 1) else {
+        let gamemode = args.player.gamemode.load();
+        let inserted = if let Some(slot) = source_slot {
+            if gamemode == pumpkin_util::GameMode::Spectator {
+                return BlockActionResult::PassToDefaultBlockAction;
+            }
+            let mut remaining = args.item_stack.clone();
+            let mut awarded = remaining.split_unless_creative(gamemode, 1);
+            if remaining.is_empty() {
+                remaining.clear();
+            }
+            pot_entity.try_insert_item_from_slot(args.world, &mut awarded, 1, || {
+                args.commit_source(slot, gamemode, remaining)
+            })
+        } else {
+            wobble();
+            let mut awarded = args.item_stack.split_unless_creative(gamemode, 1);
+            pot_entity.try_insert_item(&mut awarded, 1)
+        };
+        let Some((new_count, max_stack)) = inserted else {
             return BlockActionResult::PassToDefaultBlockAction;
         };
+        if source_slot.is_some() {
+            wobble();
+        }
         args.player
             .increment_stat(StatisticCategory::Used, used_item_id, 1);
 
@@ -157,7 +155,52 @@ impl BlockBehaviour for DecoratedPotBlock {
             GameEvent::BlockChange.name(),
             args.position.to_centered_f64(),
         );
+        if let Some(slot) = source_slot {
+            let current = args.player.inventory().get_slot(slot);
+            args.player.sync_hand_slot(slot, current);
+        }
         BlockActionResult::Success
+    }
+}
+
+impl BlockBehaviour for DecoratedPotBlock {
+    fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
+        let mut props = DecoratedPotLikeProperties::from_state_id(args.block.default_state.id);
+        props.facing = args.player.living_entity.entity.get_horizontal_facing();
+        props.waterlogged = args.replacing.water_source();
+        props.to_state_id(args.block)
+    }
+
+    fn get_state_for_neighbor_update(
+        &self,
+        args: GetStateForNeighborUpdateArgs<'_>,
+    ) -> BlockStateId {
+        let props = DecoratedPotLikeProperties::from_state_id(args.state_id);
+        if props.waterlogged {
+            args.world.schedule_fluid_tick(
+                &Fluid::WATER,
+                *args.position,
+                pumpkin_data::fluid::Fluid::WATER.flow.tick_delay,
+                TickPriority::Normal,
+            );
+        }
+        args.state_id
+    }
+
+    fn use_with_item(&self, mut args: UseWithItemArgs<'_>) -> BlockActionResult {
+        Self::insert_from_hand(&mut args, None)
+    }
+
+    fn requires_physical_item_source(&self) -> bool {
+        true
+    }
+
+    fn use_with_item_from_slot(
+        &self,
+        mut args: UseWithItemArgs<'_>,
+        source_slot: usize,
+    ) -> BlockActionResult {
+        Self::insert_from_hand(&mut args, Some(source_slot))
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {

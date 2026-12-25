@@ -1,9 +1,14 @@
-use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect};
+use pumpkin_protocol::java::client::play::{
+    CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect, CPlayerPosition,
+};
 use pumpkin_world::level::SyncChunk;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use std::{io::Write, sync::Arc};
+use std::{
+    io::Write,
+    sync::{Arc, Mutex, OnceLock, Weak},
+};
 
 use bytes::Bytes;
 use crossbeam::atomic::AtomicCell;
@@ -27,7 +32,7 @@ use pumpkin_protocol::java::server::play::{
 };
 use pumpkin_protocol::packet::MultiVersionJavaPacket;
 use pumpkin_protocol::{
-    ClientPacket, ConnectionState, PacketDecodeError, RawPacket, ServerPacket,
+    ClientPacket, ConnectionState, PacketDecodeError, PositionFlag, RawPacket, ServerPacket,
     codec::var_int::VarInt,
     java::{
         client::{config::CConfigDisconnect, login::CLoginDisconnect, play::CBundleDelimiter},
@@ -36,7 +41,7 @@ use pumpkin_protocol::{
     },
     ser::{NetworkReadExt, NetworkWriteExt, WritingError},
 };
-use pumpkin_util::math::vector2::Vector2;
+use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::version::JavaMinecraftVersion;
 use tokio::{
@@ -58,6 +63,7 @@ pub type JavaReadHalf = Box<dyn AsyncRead + Send + Sync + Unpin>;
 pub type JavaWriteHalf = Box<dyn AsyncWrite + Send + Sync + Unpin>;
 
 pub mod chunk_data;
+mod entity_motion;
 pub mod handshake;
 pub mod login;
 mod outgoing;
@@ -74,6 +80,46 @@ use outgoing::{
 };
 pub use versions::JavaVersions;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RidingPosition {
+    Seat,
+    BoatExit,
+    Exit,
+    Retry,
+}
+
+type VehicleGuard<'a> = std::sync::MutexGuard<'a, Option<std::sync::Weak<dyn EntityBase>>>;
+
+impl RidingPosition {
+    const fn is_exit(self) -> bool {
+        matches!(self, Self::BoatExit | Self::Exit)
+    }
+
+    fn lock_current(
+        self,
+        player: &Player,
+        revision: u64,
+        before: Vector3<f64>,
+        original: Vector3<f64>,
+    ) -> Option<VehicleGuard<'_>> {
+        let entity = player.get_entity();
+        let vehicle = entity
+            .vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = !entity.is_removed()
+            && entity.riding_revision() == revision
+            && match self {
+                Self::Seat => true,
+                // A plugin destination can differ from the server position.
+                // Seat ticks may advance while the writer processes the retry.
+                Self::Retry => entity.pos.load() == before || vehicle.is_some(),
+                Self::BoatExit | Self::Exit => entity.pos.load() == original,
+            };
+        current.then_some(vehicle)
+    }
+}
+
 /// What [`JavaClient::try_enqueue_packet_data_tracked`] did with a packet.
 pub enum Enqueued {
     /// Not queued (closed, buffer full).
@@ -87,7 +133,7 @@ pub enum Enqueued {
 use arc_swap::ArcSwap;
 use pending::PendingConnection;
 
-use crate::entity::player::Player;
+use crate::entity::{EntityBase, player::Player};
 use crate::net::chunk_sender::{ChunkSendOutcome, DeliveryFailure};
 use crate::net::{
     ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig, decrement_pending_bytes,
@@ -156,7 +202,11 @@ fn finish_outgoing_event(
     } else {
         frame_packet(event.packet_id, &event.payload)
     };
-    Transformed { packet, extras }
+    Transformed {
+        packet,
+        extras,
+        on_reserved: None,
+    }
 }
 
 #[repr(C)]
@@ -203,6 +253,9 @@ pub struct JavaClient {
     /// On `SClientTickEnd` (≥1.21.4), if still `false`, the player's known
     /// movement is zeroed (they stood still). Matches vanilla's `receivedMovementThisTick`.
     pub received_movement_this_tick: AtomicBool,
+    vehicle_ride_endpoints: Mutex<rustc_hash::FxHashMap<u64, Weak<OnceLock<Vector3<f64>>>>>,
+    vehicle_movement: AtomicCell<Option<play::move_vehicle::VehicleMovement>>,
+    vehicle_correction_tick: AtomicI32,
     /// The keep alive packet payload we send. The client should respond with the same id.
     pub keep_alive_id: AtomicCell<i64>,
     /// The last time we sent a keep alive packet.
@@ -218,20 +271,12 @@ pub struct JavaClient {
     pub pending_block_entity_resync: std::sync::Mutex<Vec<pumpkin_util::math::position::BlockPos>>,
     /// Packet rate limiter for incoming client packets.
     pub packet_limiter: PacketRateLimiter,
-    /// ID of the last vehicle ridden by this player.
-    pub last_vehicle_id: AtomicCell<Option<i32>>,
     /// Vanilla `dropSpamThrottler`: creative item drops, raised per drop and lowered each tick.
     pub drop_spam_count: AtomicI32,
-    /// Vanilla `vehicleFirstGood*`: the controlled vehicle's position at the start of the tick.
-    pub vehicle_first_good_pos: AtomicCell<pumpkin_util::math::vector3::Vector3<f64>>,
     /// Whether the player was floating on their last move packet.
     pub client_is_floating: AtomicBool,
     /// Consecutive ticks the player has been floating on foot.
     pub above_ground_tick_count: AtomicI32,
-    /// Whether the player's controlled vehicle was floating on its last move packet.
-    pub client_vehicle_is_floating: AtomicBool,
-    /// Consecutive ticks the player has been floating a non-flying vehicle.
-    pub above_ground_vehicle_tick_count: AtomicI32,
     /// Vanilla `suspendFlushingOnServerThread`.
     suspend_flushing: Arc<AtomicBool>,
     /// Set by the outgoing writer while it runs a `PacketSentEvent` transform.
@@ -267,6 +312,9 @@ impl JavaClient {
             player: ArcSwap::from_pointee(None),
             wait_for_keep_alive: AtomicBool::new(false),
             received_movement_this_tick: AtomicBool::new(false),
+            vehicle_ride_endpoints: Mutex::default(),
+            vehicle_movement: AtomicCell::new(None),
+            vehicle_correction_tick: AtomicI32::new(0),
             keep_alive_id: AtomicCell::new(0),
             last_keep_alive_time: AtomicCell::new(Instant::now()),
             last_packet_time: AtomicCell::new(Instant::now()),
@@ -274,13 +322,9 @@ impl JavaClient {
             packet_sequence: AtomicI32::new(-1),
             pending_block_entity_resync: std::sync::Mutex::new(Vec::new()),
             packet_limiter: pending.packet_limiter,
-            last_vehicle_id: AtomicCell::new(None),
             drop_spam_count: AtomicI32::new(0),
-            vehicle_first_good_pos: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
             client_is_floating: AtomicBool::new(false),
             above_ground_tick_count: AtomicI32::new(0),
-            client_vehicle_is_floating: AtomicBool::new(false),
-            above_ground_vehicle_tick_count: AtomicI32::new(0),
             suspend_flushing: Arc::new(AtomicBool::new(false)),
             writer_in_transform: Arc::new(AtomicBool::new(false)),
         }
@@ -294,10 +338,7 @@ impl JavaClient {
     pub fn reset_flying_ticks(&self) {
         self.client_is_floating.store(false, Ordering::Relaxed);
         self.above_ground_tick_count.store(0, Ordering::Relaxed);
-        self.client_vehicle_is_floating
-            .store(false, Ordering::Relaxed);
-        self.above_ground_vehicle_tick_count
-            .store(0, Ordering::Relaxed);
+        // Vehicle floating state expires with the teleport ID or riding revision.
     }
 
     /// Vanilla `resumeFlushing`: queue `flushChannel` then lift the hold.
@@ -644,6 +685,7 @@ impl JavaClient {
             Box::pin(async move {
                 let Some(event) = packet_sent_event(outgoing.player, &data) else {
                     return Transformed {
+                        on_reserved: None,
                         packet: Some(data),
                         extras: Vec::new(),
                     };
@@ -705,6 +747,7 @@ impl JavaClient {
                     let result = match transform {
                         Some(transform) => transform(data).await,
                         None => Transformed {
+                            on_reserved: None,
                             packet: Some(data),
                             extras: Vec::new(),
                         },
@@ -721,6 +764,7 @@ impl JavaClient {
                 }
                 if !current() {
                     return Transformed {
+                        on_reserved: None,
                         packet: None,
                         extras: super::stale_tracking_extras(
                             version == CURRENT_MC_VERSION,
@@ -736,6 +780,7 @@ impl JavaClient {
                 }
                 let mut packets = packets.into_iter();
                 Transformed {
+                    on_reserved: None,
                     packet: packets.next(),
                     extras: packets.collect(),
                 }
@@ -758,6 +803,54 @@ impl JavaClient {
     pub(crate) async fn wait_for_packet(&self, packet: Bytes) -> bool {
         self.send_and_wait(packet, OutgoingPacket::high_priority, false)
             .await
+    }
+
+    pub(crate) fn try_enqueue_inventory_update<P: ClientPacket>(
+        &self,
+        packet: &P,
+        context: Option<pumpkin_inventory::sync_handler::ScreenUpdateContext<'_>>,
+    ) {
+        self.try_enqueue_inventory_update_validated(packet, context, || Some(()));
+    }
+
+    pub(crate) fn try_enqueue_inventory_update_validated<P: ClientPacket, T>(
+        &self,
+        packet: &P,
+        context: Option<pumpkin_inventory::sync_handler::ScreenUpdateContext<'_>>,
+        validate: impl FnOnce() -> Option<T>,
+    ) {
+        let Ok(data) = self.serialize_packet(packet) else {
+            return;
+        };
+        // Java invokes packet listeners on the writer. Hold the validated
+        // snapshot only through enqueue so a later change follows it in the FIFO.
+        let Some(_guard) = (match context {
+            Some(context) => context
+                .lock_for_delivery(validate)
+                .map(|(screen, state)| (Some(screen), state)),
+            None => validate().map(|state| (None, state)),
+        }) else {
+            return;
+        };
+        let Some(context) = context.filter(|context| context.active.is_some()) else {
+            self.try_enqueue_packet_data(data);
+            return;
+        };
+        let Some(player) = self.player.load_full().as_ref().clone() else {
+            self.try_enqueue_packet_data(data);
+            return;
+        };
+        let current = player.screen_delivery_check(context.screen);
+        let original = data.clone();
+        self.try_enqueue_projected(data, move |frames| {
+            if current() {
+                return;
+            }
+            // A reentrant open can suppress the old menu's open packet.
+            // Suppress its updates too, including a listener's replay.
+            frames.packet = None;
+            frames.extras.retain(|extra| extra != &original);
+        });
     }
 
     pub fn try_enqueue_packet(&self, packet_data: Bytes) {
@@ -843,28 +936,125 @@ impl JavaClient {
         }
     }
 
-    /// Like [`Self::try_enqueue_packet_data`], but drops the packet unless `still_current`
-    /// holds once the `PacketSentEvent` handlers ran, as they may have made it stale.
+    /// Queue motion under the current viewer guard. Only the writer can tell whether
+    /// translation or cancellation invalidated the baseline for subsequent updates.
+    pub(crate) fn try_enqueue_entity_motion<P: ClientPacket, T>(
+        &self,
+        packet: &P,
+        data: Bytes,
+        entity: &crate::entity::Entity,
+        lock_if_current: impl FnOnce() -> Option<T>,
+        retry: impl FnOnce(&crate::world::entity_tracker::TrackedEntity) + Send + 'static,
+    ) -> bool {
+        if self.is_closed() {
+            return false;
+        }
+        let transform = self.outgoing_transform(true);
+        let Some(_guard) = lock_if_current() else {
+            return false;
+        };
+        let Some(transform) = transform else {
+            return self
+                .reserve_bytes(data.len())
+                .is_some_and(|length| self.queue_outgoing(OutgoingPacket::normal(data), length));
+        };
+        let version = self.version.load();
+        let entity_id = entity.entity_id;
+        let world = Arc::downgrade(&entity.world.load_full());
+        let expected = data.clone();
+        let expected_kind =
+            entity_motion::motion_frame_for_actor(&expected, CURRENT_MC_VERSION, entity_id)
+                .map(|frame| frame.kind);
+        let legacy_body = if version == CURRENT_MC_VERSION {
+            None
+        } else {
+            let mut body = Vec::new();
+            packet
+                .write_packet_data(&mut body, &version)
+                .ok()
+                .map(|()| body)
+        };
+        self.try_enqueue_with_projection(data, Some(transform), move |frames| {
+            let mut delivered = false;
+            let mut wrote_position = false;
+            for data in frames.packet.iter().chain(&frames.extras) {
+                let Some((kind, outgoing)) = expected_kind.zip(
+                    entity_motion::motion_frame_for_actor(data, version, entity_id),
+                ) else {
+                    continue;
+                };
+                if !outgoing.overlaps(kind, version) {
+                    continue;
+                }
+                let verified = if version == CURRENT_MC_VERSION {
+                    *data == expected
+                } else {
+                    legacy_body
+                        .as_ref()
+                        .is_some_and(|body| outgoing.verifies(version, kind, body))
+                };
+                // Later frames can overwrite a correction. A relative delta also
+                // needs the original baseline, so it must move that position once.
+                delivered = verified && (!kind.uses_relative_position() || !wrote_position);
+                wrote_position |= outgoing.kind.writes_position();
+            }
+            if !delivered
+                && let Some(world) = world.upgrade()
+                && let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id)
+            {
+                retry(&tracked);
+            }
+        })
+    }
+
+    /// Recheck the translated frames on the writer. With no listener, the
+    /// caller's validated packet goes straight into the FIFO.
+    pub(crate) fn try_enqueue_projected(
+        &self,
+        data: Bytes,
+        project: impl FnOnce(&mut Transformed) + Send + 'static,
+    ) -> bool {
+        self.try_enqueue_with_projection(data, self.outgoing_transform(true), project)
+    }
+
+    fn try_enqueue_with_projection(
+        &self,
+        data: Bytes,
+        transform: Option<Transform>,
+        project: impl FnOnce(&mut Transformed) + Send + 'static,
+    ) -> bool {
+        if self.is_closed() {
+            return false;
+        }
+        let Some(length) = self.reserve_bytes(data.len()) else {
+            return false;
+        };
+        let transform = transform.map(|translate| -> Transform {
+            Box::new(move |data| {
+                Box::pin(async move {
+                    let mut frames = translate(data).await;
+                    project(&mut frames);
+                    frames
+                })
+            })
+        });
+        self.queue_outgoing(
+            OutgoingPacket::normal(data).with_transform(transform),
+            length,
+        )
+    }
+
+    /// Recheck the packet after listeners that may have made it stale.
     pub fn try_enqueue_packet_data_if(
         &self,
         packet_data: Bytes,
         still_current: impl FnOnce() -> bool + Send + 'static,
     ) -> bool {
-        let Some((data, len, transform)) = self.reserve_pending_bytes(packet_data, true) else {
-            return false;
-        };
-        let transform = transform.map(|transform| -> Transform {
-            Box::new(move |data| {
-                Box::pin(async move {
-                    let mut result = transform(data).await;
-                    if !still_current() {
-                        result.packet = None;
-                    }
-                    result
-                })
-            })
-        });
-        self.queue_outgoing(OutgoingPacket::normal(data).with_transform(transform), len)
+        self.try_enqueue_projected(packet_data, move |frames| {
+            if !still_current() {
+                frames.packet = None;
+            }
+        })
     }
 
     /// Like [`Self::try_enqueue_packet_data`] but does not fire `PacketSentEvent` for
@@ -1100,6 +1290,232 @@ impl JavaClient {
             .is_ok_and(|data| self.try_enqueue_packet_data(data))
     }
 
+    /// A legacy turn can travel on an ordinary replacement teleport. Keep
+    /// its look pending if translation cancels the position or only sends extras.
+    pub(crate) fn try_send_legacy_position(
+        &self,
+        data: Bytes,
+        player: &Player,
+        id: VarInt,
+    ) -> bool {
+        let Some(transform) = self.outgoing_transform(true) else {
+            let pending = player
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if player.teleport_id_count.load(Ordering::Acquire) != id.0
+                || !self.try_enqueue_with_projection(data, None, |_| {})
+            {
+                return false;
+            }
+            let changed = player.apply_legacy_look();
+            player.clear_legacy_look();
+            drop(pending);
+            if changed {
+                player.publish_accepted_look(id);
+            }
+            return true;
+        };
+        let Some(rider) = self.player.load_full().as_ref().clone() else {
+            return false;
+        };
+        let version = self.version.load();
+        self.try_enqueue_with_projection(data, Some(transform), move |frames| {
+            let current = rider.teleport_id_count.load(Ordering::Acquire) == id.0;
+            let position =
+                Self::project_position(frames, version, id, rider.get_entity().pos.load(), current);
+            frames.on_reserved = Some(Box::new(move |count| {
+                let accepted = position.filter(|(index, _)| *index < count);
+                let pending = rider
+                    .awaiting_teleport
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if rider.teleport_id_count.load(Ordering::Acquire) != id.0 {
+                    return accepted.map(|(index, _)| index);
+                }
+                let changed = accepted.is_some() && rider.apply_legacy_look();
+                if accepted.is_some() || version < JavaMinecraftVersion::V_1_9 {
+                    rider.clear_legacy_look();
+                }
+                drop(pending);
+                if changed {
+                    rider.publish_accepted_look(id);
+                }
+                None
+            }));
+        })
+    }
+
+    /// The rider writer owns translated destinations. Commit only a position
+    /// that survived the plugin and the writer's pending-byte limit.
+    pub(crate) fn try_send_riding_position(
+        &self,
+        packet: &CPlayerPosition,
+        player: &Player,
+        before: Vector3<f64>,
+        revision: u64,
+        placement: RidingPosition,
+    ) -> bool {
+        let id = packet.teleport_id;
+        let original = packet.position;
+        let exit_world = player.world();
+        let version = self.version.load();
+        let Ok(data) = self.serialize_packet(packet) else {
+            return false;
+        };
+        let Some(transform) = self.outgoing_transform(true) else {
+            let mut awaiting = player
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *awaiting != Some((id, original)) {
+                return false;
+            }
+            let Some(vehicle) = placement.lock_current(player, revision, before, original) else {
+                if placement == RidingPosition::Retry {
+                    player.sync_detached_exit(&exit_world, id.0, revision);
+                }
+                return false;
+            };
+            let sent = self.try_enqueue_with_projection(data, None, |_| {});
+            let changed = sent && player.apply_legacy_look();
+            if sent {
+                player.finish_riding_teleport(&mut awaiting, id, Some((original, revision)));
+            }
+            drop(vehicle);
+            if sent && placement.is_exit() {
+                player.sync_vehicle_exit(original);
+                drop(awaiting);
+                player.finish_vehicle_exit(&exit_world, id.0, revision, before);
+            } else if changed {
+                drop(awaiting);
+                player.publish_accepted_look(id);
+            }
+            return sent;
+        };
+        let Some(rider) = self.player.load_full().as_ref().clone() else {
+            return false;
+        };
+        self.try_enqueue_with_projection(data, Some(transform), move |frames| {
+            let pending = *rider
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                == Some((id, original));
+            let current = pending
+                && placement
+                    .lock_current(&rider, revision, before, original)
+                    .is_some();
+            let destination = Self::project_position(frames, version, id, before, current);
+            frames.on_reserved = Some(Box::new(move |count| {
+                let accepted = destination.filter(|(index, _)| *index < count);
+                let reject = accepted.map(|(index, _)| index);
+                let mut awaiting = rider
+                    .awaiting_teleport
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if *awaiting != Some((id, original)) {
+                    return reject;
+                }
+                let entity = rider.get_entity();
+                let Some(vehicle) = placement.lock_current(&rider, revision, before, original)
+                else {
+                    rider.reject_riding_position(&mut awaiting, id, revision);
+                    if placement != RidingPosition::Seat {
+                        rider.sync_detached_exit(&exit_world, id.0, revision);
+                        drop(awaiting);
+                        rider.finish_vehicle_exit(&exit_world, id.0, revision, before);
+                    }
+                    return reject;
+                };
+                let accepted = accepted.map(|(_, pos)| pos);
+                let confirms = version >= JavaMinecraftVersion::V_1_9;
+                let position = accepted.unwrap_or(original);
+                let commit = placement == RidingPosition::BoatExit
+                    || (placement != RidingPosition::Seat && !confirms && position != original);
+                if commit {
+                    entity.set_pos(position);
+                }
+                let changed = accepted.is_some() && rider.apply_legacy_look();
+                rider.finish_riding_teleport(
+                    &mut awaiting,
+                    id,
+                    accepted.map(|pos| (pos, revision)),
+                );
+                drop(vehicle);
+                if placement.is_exit() || commit {
+                    // A confirming non-boat rider applies a rewritten target on acknowledgement.
+                    rider.sync_vehicle_exit(entity.pos.load());
+                    drop(awaiting);
+                    rider.finish_vehicle_exit(&exit_world, id.0, revision, before);
+                } else if changed {
+                    drop(awaiting);
+                    rider.publish_accepted_look(id);
+                }
+                None
+            }));
+        })
+    }
+
+    fn project_position(
+        frames: &mut Transformed,
+        version: JavaMinecraftVersion,
+        id: VarInt,
+        before: Vector3<f64>,
+        current: bool,
+    ) -> Option<(usize, Vector3<f64>)> {
+        let mut destination = None;
+        let mut kept = 0;
+        let mut keep = |data: &Bytes, primary| {
+            let Ok(position) = Self::read_riding_destination(data, version, id, before) else {
+                return false;
+            };
+            if (primary || position.is_some()) && (!current || destination.is_some()) {
+                return false;
+            }
+            if let Some(position) = position {
+                destination = Some((kept, position));
+            }
+            kept += 1;
+            true
+        };
+        if !frames.packet.as_ref().is_some_and(|data| keep(data, true)) {
+            frames.packet = None;
+        }
+        frames.extras.retain(|data| keep(data, false));
+        destination
+    }
+
+    fn read_riding_destination(
+        mut payload: &[u8],
+        version: JavaMinecraftVersion,
+        teleport_id: VarInt,
+        before_teleport: Vector3<f64>,
+    ) -> Result<Option<Vector3<f64>>, ()> {
+        let id = payload.get_var_int().map_err(|_| ())?;
+        if CPlayerPosition::wire_id(version) != Some(id.0) {
+            return Ok(None);
+        }
+        let position = CPlayerPosition::read(&mut payload, &version).map_err(|_| ())?;
+        if !payload.is_empty()
+            || (version >= JavaMinecraftVersion::V_1_9 && position.teleport_id != teleport_id)
+        {
+            return Err(());
+        }
+        let mut destination = position.position;
+        for relative in &position.relatives {
+            match relative {
+                PositionFlag::X => destination.x += before_teleport.x,
+                PositionFlag::Y => destination.y += before_teleport.y,
+                PositionFlag::Z => destination.z += before_teleport.z,
+                _ => {}
+            }
+        }
+        (destination.x.is_finite() && destination.y.is_finite() && destination.z.is_finite())
+            .then_some(Some(destination))
+            .ok_or(())
+    }
+
     pub async fn send_packet<P: ClientPacket>(&self, packet: &P) {
         if let Ok(data) = self.serialize_packet(packet) {
             self.send_packet_now(data).await;
@@ -1305,8 +1721,8 @@ impl JavaClient {
             id if id == SMoveVehicle::to_id(version) => {
                 self.handle_move_vehicle(
                     player,
-                    &SMoveVehicle::read(&mut payload, &version)?,
                     server,
+                    &SMoveVehicle::read(&mut payload, &version)?,
                 );
             }
             id if id == SPaddleBoat::to_id(version) => {

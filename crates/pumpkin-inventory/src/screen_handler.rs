@@ -29,18 +29,16 @@ use crate::{
     container_click::MouseClick,
     player::player_inventory::PlayerInventory,
     slot::{NormalSlot, Slot},
-    sync_handler::{SyncHandler, TrackedStack},
+    sync_handler::{ScreenPacket, ScreenUpdateContext, SyncHandler, TrackedStack},
 };
 use crate::{
     inventory::{ComparableInventory, Inventory},
     window_property::PropertyDelegate,
 };
+use pumpkin_data::data_component_impl::BundleContentsImpl;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{
-    Enchantment,
-    data_component_impl::{EquipmentSlot, EquipmentType, EquippableImpl},
-    screen::WindowType,
-    sound::Sound,
+    Enchantment, data_component_impl::EquipmentSlot, screen::WindowType, sound::Sound,
     statistic::StatisticCategory,
 };
 use pumpkin_protocol::{
@@ -71,7 +69,7 @@ pub const fn player_screen_equipment_slot(screen_slot: usize) -> Option<Equipmen
     }
 }
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::{any::Any, collections::HashMap, sync::Arc};
 use tracing::warn;
 
@@ -196,14 +194,52 @@ pub trait InventoryPlayer: Send + Sync {
         window_type: Option<WindowType>,
     );
 
+    /// Implementations that invoke callbacks must override this method and
+    /// acquire the delivery guard after callbacks, immediately before enqueue.
+    fn enqueue_screen_packet(
+        &self,
+        packet: ScreenPacket<'_>,
+        is_current: Option<ScreenUpdateContext<'_>>,
+    ) {
+        let _delivery = match is_current {
+            Some(context) => match context.lock_if_current() {
+                Some(guard) => Some(guard),
+                None => return,
+            },
+            None => None,
+        };
+        match packet {
+            ScreenPacket::Content(packet, window) => self.enqueue_inventory_packet(&packet, window),
+            ScreenPacket::Slot(packet, window, slots) => {
+                self.enqueue_slot_packet(&packet, window, slots);
+            }
+            ScreenPacket::Cursor(packet) => self.enqueue_cursor_packet(&packet),
+            ScreenPacket::Property(packet, window) => self.enqueue_property_packet(&packet, window),
+        }
+    }
+
     /// Sends a player inventory slot update.
     fn enqueue_slot_set_packet(&self, packet: &CSetPlayerInventory);
+
+    /// Whether authoritative inventory packets distinguish otherwise equal stacks by network ID.
+    fn uses_stack_network_ids(&self) -> bool {
+        false
+    }
 
     /// Sends a selected slot update.
     fn enqueue_set_held_item_packet(&self, packet: &CSetSelectedSlot);
 
     /// Sends an equipment change packet.
     fn enqueue_equipment_change(&self, slot: &EquipmentSlot, stack: &ItemStack);
+
+    fn enqueue_equipment_transition(
+        &self,
+        slot: &EquipmentSlot,
+        _previous: &ItemStack,
+        stack: &ItemStack,
+    ) {
+        self.enqueue_equipment_change(slot, stack);
+    }
 
     /// Awards experience points to the player (used for furnace smelting, etc.)
     fn award_experience(&self, amount: i32);
@@ -380,6 +416,7 @@ pub trait ScreenHandler: Send + Sync {
     fn set_received_stack(&mut self, slot: usize, stack: ItemStack) {
         let behaviour = self.get_behaviour_mut();
         behaviour.previous_tracked_stacks[slot].set_received_stack(stack);
+        behaviour.invalidate_sync();
     }
 
     /// Records a received cursor hash (for sync tracking).
@@ -471,6 +508,7 @@ pub trait ScreenHandler: Send + Sync {
     /// Captures current slot states and sends a full update packet.
     fn sync_state(&mut self) {
         let behaviour = self.get_behaviour_mut();
+        behaviour.needs_full_sync = false;
         let mut previous_tracked_stacks = Vec::new();
 
         for i in 0..behaviour.slots.len() {
@@ -576,7 +614,11 @@ pub trait ScreenHandler: Send + Sync {
         if !behaviour.disable_sync {
             let prev_stack = &mut behaviour.previous_tracked_stacks[slot];
 
-            if !prev_stack.is_in_sync(&stack) {
+            let compare_uid = behaviour
+                .sync_handler
+                .as_ref()
+                .is_some_and(|sync| sync.uses_stack_network_ids());
+            if !prev_stack.is_in_sync_with_identity(&stack, compare_uid) {
                 prev_stack.set_received_stack(stack.clone());
                 let next_revision = behaviour.next_revision();
                 if let Some(sync_handler) = behaviour.sync_handler.as_ref() {
@@ -594,12 +636,19 @@ pub trait ScreenHandler: Send + Sync {
                 .cursor_stack
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !behaviour.previous_cursor_stack.is_in_sync(&cursor_stack) {
+            let compare_uid = behaviour
+                .sync_handler
+                .as_ref()
+                .is_some_and(|sync| sync.uses_stack_network_ids());
+            if !behaviour
+                .previous_cursor_stack
+                .is_in_sync_with_identity(&cursor_stack, compare_uid)
+            {
                 behaviour
                     .previous_cursor_stack
                     .set_received_stack(cursor_stack.clone());
                 if let Some(sync_handler) = behaviour.sync_handler.as_ref() {
-                    sync_handler.update_cursor_stack(&cursor_stack);
+                    sync_handler.update_cursor_stack(behaviour, &cursor_stack);
                 }
             }
         }
@@ -607,6 +656,10 @@ pub trait ScreenHandler: Send + Sync {
 
     /// Sends all content updates to listeners and sync handler.
     fn send_content_updates(&mut self) {
+        if self.get_behaviour().needs_full_sync && !self.get_behaviour().disable_sync {
+            self.update_to_client();
+            return;
+        }
         let slots_len = self.get_behaviour().slots.len();
 
         for i in 0..slots_len {
@@ -766,15 +819,17 @@ pub trait ScreenHandler: Send + Sync {
         }
         let slot = slots[slot_index].clone();
         let mut stack = slot.get_stack();
-        if stack
-            .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
-            .is_none()
-        {
+        if slot_index < self.get_behaviour().vehicle_slots {
+            update_vehicle_bundle(slot.as_ref(), &stack, |bundle| {
+                bundle.toggle_selected_item(selected_item_index);
+                true
+            });
             return;
         }
-        if let Some(bundle) =
-            stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
-        {
+        if stack.get_data_component::<BundleContentsImpl>().is_none() {
+            return;
+        }
+        if let Some(bundle) = stack.get_data_component_mut::<BundleContentsImpl>() {
             bundle.toggle_selected_item(selected_item_index);
             slot.get_inventory().set_stack(slot.get_index(), stack);
         }
@@ -844,11 +899,15 @@ pub trait ScreenHandler: Send + Sync {
                     continue;
                 }
 
-                let taken_stack = slot.safe_take(
-                    item_stack.item_count.min(to_pick_up),
-                    cursor_stack.get_max_stack_size() - cursor_stack.item_count,
-                    player,
-                );
+                let taken_stack = if index < behavior.vehicle_slots {
+                    take_vehicle_stack(slot.as_ref(), &item_stack, to_pick_up, player)
+                } else {
+                    slot.safe_take(
+                        item_stack.item_count.min(to_pick_up),
+                        cursor_stack.get_max_stack_size() - cursor_stack.item_count,
+                        player,
+                    )
+                };
                 to_pick_up -= taken_stack.item_count;
                 cursor_stack.increment(taken_stack.item_count);
             }
@@ -925,12 +984,18 @@ pub trait ScreenHandler: Send + Sync {
                             )
                             .min(cursor_stack.item_count);
                         if inserting_count > 0 {
-                            let mut new_stack = stack;
+                            let mut new_stack = stack.clone();
                             if new_stack.is_empty() {
                                 new_stack = cursor_stack.copy_with_count(0);
                             }
                             new_stack.increment(inserting_count);
-                            slot.set_stack(new_stack);
+                            if (*slot_index as usize) < behaviour.vehicle_slots {
+                                if !replace_vehicle_stack(slot.as_ref(), &stack, &new_stack) {
+                                    continue;
+                                }
+                            } else {
+                                slot.set_stack(new_stack);
+                            }
                             if drag_button != 2 {
                                 cursor_stack.decrement(inserting_count);
                             }
@@ -960,6 +1025,19 @@ pub trait ScreenHandler: Send + Sync {
                 let slot = self.get_behaviour().slots[slot_index as usize].clone();
                 let prev_stack = slot.get_cloned_stack();
                 if !prev_stack.is_empty() {
+                    if (slot_index as usize) < self.get_behaviour().vehicle_slots {
+                        let amount = if button == 1 {
+                            prev_stack.item_count
+                        } else {
+                            1
+                        };
+                        let dropped =
+                            take_vehicle_stack(slot.as_ref(), &prev_stack, amount, player);
+                        if !dropped.is_empty() {
+                            self.get_behaviour_mut().drop_item(player, dropped, true);
+                        }
+                        return;
+                    }
                     if button == 1 {
                         // Throw all
                         while slot
@@ -970,30 +1048,21 @@ pub trait ScreenHandler: Send + Sync {
                             if drop_stack.is_empty() {
                                 break;
                             }
-                            player.drop_item(drop_stack, true);
+                            self.get_behaviour_mut().drop_item(player, drop_stack, true);
                         }
                     } else {
                         let drop_stack = slot.safe_take(1, u8::MAX, player);
                         if !drop_stack.is_empty() {
-                            player.drop_item(drop_stack, true);
+                            self.get_behaviour_mut().drop_item(player, drop_stack, true);
                         }
                     }
-                    if self.window_type().is_none() {
+                    if !self.get_behaviour().defers_equipment && self.window_type().is_none() {
                         let remaining = slot.get_cloned_stack();
-                        if (5..9).contains(&slot_index) && remaining.is_empty() {
-                            let eq_slot = prev_stack
-                                .get_data_component::<EquippableImpl>()
-                                .map_or(&EquipmentSlot::MAIN_HAND, |e| e.slot);
-                            player.enqueue_equipment_change(eq_slot, ItemStack::EMPTY);
-                        } else if slot_index == OFF_HAND_SCREEN_SLOT {
-                            player.enqueue_equipment_change(
-                                &EquipmentSlot::OFF_HAND,
-                                if remaining.is_empty() {
-                                    ItemStack::EMPTY
-                                } else {
-                                    &remaining
-                                },
-                            );
+                        if let Some(slot) = player_screen_equipment_slot(slot_index as usize)
+                            && (remaining.uid != prev_stack.uid
+                                || !remaining.are_equal(&prev_stack))
+                        {
+                            player.enqueue_equipment_transition(&slot, &prev_stack, &remaining);
                         }
                     }
                 }
@@ -1029,13 +1098,14 @@ pub trait ScreenHandler: Send + Sync {
                     .cursor_stack
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !cursor_stack.is_empty() {
-                    if click_type == MouseClick::Left {
-                        player.drop_item(cursor_stack.clone(), true);
-                        *cursor_stack = ItemStack::EMPTY.clone();
-                    } else {
-                        player.drop_item(cursor_stack.split(1), true);
-                    }
+                let dropped = if click_type == MouseClick::Left {
+                    std::mem::replace(&mut *cursor_stack, ItemStack::EMPTY.clone())
+                } else {
+                    cursor_stack.split(1)
+                };
+                drop(cursor_stack);
+                if !dropped.is_empty() {
+                    self.get_behaviour_mut().drop_item(player, dropped, true);
                 }
             } else if action_type == SlotActionType::QuickMove {
                 if slot_index < 0 {
@@ -1052,12 +1122,14 @@ pub trait ScreenHandler: Send + Sync {
 
                 let mut moved_stack = self.quick_move(player, slot_index);
 
-                while !moved_stack.is_empty()
-                    && ItemStack::are_items_and_components_equal(
-                        &slot.get_cloned_stack(),
-                        &moved_stack,
-                    )
-                {
+                while !moved_stack.is_empty() {
+                    let current = slot.get_cloned_stack();
+                    // A second viewer can replace the source between partial moves.
+                    if (self.get_behaviour().vehicle_slots != 0 && current.uid != moved_stack.uid)
+                        || !current.are_items_and_components_equal(&moved_stack)
+                    {
+                        break;
+                    }
                     moved_stack = self.quick_move(player, slot_index);
                 }
             } else {
@@ -1081,25 +1153,42 @@ pub trait ScreenHandler: Send + Sync {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+                let vehicle_slot = (slot_index as usize) < self.get_behaviour().vehicle_slots;
+                let insert = |stack: ItemStack, count| {
+                    if vehicle_slot {
+                        insert_vehicle_stack(slot.as_ref(), &slot_stack, stack, count)
+                    } else {
+                        slot.insert_stack_count(stack, count)
+                    }
+                };
                 // 26.3 Bundle click overrides (`AbstractContainerMenu.tryItemClickBehaviourOverride`):
                 // 1. `BundleItem.overrideStackedOnOther` (bundle on cursor)
                 if cursor_stack
-                    .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
+                    .get_data_component::<BundleContentsImpl>()
                     .is_some()
                 {
                     if click_type == MouseClick::Left && !slot_stack.is_empty() {
                         if can_grab
                             && slot.can_take_items(player)
-                            && pumpkin_data::data_component_impl::BundleContentsImpl::can_item_be_in_bundle(&slot_stack)
+                            && BundleContentsImpl::can_item_be_in_bundle(&slot_stack)
                         {
                             let max_to_add = cursor_stack
-                                .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
+                                .get_data_component::<BundleContentsImpl>()
                                 .map_or(0, |b| b.max_amount_to_add(&slot_stack));
                             if max_to_add > 0 {
-                                let mut taken =
-                                    slot.safe_take(slot_stack.item_count, max_to_add, player);
+                                let mut taken = if vehicle_slot {
+                                    take_vehicle_stack(
+                                        slot.as_ref(),
+                                        &slot_stack,
+                                        max_to_add,
+                                        player,
+                                    )
+                                } else {
+                                    slot.safe_take(slot_stack.item_count, max_to_add, player)
+                                };
                                 if !taken.is_empty()
-                                    && let Some(bundle) = cursor_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
+                                    && let Some(bundle) =
+                                        cursor_stack.get_data_component_mut::<BundleContentsImpl>()
                                 {
                                     bundle.try_insert(&mut taken);
                                 }
@@ -1108,17 +1197,23 @@ pub trait ScreenHandler: Send + Sync {
                         slot.mark_dirty();
                         return;
                     } else if click_type == MouseClick::Right && slot_stack.is_empty() {
-                        if can_put
-                            && let Some(bundle) = cursor_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
-                            && let Some(extracted) = bundle.try_extract()
-                        {
-                            let mut remainder = if slot.can_insert(&extracted) {
-                                slot.insert_stack(extracted)
-                            } else {
-                                extracted
-                            };
-                            if !remainder.is_empty() {
-                                bundle.try_insert(&mut remainder);
+                        if can_put {
+                            // Stage extraction so a rejected deposit cannot reorder the bundle
+                            // or clear its selected entry.
+                            let mut next = cursor_stack.clone();
+                            if let Some(bundle) =
+                                next.get_data_component_mut::<BundleContentsImpl>()
+                                && let Some(extracted) = bundle.try_extract()
+                                && slot.can_insert(&extracted)
+                            {
+                                let count = extracted.item_count;
+                                let mut remainder = insert(extracted, count);
+                                if remainder.item_count < count {
+                                    if !remainder.is_empty() {
+                                        bundle.try_insert(&mut remainder);
+                                    }
+                                    *cursor_stack = next;
+                                }
                             }
                         }
                         slot.mark_dirty();
@@ -1126,78 +1221,58 @@ pub trait ScreenHandler: Send + Sync {
                     }
                 }
 
-                // 2. `BundleItem.overrideOtherStackedOnMe` (bundle in slot)
-                if slot_stack
-                    .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
-                    .is_some()
-                {
-                    if click_type == MouseClick::Left && cursor_stack.is_empty() {
-                        if slot_stack
-                            .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
-                            .is_some_and(|b| {
-                                b.selected_item
-                                    != pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX
-                            })
-                        {
-                            let mut inner_slot_stack = slot.get_stack();
-                            if let Some(bundle) = inner_slot_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>() {
-                                bundle.toggle_selected_item(
-                                    pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX,
-                                );
-                                slot.get_inventory()
-                                    .set_stack(slot.get_index(), inner_slot_stack);
+                // BundleItem.overrideOtherStackedOnMe. A vehicle slot may have
+                // changed since the click, so only spend the cursor inside its commit.
+                if let Some(contents) = slot_stack.get_data_component::<BundleContentsImpl>() {
+                    let edit = |change: &mut dyn FnMut(&mut BundleContentsImpl) -> bool| {
+                        if vehicle_slot {
+                            update_vehicle_bundle(slot.as_ref(), &slot_stack, change);
+                        } else {
+                            let mut stack = slot.get_stack();
+                            if stack
+                                .get_data_component_mut::<BundleContentsImpl>()
+                                .is_some_and(change)
+                            {
+                                slot.set_stack(stack);
                             }
                         }
-                    } else if click_type == MouseClick::Left && !cursor_stack.is_empty() {
+                    };
+                    if click_type == MouseClick::Left && !cursor_stack.is_empty() {
                         if can_put
                             && slot.allow_modification(player)
                             && slot.can_insert(&cursor_stack)
                         {
-                            let mut inner_slot_stack = slot.get_stack();
-                            if let Some(bundle) = inner_slot_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
-                                && bundle.try_insert(&mut cursor_stack)
-                            {
-                                if cursor_stack.item_count == 0 {
+                            edit(&mut |bundle| {
+                                let inserted = bundle.try_insert(&mut cursor_stack);
+                                if cursor_stack.is_empty() {
                                     *cursor_stack = ItemStack::EMPTY.clone();
                                 }
-                                slot.set_stack(inner_slot_stack);
-                            }
+                                inserted
+                            });
                         }
                         slot.mark_dirty();
                         return;
-                    } else if click_type == MouseClick::Right && cursor_stack.is_empty() {
+                    }
+                    if click_type == MouseClick::Right && cursor_stack.is_empty() {
                         if can_grab && slot.allow_modification(player) {
-                            let mut inner_slot_stack = slot.get_stack();
-                            if let Some(bundle) = inner_slot_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
-                                && let Some(extracted) = bundle.try_extract()
-                            {
+                            edit(&mut |bundle| {
+                                let Some(extracted) = bundle.try_extract() else {
+                                    return false;
+                                };
                                 *cursor_stack = extracted;
-                                slot.set_stack(inner_slot_stack);
-                            }
+                                true
+                            });
                         }
                         slot.mark_dirty();
                         return;
-                    } else if slot_stack
-                        .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
-                        .is_some_and(|b| {
-                            b.selected_item
-                                != pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX
-                        })
-                    {
-                        let mut inner_slot_stack = slot.get_stack();
-                        if let Some(bundle) = inner_slot_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>() {
-                            bundle.toggle_selected_item(
-                                pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX,
-                            );
-                            slot.get_inventory()
-                                .set_stack(slot.get_index(), inner_slot_stack);
-                        }
+                    }
+                    if contents.selected_item != BundleContentsImpl::NO_SELECTED_ITEM_INDEX {
+                        edit(&mut |bundle| {
+                            bundle.toggle_selected_item(BundleContentsImpl::NO_SELECTED_ITEM_INDEX);
+                            true
+                        });
                     }
                 }
-
-                let equipment_slot = cursor_stack
-                    .get_data_component::<EquippableImpl>()
-                    .map_or(&EquipmentSlot::MAIN_HAND, |equippable| equippable.slot);
 
                 if self.handle_slot_click(
                     player,
@@ -1211,31 +1286,12 @@ pub trait ScreenHandler: Send + Sync {
 
                 if slot_stack.is_empty() {
                     if can_put && !cursor_stack.is_empty() {
-                        if self.window_type().is_none()
-                            && equipment_slot.slot_type() == EquipmentType::HumanoidArmor
-                            && (5..9).contains(&slot_index)
-                            && slot.can_insert(&cursor_stack)
-                        {
-                            let equipped = cursor_stack.copy_with_count(1);
-                            player.enqueue_equipment_change(equipment_slot, &equipped);
-                        } else if self.window_type().is_none() && slot_index == OFF_HAND_SCREEN_SLOT
-                        {
-                            let transfer_count = if click_type == MouseClick::Left {
-                                cursor_stack.item_count
-                            } else {
-                                1
-                            };
-                            let equipped = cursor_stack.copy_with_count(transfer_count);
-                            player.enqueue_equipment_change(&EquipmentSlot::OFF_HAND, &equipped);
-                        }
-
                         let transfer_count = if click_type == MouseClick::Left {
                             cursor_stack.item_count
                         } else {
                             1
                         };
-                        *cursor_stack =
-                            slot.insert_stack_count(cursor_stack.clone(), transfer_count);
+                        *cursor_stack = insert(cursor_stack.clone(), transfer_count);
                     }
                 } else if slot.can_take_items(player) {
                     if cursor_stack.is_empty() && can_grab {
@@ -1244,33 +1300,16 @@ pub trait ScreenHandler: Send + Sync {
                         } else {
                             slot_stack.item_count.div_ceil(2)
                         };
+                        if vehicle_slot {
+                            *cursor_stack =
+                                take_vehicle_stack(slot.as_ref(), &slot_stack, take_count, player);
+                            return;
+                        }
                         let taken = slot.try_take_stack_range(take_count, u8::MAX, player);
                         if let Some(taken) = taken {
                             // Reverse order of operations, shouldn't affect anything
                             *cursor_stack = taken.clone();
                             slot.on_take_item(player, &taken);
-
-                            if self.window_type().is_none() && (5..9).contains(&slot_index) {
-                                let equipment_slot = cursor_stack
-                                    .get_data_component::<EquippableImpl>()
-                                    .map_or(&EquipmentSlot::MAIN_HAND, |equippable| {
-                                        equippable.slot
-                                    });
-                                player.enqueue_equipment_change(equipment_slot, ItemStack::EMPTY);
-                            } else if self.window_type().is_none()
-                                && slot_index == OFF_HAND_SCREEN_SLOT
-                            {
-                                // A right click leaves half the stack in the offhand
-                                let remaining = slot.get_cloned_stack();
-                                player.enqueue_equipment_change(
-                                    &EquipmentSlot::OFF_HAND,
-                                    if remaining.is_empty() {
-                                        ItemStack::EMPTY
-                                    } else {
-                                        &remaining
-                                    },
-                                );
-                            }
                         }
                     } else if can_put && slot.can_insert(&cursor_stack) {
                         let matching_stack =
@@ -1278,35 +1317,42 @@ pub trait ScreenHandler: Send + Sync {
                         if !matching_stack && !can_grab {
                             return;
                         }
-                        if self.window_type().is_none()
-                            && equipment_slot.slot_type() == EquipmentType::HumanoidArmor
-                            && (5..9).contains(&slot_index)
-                        {
-                            player.enqueue_equipment_change(equipment_slot, &cursor_stack);
-                        } else if self.window_type().is_none() && slot_index == OFF_HAND_SCREEN_SLOT
-                        {
-                            player
-                                .enqueue_equipment_change(&EquipmentSlot::OFF_HAND, &cursor_stack);
-                        }
-
                         if matching_stack {
                             let insert_count = if click_type == MouseClick::Left {
                                 cursor_stack.item_count
                             } else {
                                 1
                             };
-                            *cursor_stack =
-                                slot.insert_stack_count(cursor_stack.clone(), insert_count);
+                            *cursor_stack = insert(cursor_stack.clone(), insert_count);
                         } else if cursor_stack.item_count
                             <= slot.get_max_item_count_for_stack(&cursor_stack)
                         {
                             let old_cursor_stack = cursor_stack.clone();
-                            *cursor_stack = slot_stack;
-                            slot.set_stack(old_cursor_stack);
+                            if (slot_index as usize) < self.get_behaviour().vehicle_slots {
+                                if !replace_vehicle_stack(
+                                    slot.as_ref(),
+                                    &slot_stack,
+                                    &old_cursor_stack,
+                                ) {
+                                    return;
+                                }
+                            } else {
+                                slot.set_stack(old_cursor_stack);
+                            }
+                            *cursor_stack = slot_stack.clone();
                         }
                     } else if can_grab
                         && ItemStack::are_items_and_components_equal(&slot_stack, &cursor_stack)
                     {
+                        if vehicle_slot {
+                            let room = cursor_stack
+                                .get_max_stack_size()
+                                .saturating_sub(cursor_stack.item_count);
+                            let taken =
+                                take_vehicle_stack(slot.as_ref(), &slot_stack, room, player);
+                            cursor_stack.increment(taken.item_count);
+                            return;
+                        }
                         let taken = slot.try_take_stack_range(
                             slot_stack.item_count,
                             cursor_stack
@@ -1322,6 +1368,19 @@ pub trait ScreenHandler: Send + Sync {
                     }
                 }
 
+                if !self.get_behaviour().defers_equipment
+                    && self.window_type().is_none()
+                    && let Some(equipment_slot) = player_screen_equipment_slot(slot_index as usize)
+                {
+                    let equipped = slot.get_cloned_stack();
+                    if equipped.uid != slot_stack.uid || !equipped.are_equal(&slot_stack) {
+                        player.enqueue_equipment_transition(
+                            &equipment_slot,
+                            &slot_stack,
+                            &equipped,
+                        );
+                    }
+                }
                 slot.mark_dirty();
             }
         } else if action_type == SlotActionType::Swap && ((0..9).contains(&button) || button == 40)
@@ -1333,10 +1392,82 @@ pub trait ScreenHandler: Send + Sync {
             let mut button_stack = player_inventory.get_stack(button as usize);
             let source_slot = self.get_behaviour().slots[slot_index as usize].clone();
             let source_stack = source_slot.get_cloned_stack();
+            let direct = !self.get_behaviour().defers_equipment;
+            let vehicle_slot = (slot_index as usize) < self.get_behaviour().vehicle_slots;
+            let source_equipment = if !vehicle_slot && direct && self.window_type().is_none() {
+                if slot_index == 36 + i32::from(player_inventory.get_selected_slot()) {
+                    Some(EquipmentSlot::MAIN_HAND)
+                } else {
+                    player_screen_equipment_slot(slot_index as usize)
+                }
+            } else {
+                None
+            };
+            let button_equipment = if !direct {
+                None
+            } else if button == 40 {
+                Some(EquipmentSlot::OFF_HAND)
+            } else if i32::from(player_inventory.get_selected_slot()) == button {
+                Some(EquipmentSlot::MAIN_HAND)
+            } else {
+                None
+            };
+            let button_before = button_equipment.as_ref().map(|_| button_stack.clone());
             let can_put = self.get_behaviour().can_put_in_slot(slot_index as usize);
             let can_grab = self.get_behaviour().can_grab_from_slot(slot_index as usize);
 
-            if !button_stack.is_empty() || !source_stack.is_empty() {
+            if vehicle_slot {
+                if (!source_stack.is_empty() && (!can_grab || !source_slot.can_take_items(player)))
+                    || (!button_stack.is_empty()
+                        && (!can_put || !source_slot.can_insert(&button_stack)))
+                {
+                    return;
+                }
+                let max = source_slot.get_max_item_count_for_stack(&button_stack);
+                let mut remainder = button_stack.clone();
+                let partial = button_stack.item_count > max;
+                let incoming = if partial {
+                    remainder.split(max)
+                } else {
+                    button_stack.clone()
+                };
+                let outgoing = if partial {
+                    remainder
+                } else {
+                    source_stack.clone()
+                };
+                let changed = source_slot.get_inventory().update_stack(
+                    source_slot.get_index(),
+                    &mut |current| {
+                        if !crate::mount_screen_handler::same_stack(current, &source_stack) {
+                            return false;
+                        }
+                        if !player_inventory.try_replace_button(
+                            button as usize,
+                            &button_stack,
+                            outgoing.clone(),
+                        ) {
+                            return false;
+                        }
+                        *current = incoming.clone();
+                        true
+                    },
+                );
+                if !changed {
+                    return;
+                }
+                source_slot.mark_dirty();
+                if !source_stack.is_empty() {
+                    source_slot.on_take_item(player, &source_stack);
+                    if partial {
+                        let mut displaced = source_stack.clone();
+                        player_inventory.insert_stack_anywhere(&mut displaced);
+                        if !displaced.is_empty() {
+                            self.get_behaviour_mut().drop_item(player, displaced, true);
+                        }
+                    }
+                }
+            } else if !button_stack.is_empty() || !source_stack.is_empty() {
                 if button_stack.is_empty() {
                     if can_grab && source_slot.can_take_items(player) {
                         player_inventory.set_stack(button as usize, source_stack.clone());
@@ -1366,16 +1497,29 @@ pub trait ScreenHandler: Send + Sync {
                         player_inventory.set_stack(button as usize, button_stack);
                         source_slot.on_take_item(player, &source_stack);
 
-                        let mut displaced_stack = source_stack;
+                        let mut displaced_stack = source_stack.clone();
                         player_inventory.insert_stack_anywhere(&mut displaced_stack);
                         if !displaced_stack.is_empty() {
-                            player.drop_item(displaced_stack, true);
+                            self.get_behaviour_mut()
+                                .drop_item(player, displaced_stack, true);
                         }
                     } else {
                         player_inventory.set_stack(button as usize, source_stack.clone());
                         source_slot.set_stack(button_stack);
                         source_slot.on_take_item(player, &source_stack);
                     }
+                }
+            }
+            if let Some(slot) = source_equipment {
+                let after = source_slot.get_cloned_stack();
+                if source_stack.uid != after.uid || !source_stack.are_equal(&after) {
+                    player.enqueue_equipment_transition(&slot, &source_stack, &after);
+                }
+            }
+            if let Some((slot, before)) = button_equipment.zip(button_before) {
+                let after = player_inventory.get_stack(button as usize);
+                if before.uid != after.uid || !before.are_equal(&after) {
+                    player.enqueue_equipment_transition(&slot, &before, &after);
                 }
             }
         }
@@ -1400,6 +1544,18 @@ pub trait ScreenHandlerListener: Send + Sync {
 }
 
 pub type SharedScreenHandler = Arc<Mutex<dyn ScreenHandler>>;
+
+/// Maps a slot in the personal screen to a physical player inventory index.
+#[must_use]
+pub const fn player_screen_inventory_index(slot: i32) -> Option<usize> {
+    match slot {
+        5..=8 => Some((44 - slot) as usize),
+        9..=35 => Some(slot as usize),
+        36..=44 => Some((slot - 36) as usize),
+        45 => Some(PlayerInventory::OFF_HAND_SLOT),
+        _ => None,
+    }
+}
 
 pub trait ScreenHandlerFactory: Send + Sync {
     fn create_screen_handler(
@@ -1431,8 +1587,15 @@ pub struct ScreenHandlerBehaviour {
     pub previous_cursor_stack: TrackedStack,
     /// Revision counter for sync tracking (increments on each change).
     pub revision: AtomicU32,
+    // The wire revision does not move for cursor and property updates.
+    pub(crate) sync_epoch: AtomicU64,
+    pub(crate) needs_full_sync: bool,
     /// Whether sync is temporarily disabled (for batch operations).
     pub disable_sync: bool,
+    /// Number of leading slots belonging to a shared mount or vehicle.
+    pub vehicle_slots: usize,
+    pub(crate) defers_equipment: bool,
+    deferred_effects: Vec<ScreenEffect>,
     /// Container properties (furnace progress, enchantment levels, etc.).
     pub properties: Vec<ScreenProperty>,
     /// Tracked property values for detecting changes.
@@ -1447,6 +1610,18 @@ pub struct ScreenHandlerBehaviour {
     pub allow_put_items: bool,
     /// Number of slots that belong to the container (not the player inventory).
     pub container_slots: usize,
+}
+
+/// A committed item drop awaiting publication outside the screen lock.
+pub struct ScreenEffect {
+    stack: ItemStack,
+    retain: bool,
+}
+
+impl ScreenEffect {
+    pub fn publish(self, player: &dyn InventoryPlayer) {
+        player.drop_item(self.stack, self.retain);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1476,7 +1651,12 @@ impl ScreenHandlerBehaviour {
             previous_tracked_stacks: Vec::new(),
             previous_cursor_stack: TrackedStack::EMPTY,
             revision: AtomicU32::new(0),
+            sync_epoch: AtomicU64::new(0),
+            needs_full_sync: false,
             disable_sync: false,
+            vehicle_slots: 0,
+            defers_equipment: false,
+            deferred_effects: Vec::new(),
             properties: Vec::new(),
             tracked_property_values: Vec::new(),
             window_type,
@@ -1487,18 +1667,171 @@ impl ScreenHandlerBehaviour {
         }
     }
 
-    const fn can_put_in_slot(&self, index: usize) -> bool {
+    /// Starts capturing packets for an action whose caller owns the handler lock.
+    pub fn defer_updates(&mut self) -> Option<Arc<SyncHandler>> {
+        self.defers_equipment = true;
+        let previous = self.sync_handler.take();
+        self.sync_handler = previous
+            .as_ref()
+            .map(|handler| Arc::new(handler.deferred()));
+        previous
+    }
+
+    pub const fn finish_deferred_updates(
+        &mut self,
+        previous: Option<Arc<SyncHandler>>,
+    ) -> Option<Arc<SyncHandler>> {
+        self.defers_equipment = false;
+        std::mem::replace(&mut self.sync_handler, previous)
+    }
+
+    /// Records a committed drop for publication after the caller releases the
+    /// screen lock. Direct screen API calls retain their immediate behavior.
+    pub fn drop_item(&mut self, player: &dyn InventoryPlayer, stack: ItemStack, retain: bool) {
+        if self.defers_equipment {
+            self.deferred_effects.push(ScreenEffect { stack, retain });
+        } else {
+            player.drop_item(stack, retain);
+        }
+    }
+
+    #[must_use]
+    pub fn take_deferred_effects(&mut self) -> Vec<ScreenEffect> {
+        std::mem::take(&mut self.deferred_effects)
+    }
+
+    pub const fn can_put_in_slot(&self, index: usize) -> bool {
         index >= self.container_slots || self.allow_put_items
     }
 
-    const fn can_grab_from_slot(&self, index: usize) -> bool {
+    pub const fn can_grab_from_slot(&self, index: usize) -> bool {
         index >= self.container_slots || self.allow_grab_items
+    }
+
+    #[must_use]
+    pub fn sync_epoch(&self) -> u64 {
+        self.sync_epoch.load(Ordering::Relaxed)
+    }
+
+    /// Retires captured packet batches when a client action commits a change.
+    pub fn invalidate_sync(&self) {
+        self.sync_epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Sends the full menu state the next time content is synchronized.
+    pub const fn request_full_sync(&mut self) {
+        self.needs_full_sync = true;
     }
 
     pub fn next_revision(&self) -> u32 {
         self.revision.fetch_add(1, Ordering::Relaxed);
         self.revision.fetch_and(32767, Ordering::Relaxed) & 32767
     }
+}
+
+fn replace_vehicle_stack(slot: &dyn Slot, expected: &ItemStack, replacement: &ItemStack) -> bool {
+    let changed = slot
+        .get_inventory()
+        .update_stack(slot.get_index(), &mut |current| {
+            if !crate::mount_screen_handler::same_stack(current, expected) {
+                return false;
+            }
+            *current = replacement.clone();
+            true
+        });
+    if changed {
+        slot.mark_dirty();
+    }
+    changed
+}
+
+fn update_vehicle_bundle(
+    slot: &dyn Slot,
+    expected: &ItemStack,
+    mut change: impl FnMut(&mut BundleContentsImpl) -> bool,
+) {
+    if slot
+        .get_inventory()
+        .update_stack(slot.get_index(), &mut |current| {
+            if !crate::mount_screen_handler::same_stack(current, expected) {
+                return false;
+            }
+            let mut next = current.clone();
+            if !next
+                .get_data_component_mut::<BundleContentsImpl>()
+                .is_some_and(&mut change)
+            {
+                return false;
+            }
+            *current = next;
+            true
+        })
+    {
+        slot.mark_dirty();
+    }
+}
+
+fn take_vehicle_stack(
+    slot: &dyn Slot,
+    expected: &ItemStack,
+    count: u8,
+    player: &dyn InventoryPlayer,
+) -> ItemStack {
+    if count > 0 && !expected.is_empty() && slot.can_take_items(player) {
+        // Bundle equality ignores the selected entry. Split the live stack
+        // so the cursor observes selection changes made by this same click.
+        let mut taken = ItemStack::EMPTY.clone();
+        if slot
+            .get_inventory()
+            .update_stack(slot.get_index(), &mut |current| {
+                if !crate::mount_screen_handler::same_stack(current, expected) {
+                    return false;
+                }
+                taken = current.split(count);
+                if current.is_empty() {
+                    *current = ItemStack::EMPTY.clone();
+                }
+                true
+            })
+        {
+            slot.on_take_item(player, &taken);
+            return taken;
+        }
+    }
+    ItemStack::EMPTY.clone()
+}
+
+fn insert_vehicle_stack(
+    slot: &dyn Slot,
+    expected: &ItemStack,
+    mut stack: ItemStack,
+    count: u8,
+) -> ItemStack {
+    if !slot.can_insert(&stack)
+        || (!expected.is_empty() && !expected.are_items_and_components_equal(&stack))
+    {
+        return stack;
+    }
+    let amount = count.min(stack.item_count).min(
+        slot.get_max_item_count_for_stack(&stack)
+            .saturating_sub(expected.item_count),
+    );
+    if amount > 0 {
+        let updated = if expected.is_empty() {
+            stack.copy_with_count(amount)
+        } else {
+            let mut merged = expected.clone();
+            merged.increment(amount);
+            merged
+        };
+        if replace_vehicle_stack(slot, expected, &updated) {
+            stack.decrement(amount);
+            if stack.is_empty() {
+                return ItemStack::EMPTY.clone();
+            }
+        }
+    }
+    stack
 }
 
 #[cfg(test)]

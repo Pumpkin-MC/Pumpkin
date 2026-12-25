@@ -16,7 +16,123 @@ use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_util::random::RandomImpl;
 use rand::{RngExt, rng};
 
+use pumpkin_protocol::bedrock::client::play_sound::CPlaySound;
 impl World {
+    pub(crate) fn play_cart_use_sound(
+        &self,
+        actor: &Player,
+        sound: &pumpkin_data::data_component_impl::IdOr<
+            pumpkin_data::data_component_impl::SoundEvent,
+        >,
+        category: SoundCategory,
+        position: &Vector3<f64>,
+        volume: f32,
+        pitch: f32,
+    ) {
+        use pumpkin_data::data_component_impl::IdOr as DataSound;
+
+        let (name, fixed_range) = match sound {
+            DataSound::Id(id) => (id.to_name(), None),
+            DataSound::Value(sound) => (sound.sound_name.as_str(), sound.range),
+        };
+        let range = f64::from(fixed_range.unwrap_or_else(|| volume.max(1.0) * 16.0));
+        let players = self.players.load();
+        let recipients = players.iter().filter(|player| {
+            player.gameprofile.id != actor.gameprofile.id
+                && player.position().squared_distance_to_vec(position) < range * range
+        });
+        let java = CSoundEffect::new(
+            data_to_proto_sound(sound),
+            category,
+            position,
+            volume,
+            pitch,
+            rng().random::<i64>(),
+        );
+        Self::broadcast_java_players(&java, recipients.clone());
+
+        let name = match name.strip_prefix("minecraft:").unwrap_or(name) {
+            "entity.generic.eat" => "random.eat",
+            "entity.generic.drink" => "random.drink",
+            "item.honey_bottle.drink" => "random.drink_honey",
+            "item.spear_wood.use" => "item.wooden_spear.use",
+            name => name,
+        };
+        let bedrock = CPlaySound::once(name, position, volume, pitch);
+        Self::broadcast_bedrock_grouped(
+            &bedrock,
+            recipients.filter_map(|player| player.client.bedrock()),
+        );
+    }
+
+    pub(crate) fn play_bedrock_named_sound(
+        &self,
+        name: &str,
+        position: &Vector3<f64>,
+        volume: f32,
+        pitch: f32,
+    ) {
+        let range = f64::from(volume.max(1.0)) * 16.0;
+        let players = self.players.load_full();
+        let recipients = players.iter().filter_map(|player| {
+            let client = player.client.bedrock()?;
+            (player.position().squared_distance_to_vec(position) < range * range).then_some(client)
+        });
+        Self::broadcast_bedrock_grouped(
+            &CPlaySound::once(name, position, volume, pitch),
+            recipients,
+        );
+    }
+
+    pub(crate) fn broadcast_bedrock_level_sound_if(
+        &self,
+        position: &Vector3<f64>,
+        packet: &CLevelSoundEvent,
+        sound_is_current: impl Fn() -> bool,
+    ) {
+        use pumpkin_protocol::Packet;
+        use pumpkin_protocol::serial::PacketRead;
+
+        let chunk_pos = BlockPos::floored_v(*position).chunk_position();
+        let same_sound = |data: &bytes::Bytes| {
+            let Some((id, fields)) = crate::net::bedrock::split_raw_packet(data) else {
+                return false;
+            };
+            let mut fields = fields.as_ref();
+            i32::from(id) == CLevelSoundEvent::PACKET_ID
+                && String::read(&mut fields).is_ok_and(|sound| sound == packet.sound_event)
+                && Vector3::<f32>::read(&mut fields).is_ok()
+                && VarInt::read(&mut fields).is_ok()
+                && String::read(&mut fields).is_ok()
+                && bool::read(&mut fields).is_ok()
+                && bool::read(&mut fields).is_ok()
+                && i64::read(&mut fields).is_ok_and(|actor| actor == packet.actor_unique_id)
+        };
+        for player in self.players.load_full().iter() {
+            let recipient_is_current = || {
+                std::ptr::eq(player.world().as_ref(), self)
+                    && is_within_chebyshev_distance(
+                        chunk_pos,
+                        player.get_entity().chunk_pos.load(),
+                        1,
+                    )
+            };
+            if !sound_is_current() {
+                break;
+            }
+            if recipient_is_current()
+                && let ClientPlatform::Bedrock(client) = player.client.as_ref()
+                && let Ok(data) = client.serialize_packet(packet)
+            {
+                client.try_enqueue_packet_data_filtering(
+                    data,
+                    |_| (sound_is_current() && recipient_is_current()).then_some(()),
+                    |extra| (!same_sound(&extra)).then_some(extra),
+                );
+            }
+        }
+    }
+
     pub fn play_sound(&self, sound: Sound, category: SoundCategory, position: &Vector3<f64>) {
         self.play_sound_raw(sound as u16, category, position, 1.0, 1.0);
     }
@@ -147,16 +263,7 @@ impl World {
             actor_unique_id: 0,
             fire_at_position: None,
         };
-        let chunk_pos = BlockPos::floored_v(*position).chunk_position();
-
-        for player in self.players.load().iter() {
-            if is_within_chebyshev_distance(chunk_pos, player.get_entity().chunk_pos.load(), 1)
-                && let ClientPlatform::Bedrock(client) = player.client.as_ref()
-                && let Ok(data) = client.serialize_packet(&packet)
-            {
-                client.try_enqueue_packet(data);
-            }
-        }
+        self.broadcast_bedrock_level_sound_if(position, &packet, || true);
     }
 
     pub fn play_sound_expect(

@@ -52,3 +52,13 @@ pub mod water_animal;
 pub mod wolf;
 pub mod zombie_horse;
 pub mod zombie_nautilus;
+
+/// Shared living-mount checks from `AbstractMountInventoryMenu.stillValid`.
+fn can_use_mount_inventory(player: &super::player::Player, mount: &dyn super::EntityBase) -> bool {
+    mount.get_living_entity().is_some_and(|living| {
+        !living.entity.is_removed()
+            && !living.is_dead_or_dying()
+            && std::sync::Arc::ptr_eq(&player.world(), &living.entity.world.load())
+            && player.can_interact_with_entity(mount, 4.0)
+    })
+}

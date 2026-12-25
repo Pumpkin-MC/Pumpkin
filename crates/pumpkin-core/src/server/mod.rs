@@ -1184,12 +1184,26 @@ impl Server {
     fn load_player_world(
         &self,
         id: &uuid::Uuid,
+        client: &ClientPlatform,
     ) -> Option<(Arc<World>, Option<pumpkin_nbt::compound::NbtCompound>)> {
         if self.worlds.load().is_empty() {
             return None;
         }
         let respawn_world = self.find_respawn_dimension();
-        let Ok(Some(data)) = self.player_data_storage.load_data(id) else {
+        // An unreadable recovery marker leaves vehicle ownership undecided.
+        let Some(data) = self
+            .player_data_storage
+            .load_data(id)
+            .map_err(|_| {
+                client.try_kick(
+                    DisconnectReason::Kicked,
+                    &pumpkin_util::text::TextComponent::text(
+                        "Could not load your saved player data. Please try again later.",
+                    ),
+                );
+            })
+            .ok()?
+        else {
             return Some((respawn_world, None));
         };
         let Some(dimension_key) = data.get_string("Dimension") else {
@@ -1214,7 +1228,13 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .gamemode;
 
-        let (world, nbt) = self.load_player_world(&profile.id)?;
+        let _login = self.player_data_storage.begin_login(profile.id)?;
+        if self.get_player_by_uuid(profile.id).is_some()
+            || self.player_data_storage.is_departing(profile.id)
+        {
+            return None;
+        }
+        let (world, nbt) = self.load_player_world(&profile.id, &client)?;
 
         let mut player = Player::new(
             client,
@@ -1226,6 +1246,7 @@ impl Server {
 
         if let Some(mut nbt_data) = nbt {
             player.read_nbt(&mut nbt_data);
+            player.record_loaded_vehicle();
             // The data file itself proves this is a returning player. Older Bedrock
             // sessions could persist HasPlayedBefore as false and mask a valid Pos.
             player.has_played_before.store(true, Ordering::Relaxed);
@@ -1385,6 +1406,13 @@ impl Server {
         } else {
             uuid::Uuid::new_v4()
         };
+        let _login = self
+            .player_data_storage
+            .begin_login(id)
+            .ok_or("Player login already in progress")?;
+        if self.get_player_by_uuid(id).is_some() || self.player_data_storage.is_departing(id) {
+            return Err("The previous player session is still saving".to_owned());
+        }
         let profile = GameProfile {
             id,
             name: name.to_string(),
@@ -1407,8 +1435,13 @@ impl Server {
             player = self
                 .runtime
                 .spawn_blocking(move || {
-                    if let Ok(Some(mut data)) = server.player_data_storage.load_data(&id) {
+                    if let Some(mut data) = server
+                        .player_data_storage
+                        .load_data(&id)
+                        .map_err(|error| error.to_string())?
+                    {
                         player.read_nbt(&mut data);
+                        player.record_loaded_vehicle();
                     }
                     let mut advancements = player
                         .advancements
@@ -1418,10 +1451,10 @@ impl Server {
                         warn!("Error loading player {id}: {error}");
                     }
                     drop(advancements);
-                    player
+                    Ok::<_, String>(player)
                 })
                 .await
-                .map_err(|error| format!("Failed to load simulated player: {error}"))?;
+                .map_err(|error| format!("Failed to load simulated player: {error}"))??;
         }
         if self.get_player_by_name(name).is_some() {
             return Err(format!("Player '{name}' is already online"));
@@ -2039,15 +2072,15 @@ impl Server {
             world.flush_block_updates();
 
             let players = world.players.load();
-            players.par_iter().for_each(|player| {
-                player.process_inbound_packets();
-            });
+            let vehicle_rides = world.capture_vehicle_rides(&players);
+            World::process_player_packets(&players);
             for player in world.players_in_credits.load().iter() {
                 player.process_inbound_packets();
             }
             players.par_iter().for_each(|player| {
                 player.tick(self);
             });
+            world.record_vehicle_rides(vehicle_rides);
         }
     }
 

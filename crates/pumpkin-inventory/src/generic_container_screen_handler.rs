@@ -121,6 +121,8 @@ pub fn create_hopper(
     )
 }
 
+type ContainerValidityCheck = Box<dyn Fn(&dyn InventoryPlayer) -> bool + Send + Sync>;
+
 /// Generic container screen handler.
 ///
 /// Handles simple grid-based containers without special behaviors.
@@ -134,6 +136,7 @@ pub struct GenericContainerScreenHandler {
     pub columns: u8,
     /// Whether the opener is in spectator mode.
     pub is_spectator: bool,
+    pub validity_check: Option<ContainerValidityCheck>,
     viewer_registered: bool,
     /// Core screen handler behavior (slots, sync ID, listeners).
     behaviour: ScreenHandlerBehaviour,
@@ -164,6 +167,7 @@ impl GenericContainerScreenHandler {
             rows,
             columns,
             is_spectator,
+            validity_check: None,
             viewer_registered: !is_spectator,
             behaviour: ScreenHandlerBehaviour::new(sync_id, Some(screen_type)),
         };
@@ -209,6 +213,12 @@ impl ScreenHandler for GenericContainerScreenHandler {
         &mut self.behaviour
     }
 
+    fn can_use(&self, player: &dyn InventoryPlayer) -> bool {
+        self.validity_check
+            .as_ref()
+            .is_none_or(|check| check(player))
+    }
+
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
         self.default_on_closed(player);
         if std::mem::take(&mut self.viewer_registered) {
@@ -220,7 +230,13 @@ impl ScreenHandler for GenericContainerScreenHandler {
     ///
     /// - From container: Move to player inventory (end first)
     /// - From player inventory: Move to container (start first)
-    fn quick_move(&mut self, _player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
+    fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
+        if self.behaviour.vehicle_slots > 0 {
+            return self
+                .behaviour
+                .quick_move_vehicle(player, slot_index as usize, 0)
+                .unwrap_or_else(|| ItemStack::EMPTY.clone());
+        }
         let mut stack_left = ItemStack::EMPTY.clone();
         // Assuming bounds check passed for slot_index by caller or within quick_move spec
         let slot = self.get_behaviour().slots[slot_index as usize].clone();
@@ -229,17 +245,18 @@ impl ScreenHandler for GenericContainerScreenHandler {
             let mut slot_stack = slot.get_stack();
             stack_left = slot_stack.clone();
 
-            if slot_index < i32::from(self.rows * 9) {
+            let container_slots = self.rows * self.columns;
+            if slot_index < i32::from(container_slots) {
                 // Move from inventory to player area (end)
                 if !self.insert_item(
                     &mut slot_stack,
-                    (self.rows * 9).into(),
+                    container_slots.into(),
                     self.get_behaviour().slots.len() as i32,
                     true,
                 ) {
                     return ItemStack::EMPTY.clone();
                 }
-            } else if !self.insert_item(&mut slot_stack, 0, (self.rows * 9).into(), false) {
+            } else if !self.insert_item(&mut slot_stack, 0, container_slots.into(), false) {
                 // Move from player area to inventory (start)
                 return ItemStack::EMPTY.clone();
             }

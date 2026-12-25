@@ -1,3 +1,4 @@
+use pumpkin_inventory::sync_handler::ScreenUpdateContext;
 pub mod nethernet;
 pub mod play;
 pub(crate) mod recipe;
@@ -24,6 +25,10 @@ use pumpkin_protocol::{
         client::{
             client_cache_miss_response::{CClientCacheMissResponse, MissingBlobData},
             disconnect::CDisconnect,
+            move_actor_absolute::CMoveActorAbsolute,
+            move_actor_delta::CMoveActorDelta,
+            move_player::CMovePlayer,
+            set_actor_motion::CSetActorMotion,
         },
         network_stack_latency::NetworkStackLatency,
         packet_decoder::BedrockBatchDecoder,
@@ -53,6 +58,7 @@ use pumpkin_protocol::{
             text::SText,
         },
     },
+    codec::{var_int::VarInt, var_ulong::VarULong},
     packet::Packet,
     serial::{PacketRead, PacketReadSlice, PacketWrite},
 };
@@ -74,7 +80,7 @@ pub mod versions;
 use self::level_chunk::CLevelChunk;
 use self::nethernet::NetherNetSession;
 use crate::{
-    entity::player::Player,
+    entity::{EntityBase, player::Player},
     net::{
         ClientPlatform, DisconnectReason, MAX_PENDING_BYTES, PacketHandlerResult,
         PacketRateLimiter,
@@ -181,6 +187,79 @@ pub fn split_raw_packet(packet_data: &Bytes) -> Option<(u16, Bytes)> {
 
 pub(crate) type TemporaryListEntries = std::sync::Mutex<HashMap<uuid::Uuid, Arc<()>>>;
 
+fn bedrock_teleport_position(
+    packet: &Bytes,
+    rider: VarULong,
+) -> Option<pumpkin_util::math::vector3::Vector3<f32>> {
+    use pumpkin_util::math::vector3::Vector3;
+
+    let (id, payload) = split_raw_packet(packet)?;
+    let mut payload = payload.as_ref();
+    if i32::from(id) != CMovePlayer::PACKET_ID || VarULong::read(&mut payload).ok()?.0 != rider.0 {
+        return None;
+    }
+    let position = Vector3::<f32>::read(&mut payload).ok()?;
+    for _ in 0..3 {
+        f32::read(&mut payload).ok()?;
+    }
+    (u8::read(&mut payload).ok()? == CMovePlayer::MODE_TELEPORT).then_some(position)
+}
+
+fn inventory_update_scope(data: &Bytes) -> Option<super::InventoryUpdateScope> {
+    use super::InventoryUpdateScope::{Content, Cursor, Property, Slot};
+    use pumpkin_protocol::{
+        bedrock::client::{
+            container_set_data::CContainerSetData, inventory_content::CInventoryContent,
+            inventory_slot::CInventorySlot,
+        },
+        bedrock::network_item::{ContainerName, FullContainerName, NetworkItemStackDescriptor},
+        serial::PacketRead,
+    };
+
+    let (id, payload) = split_raw_packet(data)?;
+    let id = i32::from(id);
+    let mut payload = payload.as_ref();
+    if id == CContainerSetData::PACKET_ID {
+        return Some(Property {
+            window: i32::from(u8::read(&mut payload).ok()?),
+            property: VarInt::read(&mut payload).ok()?.0,
+        });
+    }
+    if id == CInventoryContent::PACKET_ID || id == CInventorySlot::PACKET_ID {
+        let window = i32::try_from(VarUInt::read(&mut payload).ok()?.0).ok()?;
+        if id == CInventorySlot::PACKET_ID {
+            let slot = i32::try_from(VarUInt::read(&mut payload).ok()?.0).ok()?;
+            if window == 59
+                && Option::<FullContainerName>::read(&mut payload).is_ok_and(|name| {
+                    name.is_some_and(|name| name.container_name == ContainerName::Cursor)
+                })
+            {
+                return Some(Cursor);
+            }
+            return Some(Slot { window, slot });
+        }
+        if window == 59
+            && VarUInt::read(&mut payload).is_ok_and(|count| count.0 == 1)
+            && NetworkItemStackDescriptor::read(&mut payload).is_ok()
+            && FullContainerName::read(&mut payload)
+                .is_ok_and(|name| name.container_name == ContainerName::Cursor)
+        {
+            return Some(Cursor);
+        }
+        return Some(Content {
+            window,
+            includes_cursor: false,
+        });
+    }
+    None
+}
+
+#[derive(Clone, Copy)]
+enum TeleportDelivery {
+    RetryArrival(u64),
+    Sent(u64),
+}
+
 pub struct BedrockClient {
     pub id: u64,
     /// Sub-client slot (`Main` for the primary player, `SubClient0..=2` for split-screen players).
@@ -242,6 +321,10 @@ pub struct BedrockClient {
     last_latency_send: AtomicCell<Instant>,
     /// Inputs since the last teleport without handling it. Resent past a threshold.
     pub teleport_unconfirmed_inputs: AtomicU32,
+    /// Only a queued teleport owns the transmitted position. Access under `awaiting_teleport`.
+    teleport_delivery: AtomicCell<Option<(VarInt, TeleportDelivery)>>,
+    /// Network position of the last own teleport `MovePlayer`, which the client must reach.
+    pub teleport_sent_pos: AtomicCell<pumpkin_util::math::vector3::Vector3<f32>>,
     /// Separate from normal vitals caching so the first rejected use always gets corrected.
     last_food_rejection_tick: AtomicCell<Option<i32>>,
     pub client_cache_supported: AtomicBool,
@@ -257,6 +340,29 @@ pub struct BedrockClient {
 }
 
 impl BedrockClient {
+    #[cfg(test)]
+    pub(crate) async fn test_outgoing_queue(
+        server: &Arc<Server>,
+    ) -> Result<(Arc<Self>, UnboundedReceiver<OutgoingPacket>), Box<dyn std::error::Error>> {
+        let address = "127.0.0.1:0".parse()?;
+        let session = nethernet::test_session(address).await?;
+        let client = Self::new(
+            0,
+            session,
+            address,
+            Arc::new(Mutex::new(HashMap::new())),
+            PacketRateLimiter::new(false, 0.0, 0.0),
+            Arc::downgrade(server),
+        );
+        let receiver = client
+            .outgoing_packet_queue_recv
+            .lock()
+            .await
+            .take()
+            .ok_or("Missing outgoing queue")?;
+        Ok((Arc::new(client), receiver))
+    }
+
     #[must_use]
     pub fn new(
         id: u64,
@@ -306,6 +412,8 @@ impl BedrockClient {
             next_latency_id: AtomicU64::new(1),
             last_latency_send: AtomicCell::new(Instant::now()),
             teleport_unconfirmed_inputs: AtomicU32::new(0),
+            teleport_delivery: AtomicCell::new(None),
+            teleport_sent_pos: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
             last_food_rejection_tick: AtomicCell::new(None),
             client_cache_supported: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
@@ -372,6 +480,8 @@ impl BedrockClient {
             next_latency_id: AtomicU64::new(1),
             last_latency_send: AtomicCell::new(Instant::now()),
             teleport_unconfirmed_inputs: AtomicU32::new(0),
+            teleport_delivery: AtomicCell::new(None),
+            teleport_sent_pos: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
             last_food_rejection_tick: AtomicCell::new(None),
             client_cache_supported: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
@@ -1031,6 +1141,61 @@ impl BedrockClient {
         self.try_enqueue_packet_data_inner(packet_data, true, |_| true, |_| Some(()), |_| None)
     }
 
+    pub(crate) fn try_enqueue_inventory_update<P: BClientPacket>(
+        &self,
+        packet: &P,
+        is_current: Option<ScreenUpdateContext<'_>>,
+    ) {
+        if is_current.is_some() {
+            self.try_enqueue_inventory_update_validated(packet, is_current, || Some(()));
+        } else {
+            self.try_enqueue_client_packet(packet);
+        }
+    }
+
+    pub(crate) fn try_enqueue_inventory_update_validated<P: BClientPacket, T>(
+        &self,
+        packet: &P,
+        context: Option<ScreenUpdateContext<'_>>,
+        validate: impl FnOnce() -> Option<T>,
+    ) {
+        if context.is_some_and(|context| context.lock_if_current().is_none()) {
+            return;
+        }
+        let Ok(data) = self.serialize_packet(packet) else {
+            return;
+        };
+        let origin = inventory_update_scope(&data);
+        let dropped_content = std::cell::Cell::new(false);
+        self.try_enqueue_packet_data_filtering(
+            data,
+            |_| match context {
+                Some(context) => context
+                    .lock_for_delivery(validate)
+                    .map(|(menu, state)| (Some(menu), state)),
+                None => validate().map(|state| (None, state)),
+            },
+            |data| {
+                let scope = inventory_update_scope(&data);
+                let overlaps = origin
+                    .zip(scope)
+                    .is_some_and(|(origin, extra)| origin.overlaps(extra));
+                if overlaps && matches!(scope, Some(super::InventoryUpdateScope::Content { .. })) {
+                    dropped_content.set(true);
+                }
+                (!overlaps).then_some(data)
+            },
+        );
+        if context.is_none()
+            && dropped_content.get()
+            && let Some(player) = self.player.load().as_ref()
+        {
+            player
+                .inventory_packet_repair_pending
+                .store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Validate after observers and hold the guard through enqueue. Only a native
     /// primary can be refreshed here. Translated packets belong to the translator.
     pub(crate) fn try_enqueue_packet_data_filtering<T>(
@@ -1079,6 +1244,201 @@ impl BedrockClient {
             |_| lock_if_current(),
             filter_stale,
         )
+    }
+
+    /// Validate a packet and its replacements after their observer callbacks.
+    pub(crate) fn try_enqueue_packet_data_if<T>(
+        &self,
+        packet_data: Bytes,
+        replacement_id: i32,
+        matches_replacement: impl Fn(&[u8]) -> bool,
+        lock_if_current: impl FnOnce() -> Option<T>,
+    ) {
+        self.try_enqueue_packet_data_filtering(
+            packet_data,
+            |_| lock_if_current(),
+            |data| {
+                let mut payload = data.as_ref();
+                (!VarUInt::read(&mut payload).is_ok_and(|id| {
+                    i32::try_from(id.0) == Ok(replacement_id) && matches_replacement(payload)
+                }))
+                .then_some(data)
+            },
+        );
+    }
+
+    /// Queue the current actor movement and report whether its sampled frame was delivered.
+    pub(crate) fn try_enqueue_actor_movement<T>(
+        &self,
+        packet_data: Bytes,
+        entity_id: u64,
+        lock_if_current: impl FnOnce() -> Option<T>,
+    ) -> bool {
+        let matches_packet = |mut payload: &[u8]| {
+            VarUInt::read(&mut payload).is_ok_and(|id| {
+                matches!(
+                    i32::try_from(id.0),
+                    Ok(CMoveActorAbsolute::PACKET_ID
+                        | CMoveActorDelta::PACKET_ID
+                        | CSetActorMotion::PACKET_ID)
+                ) && VarULong::read(&mut payload).is_ok_and(|actor| actor.0 == entity_id)
+            })
+        };
+        let expected = packet_data.clone();
+        let mut delivered = false;
+        self.try_enqueue_packet_data_projecting(
+            packet_data,
+            lock_if_current,
+            |data, primary, guard| {
+                (guard.is_some() || (!primary && !matches_packet(&data))).then_some(data)
+            },
+            |data, primary, guard| {
+                // Translators can change both the ID and payload of the primary.
+                delivered |= guard.is_some()
+                    && (*data == expected || (primary && !self.is_current_protocol()));
+            },
+        );
+        delivered
+    }
+
+    pub(crate) fn try_enqueue_packet_data_projecting<T>(
+        &self,
+        packet_data: Bytes,
+        validate: impl FnOnce() -> T,
+        mut project: impl FnMut(Bytes, bool, &T) -> Option<Bytes>,
+        mut delivered: impl FnMut(&Bytes, bool, &mut T),
+    ) {
+        if self.is_closed() {
+            return;
+        }
+        let (primary, extras) = self.translate_outgoing(packet_data, true);
+        let mut guard = validate();
+        let packets = primary
+            .into_iter()
+            .map(|data| (data, true))
+            .chain(extras.into_iter().map(|data| (data, false)));
+        for (data, is_primary) in packets {
+            let Some(data) = project(data, is_primary, &guard) else {
+                continue;
+            };
+            let Some(length) = self.reserve_bytes(data.len()) else {
+                break;
+            };
+            if !self.queue_outgoing(
+                OutgoingPacket::normal(data.clone(), self.sub_client_id, self.id),
+                length,
+            ) {
+                break;
+            }
+            delivered(&data, is_primary, &mut guard);
+        }
+    }
+
+    pub(crate) fn sent_teleport_revision(&self, id: VarInt) -> Option<u64> {
+        match self.teleport_delivery.load() {
+            Some((sent, TeleportDelivery::Sent(revision))) if sent == id => Some(revision),
+            _ => None,
+        }
+    }
+
+    // Called under the player's teleport lock. No position was sent for this ID.
+    pub(crate) fn retry_arrival(&self, id: VarInt, revision: u64) {
+        self.teleport_unconfirmed_inputs.store(0, Ordering::Relaxed);
+        self.teleport_delivery
+            .store(Some((id, TeleportDelivery::RetryArrival(revision))));
+    }
+
+    /// Keep the waiter for a queued teleport or a current dimension arrival awaiting
+    /// its first delivery. Only the former can be acknowledged by the client.
+    pub(crate) fn try_send_teleport_position(
+        &self,
+        player: &Player,
+        id: VarInt,
+        revision: u64,
+        publish_java: impl FnOnce(),
+        still_current: impl FnOnce() -> bool,
+    ) -> bool {
+        if self.is_closed() || player.living_entity.entity.riding_revision() != revision {
+            return false;
+        }
+        let pending = *player
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some((_, target)) = pending.filter(|(pending_id, _)| *pending_id == id) else {
+            return false;
+        };
+        let mut packet = player.bedrock_move_packet(
+            CMovePlayer::MODE_TELEPORT,
+            false,
+            self.input_tick.load(Ordering::Relaxed),
+        );
+        // A retry still targets the pending destination even if the player moved.
+        packet.position = target
+            .add_raw(0.0, player.bedrock_y_offset(), 0.0)
+            .to_f32_lossy();
+        let Ok(data) = self.serialize_packet(&packet) else {
+            return false;
+        };
+        let (primary, extras) = self.translate_outgoing(data, true);
+        let awaiting = player
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Translation can remount the player. Keep the attachment stable from
+        // the final revision check through enqueue and delivery publication.
+        let vehicle = player
+            .living_entity
+            .entity
+            .vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let owns_teleport = *awaiting == pending && still_current();
+        let mut sent = false;
+        let packets = primary
+            .into_iter()
+            .map(|data| (data, true))
+            .chain(extras.into_iter().map(|data| (data, false)));
+        for (data, is_primary) in packets {
+            let position = bedrock_teleport_position(&data, packet.player_runtime_id);
+            if (is_primary || position.is_some()) && !owns_teleport {
+                continue;
+            }
+            let Some(length) = self.reserve_bytes(data.len()) else {
+                break;
+            };
+            if !self.queue_outgoing(
+                OutgoingPacket::normal(data, self.sub_client_id, self.id),
+                length,
+            ) {
+                break;
+            }
+            if let Some(position) = position {
+                self.teleport_unconfirmed_inputs.store(0, Ordering::Relaxed);
+                self.teleport_sent_pos.store(position);
+                self.teleport_delivery
+                    .store(Some((id, TeleportDelivery::Sent(revision))));
+                sent = true;
+            }
+        }
+        if !sent
+            && owns_teleport
+            && player.is_changing_dimension.load(Ordering::Relaxed)
+            && !self.is_closed()
+            && self.sent_teleport_revision(id).is_none()
+        {
+            // A cancelled first MovePlayer must not leave the player waiting for
+            // an acknowledgement with no destination to retry.
+            self.retry_arrival(id, revision);
+            sent = true;
+        }
+        // Publish before a push or acknowledgement can acquire the waiter.
+        // Bedrock observer callbacks must run outside both locks.
+        drop(vehicle);
+        if sent {
+            publish_java();
+        }
+        sent
     }
 
     /// Like [`Self::try_enqueue_packet_data`] without firing `PacketSentEvent` on current-version
@@ -1295,7 +1655,6 @@ impl BedrockClient {
     }
 
     pub async fn close(&self) {
-        let already_cancelled = self.close_token.is_cancelled();
         self.close_token.cancel();
         if self.parent.is_some() {
             // Always detach the slot even when `try_kick()` already cancelled the token.
@@ -1314,11 +1673,16 @@ impl BedrockClient {
         for sub in active_subs {
             sub.close_token.cancel();
         }
-        if already_cancelled {
-            return;
-        }
+        // try_kick stops the writer but does not close the primary transport.
+        // A newer connection may already have reused this address.
         self.session.close().await;
-        self.be_clients.lock().await.remove(&self.address);
+        let mut clients = self.be_clients.lock().await;
+        if clients
+            .get(&self.address)
+            .is_some_and(|client| std::ptr::eq(client.as_ref(), self))
+        {
+            clients.remove(&self.address);
+        }
     }
 
     pub async fn await_tasks(&self) {
@@ -1331,7 +1695,7 @@ impl BedrockClient {
     }
 
     pub fn enqueue_spawn_packet(&self, entity: &dyn crate::entity::EntityBase) {
-        entity.send_bedrock_spawn_packets(self, &mut |data| self.try_enqueue_packet(data));
+        entity.send_bedrock_spawn_packets(self, false, &mut |data| self.try_enqueue_packet(data));
     }
 
     async fn process_batch(
@@ -1640,8 +2004,7 @@ impl BedrockClient {
         }
         self.close().await;
         self.await_tasks().await;
-        player.remove().await;
-        player.save_on_disconnect(server).await;
+        player.disconnect_and_save(server).await;
         server.remove_player(player);
         if let Some(parent) = parent {
             parent

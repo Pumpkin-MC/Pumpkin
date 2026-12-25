@@ -713,18 +713,12 @@ impl MobEntity {
     }
 
     pub fn set_item_slot_and_drop_when_killed(&self, slot: &EquipmentSlot, stack: ItemStack) {
-        self.set_item_slot(slot, stack);
         self.set_guaranteed_drop(slot);
+        self.set_item_slot(slot, stack);
     }
 
     pub fn first_passenger(&self) -> Option<Arc<dyn EntityBase>> {
-        self.living_entity
-            .entity
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .first()
-            .cloned()
+        self.living_entity.entity.get_first_passenger()
     }
 
     pub fn is_slot_empty(&self, slot: &EquipmentSlot) -> bool {
@@ -738,11 +732,15 @@ impl MobEntity {
     }
 
     pub fn read_legacy_saddle(&self, saddled: bool) {
-        if saddled && self.is_slot_empty(&EquipmentSlot::SADDLE) {
-            self.set_item_slot_and_drop_when_killed(
-                &EquipmentSlot::SADDLE,
-                ItemStack::new(1, &Item::SADDLE),
-            );
+        if saddled
+            && let Some(saddle) =
+                self.living_entity
+                    .try_equip_empty_slot(&EquipmentSlot::SADDLE, true, || {
+                        ItemStack::new(1, &Item::SADDLE)
+                    })
+        {
+            self.living_entity
+                .send_equipment_changes(&[(EquipmentSlot::SADDLE, saddle)]);
         }
     }
 
@@ -1536,7 +1534,7 @@ impl MobEntity {
                 if !entity.fire_leash_event(&new_holder) {
                     return Some(false);
                 }
-                if entity.has_leash_data() && !entity.drop_leash() {
+                if entity.has_leash_holder_link() && !entity.drop_leash() {
                     return Some(false);
                 }
                 if !entity.attach_leash_if_free(&new_holder) {
@@ -1806,7 +1804,7 @@ impl MobEntity {
                 .is_empty()
             || entity.has_vehicle()
             || entity.has_passengers()
-            || entity.is_leashed()
+            || entity.has_leash_data()
         {
             return None;
         }
@@ -1889,6 +1887,27 @@ impl MobEntity {
         reach.scan_contact_blocks(&world);
         Some(reach)
     }
+}
+
+pub(crate) fn rider_direction(flags: i8) -> Vector3<f64> {
+    use pumpkin_protocol::java::server::play::SPlayerInput;
+    let axis = |positive, negative| {
+        f64::from(i8::from(flags & positive != 0) - i8::from(flags & negative != 0))
+    };
+    Vector3::new(
+        axis(SPlayerInput::LEFT, SPlayerInput::RIGHT),
+        0.0,
+        axis(SPlayerInput::FORWARD, SPlayerInput::BACKWARD),
+    )
+}
+
+pub(crate) fn pitched_rider_direction(controller: &Player, flags: i8) -> Vector3<f64> {
+    let mut input = rider_direction(flags);
+    let pitch = controller.get_entity().pitch.load().to_radians();
+    let forward = if input.z < 0.0 { -0.5 } else { input.z };
+    input.z = forward * f64::from(pitch.cos());
+    input.y = -forward * f64::from(pitch.sin());
+    input
 }
 
 pub trait Mob: EntityBase + Send + Sync {
@@ -2024,15 +2043,8 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn mob_can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
-        let passengers = self
-            .get_entity()
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        passengers.len() < self.mob_max_passengers()
-            && !passengers
-                .iter()
-                .any(|p| p.get_entity().entity_id == passenger.get_entity().entity_id)
+        self.get_entity()
+            .has_open_seat(passenger, self.mob_max_passengers())
     }
 
     fn mob_on_passenger_added(&self, _passenger: &dyn EntityBase, _is_first_passenger: bool) {}
@@ -2228,6 +2240,9 @@ pub trait Mob: EntityBase + Send + Sync {
         let mut meta = MobMetadata::new();
         if is_saddled {
             meta = meta.saddled(true);
+            if self.get_entity().uses_horse_jump() {
+                meta = meta.horse_controls();
+            }
         }
         if is_no_ai {
             meta = meta.no_ai(true);
@@ -2286,24 +2301,29 @@ pub trait Mob: EntityBase + Send + Sync {
         let mob = self.get_mob_entity();
         let living = &mob.living_entity;
         let equipped = stack.copy_with_count(1);
-        {
-            let mut equipment = living
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if equipment
+        let mut chances = living
+            .equipment_drop_chances
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut equipment = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !living.is_alive()
+            || equipment
                 .equipment
                 .get(&EquipmentSlot::BODY)
                 .is_some_and(|item| {
                     !item.is_empty() && self.is_equippable_in_slot(item, &EquipmentSlot::BODY)
                 })
-            {
-                return;
-            }
-            equipment.put(&EquipmentSlot::BODY, equipped.clone());
-        };
-        mob.set_guaranteed_drop(&EquipmentSlot::BODY);
+        {
+            return;
+        }
+        equipment.put(&EquipmentSlot::BODY, equipped.clone());
         stack.decrement_unless_creative(player.gamemode.load(), 1);
+        chances.insert(EquipmentSlot::BODY, MobEntity::GUARANTEED_DROP_CHANCE);
+        drop(equipment);
+        drop(chances);
         let equip_sound = equipped
             .get_data_component::<EquippableImpl>()
             .and_then(|equippable| equippable.equip_sound.clone());
@@ -2339,7 +2359,7 @@ pub trait Mob: EntityBase + Send + Sync {
         !self.get_entity().has_passengers()
     }
 
-    /// Returns `None` without shearable equipment and `Some(false)` when plugins cancel.
+    /// Returns `None` without shearable equipment and `Some(false)` for a cancelled or stale interaction.
     fn attempt_to_shear_equipment(
         &self,
         player: &Arc<Player>,
@@ -2393,8 +2413,33 @@ pub trait Mob: EntityBase + Send + Sync {
             }
         }
 
+        let stack = {
+            // A mount commit must not slip between the rider check and removal.
+            // Boarding and retirement also acquire the riding lock before equipment.
+            let _riding = world
+                .riding_link_commits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !self.can_shear_equipment(player) {
+                return Some(false);
+            }
+            let mut equipment = living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !living.is_alive()
+                || !Arc::ptr_eq(&world, &entity.world.load())
+                || !equipment
+                    .equipment
+                    .get(&slot)
+                    .is_some_and(|current| current.uid == stack.uid && current.are_equal(&stack))
+            {
+                return Some(false);
+            }
+            equipment.put(&slot, ItemStack::EMPTY.clone())
+        };
         let _ = player.damage_held_stack(shears, 1, hand);
-        mob_entity.set_item_slot(&slot, ItemStack::EMPTY.clone());
+        living.send_equipment_changes(&[(slot, ItemStack::EMPTY.clone())]);
         world.emit_game_event(GameEvent::Unequip.name(), entity.pos.load());
         world.emit_game_event_with_context(
             GameEvent::Shear.name(),
@@ -2535,6 +2580,39 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn mob_ai_step(&self) {}
+
+    /// LivingEntity.travelRidden runs this even when the Java controller
+    /// supplies movement and the server skips travel.
+    fn tick_ridden(&self, controller: &Player) {
+        if self.as_abstract_horse().is_some() {
+            self.get_entity().follow_rider_rotation(controller);
+        }
+    }
+
+    fn ridden_speed(&self, _controller: &Player) -> f32 {
+        self.get_mob_entity()
+            .living_entity
+            .get_attribute_value(&pumpkin_data::attributes::Attributes::MOVEMENT_SPEED)
+            as f32
+    }
+
+    /// Input for server-simulated mounts. Java drivers supply movement separately.
+    fn ridden_input(&self, _controller: &Player, flags: i8) -> Option<Vector3<f64>> {
+        self.horse_ridden_input(flags)
+    }
+
+    fn horse_ridden_input(&self, flags: i8) -> Option<Vector3<f64>> {
+        let horse = self.as_abstract_horse()?;
+        if self.get_entity().on_ground.load(Ordering::Relaxed) && horse.is_standing() {
+            return Some(Vector3::default());
+        }
+        let mut input = rider_direction(flags);
+        input.x *= 0.5;
+        if input.z < 0.0 {
+            input.z *= 0.25;
+        }
+        Some(input)
+    }
 
     /// Return true when the mob replaces the entire living entity AI step.
     fn override_ai_step(&self) -> bool {

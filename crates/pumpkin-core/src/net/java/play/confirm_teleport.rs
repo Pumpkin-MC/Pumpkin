@@ -1,9 +1,9 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::entity::player::{ClientMove, RidingTeleport};
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::math::vector3::Vector3;
 
-use pumpkin_util::math::wrap_degrees;
 use pumpkin_util::version::JavaMinecraftVersion;
 
 fn accept_teleport(
@@ -26,16 +26,27 @@ fn accept_teleport(
 
 impl JavaClient {
     pub fn handle_confirm_teleport(&self, player: &Player, confirm: &SConfirmTeleport) {
+        let mut look_changed = false;
+        let mut relocated = None;
         let result = {
             let mut pending = player
                 .awaiting_teleport
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match accept_teleport(
-                &mut pending,
-                confirm.teleport_id,
-                player.teleport_id_count.load(Ordering::Relaxed),
-            ) {
+            let current = player.teleport_id_count.load(Ordering::Acquire);
+            let state = player.riding_teleport.load();
+            if current == confirm.teleport_id.0
+                && matches!(
+                    state,
+                    RidingTeleport::PlacingArrival { .. }
+                        | RidingTeleport::PlacingExit
+                        | RidingTeleport::Provisional
+                        | RidingTeleport::Retired
+                )
+            {
+                return;
+            }
+            match accept_teleport(&mut pending, confirm.teleport_id, current) {
                 Ok(None) => return,
                 Ok(Some(position))
                     if !confirm.position.x.is_nan()
@@ -45,12 +56,47 @@ impl JavaClient {
                         && confirm.pitch.is_finite() =>
                 {
                     let entity = player.get_entity();
-                    entity.set_pos(position);
-                    // Older clients only acknowledge the id and supply no rotation.
+                    // A seat may have moved since the position was sent. The mount
+                    // owns its rider's position, including while loading a dimension.
+                    if let RidingTeleport::Accepted(revision) = state {
+                        let vehicle = entity
+                            .vehicle
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if revision != entity.riding_revision() {
+                            player.retire_riding_teleport(&mut pending, confirm.teleport_id, false);
+                            return;
+                        }
+                        let previous = entity.pos.load();
+                        if vehicle.is_none() && previous != position {
+                            entity.set_pos(position);
+                            relocated = Some((player.world(), previous));
+                        }
+                    } else {
+                        // A writer listener can change the live position again
+                        // after a correction. Viewers may have paired there.
+                        let previous = entity.pos.load();
+                        if previous != position {
+                            relocated = Some((player.world(), previous));
+                        }
+                        entity.set_pos(position);
+                    }
                     if self.version.load() >= JavaMinecraftVersion::V_26_3 {
-                        entity.set_rotation(wrap_degrees(confirm.yaw), wrap_degrees(confirm.pitch));
+                        look_changed = player.apply_look(ClientMove {
+                            position: None,
+                            yaw: Some(confirm.yaw),
+                            pitch: Some(confirm.pitch),
+                            head_yaw: Some(confirm.yaw),
+                            on_ground: entity.on_ground.load(Ordering::Relaxed),
+                            horizontal_collision: false,
+                        });
                     }
                     player.is_changing_dimension.store(false, Ordering::Relaxed);
+                    // Publish the restored baseline before releasing the waiter
+                    // to the next relative step.
+                    if relocated.is_some() {
+                        player.sync_vehicle_exit(position);
+                    }
                     true
                 }
                 _ => false,
@@ -63,6 +109,16 @@ impl JavaClient {
                 [],
             ));
             return;
+        }
+        if let Some((world, previous)) = relocated {
+            // A new ride can take over after unlock. Send the live state, not
+            // the old target, outside the lock used by synchronous callbacks.
+            if !player.get_entity().is_removed() && std::sync::Arc::ptr_eq(&world, &player.world())
+            {
+                player.finish_absolute_move(previous, look_changed);
+            }
+        } else if look_changed {
+            player.broadcast_look();
         }
         // Vanilla `handlePlayerPositionChange` -> `getChunkSource().move(player)`.
         // Without it the view only follows the next client move, which never comes
