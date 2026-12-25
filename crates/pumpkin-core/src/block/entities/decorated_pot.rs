@@ -481,6 +481,15 @@ mod tests {
         world
     }
 
+    fn place_loot_pot(server: &Server) -> Arc<World> {
+        let world = place_pot(server);
+        let mut data = NbtCompound::new();
+        data.put_string("LootTable", "minecraft:pots/trial_chambers/corridor".into());
+        data.put_long("LootTableSeed", 123);
+        assert_eq!(world.load_block_entity_nbt(POS, &data), Some(true));
+        world
+    }
+
     fn pot_inventory(world: &World) -> Option<Arc<dyn Inventory>> {
         world.get_block_entity(&POS)?.get_inventory()
     }
@@ -488,6 +497,7 @@ mod tests {
     #[derive(Clone, Copy)]
     enum DuringRoll {
         Remove,
+        RemoveBoth,
         Reload,
         Insert,
         Replace,
@@ -510,7 +520,14 @@ mod tests {
                             reload_pot_chunk(&world);
                         }
                     }
-                    Self::Remove => {
+                    Self::Remove | Self::RemoveBoth => {
+                        if matches!(self, Self::RemoveBoth) {
+                            world.set_block_state(
+                                &POS.west(),
+                                Block::AIR.default_state.id,
+                                BlockFlags::NOTIFY_ALL,
+                            );
+                        }
                         world.set_block_state(
                             &POS,
                             Block::AIR.default_state.id,
@@ -543,6 +560,58 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_dropper_transfer_only_restores_to_a_live_source()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::{
+            BlockBehaviour, OnScheduledTickArgs, blocks::redstone::dropper::DropperBlock,
+        };
+        use pumpkin_data::block_properties::{DispenserLikeProperties, Facing};
+
+        for action in [DuringRoll::Remove, DuringRoll::RemoveBoth] {
+            let folder = tempfile::tempdir()?;
+            let server = test_support::server(&folder).await?;
+            let world = place_loot_pot(&server);
+            let source = POS.west();
+            let mut props = DispenserLikeProperties::default(&Block::DROPPER);
+            props.facing = Facing::East;
+            let state_id = props.to_state_id(&Block::DROPPER);
+            world.set_block_state(&source, state_id, BlockFlags::NOTIFY_ALL);
+            let dropper = world
+                .get_block_entity(&source)
+                .and_then(|be| be.get_inventory())
+                .ok_or("missing dropper")?;
+            dropper.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+            server
+                .plugin_manager
+                .register_blocking(Arc::new(action), EventPriority::Normal, None);
+            DropperBlock.on_scheduled_tick(OnScheduledTickArgs {
+                world: &world,
+                block: &Block::DROPPER,
+                state_id,
+                position: &source,
+            });
+            assert_eq!(world.get_block_state_id(&POS), Block::AIR.default_state.id);
+            let removed = matches!(action, DuringRoll::RemoveBoth);
+            let diamonds: u32 = world
+                .get_nearby_entities(source.to_centered_f64(), 2.0)
+                .values()
+                .filter_map(|entity| entity.get_item_entity())
+                .map(|item| {
+                    let stack = item.get_item_stack().lock().unwrap();
+                    if stack.item.id == Item::DIAMOND.id {
+                        u32::from(stack.item_count)
+                    } else {
+                        0
+                    }
+                })
+                .sum();
+            assert_eq!(diamonds, u32::from(removed));
+            assert_eq!(dropper.get_stack(0).item_count, u8::from(!removed));
+        }
+        Ok(())
+    }
+
     fn reload_pot_chunk(world: &World) {
         use pumpkin_world::level::ChunkSaveHook;
         let (_, chunk) = world
@@ -561,13 +630,7 @@ mod tests {
     async fn unloading_a_pot_cannot_replay_its_roll() -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
-        let world = place_pot(&server);
-        let mut data = NbtCompound::new();
-        data.put_string("LootTable", "minecraft:pots/trial_chambers/corridor".into());
-        data.put_long("LootTableSeed", 123);
-        world
-            .load_block_entity_nbt(POS, &data)
-            .ok_or("missing pot")?;
+        let world = place_loot_pot(&server);
         let stale = pot_inventory(&world).ok_or("missing inventory")?;
         reload_pot_chunk(&world);
         let pot = pot_inventory(&world).ok_or("missing restored inventory")?;
@@ -608,11 +671,7 @@ mod tests {
         ] {
             let folder = tempfile::tempdir()?;
             let server = test_support::server(&folder).await?;
-            let world = place_pot(&server);
-            let mut data = NbtCompound::new();
-            data.put_string("LootTable", "minecraft:pots/trial_chambers/corridor".into());
-            data.put_long("LootTableSeed", 123);
-            assert_eq!(world.load_block_entity_nbt(POS, &data), Some(true));
+            let world = place_loot_pot(&server);
             let pot = pot_inventory(&world).ok_or("missing pot")?;
             server
                 .plugin_manager
