@@ -3,12 +3,14 @@ use pumpkin_macros::{Event, cancellable};
 /// An event that occurs when a villager's reputation changes for a player.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct VillagerReputationChangeEvent {
     /// Villager entity ID.
     pub entity_id: i32,
     /// Target player entity ID.
     pub target_id: i32,
     /// Reputation change amount.
+    #[event(writable)]
     pub reputation_change: i32,
 }
 

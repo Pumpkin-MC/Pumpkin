@@ -6,10 +6,12 @@ use std::sync::Arc;
 /// An event that occurs when server links are sent to a player.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerLinksSendEvent {
     /// The player.
     pub player: Arc<Player>,
     /// Links sent.
+    #[event(writable)]
     pub links: Vec<String>,
 }
 

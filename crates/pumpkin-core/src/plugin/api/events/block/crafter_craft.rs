@@ -8,6 +8,7 @@ use crate::world::World;
 /// An event that occurs when an automated crafter crafts an item.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct CrafterCraftEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,

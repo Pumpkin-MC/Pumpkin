@@ -6,12 +6,14 @@ use std::sync::Arc;
 /// An event that occurs when a player responds to a resource pack request.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerResourcePackStatusEvent {
     /// The player.
     pub player: Arc<Player>,
     /// Pack ID.
     pub pack_id: String,
     /// Status description.
+    #[event(writable)]
     pub status: String,
 }
 

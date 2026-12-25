@@ -8,6 +8,7 @@ use crate::world::World;
 /// An event that occurs when a block cooks an item (e.g. campfire).
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct BlockCookEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,
