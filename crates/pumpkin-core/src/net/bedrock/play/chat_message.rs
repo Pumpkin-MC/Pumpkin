@@ -24,17 +24,28 @@ impl BedrockClient {
 #[cfg(test)]
 mod tests {
     use crate::test_support::TestServer;
-    use std::sync::Arc;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
     use pumpkin_data::dimension::Dimension;
     use pumpkin_protocol::{
         bedrock::server::text::SText, codec::var_uint::VarUInt, packet::Packet, serial::PacketRead,
     };
-    use pumpkin_util::{GameMode, text::TextComponent};
+    use pumpkin_util::{
+        GameMode,
+        text::{TextComponent, color::NamedColor},
+    };
     use uuid::Uuid;
 
     use crate::{
+        command::{
+            argument_builder::{ArgumentBuilder, command},
+            context::command_context::CommandContext,
+            node::{CommandExecutor, CommandExecutorResult},
+        },
         data::VanillaData,
         entity::player::Player,
         net::{
@@ -145,6 +156,23 @@ mod tests {
         }
     }
 
+    // Player-run commands may call chat_as_player; commands invoked via chat_as_player may not recurse.
+    struct ChatCommand(Arc<AtomicUsize>);
+    impl CommandExecutor for ChatCommand {
+        fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+            if let Some(player) = context.source.as_player()
+                && let Some(server) = &context.server
+                && tokio::task::block_in_place(|| {
+                    server.chat_as_player_blocking(&player, "private")
+                })
+                .is_ok()
+            {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(1)
+        }
+    }
+
     async fn check_plugin_chat(
         server: &Arc<Server>,
         sender: &Arc<Player>,
@@ -179,15 +207,110 @@ mod tests {
             None,
         );
         sender.set_display_name(Some(TextComponent::text("Alias")));
+        let spam_before = sender.chat_spam_tick_count.load(Ordering::SeqCst);
         for text in ["silent", "cancel", "private"] {
             server.chat_as_player(sender, text).await?;
         }
+        assert_eq!(
+            sender.chat_spam_tick_count.load(Ordering::SeqCst),
+            spam_before
+        );
         assert!(test_packets(sender_client).await.is_empty());
         let packets = test_packets(recipient).await;
         assert_eq!(packets.len(), 1);
         let mut payload = packets[0].as_ref();
         assert_eq!(VarUInt::read(&mut payload)?.0 as i32, SText::PACKET_ID);
         assert_eq!(SText::read(&mut payload)?.message, "personal");
+
+        let succeeded = Arc::new(AtomicUsize::new(0));
+        let mut dispatcher = (**server.command_dispatcher.load()).clone();
+        dispatcher
+            .register(command("sudo_chat", "test").executes(ChatCommand(Arc::clone(&succeeded))));
+        server.command_dispatcher.store(Arc::new(dispatcher));
+
+        let server_bg = Arc::clone(server);
+        let sender_bg = Arc::clone(sender);
+        server
+            .runtime
+            .spawn_blocking(move || {
+                let long_cmd = format!("/{}", "a".repeat(260));
+                assert!(
+                    server_bg
+                        .chat_as_player_blocking(&sender_bg, &long_cmd)
+                        .is_ok()
+                );
+                assert!(
+                    server_bg
+                        .chat_as_player_blocking(&sender_bg, "/sudo_chat")
+                        .is_ok()
+                );
+            })
+            .await?;
+        assert_eq!(succeeded.load(Ordering::SeqCst), 0);
+        let server_cmd = Arc::clone(server);
+        let sender_cmd = Arc::clone(sender);
+        server
+            .runtime
+            .spawn(async move {
+                server_cmd
+                    .run_player_command(&sender_cmd, "sudo_chat")
+                    .await;
+            })
+            .await?;
+        assert_eq!(succeeded.load(Ordering::SeqCst), 1);
+        let packets = test_packets(recipient).await;
+        assert_eq!(packets.len(), 1);
+        Ok(())
+    }
+
+    async fn check_bedrock_chat(
+        server: &Arc<Server>,
+        sender: &Arc<Player>,
+        sender_client: &super::BedrockClient,
+        recipient: &super::BedrockClient,
+        message: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let packet = SText::chat_with_xuid(message.into(), "Sender".into(), "12345".into(), None);
+        sender_client
+            .handle_chat_message(server, sender, packet)
+            .await;
+
+        let packets = test_packets(recipient).await;
+        let [packet] = packets.as_slice() else {
+            return Err(format!("expected one Bedrock chat packet, got {}", packets.len()).into());
+        };
+        let mut payload = packet.as_ref();
+        assert_eq!(VarUInt::read(&mut payload)?.0 as i32, SText::PACKET_ID);
+        let received = SText::read(&mut payload)?;
+        assert_eq!(received.message, message);
+        assert_eq!(received.source_name, "Sender");
+        assert!(received.xuid.is_empty());
+
+        sender.set_display_name(Some(
+            TextComponent::text("Styled").color_named(NamedColor::Gold),
+        ));
+        let styled_packet = SText::chat_with_xuid(
+            message.into(),
+            "Sender".into(),
+            "12345".into(),
+            Some("filtered".into()),
+        );
+        sender_client
+            .handle_chat_message(server, sender, styled_packet)
+            .await;
+        let packets = test_packets(recipient).await;
+        let [packet] = packets.as_slice() else {
+            return Err(
+                format!("expected one styled Bedrock packet, got {}", packets.len()).into(),
+            );
+        };
+        let mut payload = packet.as_ref();
+        assert_eq!(VarUInt::read(&mut payload)?.0 as i32, SText::PACKET_ID);
+        let styled = SText::read(&mut payload)?;
+        assert_eq!(styled.source_name, "§6Styled");
+        assert_eq!(styled.message, message);
+        assert_eq!(styled.filtered_message.as_deref(), Some("filtered"));
+
         Ok(())
     }
 
@@ -198,7 +321,7 @@ mod tests {
         let mut advanced = AdvancedConfiguration::default();
         advanced.networking.bedrock.online_mode = false;
         let level_name = folder.path().to_string_lossy().into_owned();
-        let server = TestServer::configured(
+        let server = TestServer::for_plugins(
             folder,
             Server::new(
                 BasicConfiguration {
@@ -234,6 +357,13 @@ mod tests {
                 &world,
                 GameMode::Survival,
             ));
+            assert!(!player.client.closed());
+            assert!(
+                server
+                    .chat_as_player(&player, "not admitted")
+                    .await
+                    .is_err()
+            );
             assert!(server.admit_player(&world, &player));
             players.push((client, player));
         }
@@ -242,22 +372,7 @@ mod tests {
         };
 
         let message = "Bedrock chat across dimensions";
-        let packet = SText::chat_with_xuid(message.into(), "Sender".into(), "12345".into(), None);
-        sender_client
-            .handle_chat_message(&server, sender, packet)
-            .await;
-
-        let packets = test_packets(recipient).await;
-        let [packet] = packets.as_slice() else {
-            return Err(format!("expected one Bedrock chat packet, got {}", packets.len()).into());
-        };
-        let mut payload = packet.as_ref();
-        assert_eq!(VarUInt::read(&mut payload)?.0 as i32, SText::PACKET_ID);
-        let received = SText::read(&mut payload)?;
-        assert_eq!(received.message, message);
-        assert_eq!(received.source_name, "Sender");
-        assert!(received.xuid.is_empty());
-
+        check_bedrock_chat(&server, sender, sender_client, recipient, message).await?;
         check_plugin_chat(&server, sender, sender_client, recipient).await?;
 
         let tracked_before = viewer

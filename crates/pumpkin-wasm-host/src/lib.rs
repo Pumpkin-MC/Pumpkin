@@ -637,7 +637,13 @@ pub(crate) async fn run_blocking<R: Send + 'static>(
 ) -> wasmtime::Result<R> {
     active_plugin(accessor)?
         .store
-        .spawn_blocking_in_active_context(operation)
+        .spawn_blocking_in_active_context(move || {
+            if pumpkin_plugin_runtime::in_chat_callback() {
+                pumpkin_core::net::chat::sync_scope_chat_callback(operation)
+            } else {
+                operation()
+            }
+        })
         .await
 }
 

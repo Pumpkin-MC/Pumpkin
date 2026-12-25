@@ -29,6 +29,12 @@ impl Server {
 }
 
 impl Audience {
+    /// Selects all online players again, preserving filters.
+    pub fn all(self) -> Self {
+        self.0.all();
+        self
+    }
+
     /// Replaces the selection. An empty list sends to no players.
     pub fn players(self, players: impl IntoIterator<Item = Player>) -> Self {
         self.0.players(players.into_iter().collect());
@@ -47,10 +53,27 @@ impl Audience {
         self
     }
 
+    /// Removes any permission filter from this audience.
+    pub fn clear_permission(self) -> Self {
+        self.0.permission(None);
+        self
+    }
+
     /// Includes the console. Use `players([]).with_console()` for console only.
     pub fn with_console(self) -> Self {
-        self.0.include_console(true);
+        self.console(true)
+    }
+
+    /// Toggles console output independently of the player selection.
+    pub fn console(self, enabled: bool) -> Self {
+        self.0.include_console(enabled);
         self
+    }
+
+    /// The underlying host resource, for mutating an audience in place.
+    #[must_use]
+    pub const fn raw(&self) -> &chat::Audience {
+        &self.0
     }
 
     /// Resolves current recipients for a chat event.

@@ -40,6 +40,10 @@ pub async fn scope_chat_callback<F: Future>(future: F) -> F::Output {
     IN_CHAT.scope((), future).await
 }
 
+pub fn sync_scope_chat_callback<R>(operation: impl FnOnce() -> R) -> R {
+    IN_CHAT.sync_scope((), operation)
+}
+
 pub fn validate_text(message: &str) -> Result<(), ChatError> {
     if message.encode_utf16().nth(256).is_some() {
         return Err(ChatError::OversizedMessage);
@@ -68,17 +72,46 @@ impl Server {
         player: &Arc<Player>,
         message: &str,
     ) -> Result<(), &'static str> {
+        if let Some(command) = self.prepare_plugin_chat(player, message).await? {
+            sync_scope_chat_callback(|| self.execute_player_command(player, &command));
+        }
+        Ok(())
+    }
+
+    /// Runs on the blocking pool so synchronous commands can call back into the same plugin.
+    pub fn chat_as_player_blocking(
+        self: &Arc<Self>,
+        player: &Arc<Player>,
+        message: &str,
+    ) -> Result<(), &'static str> {
+        // Leave block_on before dispatching commands that enter the runtime themselves.
+        if let Some(command) = self
+            .runtime
+            .block_on(self.prepare_plugin_chat(player, message))?
+        {
+            sync_scope_chat_callback(|| self.execute_player_command(player, &command));
+        }
+        Ok(())
+    }
+
+    async fn prepare_plugin_chat(
+        self: &Arc<Self>,
+        player: &Arc<Player>,
+        message: &str,
+    ) -> Result<Option<String>, &'static str> {
         if in_chat_callback() {
             return Err("Cannot send player chat recursively");
         }
-        validate_text(message).map_err(|_| "Invalid player chat message")?;
-        if let Some(command) = message.strip_prefix('/') {
-            self.run_player_command(player, command).await;
-        } else {
-            self.send_player_chat(player, message, ChatSource::Plugin)
-                .await;
+        if !self.is_player_list_entry_current(player) {
+            return Err("Player is no longer connected");
         }
-        Ok(())
+        if let Some(command) = message.strip_prefix('/') {
+            return Ok(self.preprocess_player_command(player, command).await);
+        }
+        validate_text(message).map_err(|_| "Invalid player chat message")?;
+        self.send_player_chat(player, message, ChatSource::Plugin)
+            .await;
+        Ok(None)
     }
 
     pub(crate) async fn run_player_command(self: &Arc<Self>, player: &Arc<Player>, command: &str) {
@@ -86,30 +119,39 @@ impl Server {
         if player.check_chat_spam(self, SpamType::Command) {
             return;
         }
-        IN_CHAT
-            .scope((), async {
-                let event = self
-                    .plugin_manager
-                    .fire(
-                        self,
-                        PlayerCommandPreprocessEvent::new(player.clone(), command.into()),
-                    )
-                    .await;
-                if event.cancelled {
-                    return;
-                }
-                self.command_dispatcher
-                    .load()
-                    .handle_command(&player.get_command_source(self), &event.command);
-                if self.advanced_config.commands.log_console {
-                    tracing::info!(
-                        "Player ({}): executed command /{}",
-                        player.gameprofile.name,
-                        event.command
-                    );
-                }
-            })
+        if let Some(command) = self.preprocess_player_command(player, command).await {
+            self.execute_player_command(player, &command);
+        }
+    }
+
+    async fn preprocess_player_command(
+        self: &Arc<Self>,
+        player: &Arc<Player>,
+        command: &str,
+    ) -> Option<String> {
+        let event = IN_CHAT
+            .scope(
+                (),
+                self.plugin_manager.fire(
+                    self,
+                    PlayerCommandPreprocessEvent::new(player.clone(), command.into()),
+                ),
+            )
             .await;
+        (!event.cancelled).then_some(event.command)
+    }
+
+    fn execute_player_command(self: &Arc<Self>, player: &Arc<Player>, command: &str) {
+        self.command_dispatcher
+            .load()
+            .handle_command(&player.get_command_source(self), command);
+        if self.advanced_config.commands.log_console {
+            tracing::info!(
+                "Player ({}): executed command /{}",
+                player.gameprofile.name,
+                command
+            );
+        }
     }
 
     pub(crate) async fn send_player_chat(
@@ -118,7 +160,7 @@ impl Server {
         original: &str,
         source: ChatSource<'_>,
     ) {
-        if player.check_chat_spam(self, SpamType::Chat) {
+        if !matches!(source, ChatSource::Plugin) && player.check_chat_spam(self, SpamType::Chat) {
             return;
         }
         IN_CHAT
@@ -279,7 +321,9 @@ impl Server {
             let packet = (native_bedrock && unchanged).then(|| {
                 SText::chat_with_xuid(
                     text,
-                    chat.display_name.clone().get_text(),
+                    chat.display_name
+                        .0
+                        .to_bedrock_legacy(pumpkin_util::translation::Locale::EnUs),
                     String::new(),
                     filtered.filter(|_| chat.original_message == chat.message),
                 )
