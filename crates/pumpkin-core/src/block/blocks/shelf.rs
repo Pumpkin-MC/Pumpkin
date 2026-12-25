@@ -6,14 +6,13 @@ use pumpkin_data::block_properties::{AcaciaShelfLikeProperties, HorizontalFacing
 use pumpkin_data::data_component_impl::{EquipmentSlot, UseEffectsImpl};
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::game_event::GameEvent;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockState, BlockStateId};
 use pumpkin_inventory::Inventory;
+use pumpkin_inventory::screen_handler::InventoryPlayer;
 use pumpkin_macros::pumpkin_block_from_tag;
-use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
-use pumpkin_protocol::java::client::play::CSetPlayerInventory;
-use pumpkin_util::GameMode;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockFlags;
@@ -26,7 +25,7 @@ use crate::block::{
     OnPlaceArgs, OnStateReplacedArgs, PathComputationType, PlacedArgs, UseWithItemArgs,
 };
 use crate::entity::EntityBase;
-use crate::world::World;
+use crate::world::{World, game_event::GameEventContext};
 
 #[pumpkin_block_from_tag("minecraft:wooden_shelves")]
 pub struct ShelfBlock;
@@ -41,24 +40,23 @@ impl ShelfBlock {
         shelf: &ShelfBlockEntity,
         hit_slot: usize,
     ) -> BlockActionResult {
-        let placed_stack = args.item_stack.clone();
-        let removed_item = shelf.swap_item_no_update(hit_slot, placed_stack.clone());
-        let item_removed = !removed_item.is_empty();
-        let new_inventory_item =
-            if args.player.gamemode.load() == GameMode::Creative && removed_item.is_empty() {
-                placed_stack.clone()
-            } else {
-                removed_item
-            };
-
-        let selected_slot = args.player.inventory().get_selected_slot() as usize;
-        args.player
-            .inventory()
-            .set_held_item(new_inventory_item.clone());
-        args.player
-            .sync_hand_slot(selected_slot, new_inventory_item.clone());
-
-        let event = if new_inventory_item
+        let inventory = args.player.inventory();
+        let selected_slot = inventory.get_selected_slot() as usize;
+        let mut hotbar = inventory
+            .main_inventory
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let held = &mut hotbar[selected_slot];
+        let empty_hand = held.is_empty();
+        let removed = shelf.swap_item_no_update(hit_slot, held.clone());
+        let item_removed = !removed.is_empty();
+        if item_removed || !args.player.has_infinite_materials() {
+            *held = removed;
+        } else {
+            // Creative keeps a copy after setItemNoUpdate has limited the stack.
+            shelf.limit_stack_size(held);
+        }
+        let event = if held
             .get_data_component::<UseEffectsImpl>()
             .is_some_and(|effects| !effects.interact_vibrations)
         {
@@ -66,27 +64,20 @@ impl ShelfBlock {
         } else {
             Some(GameEvent::ItemInteractFinish)
         };
+        drop(hotbar);
+        inventory.mark_dirty();
         shelf.mark_dirty_with_event(event);
 
-        if item_removed {
-            let sound = if placed_stack.is_empty() {
-                Sound::BlockShelfTakeItem
-            } else {
-                Sound::BlockShelfSingleSwap
-            };
-            args.world
-                .play_block_sound(sound, SoundCategory::Blocks, *args.position);
-        } else {
-            if placed_stack.is_empty() {
-                return BlockActionResult::Pass;
-            }
-            args.world.play_block_sound(
-                Sound::BlockShelfPlaceItem,
-                SoundCategory::Blocks,
-                *args.position,
-            );
-        }
-
+        let sound = match (item_removed, empty_hand) {
+            (true, true) => Sound::BlockShelfTakeItem,
+            (true, false) => Sound::BlockShelfSingleSwap,
+            (false, false) => Sound::BlockShelfPlaceItem,
+            (false, true) => return BlockActionResult::Pass,
+        };
+        args.world
+            .play_block_sound(sound, SoundCategory::Blocks, *args.position);
+        args.player
+            .sync_hand_slot(selected_slot, inventory.get_stack(selected_slot));
         BlockActionResult::SuccessServer
     }
 
@@ -99,6 +90,7 @@ impl ShelfBlock {
         let inventory = args.player.inventory();
         let selected_slot = inventory.get_selected_slot() as usize;
         let mut any_swapped = false;
+        let mut selected_swapped = false;
 
         for (shelf_part_index, shelf_pos) in connected_blocks.iter().enumerate() {
             let Some(block_entity) = args.world.get_block_entity(shelf_pos) else {
@@ -108,38 +100,40 @@ impl ShelfBlock {
                 continue;
             };
 
+            let mut hotbar = inventory
+                .main_inventory
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for slot in 0..ShelfBlockEntity::INVENTORY_SIZE {
                 let Some(inventory_slot) =
                     shelf_hotbar_slot(connected_blocks.len(), shelf_part_index, slot)
                 else {
                     continue;
                 };
-                let placed_inventory_item = inventory.remove_stack(inventory_slot);
-                let removed_shelf_item =
-                    shelf_part.swap_item_no_update(slot, placed_inventory_item.clone());
-                if !placed_inventory_item.is_empty() || !removed_shelf_item.is_empty() {
-                    inventory.set_stack(inventory_slot, removed_shelf_item.clone());
-                    args.player
-                        .try_send_slot_set_packet(&CSetPlayerInventory::new(
-                            (inventory_slot as i32).into(),
-                            &ItemStackSerializer::from(removed_shelf_item.clone()),
-                        ));
-                    if inventory_slot == selected_slot {
-                        args.player.living_entity.send_equipment_changes(&[(
-                            EquipmentSlot::MAIN_HAND,
-                            removed_shelf_item,
-                        )]);
-                    }
+                let placed =
+                    std::mem::replace(&mut hotbar[inventory_slot], ItemStack::EMPTY.clone());
+                let had_item = !placed.is_empty();
+                let removed = shelf_part.swap_item_no_update(slot, placed);
+                if had_item || !removed.is_empty() {
+                    hotbar[inventory_slot] = removed;
+                    selected_swapped |= inventory_slot == selected_slot;
                     any_swapped = true;
                 }
             }
 
+            drop(hotbar);
+            inventory.mark_dirty();
             shelf_part.mark_dirty_with_event(Some(GameEvent::EntityInteract));
         }
 
-        args.player.sync_inventory_to_client();
         if !any_swapped {
             return BlockActionResult::Consume;
+        }
+        if selected_swapped {
+            args.player
+                .sync_hand_slot(selected_slot, inventory.get_stack(selected_slot));
+        } else {
+            args.player.sync_inventory_to_client();
         }
 
         args.world.play_block_sound(
@@ -336,14 +330,14 @@ impl BlockBehaviour for ShelfBlock {
             args.world.schedule_fluid_tick(
                 &Fluid::WATER,
                 *args.position,
-                pumpkin_data::fluid::Fluid::WATER.flow.tick_delay,
+                Fluid::WATER.flow.tick_delay,
                 TickPriority::Normal,
             );
         }
         args.state_id
     }
 
-    fn placed(&self, args: PlacedArgs<'_>) {
+    fn on_state_placed(&self, args: PlacedArgs<'_>) {
         let props = AcaciaShelfLikeProperties::from_state_id(args.state_id);
         if props.powered {
             Self::update_self_and_neighbors_on_powering_up(
@@ -380,18 +374,6 @@ impl BlockBehaviour for ShelfBlock {
         args.world
             .set_block_state(args.position, new_state_id, BlockFlags::NOTIFY_ALL);
 
-        if signal {
-            let current_state_id = args.world.get_block_state_id(args.position);
-            Self::update_self_and_neighbors_on_powering_up(
-                args.world,
-                args.position,
-                current_state_id,
-                state_id,
-            );
-        } else {
-            Self::update_neighbors_after_powering_down(args.world, args.position, props.facing);
-        }
-
         let (sound, event) = if signal {
             (Sound::BlockShelfActivate, GameEvent::BlockActivate)
         } else {
@@ -399,8 +381,11 @@ impl BlockBehaviour for ShelfBlock {
         };
         args.world
             .play_block_sound(sound, SoundCategory::Blocks, *args.position);
-        args.world
-            .emit_game_event(event.name(), args.position.to_centered_f64());
+        args.world.emit_game_event_with_context(
+            event.name(),
+            args.position.to_centered_f64(),
+            &GameEventContext::new(None, Some(new_state_id.to_state())),
+        );
     }
 
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
@@ -445,7 +430,7 @@ impl BlockBehaviour for ShelfBlock {
             let b2 = u8::from(!shelf.get_stack(2).is_empty());
             Some(b0 | (b1 << 1) | (b2 << 2))
         } else {
-            None
+            Some(0)
         }
     }
 

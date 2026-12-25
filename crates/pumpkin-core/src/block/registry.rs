@@ -921,20 +921,22 @@ impl BlockRegistry {
         old_state_id: BlockStateId,
         notify: bool,
     ) {
-        let state = world.get_block_state(position);
-        // Vanilla `MovingPistonBlock.newBlockEntity` is null: the piston adds the moving block.
-        if state.has_block_entity()
-            && block != &Block::MOVING_PISTON
-            && world.get_block_entity(position).is_none()
-            && let Some(entity) =
-                crate::block::entities::create_block_entity_for_state(state.id, *position)
-        {
-            world.add_block_entity(entity);
+        if block != old_state_id.to_block() {
+            let state = world.get_block_state(position);
+            // Vanilla `MovingPistonBlock.newBlockEntity` is null: the piston adds the moving block.
+            if state.has_block_entity()
+                && block != &Block::MOVING_PISTON
+                && world.get_block_entity(position).is_none()
+                && let Some(entity) =
+                    crate::block::entities::create_block_entity_for_state(state.id, *position)
+            {
+                world.add_block_entity(entity);
+            }
         }
 
         let pumpkin_block = self.get_pumpkin_block(block.id);
         if let Some(pumpkin_block) = pumpkin_block {
-            pumpkin_block.placed(PlacedArgs {
+            pumpkin_block.on_state_placed(PlacedArgs {
                 world,
                 block,
                 state_id,
