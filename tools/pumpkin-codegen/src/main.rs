@@ -118,10 +118,6 @@ mod world_event;
 /// Output directory where all generated Rust source files are written.
 pub const OUT_DIR: &str = "../../crates/pumpkin-data/src/generated";
 
-/// Files in [`OUT_DIR`] that may exist without a generator.
-// TODO: remove this once the plugin host no longer uses `status_effect.rs`.
-const FILES_WITHOUT_GENERATOR: &[&str] = &["status_effect.rs"];
-
 /// Finds assets beside the executable, falling back to the source checkout.
 fn asset_path(path: &str) -> std::path::PathBuf {
     let assets = std::env::current_exe()
@@ -371,9 +367,7 @@ fn assert_all_files_have_generators(build_functions: &[(BuilderFn, &str)]) {
             entry.file_name().to_string_lossy().into_owned()
         })
         .filter(|name| {
-            name.ends_with(".rs")
-                && !FILES_WITHOUT_GENERATOR.contains(&name.as_str())
-                && !build_functions.iter().any(|(_, file)| file == name)
+            name.ends_with(".rs") && !build_functions.iter().any(|(_, file)| file == name)
         })
         .collect();
     orphans.sort();

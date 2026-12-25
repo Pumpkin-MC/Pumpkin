@@ -1,9 +1,9 @@
-use pumpkin_data::status_effect::EffectType;
+use pumpkin_data::effect::StatusEffect;
 use pumpkin_macros::api;
 
 pub const API_SINCE: &str = "0.1.0";
 
-#[api(mirror = EffectType)]
+#[api]
 #[derive(Clone, Copy)]
 pub enum StatusEffectType {
     Speed,
@@ -47,6 +47,69 @@ pub enum StatusEffectType {
     Infested,
 }
 
+macro_rules! status_effects {
+    ($($name:ident => $effect:ident,)*) => {
+        impl StatusEffectType {
+            #[must_use]
+            pub const fn effect(self) -> &'static StatusEffect {
+                match self {
+                    $(Self::$name => &StatusEffect::$effect,)*
+                }
+            }
+
+            // TODO: the plugin API lacks `breath_of_the_nautilus` and `freezing`.
+            fn from_effect(effect: &StatusEffect) -> Option<Self> {
+                $(if *effect == StatusEffect::$effect {
+                    return Some(Self::$name);
+                })*
+                None
+            }
+        }
+    };
+}
+
+status_effects! {
+    Speed => SPEED,
+    Slowness => SLOWNESS,
+    Haste => HASTE,
+    MiningFatigue => MINING_FATIGUE,
+    Strength => STRENGTH,
+    InstantHealth => INSTANT_HEALTH,
+    InstantDamage => INSTANT_DAMAGE,
+    JumpBoost => JUMP_BOOST,
+    Nausea => NAUSEA,
+    Regeneration => REGENERATION,
+    Resistance => RESISTANCE,
+    FireResistance => FIRE_RESISTANCE,
+    WaterBreathing => WATER_BREATHING,
+    Invisibility => INVISIBILITY,
+    Blindness => BLINDNESS,
+    NightVision => NIGHT_VISION,
+    Hunger => HUNGER,
+    Weakness => WEAKNESS,
+    Poison => POISON,
+    Wither => WITHER,
+    HealthBoost => HEALTH_BOOST,
+    Absorption => ABSORPTION,
+    Saturation => SATURATION,
+    Glowing => GLOWING,
+    Levitation => LEVITATION,
+    Luck => LUCK,
+    Unluck => UNLUCK,
+    SlowFalling => SLOW_FALLING,
+    ConduitPower => CONDUIT_POWER,
+    DolphinsGrace => DOLPHINS_GRACE,
+    BadOmen => BAD_OMEN,
+    HeroOfTheVillage => HERO_OF_THE_VILLAGE,
+    Darkness => DARKNESS,
+    TrialOmen => TRIAL_OMEN,
+    RaidOmen => RAID_OMEN,
+    WindCharged => WIND_CHARGED,
+    Weaving => WEAVING,
+    Oozing => OOZING,
+    Infested => INFESTED,
+}
+
 #[api]
 #[derive(Clone, Copy)]
 pub struct StatusEffectInstance {
@@ -62,14 +125,8 @@ impl TryFrom<&pumpkin_data::potion::Effect> for StatusEffectInstance {
     type Error = &'static str;
 
     fn try_from(effect: &pumpkin_data::potion::Effect) -> Result<Self, Self::Error> {
-        let name = effect
-            .effect_type
-            .minecraft_name
-            .strip_prefix("minecraft:")
-            .unwrap_or(effect.effect_type.minecraft_name);
-        let effect_type = EffectType::from_name(name)
-            .ok_or("unknown effect type")?
-            .into();
+        let effect_type =
+            StatusEffectType::from_effect(effect.effect_type).ok_or("unknown effect type")?;
         Ok(Self {
             effect_type,
             duration: u32::try_from(effect.duration).unwrap_or(0),
