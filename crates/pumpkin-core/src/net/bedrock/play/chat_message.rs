@@ -108,8 +108,22 @@ mod tests {
                 if event.original_message == TextComponent::text("private") {
                     assert_eq!(event.display_name, TextComponent::text("Alias"));
                     assert_eq!(event.message, TextComponent::text("edited"));
-                    event.rendered = TextComponent::text("shared");
+                    event.message = TextComponent::text("redacted");
                 }
+            })
+        }
+    }
+
+    struct Prefix;
+
+    impl EventRwHandler<PlayerChatRenderEvent> for Prefix {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerChatRenderEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                event.rendered = TextComponent::text("[shared] ").add_child(event.rendered.clone());
             })
         }
     }
@@ -122,7 +136,10 @@ mod tests {
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
                 assert_eq!(event.viewer.gameprofile.name, "Recipient");
-                assert_eq!(event.rendered, TextComponent::text("shared"));
+                let rendered = event.rendered.clone().get_text();
+                assert!(rendered.starts_with("[shared] "));
+                assert!(rendered.contains("redacted"));
+                assert!(!rendered.contains("edited"));
                 event.rendered = TextComponent::text("personal");
             })
         }
@@ -148,6 +165,11 @@ mod tests {
         );
         manager.register_blocking::<PlayerChatRenderEvent, _>(
             Arc::new(Moderate),
+            EventPriority::Normal,
+            None,
+        );
+        manager.register_blocking::<PlayerChatRenderEvent, _>(
+            Arc::new(Prefix),
             EventPriority::Normal,
             None,
         );

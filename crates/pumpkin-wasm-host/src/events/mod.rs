@@ -346,10 +346,11 @@ impl DynEventHandler for WasmPluginEventHandler {
             let handler_id = self.handler_id;
             let plugin = Arc::clone(&self.plugin);
             let packet_writer = pumpkin_core::net::bedrock::current_packet_writer();
+            let in_chat = pumpkin_core::net::chat::in_chat_callback();
             let result = self
                 .plugin
                 .store
-                .call_guest_from_packet_writer(packet_writer, move |mut guest| {
+                .call_guest_with_context(packet_writer, in_chat, move |mut guest| {
                     Box::pin(async move {
                         let owned =
                             guest.with(|mut store| store.data_mut().add::<WasmEvent>(Some(event)))?;

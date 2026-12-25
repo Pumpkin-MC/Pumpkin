@@ -1477,7 +1477,10 @@ impl Player {
 
     /// Makes the player send a chat message, or executes a command if it begins with '/'.
     pub async fn chat(&self, ctx: &HostContext<'_>, message: &str) -> HostResult<()> {
-        ctx.require_server()?.chat_as_player(&self.0, message).await
+        if let Err(reason) = ctx.require_server()?.chat_as_player(&self.0, message).await {
+            tracing::debug!(plugin = ctx.name, %reason, "Rejected plugin chat");
+        }
+        Ok(())
     }
 
     /// Adds custom chat completions to this player's client.

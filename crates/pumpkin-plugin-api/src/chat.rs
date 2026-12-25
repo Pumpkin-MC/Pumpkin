@@ -10,61 +10,57 @@
 //! [`AsyncPlayerChatEvent`]: crate::events::AsyncPlayerChatEvent
 
 pub use crate::host::chat::send_to_audience;
+use crate::host::chat::{self, ChatRenderer as RenderMode};
 
 use crate::{
     Context, EventHandler, EventKind, EventRef, Player, Server, TextComponent, World,
-    events::{EventPriority, PlayerChatRenderEvent, PlayerChatViewerEvent},
+    events::{EventPriority, PlayerChatRenderEvent, PlayerChatViewerEvent, store_handler},
 };
 
 /// A selection of players and optionally the server console.
 #[must_use]
-pub struct Audience<'a> {
-    server: &'a Server,
-    players: Option<Vec<Player>>,
-    permission: Option<String>,
-    console: bool,
-}
+pub struct Audience(chat::Audience);
 
 impl Server {
     /// Selects all online players at send time.
-    pub const fn audience(&self) -> Audience<'_> {
-        Audience {
-            server: self,
-            players: None,
-            permission: None,
-            console: false,
-        }
+    pub fn audience(&self) -> Audience {
+        Audience(chat::Audience::new())
     }
 }
 
-impl Audience<'_> {
+impl Audience {
     /// Replaces the selection. An empty list sends to no players.
-    pub fn players(mut self, players: impl IntoIterator<Item = Player>) -> Self {
-        self.players = Some(players.into_iter().collect());
+    pub fn players(self, players: impl IntoIterator<Item = Player>) -> Self {
+        self.0.players(players.into_iter().collect());
         self
     }
 
-    /// Selects the players currently in this world.
+    /// Selects the players in this world at delivery time.
     pub fn world(self, world: World) -> Self {
-        let players = self.server.get_players_in_world(world);
-        self.players(players)
+        self.0.world(world);
+        self
     }
 
     /// Restricts the player selection to holders of a permission.
-    pub fn permission(mut self, node: impl Into<String>) -> Self {
-        self.permission = Some(node.into());
+    pub fn permission(self, node: impl AsRef<str>) -> Self {
+        self.0.permission(Some(node.as_ref()));
         self
     }
 
     /// Includes the console. Use `players([]).with_console()` for console only.
-    pub const fn with_console(mut self) -> Self {
-        self.console = true;
+    pub fn with_console(self) -> Self {
+        self.0.include_console(true);
         self
     }
 
+    /// Resolves current recipients for a chat event.
+    pub async fn recipients(&self) -> Vec<Player> {
+        self.0.recipients().await
+    }
+
     /// Sends a system message using the recipient's edition and locale.
-    pub async fn send(self, message: TextComponent) {
-        send_to_audience(message, self.players, self.permission, self.console).await;
+    pub async fn send(&self, message: TextComponent) {
+        self.0.send(message).await;
     }
 }
 
@@ -98,7 +94,9 @@ impl Context {
         handler: impl EventHandler<PlayerChatRenderEvent>,
         priority: EventPriority,
     ) -> u32 {
-        self.register_event_handler(handler, priority, true)
+        let id = store_handler(handler);
+        chat::register_renderer(self, id, RenderMode::Shared, priority);
+        id
     }
 
     /// Registers a renderer that runs separately for each recipient.
@@ -107,6 +105,8 @@ impl Context {
         handler: impl EventHandler<PlayerChatViewerEvent>,
         priority: EventPriority,
     ) -> u32 {
-        self.register_event_handler(handler, priority, true)
+        let id = store_handler(handler);
+        chat::register_renderer(self, id, RenderMode::PerViewer, priority);
+        id
     }
 }

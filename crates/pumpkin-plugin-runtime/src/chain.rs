@@ -84,6 +84,7 @@ impl RootAdmission {
             chain_id: self.state.next_chain_id.fetch_add(1, Ordering::Relaxed),
             depth: 0,
             packet_writer: None,
+            in_chat: false,
         }
     }
 
@@ -284,6 +285,7 @@ pub struct ReentryContext {
     pub chain_id: u64,
     pub depth: usize,
     pub packet_writer: Option<PacketWriter>,
+    pub in_chat: bool,
 }
 
 impl ReentryContext {
@@ -377,6 +379,12 @@ impl Drop for WriterCallback {
     fn drop(&mut self) {
         waiting_callbacks().remove(&self.0.callback);
     }
+}
+
+/// Whether the current import descends from a chat or command callback.
+#[must_use]
+pub fn in_chat_callback() -> bool {
+    ReentryContext::current().is_some_and(|context| context.in_chat)
 }
 
 /// Returns the writer awaiting the active guest call, if it was invoked by a packet callback

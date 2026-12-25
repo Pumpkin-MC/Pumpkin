@@ -15,7 +15,7 @@ use crate::{
 use pumpkin_data::world::RAW;
 use pumpkin_protocol::{bedrock::server::text::SText, java::server::play::SChatMessage};
 use pumpkin_util::text::TextComponent;
-use rustc_hash::FxHashMap;
+use rustc_hash::FxHashSet;
 use std::sync::Arc;
 
 pub enum ChatSource<'a> {
@@ -30,6 +30,15 @@ enum Delivery {
 }
 
 tokio::task_local! { static IN_CHAT: (); }
+
+#[must_use]
+pub fn in_chat_callback() -> bool {
+    IN_CHAT.try_with(|()| ()).is_ok()
+}
+
+pub async fn scope_chat_callback<F: Future>(future: F) -> F::Output {
+    IN_CHAT.scope((), future).await
+}
 
 pub fn validate_text(message: &str) -> Result<(), ChatError> {
     if message.encode_utf16().nth(256).is_some() {
@@ -47,15 +56,8 @@ impl Server {
     pub fn online_audience(&self, selection: Option<Vec<Arc<Player>>>) -> Vec<Arc<Player>> {
         let mut online = self.player_list();
         if let Some(selection) = selection {
-            let selected: FxHashMap<_, _> = selection
-                .into_iter()
-                .map(|p| (p.gameprofile.id, p))
-                .collect();
-            online.retain(|p| {
-                selected
-                    .get(&p.gameprofile.id)
-                    .is_some_and(|other| Arc::ptr_eq(p, other))
-            });
+            let selected: FxHashSet<_> = selection.iter().map(Arc::as_ptr).collect();
+            online.retain(|player| selected.contains(&Arc::as_ptr(player)));
         }
         online
     }
@@ -66,7 +68,7 @@ impl Server {
         player: &Arc<Player>,
         message: &str,
     ) -> Result<(), &'static str> {
-        if IN_CHAT.try_with(|()| ()).is_ok() {
+        if in_chat_callback() {
             return Err("Cannot send player chat recursively");
         }
         validate_text(message).map_err(|_| "Invalid player chat message")?;
@@ -133,14 +135,19 @@ impl Server {
         if !self.plugin_manager.has_handlers::<AsyncPlayerChatEvent>() {
             return Some((text, None));
         }
-        let default = decorate(
-            &self.advanced_config.chat.format,
-            display_name,
-            &TextComponent::text(text.clone()),
-        );
+        let decorate = |message: &str| {
+            TextComponent::chat_decorated_components(
+                &self.advanced_config.chat.format,
+                display_name,
+                &TextComponent::text(message.to_owned()),
+            )
+        };
+        let mut default = decorate(&text);
+        let mut automatic = true;
+        let mut previous = text.clone();
         let event = self
             .plugin_manager
-            .fire(
+            .fire_with_update(
                 self,
                 AsyncPlayerChatEvent {
                     player: player.clone(),
@@ -148,15 +155,57 @@ impl Server {
                     format: default.clone(),
                     cancelled: false,
                 },
+                Some(&mut |chat: &mut AsyncPlayerChatEvent| {
+                    automatic &= chat.format == default;
+                    if automatic && chat.message != previous {
+                        default = decorate(&chat.message);
+                        chat.format.clone_from(&default);
+                        previous.clone_from(&chat.message);
+                    }
+                }),
             )
             .await;
         if event.cancelled {
             return None;
         }
-        Some((
-            event.message,
-            (event.format != default).then_some(event.format),
-        ))
+        Some((event.message, (!automatic).then_some(event.format)))
+    }
+
+    async fn render_chat(
+        self: &Arc<Self>,
+        chat: PlayerChatRenderEvent,
+        mut automatic: bool,
+    ) -> Option<(PlayerChatRenderEvent, bool)> {
+        if !self.plugin_manager.has_handlers::<PlayerChatRenderEvent>() {
+            return Some((chat, true));
+        }
+        let mut unchanged = true;
+        let mut message = chat.message.clone();
+        let mut name = chat.display_name.clone();
+        let mut rendered = chat.rendered.clone();
+        let chat = self
+            .plugin_manager
+            .fire_with_update(
+                self,
+                chat,
+                Some(&mut |chat: &mut PlayerChatRenderEvent| {
+                    let changed = chat.message != message || chat.display_name != name;
+                    automatic &= chat.rendered == rendered;
+                    unchanged &= automatic && !changed;
+                    if automatic && changed {
+                        chat.rendered = TextComponent::chat_decorated_components(
+                            &self.advanced_config.chat.format,
+                            &chat.display_name,
+                            &chat.message,
+                        );
+                        message.clone_from(&chat.message);
+                        name.clone_from(&chat.display_name);
+                        rendered.clone_from(&chat.rendered);
+                    }
+                }),
+            )
+            .await;
+        (!chat.cancelled).then_some((chat, unchanged))
     }
 
     async fn dispatch_chat(
@@ -199,11 +248,14 @@ impl Server {
         let text =
             seasonal_events::modify_chat_message(&text, &self.advanced_config).unwrap_or(text);
         let message = TextComponent::text(text.clone());
-        let mut native_bedrock = matches!(source, ChatSource::Bedrock(_))
-            && custom.is_none()
+        let automatic = custom.is_none();
+        let native_bedrock = matches!(source, ChatSource::Bedrock(_))
+            && automatic
             && *format == pumpkin_config::ChatConfig::default().format;
-        let rendered = custom.unwrap_or_else(|| decorate(format, &display_name, &message));
-        let mut chat = PlayerChatRenderEvent {
+        let rendered = custom.unwrap_or_else(|| {
+            TextComponent::chat_decorated_components(format, &display_name, &message)
+        });
+        let chat = PlayerChatRenderEvent {
             player: player.clone(),
             original_message: TextComponent::text(original.to_owned()),
             signature,
@@ -215,29 +267,16 @@ impl Server {
             recipients: event.recipients,
             cancelled: false,
         };
-        if self.plugin_manager.has_handlers::<PlayerChatRenderEvent>() {
-            let (message, display_name, rendered) = (
-                chat.message.clone(),
-                chat.display_name.clone(),
-                chat.rendered.clone(),
-            );
-            chat = self.plugin_manager.fire(self, chat).await;
-            if chat.cancelled {
-                return;
-            }
-            let changed = chat.message != message || chat.display_name != display_name;
-            native_bedrock &= !changed && chat.rendered == rendered;
-            if chat.rendered == rendered && changed {
-                chat.rendered = decorate(format, &chat.display_name, &chat.message);
-            }
-        }
+        let Some((chat, unchanged)) = self.render_chat(chat, automatic).await else {
+            return;
+        };
         tracing::info!(
             "<chat> {}: {}",
             player.gameprofile.name,
             chat.message.clone().get_text()
         );
         let delivery = if let ChatSource::Bedrock(filtered) = source {
-            let packet = native_bedrock.then(|| {
+            let packet = (native_bedrock && unchanged).then(|| {
                 SText::chat_with_xuid(
                     text,
                     chat.display_name.clone().get_text(),
@@ -275,6 +314,9 @@ impl Server {
                             player: sender.clone(),
                             viewer: player.clone(),
                             original_message: chat.original_message.clone(),
+                            signature: chat.signature.clone(),
+                            timestamp: chat.timestamp,
+                            salt: chat.salt,
                             display_name: chat.display_name.clone(),
                             message: chat.message.clone(),
                             rendered: rendered.clone(),
@@ -324,37 +366,26 @@ impl Server {
     }
 }
 
-fn decorate(mut format: &str, name: &TextComponent, message: &TextComponent) -> TextComponent {
-    let mut result = TextComponent::empty();
-    while let Some((index, token, component)) = [("{DISPLAYNAME}", name), ("{MESSAGE}", message)]
-        .into_iter()
-        .filter_map(|(key, value)| format.find(key).map(|index| (index, key, value)))
-        .min_by_key(|v| v.0)
-    {
-        if index > 0 {
-            result = result.add_child(TextComponent::text(format[..index].replace('&', "§")));
-        }
-        result = result.add_child(component.clone());
-        format = &format[index + token.len()..];
-    }
-    if !format.is_empty() {
-        result = result.add_child(TextComponent::text(format.replace('&', "§")));
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{PlayerChatMessage, TextComponent, decorate};
+    use super::{PlayerChatMessage, TextComponent};
+    use pumpkin_util::translation::Locale;
 
     #[test]
     fn decoration_preserves_components_and_never_interprets_inserted_tokens() {
         let name = TextComponent::text("{MESSAGE}").bold();
         let text = TextComponent::text("&aHello").italic();
-        let result = decorate("{DISPLAYNAME} &7{MESSAGE}", &name, &text);
+        let result =
+            TextComponent::chat_decorated_components("{DISPLAYNAME} &7{MESSAGE}", &name, &text);
         assert_eq!(result.0.extra[0], name.0);
-        assert_eq!(result.0.extra[2], text.0);
-        assert_eq!(result.get_text(), "{MESSAGE} §7&aHello");
+        assert_eq!(result.0.extra[2].style.italic, Some(true));
+        assert!(
+            result
+                .0
+                .to_bedrock_legacy(Locale::EnUs)
+                .contains("§7§o&aHello")
+        );
+        assert_eq!(result.get_text(), "{MESSAGE} &aHello");
     }
 
     #[test]

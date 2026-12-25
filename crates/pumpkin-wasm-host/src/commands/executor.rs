@@ -57,11 +57,12 @@ impl CommandCallbacks for WasmPlugin {
         );
         let plugin = Arc::clone(&self);
         let runtime = server.runtime.clone();
+        let in_chat = pumpkin_core::net::chat::in_chat_callback();
 
         tokio::task::block_in_place(|| {
             runtime.block_on(async {
                 self.store
-                    .call_guest(move |mut guest| {
+                    .call_guest_with_context(None, in_chat, move |mut guest| {
                         Box::pin(async move {
                             let (sender_resource, server_resource, args_resource) =
                                 guest.with(|mut store| {

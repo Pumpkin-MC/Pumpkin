@@ -13,6 +13,10 @@ pub struct PlayerChatViewerEvent {
     pub player: Arc<Player>,
     pub viewer: Arc<Player>,
     pub original_message: TextComponent,
+    pub signature: Option<Vec<u8>>,
+    /// Timestamp and salt from the Java packet, both zero for other sources.
+    pub timestamp: i64,
+    pub salt: i64,
     pub message: TextComponent,
     pub display_name: TextComponent,
     #[event(writable)]

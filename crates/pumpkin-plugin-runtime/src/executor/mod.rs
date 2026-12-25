@@ -223,13 +223,14 @@ where
         F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
         R: Send + 'static,
     {
-        self.call_guest_from_packet_writer(None, call).await
+        self.call_guest_with_context(None, false, call).await
     }
 
-    /// Queues a guest call and carries the writer identity to any reentrant host imports.
-    pub async fn call_guest_from_packet_writer<R, F>(
+    /// Carries event callback state across the Store driver to reentrant host imports.
+    pub async fn call_guest_with_context<R, F>(
         &self,
         packet_writer: Option<u64>,
+        in_chat: bool,
         call: F,
     ) -> wasmtime::Result<R>
     where
@@ -262,6 +263,7 @@ where
             call,
             result,
             context: ReentryContext {
+                in_chat: in_chat || context.in_chat,
                 packet_writer: writer_callback
                     .as_ref()
                     .map(WriterCallback::writer)

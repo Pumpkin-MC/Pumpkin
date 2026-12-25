@@ -3090,6 +3090,10 @@ interface event {
         player: player,
         viewer: player,
         original-message: text-component,
+        signature: option<list<u8>>,
+        /// Timestamp and salt from the Java packet, both zero for other sources.
+        timestamp: s64,
+        salt: s64,
         message: text-component,
         display-name: text-component,
         rendered: text-component,

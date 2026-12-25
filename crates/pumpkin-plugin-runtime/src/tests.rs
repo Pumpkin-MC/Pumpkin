@@ -528,6 +528,7 @@ async fn packet_writer_context_reaches_wasm_host_import() -> wasmtime::Result<()
             store
                 .in_active_context(async {
                     assert_eq!(super::current_packet_writer(), Some(42));
+                    assert!(super::in_chat_callback());
                 })
                 .await
         })
@@ -540,7 +541,7 @@ async fn packet_writer_context_reaches_wasm_host_import() -> wasmtime::Result<()
     let store = TestStore::new(wasm_store).await;
     assert!(handle.set(store.handle()).is_ok());
     store
-        .call_guest_from_packet_writer(Some(42), move |mut context| {
+        .call_guest_with_context(Some(42), true, move |mut context| {
             Box::pin(async move { context.call(run, ()).await })
         })
         .await?;
@@ -548,6 +549,7 @@ async fn packet_writer_context_reaches_wasm_host_import() -> wasmtime::Result<()
         .call_guest(|_| {
             Box::pin(async {
                 assert_eq!(super::current_packet_writer(), None);
+                assert!(!super::in_chat_callback());
                 Ok(())
             })
         })
@@ -1005,7 +1007,7 @@ async fn guest_task_outliving_its_packet_callback_loses_the_writer() {
     // The callback drops its guest call while the import is suspended, then returns.
     let callback_started = Arc::clone(&started);
     store
-        .call_guest_from_packet_writer(Some(42), move |mut guest| {
+        .call_guest_with_context(Some(42), false, move |mut guest| {
             Box::pin(async move {
                 let call = guest.call(run, ());
                 tokio::pin!(call);

@@ -1,5 +1,6 @@
 mod dispatch;
 pub(crate) use dispatch::{ChatSource, validate_text};
+pub use dispatch::{in_chat_callback, scope_chat_callback};
 use std::sync::Arc;
 use std::time::Duration;
 

@@ -230,13 +230,17 @@ impl Context {
         E: EventKind + 'static,
         H: EventHandler<E>,
     {
-        let id = EVENT_HANDLERS.register(Arc::new(HandlerWrapper {
-            handler,
-            _kind: PhantomData::<fn() -> E>,
-        }));
+        let id = store_handler(handler);
         self.register_event(id, E::EVENT_TYPE, event_priority, blocking);
         id
     }
+}
+
+pub(crate) fn store_handler<E: EventKind + 'static>(handler: impl EventHandler<E>) -> u32 {
+    EVENT_HANDLERS.register(Arc::new(HandlerWrapper {
+        handler,
+        _kind: PhantomData::<fn() -> E>,
+    }))
 }
 
 /// Drops the handler registered under `handler_id` and returns whether there was one
