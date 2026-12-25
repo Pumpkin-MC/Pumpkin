@@ -1,0 +1,9 @@
+{
+  "from": "0.2",
+  "rules": {
+    "renames": {},
+    "defaults": {},
+    "adapters": {},
+    "semantics": {}
+  }
+}
