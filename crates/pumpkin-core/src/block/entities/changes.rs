@@ -5,11 +5,15 @@
 //! so it defers both until after the tick. A change queues its entity's position once, so the
 //! flush visits only the entities that changed instead of every block entity in the world.
 
+mod lock;
+
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use crossbeam::queue::SegQueue;
 use pumpkin_util::math::position::BlockPos;
+
+use lock::Lock;
 
 /// Positions of block entities that changed since the flush last saw them.
 pub type ChangeQueue = SegQueue<BlockPos>;
@@ -32,8 +36,9 @@ pub(crate) struct PendingChanges {
 pub struct BlockEntityChanges {
     bits: AtomicU8,
     /// The world's queue and the packed position (vanilla `BlockPos.asLong`), packed to keep
-    /// this at 32 bytes per block entity. Locked only when a change queues the entity.
-    queue: Mutex<Option<(Arc<ChangeQueue>, i64)>>,
+    /// this at 32 bytes per block entity. Locked only by [`Self::attach`] and when a change
+    /// queues the entity.
+    queue: Lock<Option<(Arc<ChangeQueue>, i64)>>,
 }
 
 impl Default for BlockEntityChanges {
@@ -47,7 +52,7 @@ impl BlockEntityChanges {
     pub const fn new() -> Self {
         Self {
             bits: AtomicU8::new(0),
-            queue: Mutex::new(None),
+            queue: Lock::new(None),
         }
     }
 
@@ -56,14 +61,14 @@ impl BlockEntityChanges {
     pub const fn new_unsaved() -> Self {
         Self {
             bits: AtomicU8::new(UNSAVED),
-            queue: Mutex::new(None),
+            queue: Lock::new(None),
         }
     }
 
     fn mark(&self, bits: u8) {
         let previous = self.bits.fetch_or(bits | QUEUED, Ordering::AcqRel);
         if previous & QUEUED == 0
-            && let Some((queue, pos)) = &*self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+            && let Some((queue, pos)) = &*self.queue.lock()
         {
             queue.push(BlockPos::from_i64(*pos));
         }
@@ -115,8 +120,7 @@ impl BlockEntityChanges {
     /// Connects the entity to its world's queue and queues it if it changed before. Replaces the
     /// queue of a previous world, like vanilla `BlockEntity.setLevel`.
     pub(crate) fn attach(&self, queue: &Arc<ChangeQueue>, pos: BlockPos) {
-        *self.queue.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some((queue.clone(), pos.as_long()));
+        *self.queue.lock() = Some((queue.clone(), pos.as_long()));
         // A set flag may stand for an entry in the previous queue, so queue again below.
         let previous = self.bits.fetch_and(!QUEUED, Ordering::AcqRel);
         if previous & (UNSAVED | COMPARATOR) != 0 {
@@ -220,6 +224,29 @@ mod tests {
         changes.clear_unsaved();
         changes.assign_comparator(false);
         assert!(drain(&queue).is_empty());
+    }
+
+    /// Whichever of a change and [`BlockEntityChanges::attach`] comes last has to queue it.
+    #[test]
+    fn a_change_during_attach_is_not_lost() {
+        const ROUNDS: usize = if cfg!(miri) { 20 } else { 2_000 };
+        let pos = BlockPos::new(1, 2, 3);
+        for _ in 0..ROUNDS {
+            let (first, second) = (Arc::new(ChangeQueue::new()), Arc::new(ChangeQueue::new()));
+            let changes = BlockEntityChanges::new();
+            changes.attach(&first, pos);
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    changes.mark_comparator();
+                });
+                start.wait();
+                changes.attach(&second, pos);
+            });
+            assert!(drain(&second).contains(&pos));
+            assert!(changes.take_pending().comparator);
+        }
     }
 
     #[test]
