@@ -1062,8 +1062,8 @@ pub fn match_crafting_recipe_with_id(
     }
 
     for recipe in &dynamic {
-        if let DynamicRecipe::Crafting(crafting) = recipe
-            && let Some(result) = recipe_matches(
+        let result = match recipe {
+            DynamicRecipe::Crafting(crafting) => recipe_matches(
                 GenericRecipe::Dynamic(crafting),
                 input_height,
                 input_width,
@@ -1071,12 +1071,26 @@ pub fn match_crafting_recipe_with_id(
                 top_y,
                 count,
                 inventory,
-            )
-        {
+            ),
+            DynamicRecipe::SpecialCrafting(special) => static_special_recipe(&special.recipe_id)
+                .and_then(|static_recipe| match_special_recipe(static_recipe, count, inventory)),
+            _ => None,
+        };
+        if let Some(result) = result {
             return Some((recipe.recipe_id().map(str::to_owned), result));
         }
     }
     None
+}
+
+fn static_special_recipe(id: &str) -> Option<&'static SpecialCraftingRecipe> {
+    RECIPES_CRAFTING
+        .iter()
+        .zip(CRAFTING_RECIPE_IDS)
+        .find_map(|(recipe, static_id)| match recipe {
+            CraftingRecipeTypes::CraftingSpecial(special) if *static_id == id => Some(special),
+            _ => None,
+        })
 }
 
 impl ResultSlot {
@@ -1371,14 +1385,16 @@ mod tests {
     use crate::entity_equipment::EntityEquipment;
     use crate::screen_handler::InventoryPlayer;
 
+    struct Provider(Vec<DynamicRecipe>);
+
+    impl RecipeProvider for Provider {
+        fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
+            self.0.clone()
+        }
+    }
+
     #[test]
     fn runtime_recipe_override_replaces_static_crafting_result() {
-        struct Provider(Vec<DynamicRecipe>);
-        impl RecipeProvider for Provider {
-            fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
-                self.0.clone()
-            }
-        }
         let inventory = CraftingInventory::new(2, 2);
         inventory.set_stack(0, ItemStack::new(1, &Item::OAK_LOG));
         let (id, original) = match_crafting_recipe_with_id(&inventory, None).unwrap();
@@ -1504,12 +1520,18 @@ mod tests {
     }
 
     fn test_handler() -> (CraftingTableScreenHandler, Arc<PlayerInventory>, TestPlayer) {
+        test_handler_with_provider(None)
+    }
+
+    fn test_handler_with_provider(
+        provider: Option<Arc<dyn RecipeProvider>>,
+    ) -> (CraftingTableScreenHandler, Arc<PlayerInventory>, TestPlayer) {
         let player_inventory = Arc::new(PlayerInventory::new(
             Arc::new(Mutex::new(EntityEquipment::new())),
             Arc::new(rustc_hash::FxHashMap::default()),
         ));
         let player = TestPlayer::new(player_inventory.clone());
-        let handler = CraftingTableScreenHandler::new(1, &player_inventory, None);
+        let handler = CraftingTableScreenHandler::new(1, &player_inventory, provider);
         (handler, player_inventory, player)
     }
 
@@ -1907,6 +1929,85 @@ mod tests {
         assert_eq!(repaired.get_damage(), max_dmg - expected_rem);
         assert_eq!(repaired.get_enchantment_level(sharpness), 0);
         assert_eq!(repaired.get_enchantment_level(binding_curse), 1);
+    }
+
+    #[test]
+    fn runtime_special_recipe_preserves_repair_item() {
+        use pumpkin_data::Enchantment;
+        use pumpkin_data::recipes::RecipeCategoryTypes;
+        use pumpkin_protocol::codec::recipe::OwnedSpecialCraftingRecipe;
+
+        let provider: Arc<dyn RecipeProvider> =
+            Arc::new(Provider(vec![DynamicRecipe::SpecialCrafting(
+                OwnedSpecialCraftingRecipe {
+                    recipe_id: "minecraft:repair_item".to_owned(),
+                    category: RecipeCategoryTypes::Misc,
+                },
+            )]));
+        let (handler, _, _) = test_handler_with_provider(Some(provider));
+
+        let mut first = ItemStack::new(1, &Item::DIAMOND_SWORD);
+        first.set_damage(1000);
+        let sharpness = Enchantment::from_name("minecraft:sharpness").unwrap();
+        let binding_curse = Enchantment::from_name("minecraft:binding_curse").unwrap();
+        first.set_data_component(EnchantmentsImpl {
+            enchantment: std::borrow::Cow::Owned(vec![(sharpness, 5), (binding_curse, 1)]),
+        });
+        let mut second = ItemStack::new(1, &Item::DIAMOND_SWORD);
+        second.set_damage(1000);
+        set_slot(&handler, 1, first);
+        set_slot(&handler, 2, second);
+        refresh_result(&handler);
+
+        let repaired = grid_stack(&handler, 0);
+        assert_eq!(repaired.item.id, Item::DIAMOND_SWORD.id);
+        let max_damage = repaired.get_max_damage().unwrap();
+        let remaining = max_damage - 1000;
+        let expected_remaining = (remaining + remaining + max_damage * 5 / 100).min(max_damage);
+        assert_eq!(repaired.get_damage(), max_damage - expected_remaining);
+        assert_eq!(repaired.get_enchantment_level(sharpness), 0);
+        assert_eq!(repaired.get_enchantment_level(binding_curse), 1);
+    }
+
+    #[test]
+    fn runtime_special_recipe_preserves_banner_duplication() {
+        use pumpkin_data::data_component_impl::{BannerPatternHolder, BannerPatternLayer};
+        use pumpkin_data::dye_color::DyeColor;
+        use pumpkin_data::recipes::RecipeCategoryTypes;
+        use pumpkin_protocol::codec::recipe::OwnedSpecialCraftingRecipe;
+
+        let provider: Arc<dyn RecipeProvider> =
+            Arc::new(Provider(vec![DynamicRecipe::SpecialCrafting(
+                OwnedSpecialCraftingRecipe {
+                    recipe_id: "minecraft:orange_banner_duplicate".to_owned(),
+                    category: RecipeCategoryTypes::Misc,
+                },
+            )]));
+        let (mut handler, _, player) = test_handler_with_provider(Some(provider));
+
+        let mut patterned_banner = ItemStack::new(1, &Item::ORANGE_BANNER);
+        patterned_banner.set_data_component(BannerPatternsImpl {
+            layers: vec![BannerPatternLayer {
+                pattern: BannerPatternHolder::Reference(
+                    pumpkin_data::banner_pattern::BannerPattern::Cross,
+                ),
+                color: DyeColor::Black,
+            }],
+        });
+        set_slot(&handler, 1, patterned_banner);
+        set_slot(&handler, 2, ItemStack::new(1, &Item::ORANGE_BANNER));
+        refresh_result(&handler);
+
+        assert_eq!(grid_stack(&handler, 0).item.id, Item::ORANGE_BANNER.id);
+        handler.on_slot_click(0, 0, SlotActionType::Pickup, &player);
+        assert_eq!(grid_stack(&handler, 1).item.id, Item::ORANGE_BANNER.id);
+        assert_eq!(
+            grid_stack(&handler, 1)
+                .get_data_component::<BannerPatternsImpl>()
+                .map(|p| p.layers.len()),
+            Some(1)
+        );
+        assert!(grid_stack(&handler, 2).is_empty());
     }
 
     #[test]
