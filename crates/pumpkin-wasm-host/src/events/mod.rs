@@ -9,7 +9,7 @@ use crate::pumpkin::{
     plugin::event::{Event as WasmEvent, EventType},
 };
 use crate::{plugin::WasmPlugin, state::PluginHostState};
-use pumpkin_core::plugin::events::player::PlayerAuthenticationFailedEvent;
+use pumpkin_core::plugin::events::player::{LoginDecision, PlayerAuthenticationFailedEvent};
 use pumpkin_core::{
     plugin::{BoxFuture, DynEventHandler, EventPriority, Payload, QueuedEvent},
     server::Server,
@@ -26,9 +26,10 @@ pub use cleanup::*;
 
 /// The event a guest is handling.
 ///
-/// A guest that fails must not have let a player in, so its changes to a
-/// [`PlayerAuthenticationFailedEvent`] are undone on drop unless [`Self::commit`] was called. A
-/// trap can drop the whole store before any code after the guest call runs.
+/// A login must not go on when a guest that decides on it fails, so dropping this without
+/// [`Self::commit`] undoes its changes to a [`PlayerAuthenticationFailedEvent`] and denies the
+/// login, even if an earlier handler accepted it. A trap can drop the whole store before any code
+/// after the guest call runs.
 pub struct GuestEvent {
     event: QueuedEvent,
     login_before: Option<PlayerAuthenticationFailedEvent>,
@@ -53,7 +54,10 @@ impl Drop for GuestEvent {
         if let Some(before) = self.login_before.take()
             && let Some(login) = self.event.write()
         {
-            *login = before;
+            *login = PlayerAuthenticationFailedEvent {
+                decision: LoginDecision::Deny,
+                ..before
+            };
         }
     }
 }
@@ -384,13 +388,14 @@ impl DynEventHandler for WasmPluginEventHandler {
             let plugin = Arc::clone(&self.plugin);
             let packet_writer = pumpkin_core::net::bedrock::current_packet_writer();
             let in_chat = pumpkin_core::net::chat::in_chat_callback();
+            let event = GuestEvent::new(event);
             let result = self
                 .plugin
                 .store
                 .call_guest_with_context(packet_writer, in_chat, move |mut guest| {
                     Box::pin(async move {
                         let owned =
-                            guest.with(|mut store| store.data_mut().add::<WasmEvent>(Some(GuestEvent::new(event))))?;
+                            guest.with(|mut store| store.data_mut().add::<WasmEvent>(Some(event)))?;
                         let server_resource = guest.with(|mut store| store.data_mut().add(server));
                         let result = match server_resource {
                             Ok(server) => {
@@ -406,16 +411,16 @@ impl DynEventHandler for WasmPluginEventHandler {
                         if let Err(error) = &cleanup {
                             tracing::error!(handler_id, %error, "Failed to remove Wasm event resource");
                         }
-                        result?;
-                        if let Some(event) = cleanup? {
-                            event.commit();
-                        }
-                        Ok(())
+                        result.and(cleanup)
                     })
                 })
                 .await;
-            if let Err(error) = result {
-                tracing::error!(handler_id, %error, "Wasm event dispatch failed");
+            match result {
+                Ok(Some(event)) => event.commit(),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::error!(handler_id, %error, "Wasm event dispatch failed");
+                }
             }
         })
     }
