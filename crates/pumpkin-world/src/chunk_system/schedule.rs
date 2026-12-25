@@ -76,7 +76,7 @@ pub struct GenerationSchedule {
 
     public_chunk_map: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     loaded_chunk_changes: Arc<crossbeam::queue::SegQueue<LoadedChunkChange>>,
-    stalled_chunks: Arc<ArcSwap<HashSetType<ChunkPos>>>,
+    unloadable_chunks: Arc<ArcSwap<HashSetType<ChunkPos>>>,
     chunk_map: HashMap<ChunkPos, ChunkHolder>,
     unload_chunks: HashSetType<ChunkPos>,
 
@@ -179,7 +179,7 @@ impl GenerationSchedule {
                     send_level: level_channel,
                     public_chunk_map: level_sched.loaded_chunks.clone(),
                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
-                    stalled_chunks: level_sched.stalled_chunks.clone(),
+                    unloadable_chunks: level_sched.unloadable_chunks.clone(),
                     unload_chunks: HashSetType::default(),
                     waiting_for_chunks: HashSetType::default(),
                     blocked_stages: HashMapType::default(),
@@ -1174,30 +1174,35 @@ impl GenerationSchedule {
         self.listener.cancel_blocked(&blocked);
     }
 
-    /// Publishes the chunks that can't finish loading until something outside the scheduler
-    /// changes: refused and parked ones, and those whose generation needs them.
-    fn update_stalled_chunks(&self) {
+    /// Publishes the chunks that can't load: refused ones, and those whose generation needs one.
+    /// Parked chunks can still recover, and one not read yet may be complete on disk.
+    fn update_unloadable_chunks(&self) {
         let refused: HashSetType<ChunkPos> = self
             .chunk_map
             .iter()
             .filter(|(_, holder)| holder.refused)
             .map(|(pos, _)| *pos)
             .collect();
-        let mut tasks: Vec<_> = self.blocked_stages.keys().copied().collect();
+        let mut unloadable = HashSetType::default();
         if !refused.is_empty() {
-            tasks.extend(self.waiting_for_chunks.iter().copied().filter(|&task| {
+            let tasks = self.waiting_for_chunks.iter().copied().filter(|&task| {
                 self.graph.nodes.get(task).is_some_and(|node| {
                     let radius = node.stage.get_read_radius();
                     refused.iter().any(|pos| {
                         (pos.x - node.pos.x).abs() <= radius && (pos.y - node.pos.y).abs() <= radius
                     })
                 })
-            }));
+            });
+            unloadable = self.chunks_waiting_on(tasks.collect());
+            unloadable.retain(|pos| {
+                self.chunk_map
+                    .get(pos)
+                    .is_some_and(|holder| holder.current_stage != StagedChunkEnum::None)
+            });
+            unloadable.extend(refused);
         }
-        let mut stalled = self.chunks_waiting_on(tasks);
-        stalled.extend(refused);
-        if **self.stalled_chunks.load() != stalled {
-            self.stalled_chunks.store(Arc::new(stalled));
+        if **self.unloadable_chunks.load() != unloadable {
+            self.unloadable_chunks.store(Arc::new(unloadable));
         }
     }
 
@@ -1640,7 +1645,7 @@ impl GenerationSchedule {
                 self.process_unload_queue(level);
                 self.check_waiting_tasks();
                 self.retry_blocked_stages(level);
-                self.update_stalled_chunks();
+                self.update_unloadable_chunks();
                 self.last_unload = std::time::Instant::now();
             }
 

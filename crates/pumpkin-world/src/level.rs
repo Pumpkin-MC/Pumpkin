@@ -97,8 +97,8 @@ pub struct Level {
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) io_lock: crate::chunk_system::IOLock,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
-    /// Chunks the scheduler can't finish loading for now. It refreshes them every second.
-    pub(crate) stalled_chunks: Arc<ArcSwap<FxHashSet<Vector2<i32>>>>,
+    /// Chunks the scheduler can't load, see `update_unloadable_chunks`. Refreshed every second.
+    pub(crate) unloadable_chunks: Arc<ArcSwap<FxHashSet<Vector2<i32>>>>,
     pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
     /// How many scheduled tick dispatches are running. Collecting a tick takes it out of its
     /// chunk, so no chunk may unload until the tick ran. Vanilla unloads only between ticks.
@@ -460,7 +460,7 @@ impl Level {
             loaded_chunks: Arc::default(),
             io_lock: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
-            stalled_chunks: Arc::default(),
+            unloadable_chunks: Arc::default(),
             finishing_veins: Mutex::default(),
             tick_dispatches: Mutex::default(),
             loaded_entity_chunks: Arc::default(),
@@ -955,14 +955,14 @@ impl Level {
 
     /// Whether the fluids at `pos` can spread. They read and write in the eight chunks around
     /// theirs, and an unloaded one reads as air and drops the write, so they wait for them like
-    /// vanilla `ChunkMap.prepareTickingChunk`. A chunk that can't finish loading doesn't count,
+    /// vanilla `ChunkMap.prepareTickingChunk`. A chunk that can't load at all doesn't count,
     /// or it would hold these fluids forever.
     fn neighbours_available(&self, pos: Vector2<i32>) -> bool {
         (-1..=1).all(|dx| {
             (-1..=1).all(|dz| {
                 let neighbour = pos.add_raw(dx, dz);
                 self.loaded_chunks.contains_key(&neighbour)
-                    || self.stalled_chunks.load().contains(&neighbour)
+                    || self.unloadable_chunks.load().contains(&neighbour)
             })
         })
     }
@@ -2138,12 +2138,73 @@ mod tests {
         level.shutdown().await;
     }
 
-    #[tokio::test]
-    async fn refused_chunk_does_not_hold_fluid_ticks_beside_it() {
+    /// Stores a chunk whose `DataVersion` is too new to load, as the first one of `region`.
+    fn write_refused_chunk(level: &Level, region: Vector2<i32>) {
         use crate::chunk::{
             format::{anvil::WORLD_DATA_VERSION, pump::PumpFile},
             io::RegionFile,
         };
+        let mut root = NbtCompound::new();
+        root.put_int("DataVersion", WORLD_DATA_VERSION + 1);
+        let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write();
+        let path = level
+            .level_folder
+            .region_folder
+            .join(PumpFile::file_name(region));
+        let mut file = PumpFile::open(&path, region).unwrap();
+        file.stage_chunk(0, PumpFile::encode_chunk(bytes, &()).unwrap());
+        file.flush(true).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fluid_ticks_wait_for_a_neighbour_missing_its_biome() {
+        use crate::chunk_system::generation::tests::BlockRegistry;
+        use crate::{biome::custom, chunk::palette::BiomePalette, tick::TickPriority};
+        let folder = TempDir::new().unwrap();
+        let (pos, parked) = (Vector2::new(29, 0), Vector2::new(30, 0));
+        let level = tick_test_level(&folder, &[pos]);
+        level
+            .world_portal
+            .store(Arc::new(Some(Arc::new(BlockRegistry))));
+        let (_, chunk) = level.loaded_chunks.remove(&parked).unwrap();
+        custom::register(242, "pumpkin_test:parked_neighbour");
+        chunk.section.biome_sections.write().unwrap()[0] = BiomePalette::Homogeneous(242);
+        chunk.mark_dirty(true);
+        level.write_chunks(vec![(parked, chunk.clone())]).await;
+        level.chunk_saver.flush_all().await;
+        custom::register(242, "pumpkin_test:parked_neighbour_reused_id");
+        // Refuse the chunk at 32 0 too. The parked one isn't read yet, so that can't rule it out.
+        write_refused_chunk(&level, Vector2::new(1, 0));
+
+        {
+            let mut loading = level.chunk_loading.lock().unwrap();
+            loading.add_load_ticket(parked);
+            loading.send_change();
+        };
+        // The scheduler drops requests for parked chunks once per second, just before it
+        // publishes the chunks fluids don't wait for. The second request outlasts that.
+        for _ in 0..2 {
+            let request = level.try_get_or_fetch_chunk(parked, |_| ());
+            let loaded = timeout(Duration::from_secs(30), request).await.unwrap();
+            assert!(loaded.is_none());
+        }
+
+        let water = BlockPos::new(29 * 16 + 15, 64, 8);
+        level.schedule_fluid_tick(&Fluid::WATER, water, 1, TickPriority::Normal);
+        let active = std::iter::once(pos).collect();
+        let mut ticks = TickData::default();
+        for _ in 0..3 {
+            tick_level(&level, &mut ticks, &active);
+            assert!(ticks.fluid_ticks.is_empty());
+        }
+        level.loaded_chunks.insert(parked, chunk);
+        tick_level(&level, &mut ticks, &active);
+        assert_eq!(ticks.fluid_ticks.len(), 1);
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn refused_chunk_does_not_hold_fluid_ticks_beside_it() {
         use crate::chunk_system::generation::tests::BlockRegistry;
         use crate::tick::TickPriority;
         let folder = TempDir::new().unwrap();
@@ -2152,15 +2213,7 @@ mod tests {
             .world_portal
             .store(Arc::new(Some(Arc::new(BlockRegistry))));
         let (refused, pos) = (Vector2::new(0, 0), Vector2::new(1, 0));
-        let mut root = NbtCompound::new();
-        root.put_int("DataVersion", WORLD_DATA_VERSION + 1);
-        let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write();
-        let region_folder = &level.level_folder.region_folder;
-        let mut region =
-            PumpFile::open(&region_folder.join(PumpFile::file_name(refused)), refused).unwrap();
-        region.stage_chunk(0, PumpFile::encode_chunk(bytes, &()).unwrap());
-        region.flush(true).unwrap();
-        drop(region);
+        write_refused_chunk(&level, Vector2::new(0, 0));
 
         {
             let mut loading = level.chunk_loading.lock().unwrap();
@@ -2175,13 +2228,13 @@ mod tests {
         timeout(Duration::from_secs(30), async {
             while !neighbours
                 .iter()
-                .all(|neighbour| level.stalled_chunks.load().contains(neighbour))
+                .all(|neighbour| level.unloadable_chunks.load().contains(neighbour))
             {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("chunks around a refused chunk stall");
+        .expect("chunks around a refused chunk can't load");
 
         level
             .loaded_chunks
