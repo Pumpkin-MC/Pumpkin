@@ -130,6 +130,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:block_tuning_and_invert", block_tuning_and_invert::test_block_tuning_and_invert);
         register_test_function("pumpkin:commands_gamemode_give_setblock", commands_and_gamemode::test_commands_gamemode_give_setblock);
         register_test_function("pumpkin:team_join_moves_membership", commands_and_gamemode::test_team_join_moves_membership);
+        register_test_function("pumpkin:scoreboard_automatic_criteria", commands_and_gamemode::test_scoreboard_automatic_criteria);
         register_test_function("pumpkin:spreadplayers_lands_under_height_limit", commands_and_gamemode::test_spreadplayers_lands_under_height_limit);
         register_test_function("pumpkin:spreadplayers_respects_teams", commands_and_gamemode::test_spreadplayers_respects_teams);
         register_test_function("pumpkin:list_counts_visible_simulated_players", commands_and_gamemode::test_list_counts_visible_simulated_players);
@@ -337,6 +338,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:block_entity_replacement", containers_and_hoppers_extended::test_block_entity_replacement);
 
         // block_placement_parity
+        register_test_function("pumpkin:potent_sulfur", block_placement_parity::test_potent_sulfur);
         register_test_function("pumpkin:chiseled_bookshelf_contents", block_placement_parity::test_chiseled_bookshelf_contents);
         register_test_function("pumpkin:banner_placement_and_drops", block_placement_parity::test_banner_placement_and_drops);
         register_test_function("pumpkin:end_portal_frame_ring", block_placement_parity::test_end_portal_frame_ring);
