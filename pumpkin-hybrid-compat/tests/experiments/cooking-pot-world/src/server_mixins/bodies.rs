@@ -52,6 +52,9 @@ pub(super) fn point(arguments: &[i64]) -> Option<Vector3<f64>> {
 
 /// An effect by its `MobEffects` field, whose 1.21.1 names differ from the ids.
 fn effect(word: i64) -> Option<&'static StatusEffect> {
+    if let Some(found) = super::effects::engine(word) {
+        return Some(found);
+    }
     let name = match argument(word)? {
         Object::ServerConstant(_, field) | Object::EffectInstance(field, ..) => field.to_ascii_lowercase(),
         _ => return None,
@@ -174,6 +177,9 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
             item.set_pickup_delay(delay);
             return Some(Some(0));
         }
+    }
+    if let Some(answer) = body.get_living_entity().and_then(|alive| super::effects::serve(alive, name, arguments)) {
+        return Some(answer);
     }
     if let Some(alive) = body.get_living_entity()
         && let Some(answer) = of_living(&body, alive, name, arguments)
@@ -688,6 +694,19 @@ fn of_player(player: &Arc<Player>, name: &str, descriptor: &str, arguments: &[i6
             inventory.set_slot(index, stack);
             0
         }
+        "getHandSlots" => {
+            let list = pumpkin_hybrid_compat::aot::general_runtime::array_list()?;
+            for hand in [Hand::Right, Hand::Left] {
+                pumpkin_hybrid_compat::aot::general_runtime::list_push(list, add(items::in_hand(player, hand)))?;
+            }
+            list
+        }
+        "canEat" => player.can_eat(arguments[0] != 0).into(),
+        "canUseGameMasterBlocks" => (player.is_creative() && player.permission_lvl.load() as u8 >= 2).into(),
+        "randomTeleport" => {
+            let to = Vector3::new(double(arguments[0]), double(arguments[1]), double(arguments[2]));
+            player.living_entity.random_teleport(&**player, to, arguments[3] != 0, |_| false).into()
+        }
         "getMainArm" => return Some(values::helper("direction", "(II)Ljava/lang/Object;", &[5, 1])),
         "teleportTo" if descriptor.starts_with("(DDD)") => {
             let at = Vector3::new(double(arguments[0]), double(arguments[1]), double(arguments[2]));
@@ -713,6 +732,8 @@ fn player_part(part: &str, player: &Arc<Player>, name: &str, arguments: &[i64]) 
     let food = &player.hunger_manager;
     Some(match (part, name) {
         (_, "instanceof") => 1,
+        ("advancements", _) => super::statistics::advancements(player, name, arguments)?,
+        ("stats", _) => super::statistics::counter(player, name, arguments)?,
         ("profile", "getName" | "name") => string(&player.gameprofile.name),
         ("profile", "getId" | "id") => uuid(player.gameprofile.id)?,
         ("abilities", _) => {
@@ -757,6 +778,10 @@ fn player_part(part: &str, player: &Arc<Player>, name: &str, arguments: &[i64]) 
             let (food_level, modifier) = (arguments[0].clamp(0, 20) as u8, float(arguments[1]));
             food.eat(player, food_level, f32::from(food_level) * modifier * 2.0);
             0
+        }
+        ("gameMode", "getGameModeForPlayer") => {
+            let mode = format!("{:?}", player.gamemode.load()).to_ascii_uppercase();
+            super::level::named("net/minecraft/world/level/GameType", &mode)
         }
         ("gameMode", "isCreative") => player.is_creative().into(),
         ("gameMode", "isSurvival") => {

@@ -1,0 +1,63 @@
+diff --git a/crates/pumpkin-core/src/block/blocks/composter.rs b/crates/pumpkin-core/src/block/blocks/composter.rs
+--- a/crates/pumpkin-core/src/block/blocks/composter.rs
++++ b/crates/pumpkin-core/src/block/blocks/composter.rs
+@@ -31,6 +31,20 @@
+ use pumpkin_world::{tick::TickPriority, world::BlockFlags};
+ use rand::RngExt;
+ 
++/// The chance of each item mods made compostable once it was registered, by its id.
++pub static MOD_CHANCES: Mutex<Vec<(u16, f32)>> = Mutex::new(Vec::new());
++
++fn chance(stack: &ItemStack) -> Option<f32> {
++    if let Some(compostable) = stack.get_data_component::<CompostableImpl>() {
++        return Some(compostable.chance);
++    }
++    let added = MOD_CHANCES
++        .lock()
++        .unwrap_or_else(std::sync::PoisonError::into_inner);
++    let (_, chance) = added.iter().rev().find(|(id, _)| *id == stack.item.id)?;
++    Some(*chance)
++}
++
+ #[pumpkin_block("minecraft:composter")]
+ pub struct ComposterBlock;
+ 
+@@ -58,7 +72,7 @@
+         let level = ComposterLikeProperties::from_state_id(state_id).level;
+ 
+         let item_stack = &mut *args.item_stack;
+-        if item_stack.get_data_component::<CompostableImpl>().is_some() && level < 8 {
++        if chance(item_stack).is_some() && level < 8 {
+             if level < 7 {
+                 let count = item_stack.item_count;
+                 let new_state_id =
+@@ -113,10 +127,7 @@
+         pos: &BlockPos,
+     ) -> BlockStateId {
+         let level = ComposterLikeProperties::from_state_id(state_id).level;
+-        let Some(chance) = stack
+-            .get_data_component::<CompostableImpl>()
+-            .map(|compostable| compostable.chance)
+-        else {
++        let Some(chance) = chance(stack) else {
+             return state_id;
+         };
+         if level >= 7 {
+@@ -391,7 +402,7 @@
+     ) -> bool {
+         !self.changed.load(Ordering::Relaxed)
+             && direction == Some(BlockDirection::Up)
+-            && stack.get_data_component::<CompostableImpl>().is_some()
++            && chance(stack).is_some()
+     }
+ 
+     fn can_take_item_through_face(
+@@ -414,7 +425,7 @@
+             }
+             std::mem::replace(&mut *guard, ItemStack::EMPTY.clone())
+         };
+-        if contents.get_data_component::<CompostableImpl>().is_some() {
++        if chance(&contents).is_some() {
+             self.changed.store(true, Ordering::Relaxed);
+             let new_state_id = ComposterBlock::insert_item(
+                 None,

@@ -31,6 +31,8 @@ import net.minecraft.world.damagesource.DamageScaling;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageSources;
 import net.minecraft.world.damagesource.DamageType;
+import net.minecraft.world.effect.MobEffect;
+import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityDimensions;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -421,6 +423,19 @@ public final class Entities {
             (net.minecraft.world.level.levelgen.feature.configurations.FeatureConfiguration) config);
     }
 
+    /** What a mod's behaviour leaves of the stack a dispenser gives it. */
+    public static Object dispensed(Object behaviour, Object source, net.minecraft.world.item.ItemStack stack) {
+        return ((net.minecraft.core.dispenser.DispenseItemBehavior) behaviour)
+            .dispense((net.minecraft.core.dispenser.BlockSource) source, stack);
+    }
+
+    /** The map of a list of keys, each followed by its value. */
+    public static java.util.Map pairs(java.util.List words) {
+        java.util.Map<Object, Object> map = new java.util.LinkedHashMap<>();
+        for (int at = 0; at < words.size(); at += 2) map.put(words.get(at), words.get(at + 1));
+        return map;
+    }
+
     /** Runs the classes whose statics are vanilla's entries of the entities' registries. */
     public static void registries() {
         Object[] first = {
@@ -429,6 +444,44 @@ public final class Entities {
             net.minecraft.world.entity.schedule.Activity.CORE,
             net.minecraft.world.entity.schedule.Schedule.EMPTY,
             net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH,
+            net.minecraft.world.effect.MobEffects.LUCK,
         };
+    }
+
+    /** An effect's category, whether it acts at once and its colour, in one number. */
+    public static long effectTraits(Object effect) {
+        MobEffect known = (MobEffect) effect;
+        return (long) known.getColor() << 8 | (known.isInstantenous() ? 4 : 0) | known.getCategory().ordinal();
+    }
+
+    /** One tick of an effect the engine keeps: whether it goes on. */
+    public static boolean tickEffect(Object effect, Object carrier, int duration, int amplifier) {
+        MobEffect known = (MobEffect) effect;
+        return !known.shouldApplyEffectTickThisTick(duration, amplifier)
+            || known.applyEffectTick((LivingEntity) carrier, amplifier);
+    }
+
+    /** An effect the engine keeps, as the mods see it. */
+    @SuppressWarnings("unchecked")
+    public static Object effectInstance(Object holder, int duration, int amplifier, int flags) {
+        return new MobEffectInstance(
+            (net.minecraft.core.Holder<MobEffect>) holder, duration, amplifier, (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0);
+    }
+
+    /** An instance's duration, amplifier and flags, in one number. */
+    public static long effectNumbers(Object instance) {
+        MobEffectInstance given = (MobEffectInstance) instance;
+        long flags = (given.isAmbient() ? 1 : 0) | (given.isVisible() ? 2 : 0) | (given.showIcon() ? 4 : 0);
+        return flags << 40 | (long) (given.getAmplifier() & 255) << 32 | given.getDuration() & 0xffffffffL;
+    }
+
+    public static Object effectOf(Object instance) {
+        return ((MobEffectInstance) instance).getEffect();
+    }
+
+    /** Whether an instance of a mod's own class is over, as Minecraft's tick asks it. */
+    public static boolean effectEnded(Object instance) {
+        MobEffectInstance given = (MobEffectInstance) instance;
+        return !given.isInfiniteDuration() && given.getDuration() <= 0;
     }
 }

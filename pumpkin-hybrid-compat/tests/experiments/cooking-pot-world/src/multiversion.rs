@@ -105,11 +105,17 @@ pub(super) fn registry_sync(
         add("data_component_type", component.to_name().to_owned(), Some(component.to_id().into()));
     }
     let mut vanilla = vanilla_1_21_1();
+    let effects = super::server_mixins::effects::install();
     for (registry, key) in super::server_mixins::mod_entry_keys() {
         // Minecraft's own classes in the module register vanilla's entries too.
         let known = vanilla.iter().any(|(name, keys)| *name == registry && keys.contains(&&*key));
         if !known && let Some(registry) = registry.strip_prefix("minecraft:") {
-            add(registry, key, None);
+            let id = match registry {
+                "mob_effect" => effects.iter().find(|(effect, _)| *effect == key).map(|(_, id)| *id),
+                "custom_stat" => u32::try_from(super::server_mixins::statistics::custom(&key)).ok(),
+                _ => None,
+            };
+            add(registry, key, id);
         }
     }
 
@@ -135,6 +141,8 @@ pub(super) fn registry_sync(
             "minecraft:entity_type" => extra.entity_types = known.collect(),
             "minecraft:block_entity_type" => extra.block_entity_types = known.collect(),
             "minecraft:data_component_type" => extra.components = known.collect(),
+            "minecraft:mob_effect" => extra.effects = known.collect(),
+            "minecraft:custom_stat" => extra.custom_stats = known.collect(),
             _ => {}
         }
         let mut all = Vec::with_capacity(names.len() + added[*registry].len());

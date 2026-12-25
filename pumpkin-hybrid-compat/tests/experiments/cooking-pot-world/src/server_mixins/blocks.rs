@@ -108,6 +108,7 @@ fn model_shapes(state: &BlockState) -> StateShapes {
 /// Gives the mods' blocks what their classes say of each state: its shapes, for the engine's
 /// registry, and whether it ticks at random. Returns the states that do. Before the world.
 pub(super) fn settle() -> HashSet<RawBlockStateId> {
+    deferred::settle_chances();
     let mut ticking = HashSet::new();
     if !compiled() {
         return ticking;

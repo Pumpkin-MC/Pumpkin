@@ -44,7 +44,7 @@ fn gets_values() -> bool {
 fn is_holder(object: Option<&Object>) -> bool {
     match object {
         // A fluid, a level and a dimension type are their own holders.
-        Some(Object::World(_) | Object::LevelDimension(_) | Object::Fluid(_) | Object::SetHolder(_) | Object::BlockHolder(_) | Object::ItemHolder(_) | Object::EnchantmentHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Holder(_)) => true,
+        Some(Object::Attribute(_) | Object::Effect(_) | Object::World(_) | Object::LevelDimension(_) | Object::Fluid(_) | Object::SetHolder(_) | Object::BlockHolder(_) | Object::ItemHolder(_) | Object::EnchantmentHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Holder(_)) => true,
         Some(Object::ServerConstant(class, _)) => class == "net/minecraft/world/level/gameevent/GameEvent",
         _ => false,
     }
@@ -235,13 +235,13 @@ pub(super) fn lookup_mod_entry(registry: &str, id: &str) -> Option<i64> {
 
 /// An entry of a registry of vanilla's whose class the module compiles: the class registers its
 /// own when it first runs, which this makes it do, and an unknown id is the registry's default.
-fn own_entry(registry: &str, id: &str) -> Option<i64> {
+pub(super) fn own_entry(registry: &str, id: &str) -> Option<i64> {
     static ASKED: std::sync::Once = std::sync::Once::new();
     let default = match registry {
         "minecraft:memory_module_type" | "minecraft:sensor_type" => "minecraft:dummy",
         "minecraft:activity" => "minecraft:core",
         "minecraft:schedule" => "minecraft:empty",
-        "minecraft:attribute" => "",
+        "minecraft:attribute" | "minecraft:mob_effect" => "",
         _ => return None,
     };
     if !super::MODULE.get()?.compiles("net/minecraft/world/entity/ai/memory/MemoryModuleType") {
@@ -255,7 +255,7 @@ fn own_entry(registry: &str, id: &str) -> Option<i64> {
     lookup_mod_entry(registry, id).or_else(|| lookup_mod_entry(registry, default))
 }
 
-fn lookup_mod_key(registry: &str, word: i64) -> Option<String> {
+pub(super) fn lookup_mod_key(registry: &str, word: i64) -> Option<String> {
     MOD_ENTRIES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -1945,8 +1945,6 @@ pub(super) fn serve(
         }
         // shortcut: no enchantment is in a mod's tag (only datapacks would put one there).
         ("EnchantmentHelper", "hasTag") => Some(0),
-        // Statistics Pumpkin does not keep for a mod: awarding one does nothing.
-        ("Stats", field) if field.starts_with("static.") => Some(add(Object::Inert)),
         // A stat's formatter only formats what the client shows.
         ("StatFormatter", field) if field.starts_with("static.") => Some(add(Object::Inert)),
         // The pack types a mod's reload listeners name: the client's resources are not the
@@ -1958,11 +1956,6 @@ pub(super) fn serve(
             Some(constant(Object::PackType(client), move |known| {
                 matches!(known, Object::PackType(other) if *other == client)
             }))
-        }
-        ("StatType", "get") => Some(add(Object::Inert)),
-        ("Player" | "ServerPlayer", "awardStat") => {
-            player(this)?;
-            Some(0)
         }
         ("Player" | "ServerPlayer", "causeFoodExhaustion") => {
             player(this)?.add_exhaustion(f32::from_bits(arguments[0] as u32));
@@ -2013,6 +2006,23 @@ pub(super) fn serve(
                 (_, Some(left)) => item_object(left),
                 (_, None) => 0,
             })
+        }
+        (_, "byItem") if descriptor == "(Lnet/minecraft/world/item/Item;)Lnet/minecraft/world/level/block/Block;" => {
+            let item = item_id(&first()?)?;
+            Some(super::block(pumpkin_data::Block::from_item_id(item).unwrap_or(&pumpkin_data::Block::AIR)))
+        }
+        ("ItemStack", "hasFoil") => with_stack(&this?, |stack| stack.has_foil().into()),
+        // The crop's own code runs with the stack free.
+        ("BoneMealItem", "growCrop") => {
+            let Some(Object::World(world)) = argument(arguments[1]) else { return Some(None) };
+            let Some(Object::Pos(x, y, z)) = argument(arguments[2]) else { return Some(None) };
+            let at = BlockPos::new(x, y, z);
+            let (block, state) = world.get_block_and_state(&at);
+            let grown = world.block_registry.bone_meal(block, &world, &at, state.id);
+            if grown {
+                change_stack(&first()?, |stack| stack.decrement(1))?;
+            }
+            Some(grown.into())
         }
         // The clients' numbers, as the registry's `getId` gives them.
         ("Item", "byId") => {

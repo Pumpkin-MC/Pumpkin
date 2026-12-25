@@ -100,6 +100,9 @@ pub(super) mod loot;
 pub(super) mod menus;
 mod bodies;
 pub(crate) mod living;
+pub(super) mod effects;
+pub(super) mod statistics;
+mod dispensers;
 mod entities;
 mod fabric_registries;
 mod hosted_objects;
@@ -608,6 +611,17 @@ enum Object {
     PoiType(i64, i32, i32),
     /// A mod's villager profession, by name.
     ModProfession(String),
+    /// A `Stat`: its type and the number of its value.
+    Stat(pumpkin_data::statistic::StatisticCategory, i32),
+    StatType(pumpkin_data::statistic::StatisticCategory),
+    /// The holder of an advancement.
+    Advancement(&'static pumpkin_data::Advancement),
+    /// `ServerAdvancementManager`.
+    Advancements,
+    /// Whether a player has done one.
+    AdvancementProgress(bool),
+    /// The holder of a mob effect, by its key.
+    Effect(String),
     /// A `MobEffectInstance`: its effect's `MobEffects` field, duration and amplifier.
     EffectInstance(String, i32, i32),
     /// A `BlockParticleOption`: its type's field and the block state it shows.
@@ -626,6 +640,8 @@ enum Object {
     ModMenuType(String),
     /// `DispenserBlock.DISPENSER_REGISTRY`, which keeps nothing here.
     DispenserBehaviors,
+    /// `BlockSource`: a dispenser giving out an item.
+    Dispenser(Arc<World>, BlockPos),
     /// A `CompletableFuture` of the module's (`futures`).
     ModFuture(Rc<RefCell<futures::Future>>),
     /// A loot table, pool, entry or number under construction, as its JSON; `LootParams` and
@@ -1258,6 +1274,13 @@ fn lasting(object: &Object) -> bool {
             | Object::ModEntityType(_)
             | Object::AttributeBuilder(_)
             | Object::Attribute(_)
+            | Object::Effect(_)
+            | Object::Dispenser(..)
+            | Object::Stat(..)
+            | Object::Advancement(_)
+            | Object::Advancements
+            | Object::AdvancementProgress(_)
+            | Object::StatType(_)
             | Object::HostedClass(_)
             | Object::ModProfession(_)
             | Object::Hosted(_)
@@ -1485,6 +1508,7 @@ fn constant_key(object: &Object) -> Option<u64> {
         | Object::HeightmapType(name)
         | Object::OpaquePredicate(name) => name.hash(&mut hasher),
         Object::Tag(registry, id) => (registry, id).hash(&mut hasher),
+        Object::Advancement(advancement) => std::ptr::from_ref(*advancement).hash(&mut hasher),
         Object::ServerConstant(class, field) => (class, field).hash(&mut hasher),
         Object::HostedClass(class) => class.hash(&mut hasher),
         _ => return None,
@@ -2058,6 +2082,7 @@ pub(super) fn install(jars: &[PathBuf], fml: Option<pumpkin_hybrid_compat::aot::
         .set(module.clone())
         .map_err(|_| "ya hay un módulo de mixins del servidor")?;
     recipe_book::install();
+    dispensers::install();
     loot::install();
     if let Some(injection) = find("net/minecraft/server/MinecraftServer", "saveAllChunks") {
         SAVE.set(injection.clone()).ok();
@@ -2477,6 +2502,14 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
             items::record_mod_entry("minecraft:attribute", Some(key.clone()), arguments[2]);
             Some(entities::attribute(key))
         }
+        ("Registry", "registerForHolder")
+            if arguments.len() == 3 && matches!(argument(arguments[0]), Some(Object::BuiltInRegistry("minecraft:mob_effect"))) =>
+        {
+            let Some(Object::Identifier(key)) = argument(arguments[1]) else { return None };
+            pumpkin_hybrid_compat::aot::general_runtime::retain();
+            items::record_mod_entry("minecraft:mob_effect", Some(key.clone()), arguments[2]);
+            Some(effects::holder(key))
+        }
         ("Registry", "registerForHolder") => Some(add(Object::Inert)),
         ("SoundEvent", "createVariableRangeEvent" | "createFixedRangeEvent") => {
             let Some(Object::Identifier(id)) = argument(arguments.first().copied().unwrap_or(0)) else {
@@ -2762,6 +2795,15 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     }
     if let Some(answer) = level::serve((class, name, &slot.descriptor), this.as_ref(), arguments) {
         return answer;
+    }
+    if let Some(answer) = dispensers::serve((class, name), this.as_ref(), arguments) {
+        return answer;
+    }
+    if let Some(answer) = statistics::serve((class, name, &slot.descriptor), this.as_ref(), arguments) {
+        return answer;
+    }
+    if let Some(answer) = statistics::advancement((class, name), this.as_ref(), arguments) {
+        return Some(answer);
     }
     if let Some(answer) = living::serve((class, name), this.as_ref(), arguments) {
         return answer;
@@ -3366,6 +3408,14 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             let asked = read_string(arguments[0])?;
             let player = server.get_all_players().into_iter().find(|player| player.gameprofile.name.eq_ignore_ascii_case(&asked));
             player.map_or(0, |player| add(Object::Player(player)))
+        }
+        ("PlayerList", "broadcastSystemMessage") if slot.descriptor.ends_with("Component;Z)V") => {
+            let Object::PlayerList(server) = this? else { return None };
+            let text = texts::read(arguments[0])?;
+            for player in server.get_all_players() {
+                player.send_system_message_raw(&text, arguments[1] != 0);
+            }
+            0
         }
         ("PlayerList", "getPlayerCount") => {
             let Object::PlayerList(server) = this? else { return None };
@@ -4333,6 +4383,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             of @ Object::ModBlock(_) => deferred::block_of(&of).is_some_and(|of| Block::from_state_id(state_id(this).unwrap_or_default()).id == of.id).into(),
             _ => return None,
         },
+        ("BlockState", "getBlockHolder") => {
+            add(Object::BlockHolder(Block::from_state_id(state_id(this)?)))
+        }
         ("BlockState", "getBlock") => block(Block::from_state_id(state_id(this)?)),
         ("BlockState", "isAir") => state_id(this)?.to_state().is_air().into(),
         // The state's flags as vanilla's `BlockStateBase` keeps them.
@@ -5433,6 +5486,7 @@ impl EventRwHandler<ServerTickEndEvent> for CodeEvents {
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             engine_hooks::players_ticked(server);
+            effects::ticked(server);
             fire(Lifecycle::ServerTickEnd, &|| vec![add(Object::Server(server.clone()))]);
             neoforge::server_tick(server, false);
             if let Some(module) = MODULE.get()

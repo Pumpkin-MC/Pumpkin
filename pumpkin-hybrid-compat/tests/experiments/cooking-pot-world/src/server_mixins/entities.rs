@@ -211,14 +211,28 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
             let known = super::items::lookup_mod_entry("minecraft:attribute", &key).is_some() || super::bodies::attribute(word).is_some();
             Some(if known { word } else { 0 })
         }
-        ("Holder" | "Holder$Reference", _) if matches!(this, Some(Object::Attribute(_))) => {
-            let Some(Object::Attribute(key)) = this else { return Some(None) };
+        ("Registry" | "DefaultedRegistry", "getHolder" | "getHolderOrThrow") if matches!(this, Some(Object::BuiltInRegistry("minecraft:mob_effect"))) => {
+            let Some(Object::ResourceKey(key) | Object::Identifier(key)) = argument(arguments[0]) else { return Some(None) };
+            match super::items::own_entry("minecraft:mob_effect", &key) {
+                Some(_) => Some(super::effects::holder(key)),
+                None => (name == "getHolder").then_some(0),
+            }
+        }
+        ("Registry" | "DefaultedRegistry", "wrapAsHolder") if matches!(this, Some(Object::BuiltInRegistry("minecraft:mob_effect"))) => {
+            super::items::lookup_mod_key("minecraft:mob_effect", arguments[0]).map(super::effects::holder)
+        }
+        ("Holder" | "Holder$Reference", _) if matches!(this, Some(Object::Attribute(_) | Object::Effect(_))) => {
+            let (registry, key) = match this {
+                Some(Object::Attribute(key)) => ("minecraft:attribute", key),
+                Some(Object::Effect(key)) => ("minecraft:mob_effect", key),
+                _ => return Some(None),
+            };
             match name {
-                "value" => super::items::lookup_mod_entry("minecraft:attribute", &key),
+                "value" => super::items::lookup_mod_entry(registry, &key),
                 "getRegisteredName" => Some(super::string_of(&key)),
                 "isBound" | "instanceof" => Some(1),
                 "is" => Some(i64::from(match argument(arguments[0]) {
-                    Some(Object::Attribute(other) | Object::ResourceKey(other) | Object::Identifier(other)) => other == key,
+                    Some(Object::Attribute(other) | Object::Effect(other) | Object::ResourceKey(other) | Object::Identifier(other)) => other == key,
                     _ => false,
                 })),
                 "unwrapKey" => Some(add(Object::ResourceKey(key))),

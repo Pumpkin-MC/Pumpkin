@@ -497,7 +497,7 @@ pub(super) fn serve(
         (_, field, Some(Object::Inert)) if field.starts_with("get.") && descriptor.ends_with("Lnet/minecraft/world/item/crafting/RecipeManager;") => {
             Some(super::constant(Object::Inert, |known| matches!(known, Object::Inert)))
         }
-        ("Level" | "ServerLevel", "enabledFeatures", _) => Some(super::constant(Object::Inert, |known| matches!(known, Object::Inert))),
+        ("Level" | "ServerLevel", "enabledFeatures", _) | ("FeatureFlags", "static.VANILLA_SET" | "static.DEFAULT_FLAGS", _) => Some(super::constant(Object::Inert, |known| matches!(known, Object::Inert))),
         // shortcut: where a pot leaves its empty bottles: none, so they drop before it; give the
         // container behind when hoppers and mods' containers know each other.
         ("HopperBlockEntity", "getContainerAt", _) => Some(0),

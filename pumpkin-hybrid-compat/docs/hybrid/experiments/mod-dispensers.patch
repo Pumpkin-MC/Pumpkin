@@ -1,0 +1,27 @@
+diff --git a/crates/pumpkin-core/src/block/blocks/redstone/dispenser.rs b/crates/pumpkin-core/src/block/blocks/redstone/dispenser.rs
+--- a/crates/pumpkin-core/src/block/blocks/redstone/dispenser.rs
++++ b/crates/pumpkin-core/src/block/blocks/redstone/dispenser.rs
+@@ -110,6 +110,10 @@
+ 
+ type DispenserLikeProperties = pumpkin_data::block_properties::DispenserLikeProperties;
+ 
++/// What a mod's own behaviour leaves of a dispensed stack; `None` where vanilla's goes on.
++pub type DispenseHook = fn(&Arc<World>, &BlockPos, &ItemStack) -> Option<ItemStack>;
++pub static DISPENSE_HOOK: std::sync::OnceLock<DispenseHook> = std::sync::OnceLock::new();
++
+ struct DispenseContext<'a> {
+     world: &'a Arc<World>,
+     position: &'a BlockPos,
+@@ -312,6 +316,12 @@
+             return;
+         }
+ 
++        let hook = DISPENSE_HOOK.get();
++        if let Some(left) = hook.and_then(|hook| hook(ctx.world, ctx.position, item)) {
++            *item = left;
++            return;
++        }
++
+         // Still missing some specific dispenser behavior that you can find here:
+         // https://minecraft.wiki/w/Dispenser#Usage
+         if Self::try_dispense_projectile(ctx, item) {

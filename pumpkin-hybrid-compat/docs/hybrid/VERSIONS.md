@@ -230,6 +230,9 @@ Con los mixins y los datos del mod activados, y un cliente de prueba 1.21.1 que 
 | Pesca | Nueve lances con la Poké Caña: los nueve sacan un Pokémon salvaje y su experiencia. El cebo se pone con clic derecho sobre la caña en el inventario (sin comprobar que se gaste al pescar) |
 | Montar | Un Arcanine de nivel 50: subir, conducirlo y bajar a su lado. La barca de bonguri: colocarla, subir, remar y bajar agachándose |
 | Trato con Pokémon | Miltank y Mooshtank: leche, sopa y estofado sospechoso con el efecto de la flor. Wooloo: esquilar y teñir. Eevee: la piedra trueno se gasta. Squirtle: un caramelo raro lo sube de nivel 20 a 21. El zumo de bonguri quita hambre |
+| Té y efectos | La olla prepara un té siniestro con azúcar y hierba mental; al beberlo da velocidad y `cobblemon:mental_restoration`, que el cliente recibe y pierde a su hora. `cobblemon:cleanse_negative` quita el veneno y deja la velocidad |
+| Estadísticas y logros | Capturas, entradas de la Pokédex y objetos usados llegan al cliente con su número. MoLang ve un logro concedido (`q.player.has_advancement`) |
+| Bloques en el mundo | El compostador acepta los cultivos del mod y su madera arde. Un dispensador echa miel o agua a las hojas de sacarino |
 | Hombro | Un Pikachu sube al hombro y los clientes reciben sus datos; al morir el jugador vuelve al equipo y puede salir otra vez |
 | Relevo | Contra un entrenador, tras caer los dos Pokémon en combate salen los siguientes |
 | Recetas | Mesa de trabajo, olla, soporte para pociones y mesa de herrería |
@@ -249,6 +252,11 @@ Cómo encaja cada pieza:
 - **Cultivos y retoños.** `BushBlock`, `CropBlock`, `SaplingBlock` y `TreeGrower` de 1.21.1 se compilan con el mod, así que crecen, sobreviven y aceptan polvo de hueso con las reglas de su versión. El árbol lo coloca la `Feature` del propio mod sobre el mundo vivo (`features.rs::configured`). Un retoño de mod que haga crecer un árbol de Minecraft se rechaza: ningún mod del corpus lo hace.
 - **Mundo de 1.21.1.** El arrancador pasa al host los biomas del JAR oficial de la versión. `version-content.patch` permite que sustituyan a los del motor y que los estados de bloque posteriores no se coloquen; una pila de un objeto que la versión no tiene queda vacía.
 - **Componentes de objetos.** El traductor escribe comida, pociones, encantamientos, atributos, herramientas, adornos, discos y perfiles con los campos que leen los clientes anteriores a 1.21.5. Con los de 26.3, el cliente se desconecta.
+
+- **Efectos.** Las clases `net/minecraft/world/effect/` se compilan con el mod. `mod-effects.patch` deja que el motor lleve efectos ajenos y avise en cada tick; `server_mixins/effects.rs` los une con los del jugador.
+- **Estadísticas.** El motor las guarda por número. Las de los mods llevan uno sacado de su nombre, estable entre arranques, y el traductor pone el del registro del cliente.
+- **Compostador y fuego.** Los mods los declaran antes de que el motor tenga sus bloques y objetos, así que `settle_chances` los aplica al terminar el registro (`mod-compostables.patch`).
+- **Dispensadores.** `mod-dispensers.patch` pregunta primero al comportamiento registrado por el mod. `DispenseItemBehavior` se compila con él, para que los comportamientos encadenados se llamen entre sí.
 
 ### Lo que vuelve del disco
 
@@ -271,6 +279,8 @@ Límites conocidos:
 - El evento de botín solo existe para la API v2 de Fabric y cuando las tablas de la versión llegan como JSON (instancias 1.21.1).
 - Un bloque de mod cuya forma depende de sus vecinos o de su entidad de bloque (`dynamicShape`) usa en el servidor la forma que da sin nivel.
 - Hombro: no se guarda al cerrar el servidor; el Pokémon vuelve al equipo en el siguiente arranque (según el código del mod, sin probar).
+- Efectos de mods: `/effect` no los conoce, y no aplican modificadores de atributos ni sonidos propios. Los del hombro no se han probado, porque ninguna especie los trae.
+- Dispensador: la botella vacía cae al lado en vez de volver a su inventario.
 - Pesca: sin el logro por objeto pescado y con el azar del flotador sin semilla. Montar: sin probar con dos jinetes, la barca con cofre ni al salir del servidor montado.
 
 ### El fallo intermitente de los rasgos

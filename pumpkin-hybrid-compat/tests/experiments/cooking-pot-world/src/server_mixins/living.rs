@@ -606,10 +606,13 @@ pub(super) fn serve((class, name): (&str, &str), this: Option<&Object>, argument
             Some(constant(Object::BuiltInRegistry(registry), |known| matches!(known, Object::BuiltInRegistry(other) if other == registry)))
         }
         ("IdMap", "instanceof", Some(Object::BuiltInRegistry(_))) => Some(1),
+        ("Registry" | "DefaultedRegistry" | "IdMap", "byId" | "byIdOrThrow", Some(Object::BuiltInRegistry("minecraft:mob_effect"))) => {
+            crate::multiversion::client_key("minecraft:mob_effect", arguments[0] as i32).map(super::effects::holder)
+        }
         ("Registry" | "DefaultedRegistry" | "IdMap", "getId" | "getIdOrThrow", Some(Object::BuiltInRegistry(registry))) => {
             let key = match first() {
                 Some(Object::ModEntityType(kind)) => super::entities::key(kind),
-                Some(Object::Attribute(key) | Object::DamageHolder(key) | Object::SoundEvent(key)) => Some(key),
+                Some(Object::Attribute(key) | Object::Effect(key) | Object::DamageHolder(key) | Object::SoundEvent(key)) => Some(key),
                 _ => super::items::serve(
                     ("net/minecraft/core/Registry", "Registry", "getKey", "(Ljava/lang/Object;)Lnet/minecraft/resources/Identifier;"),
                     this.cloned(),

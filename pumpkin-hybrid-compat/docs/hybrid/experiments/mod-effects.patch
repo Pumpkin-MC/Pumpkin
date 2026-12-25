@@ -1,0 +1,44 @@
+diff --git a/crates/pumpkin-core/src/entity/effect/mod.rs b/crates/pumpkin-core/src/entity/effect/mod.rs
+--- a/crates/pumpkin-core/src/entity/effect/mod.rs
++++ b/crates/pumpkin-core/src/entity/effect/mod.rs
+@@ -73,6 +73,17 @@
+ pub static WEAVING: weaving::WeavingMobEffect = weaving::WeavingMobEffect;
+ pub static WIND_CHARGED: wind_charged::WindChargedMobEffect = wind_charged::WindChargedMobEffect;
+ 
++/// The effects a mod adds, each with what it does; set once, before any player joins.
++pub static MOD_EFFECTS: std::sync::OnceLock<Vec<(&'static StatusEffect, &'static dyn MobEffect)>> =
++    std::sync::OnceLock::new();
++
++/// A mod's effect by its id.
++#[must_use]
++pub fn mod_effect(id: &str) -> Option<&'static StatusEffect> {
++    let mut added = MOD_EFFECTS.get()?.iter().map(|(effect, _)| *effect);
++    added.find(|effect| effect.minecraft_name == id)
++}
++
+ #[must_use]
+ pub fn get_mob_effect(effect: &'static StatusEffect) -> Option<&'static dyn MobEffect> {
+     if effect == &StatusEffect::ABSORPTION {
+@@ -102,7 +113,10 @@
+     } else if effect == &StatusEffect::WIND_CHARGED {
+         Some(&WIND_CHARGED)
+     } else {
+-        None
++        let mut added = MOD_EFFECTS.get()?.iter();
++        added
++            .find(|(known, _)| *known == effect)
++            .map(|(_, behaviour)| *behaviour)
+     }
+ }
+ 
+@@ -271,7 +285,9 @@
+             warn!("Unable to read effect. Effect id is not present");
+             return None;
+         };
+-        let Some(effect_type) = StatusEffect::from_minecraft_name(effect_id) else {
++        let Some(effect_type) =
++            StatusEffect::from_minecraft_name(effect_id).or_else(|| mod_effect(effect_id))
++        else {
+             warn!("Unable to read effect. Unknown effect type: {effect_id}");
+             return None;
+         };

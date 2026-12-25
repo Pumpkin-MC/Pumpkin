@@ -352,7 +352,7 @@ index 9082fd41..10a3a4b0 100644
 +#[cfg(feature = "wasm")]
 +mod wasm;
 diff --git a/src/packet/translator.rs b/src/packet/translator.rs
-index 1072fdba..8895f947 100644
+index 1072fdba..885e9b01 100644
 --- a/src/packet/translator.rs
 +++ b/src/packet/translator.rs
 @@ -1,5 +1,17 @@
@@ -374,7 +374,15 @@ index 1072fdba..8895f947 100644
  use pumpkin_protocol::java::client::login::CEncryptionRequest;
  use pumpkin_util::version::JavaMinecraftVersion;
  
-@@ -15,6 +27,7 @@ use crate::translate::{
+@@ -8,13 +20,14 @@ use crate::remap;
+ use crate::translate::{
+     advancement, animation, attribute, block, chat, chunk, commands, entity, entity_data,
+     explosion, game_event, inventory, light, login, movement, particle, player_info, player_spawn,
+-    plugin_message, recipe, reencode_current, registry, resource_pack, serverbound, sound, tags,
++    plugin_message, recipe, reencode_current, registry, resource_pack, serverbound, sound, stats, tags,
+     team, time,
+ };
+ 
  type PayloadTranslator = fn(&[u8], JavaMinecraftVersion) -> Option<Vec<u8>>;
  type IdAndPayloadTranslator = fn(&[u8], JavaMinecraftVersion) -> Option<(i32, Vec<u8>)>;
  
@@ -390,6 +398,14 @@ index 1072fdba..8895f947 100644
  /// Converts the internal `pumpkin_util` version into the WIT-generated one.
  #[must_use]
  pub const fn to_wasm_java_version(
+@@ -519,6 +533,7 @@ impl PacketTranslator {
+             id if id == play::OPEN_SIGN_EDITOR.current() => chat::open_sign_editor_from_current,
+             id if id == play::UPDATE_MOB_EFFECT.current() => chat::update_mob_effect_from_current,
+             id if id == play::REMOVE_MOB_EFFECT.current() => chat::remove_mob_effect_from_current,
++            id if id == play::AWARD_STATS.current() => stats::award_stats_from_current,
+             id if id == play::BLOCK_EVENT.current() => chat::block_event_from_current,
+             id if id == play::BLOCK_DESTRUCTION.current() => chat::block_destruction_from_current,
+             id if id == play::LEVEL_EVENT.current() => chat::level_event_from_current,
 diff --git a/src/remap/block_entity_type_id_remap.rs b/src/remap/block_entity_type_id_remap.rs
 index 03534998..033fbed8 100644
 --- a/src/remap/block_entity_type_id_remap.rs
@@ -444,15 +460,15 @@ index d44b0adf..2fa67b99 100644
          | pumpkin_util::version::JavaMinecraftVersion::V_1_7_6 => ENTITY_ID_REMAP_V_26_3_TO_V_1_7_6
 diff --git a/src/remap/extra.rs b/src/remap/extra.rs
 new file mode 100644
-index 00000000..e135c7e7
+index 00000000..952dd840
 --- /dev/null
 +++ b/src/remap/extra.rs
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,141 @@
 +//! Ids of the entries a host adds to 26.3's registries, as the clients of one version number
 +//! them. The generated tables only know vanilla's.
 +
 +use pumpkin_util::version::JavaMinecraftVersion;
-+use std::sync::OnceLock;
++use std::{collections::HashMap, sync::OnceLock};
 +
 +/// Pairs of 26.3 id and client id, for each kind of entry.
 +#[derive(Default)]
@@ -463,6 +479,9 @@ index 00000000..e135c7e7
 +    pub entity_types: Vec<(u32, u32)>,
 +    pub block_entity_types: Vec<(u32, u32)>,
 +    pub components: Vec<(u32, u32)>,
++    pub effects: Vec<(u32, u32)>,
++    /// The server numbers these far apart.
++    pub custom_stats: Vec<(u32, u32)>,
 +}
 +
 +#[derive(Clone, Copy)]
@@ -473,6 +492,7 @@ index 00000000..e135c7e7
 +    EntityType,
 +    BlockEntityType,
 +    Component,
++    Effect,
 +}
 +
 +/// Ids from `first` on; `None` where nothing was added.
@@ -506,9 +526,10 @@ index 00000000..e135c7e7
 +
 +struct Installed {
 +    version: JavaMinecraftVersion,
-+    to_client: [Table; 6],
-+    to_server: [Table; 6],
++    to_client: [Table; 7],
++    to_server: [Table; 7],
 +    max_state: u32,
++    custom_stats: HashMap<u32, u32>,
 +}
 +
 +static INSTALLED: OnceLock<Installed> = OnceLock::new();
@@ -529,6 +550,7 @@ index 00000000..e135c7e7
 +        extra.entity_types,
 +        extra.block_entity_types,
 +        extra.components,
++        extra.effects,
 +    ];
 +    INSTALLED
 +        .set(Installed {
@@ -538,6 +560,7 @@ index 00000000..e135c7e7
 +                .each_ref()
 +                .map(|ids| Table::new(ids.iter().map(|&(server, client)| (client, server)))),
 +            max_state,
++            custom_stats: extra.custom_stats.into_iter().collect(),
 +        })
 +        .map_err(|_| "extra ids already installed")
 +}
@@ -554,6 +577,12 @@ index 00000000..e135c7e7
 +#[must_use]
 +pub fn to_server(kind: Kind, id: u32, version: JavaMinecraftVersion) -> Option<u32> {
 +    installed(version)?.to_server[kind as usize].get(id)
++}
++
++/// The client's id of an added custom statistic.
++#[must_use]
++pub fn custom_stat(id: u32, version: JavaMinecraftVersion) -> Option<u32> {
++    installed(version)?.custom_stats.get(&id).copied()
 +}
 +
 +/// The highest client block state added, 0 without any.
@@ -641,10 +670,50 @@ index bc574fa8..314c96ac 100644
      bits
  }
 diff --git a/src/translate/chat.rs b/src/translate/chat.rs
-index 8862cac6..f48920b4 100644
+index 8862cac6..7db8706f 100644
 --- a/src/translate/chat.rs
 +++ b/src/translate/chat.rs
-@@ -327,7 +327,10 @@ pub fn block_event_from_current(
+@@ -13,6 +13,7 @@ use pumpkin_protocol::{
+ use pumpkin_util::version::JavaMinecraftVersion;
+ 
+ use crate::legacy::{LegacyWriteExt, ids};
++use crate::remap::extra;
+ 
+ fn reencode<'a, P: ServerPacket<'a> + ClientPacket>(
+     mut payload: &'a [u8],
+@@ -288,12 +289,21 @@ pub fn set_score_from_current(
+     Some(out)
+ }
+ 
++/// The client's id of an effect: vanilla's are the same, a mod's is its own.
++fn client_effect(id: VarInt, version: JavaMinecraftVersion) -> VarInt {
++    u32::try_from(id.0)
++        .ok()
++        .and_then(|id| extra::to_client(extra::Kind::Effect, id, version))
++        .and_then(|id| i32::try_from(id).ok())
++        .map_or(id, VarInt)
++}
++
+ pub fn update_mob_effect_from_current(
+     mut payload: &[u8],
+     version: JavaMinecraftVersion,
+ ) -> Option<Vec<u8>> {
+     let entity_id = payload.get_var_int().ok()?;
+-    let effect_id = payload.get_var_int().ok()?;
++    let effect_id = client_effect(payload.get_var_int().ok()?, version);
+     let amplifier = payload.get_var_int().ok()?;
+     let duration = payload.get_var_int().ok()?;
+     let flags = payload.get_i8().ok()?;
+@@ -309,7 +319,7 @@ pub fn remove_mob_effect_from_current(
+     version: JavaMinecraftVersion,
+ ) -> Option<Vec<u8>> {
+     let entity_id = payload.get_var_int().ok()?;
+-    let effect_id = payload.get_var_int().ok()?;
++    let effect_id = client_effect(payload.get_var_int().ok()?, version);
+     let mut out = Vec::new();
+     CRemoveMobEffect::new(entity_id, effect_id)
+         .write_packet_data(&mut out, &version)
+@@ -327,7 +337,10 @@ pub fn block_event_from_current(
      }
      let action_id = payload.get_u8().ok()?;
      let action_parameter = payload.get_u8().ok()?;
@@ -918,6 +987,75 @@ index 8cdc97f6..77ecfda7 100644
  /// A non-empty stack inside a component.
  fn write_nested_item(
      stack: &ItemStack,
+diff --git a/src/translate/mod.rs b/src/translate/mod.rs
+index 50106a2d..5fcf54b7 100644
+--- a/src/translate/mod.rs
++++ b/src/translate/mod.rs
+@@ -64,6 +64,7 @@ pub mod registry;
+ pub mod resource_pack;
+ pub mod serverbound;
+ pub mod sound;
++pub mod stats;
+ pub mod tags;
+ pub mod team;
+ pub mod time;
+diff --git a/src/translate/stats.rs b/src/translate/stats.rs
+new file mode 100644
+index 00000000..e864b002
+--- /dev/null
++++ b/src/translate/stats.rs
+@@ -0,0 +1,51 @@
++//! AWARD_STATS.
++
++use pumpkin_data::statistic::StatisticCategory;
++use pumpkin_protocol::{
++    VarInt,
++    ser::{NetworkReadExt, NetworkReadSliceExt, NetworkWriteExt},
++};
++use pumpkin_util::version::JavaMinecraftVersion;
++
++use super::tags::block_id;
++use crate::remap::{
++    custom_stat_id_remap::remap_custom_stat_id_for_version, entity_id_remap::remap_entity_id_for_version,
++    extra, item_id_remap::remap_item_id_for_version,
++};
++
++/// The client's id of a statistic; `None` for one it lacks, which its tables give as 0.
++fn client_stat(category: i32, stat: u32, version: JavaMinecraftVersion) -> Option<u32> {
++    let present = |id: u32| (id != 0 || stat == 0).then_some(id);
++    let short = || u16::try_from(stat).ok();
++    match StatisticCategory::from_i32(category)? {
++        StatisticCategory::Mined => block_id(stat, version),
++        StatisticCategory::Killed | StatisticCategory::KilledBy => {
++            present(remap_entity_id_for_version(short()?, version).into())
++        }
++        StatisticCategory::Custom => extra::custom_stat(stat, version)
++            .or_else(|| short().and_then(|_| present(remap_custom_stat_id_for_version(stat, version)))),
++        _ => present(remap_item_id_for_version(short()?, version).into()),
++    }
++}
++
++pub fn award_stats_from_current(
++    mut payload: &[u8],
++    version: JavaMinecraftVersion,
++) -> Option<Vec<u8>> {
++    let count = payload.get_var_int().ok()?.0;
++    let mut stats = Vec::new();
++    for _ in 0..count {
++        let category = payload.get_var_int().ok()?;
++        let stat = payload.get_var_int().ok()?;
++        let value = payload.get_var_int().ok()?;
++        if let Some(stat) = client_stat(category.0, u32::try_from(stat.0).ok()?, version) {
++            stats.push([category, VarInt(i32::try_from(stat).ok()?), value]);
++        }
++    }
++    let mut out = Vec::new();
++    out.write_var_int(&VarInt(i32::try_from(stats.len()).ok()?)).ok()?;
++    for number in stats.iter().flatten() {
++        out.write_var_int(number).ok()?;
++    }
++    Some(out)
++}
 diff --git a/src/translate/tags.rs b/src/translate/tags.rs
 index 93e84490..763eb3b8 100644
 --- a/src/translate/tags.rs

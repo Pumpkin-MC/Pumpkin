@@ -540,6 +540,27 @@ pub(super) fn set_registered(index: usize, block: &'static Block) {
     }
 }
 
+/// The mods' blocks that burn, with their chances to catch fire and to burn away, and the items
+/// that compost: asked for before the engine has them.
+static FLAMMABLE: Mutex<Vec<(usize, u8, u8)>> = Mutex::new(Vec::new());
+static COMPOSTABLE: Mutex<Vec<(i64, f32)>> = Mutex::new(Vec::new());
+
+/// Gives the engine those chances, once it has every block and item.
+pub(super) fn settle_chances() {
+    for (index, spread, burn) in std::mem::take(&mut *FLAMMABLE.lock().unwrap_or_else(PoisonError::into_inner)) {
+        match registered_block(index).and_then(|block| Block::set_dynamic_flammable(block.name, spread, burn).ok()) {
+            Some(block) => set_registered(index, block),
+            None => warn("un bloque de un mod no arderá: no está registrado"),
+        }
+    }
+    for (word, chance) in std::mem::take(&mut *COMPOSTABLE.lock().unwrap_or_else(PoisonError::into_inner)) {
+        match argument(word).and_then(|item| super::items::item_id(&item)) {
+            Some(item) => pumpkin_core::block::blocks::composter::MOD_CHANCES.lock().unwrap_or_else(PoisonError::into_inner).push((item, chance)),
+            None => warn("un objeto de un mod no se compostará: no está registrado"),
+        }
+    }
+}
+
 /// The mod's block a registered one is.
 pub(super) fn index_of(block: &Block) -> Option<usize> {
     if !block.is_dynamic() {
@@ -941,7 +962,7 @@ pub(super) fn serve(
         }
         // The facings, in vanilla's order: all six (a dispenser's), or the horizontal four (a
         // furnace's).
-        ("DirectionalBlock" | "BlockStateProperties", "static.FACING") => Some(vanilla_property("minecraft:dispenser", "facing")?),
+        ("DirectionalBlock" | "DispenserBlock" | "BlockStateProperties", "static.FACING") => Some(vanilla_property("minecraft:dispenser", "facing")?),
         ("HorizontalDirectionalBlock", "static.FACING") | ("BlockStateProperties", "static.HORIZONTAL_FACING") => {
             Some(vanilla_property("minecraft:furnace", "facing")?)
         }
@@ -1021,23 +1042,31 @@ pub(super) fn serve(
             Some(property(&name, &values.iter().map(String::as_str).collect::<Vec<_>>()))
         }
         // Vanilla's dispenser behaviours by item, which a mod adds to.
-        // shortcut: not kept; Pumpkin's dispensers act as vanilla's. Keep them when a mod's
-        // item must dispense its own way.
+        // shortcut: seen empty; `dispensers` keeps what `registerBehavior` adds.
         ("DispenserBlock", "static.DISPENSER_REGISTRY") => {
             Some(constant(Object::DispenserBehaviors, |known| matches!(known, Object::DispenserBehaviors)))
         }
         ("Map", "put" | "get" | "remove" | "putIfAbsent") if matches!(this, Some(Object::DispenserBehaviors)) => Some(0),
         ("Map", "containsKey") if matches!(this, Some(Object::DispenserBehaviors)) => Some(0),
-        ("DispenserBlock", "registerBehavior" | "registerProjectileBehavior") => Some(0),
+        ("DispenserBlock", "registerProjectileBehavior") => Some(0),
         // `((FireBlock) Blocks.FIRE).setFlammable(block, burn, spread)`.
-        // shortcut: not kept; Pumpkin's fire spreads over vanilla's flammable blocks. Keep it
-        // when a mod's block must burn.
-        ("FireBlock", "setFlammable") => Some(0),
+        ("FireBlock", "setFlammable") => {
+            // shortcut: a vanilla block keeps its own chances; change them when a mod does.
+            if let Some(Object::ModBlock(index)) = argument(arguments[0]) {
+                let (Ok(spread), Ok(burn)) = (u8::try_from(arguments[1]), u8::try_from(arguments[2])) else { return Some(None) };
+                FLAMMABLE.lock().unwrap_or_else(PoisonError::into_inner).push((index, spread, burn));
+            }
+            Some(0)
+        }
         // Fabric's composting chances.
-        // shortcut: not kept; Pumpkin's composter takes vanilla's items. Keep them when a
-        // mod's item must compost.
         ("CompostingChanceRegistry", "static.INSTANCE") => Some(constant(Object::Inert, |known| matches!(known, Object::Inert))),
-        ("CompostingChanceRegistry", "add") if matches!(this, Some(Object::Inert)) => Some(0),
+        ("CompostingChanceRegistry", "add") if matches!(this, Some(Object::Inert)) => {
+            // shortcut: an item, not a tag of them; add its items when a mod gives one.
+            let Some(chance) = pumpkin_hybrid_compat::aot::general_runtime::read_float(arguments[1]) else { return Some(None) };
+            pumpkin_hybrid_compat::aot::general_runtime::retain_word(arguments[0]);
+            COMPOSTABLE.lock().unwrap_or_else(PoisonError::into_inner).push((arguments[0], chance));
+            Some(0)
+        }
         // Fabric's axe stripping table: kept for the axe.
         // shortcut: recorded only; Pumpkin's axe strips vanilla logs. Upgrade when a mod's log
         // must strip in play.

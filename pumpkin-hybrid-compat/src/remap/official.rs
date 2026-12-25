@@ -18,7 +18,7 @@ use crate::Result;
 /// The classes of Minecraft taken, each with its nested ones; a name that ends in `/` is a package,
 /// one that ends in `;` leaves its nested ones to the host, and one that starts with `!` is the
 /// host's although its package is taken.
-const MINECRAFT: [&str; 174] = [
+const MINECRAFT: [&str; 175] = [
     "net/minecraft/world/LockCode",
     "net/minecraft/network/protocol/common/custom/CustomPacketPayload;",
     "net/minecraft/network/codec/",
@@ -86,6 +86,7 @@ const MINECRAFT: [&str; 174] = [
     "net/minecraft/core/Rotations",
     "net/minecraft/core/SectionPos",
     "net/minecraft/core/Vec3i",
+    "net/minecraft/core/dispenser/DispenseItemBehavior",
     "net/minecraft/world/entity/EntityAttachment",
     "net/minecraft/world/entity/EntityAttachments",
     "net/minecraft/world/entity/EntityDimensions",
@@ -111,7 +112,7 @@ const MINECRAFT: [&str; 174] = [
     "net/minecraft/world/InteractionResult",
     "net/minecraft/world/InteractionResultHolder",
     "net/minecraft/world/ItemInteractionResult",
-    "net/minecraft/world/effect/MobEffectUtil",
+    "net/minecraft/world/effect/",
     "net/minecraft/world/entity/PortalProcessor",
     "net/minecraft/world/entity/SlotAccess",
     "net/minecraft/world/entity/projectile/ProjectileDeflection",

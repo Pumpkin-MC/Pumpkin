@@ -527,6 +527,16 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
             let (temperature, downfall) = crate::version_content::climate(*biome)?;
             Some(Some(single(if name == "downfall" { downfall } else { temperature })))
         }
+        ("Biome", "getPrecipitationAt", Some(Object::Biome(biome))) => {
+            let weather = &pumpkin_data::chunk::Biome::from_id(*biome)?.weather;
+            let Some(Object::Pos(x, y, z)) = argument(arguments[0]) else { return Some(None) };
+            let falls = match (weather.has_precipitation(), weather.is_rain_at(x, y, z, 63)) {
+                (false, _) => "NONE",
+                (_, true) => "RAIN",
+                _ => "SNOW",
+            };
+            Some(Some(named("net/minecraft/world/level/biome/Biome$Precipitation", falls)))
+        }
         // Statics a mod's blocks call through their own superclass.
         (_, "getConnectedDirection", _) if arguments.len() == 1 => {
             let state = super::state_id(argument(arguments[0]))?;

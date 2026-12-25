@@ -254,6 +254,12 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-recipe-book.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-loot.patch"
 # The shapes a mod's block class gives each of its states.
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-block-shapes.patch"
+# The mob effects mods register, which the engine ticks and saves as its own.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-effects.patch"
+# The items mods make compostable after registering them.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-compostables.patch"
+# The dispenser behaviours mods register.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-dispensers.patch"
 # Upstream's WASM plugin host, over the types the series changed (the recipe book packet's
 # constructor, a team's optional colour).
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/pumpkin-wasm-host-compat.patch"
