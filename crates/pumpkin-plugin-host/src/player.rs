@@ -2742,6 +2742,23 @@ impl Player {
         self.0.can_see(&other.0.gameprofile.id)
     }
 
+    /// Stops sending `target`'s entity data (pose, flags, name and so on) to this player while
+    /// `frozen`. Its movement still goes out, and the player sees the current data once when the
+    /// entity comes into range. Unfreezing sends the current data.
+    /// It lasts until `target` unloads or changes world. Bedrock players are left alone.
+    #[api(since = "0.3.0")]
+    pub fn freeze_entity_data(&self, target: &Entity, frozen: bool) {
+        let target = target.get_entity();
+        let tracked = target
+            .world
+            .load()
+            .entity_tracker
+            .get_tracked_entity(target.entity_id);
+        if let Some(tracked) = tracked {
+            tracked.set_data_frozen_for(&self.0, frozen);
+        }
+    }
+
     /// Sets the tab list ping / latency indicator in milliseconds.
     pub fn set_tab_list_ping(&self, latency_ms: i32) {
         self.0.set_tab_list_ping(latency_ms);
