@@ -8,7 +8,8 @@ use thiserror::Error;
 use tracing::warn;
 
 use crate::chunk::{
-    ChunkData, ChunkEntityData, ChunkParsingError, ChunkReadingError, ChunkWritingError,
+    ChunkData, ChunkEntityData, ChunkParsingError, ChunkReadingError, ChunkSerializingError,
+    ChunkWritingError,
     format::{
         PUMP_CHUNK_VERSION,
         anvil::{AnvilRegion, CHUNK_COUNT, REGION_SIZE, SingleChunkDataSerializer},
@@ -26,6 +27,12 @@ pub enum ChunkConversionError {
     Write(#[from] ChunkWritingError),
     #[error("I/O error during conversion: {0}")]
     Io(#[from] std::io::Error),
+}
+
+impl From<ChunkSerializingError> for ChunkConversionError {
+    fn from(error: ChunkSerializingError) -> Self {
+        Self::Write(ChunkWritingError::ChunkSerializingError(error.to_string()))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,9 +111,7 @@ fn transcode_payload(
             if !payload.starts_with(&PUMP_CHUNK_MAGIC) {
                 match ChunkData::internal_from_bytes(&payload, chunk_pos) {
                     Ok(chunk) => {
-                        return chunk.internal_to_pump_bytes().map_err(|err| {
-                            ChunkWritingError::ChunkSerializingError(err.to_string()).into()
-                        });
+                        return chunk.internal_to_pump_bytes().map_err(Into::into);
                     }
                     Err(err @ ChunkParsingError::UnsupportedDataVersion(_)) => {
                         return Err(ChunkReadingError::ParsingError(err).into());
@@ -123,8 +128,7 @@ fn transcode_payload(
         }
         RegionFormat::Anvil | RegionFormat::Linear => {
             if payload.starts_with(&PUMP_CHUNK_MAGIC) {
-                return Ok(ChunkData::pump_to_anvil_bytes(&payload, chunk_pos)
-                    .map_err(ChunkReadingError::ParsingError)?);
+                return ChunkData::pump_to_anvil_bytes(&payload, chunk_pos);
             }
         }
     }
@@ -321,8 +325,7 @@ fn upgrade_pump_region(path: &Path, region: Vector2<i32>) -> Result<usize, Chunk
                 region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
                 region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
             );
-            let pump_bytes = ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos)
-                .map_err(ChunkReadingError::ParsingError)?;
+            let pump_bytes = ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos)?;
             let encoded = PumpFile::encode_chunk(pump_bytes, &())?;
             Ok(Some((index, encoded)))
         })
@@ -418,22 +421,17 @@ fn force_upgrade_region_file<R: RegionFile>(
             let payload = R::decode_chunk(raw)?;
             let out_payload = if is_entities {
                 let entity_chunk = ChunkEntityData::from_bytes(&payload, chunk_pos)?;
-                entity_chunk.to_bytes().map_err(|err| {
-                    ChunkWritingError::IoError(std::io::Error::other(err.to_string()))
-                })?
+                entity_chunk.to_bytes()?
             } else if is_pump && payload.starts_with(&PUMP_CHUNK_MAGIC) {
-                ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos)
-                    .map_err(ChunkReadingError::ParsingError)?
+                ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos)?
             } else {
                 let chunk = ChunkData::internal_from_bytes(&payload, chunk_pos)
                     .map_err(ChunkReadingError::ParsingError)?;
                 if is_pump {
-                    chunk.internal_to_pump_bytes().map_err(|err| {
-                        ChunkWritingError::IoError(std::io::Error::other(err.to_string()))
-                    })?
+                    chunk.internal_to_pump_bytes()
                 } else {
                     chunk.internal_to_bytes()
-                }
+                }?
             };
             let encoded = R::encode_chunk(out_payload, config)?;
             Ok((index, encoded))

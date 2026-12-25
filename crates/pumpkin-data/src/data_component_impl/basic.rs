@@ -1,9 +1,11 @@
+use crate::banner_pattern::BannerPattern;
 use crate::data_component_impl::{
     DataComponentImpl, IdOr, get_i32_hash, get_idor_hash, get_str_hash,
 };
 use crate::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
+use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
 use std::borrow::Cow;
 
@@ -494,7 +496,8 @@ pub struct NoteBlockSoundImpl {
 }
 impl NoteBlockSoundImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.extract_string().map(|sound| Self {
+        let sound = pumpkin_util::identifier::Identifier::parse(data.extract_string()?).ok()?;
+        Some(Self {
             sound: sound.to_string(),
         })
     }
@@ -646,8 +649,17 @@ impl DataComponentImpl for CushionColorImpl {
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub enum BannerPatternHolder {
+    Reference(BannerPattern),
+    Inline {
+        asset_id: Identifier,
+        translation_key: String,
+    },
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct BannerPatternLayer {
-    pub pattern: String,
+    pub pattern: BannerPatternHolder,
     pub color: crate::dye_color::DyeColor,
 }
 
@@ -661,16 +673,22 @@ impl BannerPatternsImpl {
 
     #[must_use]
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let mut layers = Vec::new();
-        if let NbtTag::List(list) = data {
-            for tag in list {
-                if let Some(compound) = tag.extract_compound() {
-                    let pattern = compound.get_string("pattern")?.to_string();
-                    let color_str = compound.get_string("color")?;
-                    let color = crate::dye_color::DyeColor::by_name(color_str).unwrap_or_default();
-                    layers.push(BannerPatternLayer { pattern, color });
-                }
-            }
+        let NbtTag::List(list) = data else {
+            return None;
+        };
+        let mut layers = Vec::with_capacity(list.len());
+        for tag in list {
+            let layer = tag.extract_compound()?;
+            let pattern = match layer.get("pattern")? {
+                NbtTag::String(id) => BannerPatternHolder::Reference(BannerPattern::from_name(id)?),
+                NbtTag::Compound(value) => BannerPatternHolder::Inline {
+                    asset_id: Identifier::parse(value.get_string("asset_id")?).ok()?,
+                    translation_key: value.get_string("translation_key")?.to_owned(),
+                },
+                _ => return None,
+            };
+            let color = crate::dye_color::DyeColor::by_name(layer.get_string("color")?)?;
+            layers.push(BannerPatternLayer { pattern, color });
         }
         Some(Self { layers })
     }
@@ -681,7 +699,20 @@ impl DataComponentImpl for BannerPatternsImpl {
         let mut list = Vec::new();
         for layer in &self.layers {
             let mut compound = NbtCompound::new();
-            compound.put_string("pattern", layer.pattern.clone());
+            match &layer.pattern {
+                BannerPatternHolder::Reference(pattern) => {
+                    compound.put_string("pattern", format!("minecraft:{}", pattern.to_name()));
+                }
+                BannerPatternHolder::Inline {
+                    asset_id,
+                    translation_key,
+                } => {
+                    let mut value = NbtCompound::new();
+                    value.put_string("asset_id", asset_id.to_string());
+                    value.put_string("translation_key", translation_key.clone());
+                    compound.put_compound("pattern", value);
+                }
+            }
             compound.put_string("color", layer.color.name().to_string());
             list.push(NbtTag::Compound(compound));
         }

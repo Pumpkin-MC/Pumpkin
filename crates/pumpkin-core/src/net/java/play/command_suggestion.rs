@@ -8,25 +8,28 @@ impl JavaClient {
         packet: &SCommandSuggestion<'_>,
         server: &Arc<Server>,
     ) {
-        let Some(cmd) = &packet.command.get(1..) else {
-            return;
-        };
-
-        let Some((last_word_start, _)) = cmd.char_indices().rfind(|(_, c)| c.is_whitespace())
-        else {
-            return;
-        };
+        let cmd = packet.command.strip_prefix('/').unwrap_or(packet.command);
+        let offset = packet.command.len() - cmd.len();
 
         let suggestions = server
             .command_dispatcher
             .load()
-            .suggest(cmd, &player.get_command_source(server));
+            .suggest_with_range(cmd, &player.get_command_source(server));
+        let range = suggestions.range;
+        let matches = suggestions
+            .suggestions
+            .into_iter()
+            .map(|suggestion| {
+                CommandSuggestion::new(suggestion.text.cached_text().clone(), suggestion.tooltip)
+            })
+            .collect();
 
         let response = CCommandSuggestions::new(
             packet.id,
-            ((last_word_start + 2) as i32).into(),
-            ((cmd.len() - last_word_start - 1) as i32).into(),
-            suggestions.into(),
+            // Command blocks can omit the slash. Client ranges count UTF-16 units.
+            ((cmd[..range.start].encode_utf16().count() + offset) as i32).into(),
+            (cmd[range.start..range.end].encode_utf16().count() as i32).into(),
+            matches,
         );
 
         player.try_send_client_packet(&response);
