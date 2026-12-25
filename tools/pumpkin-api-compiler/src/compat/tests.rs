@@ -1798,3 +1798,21 @@ fn type_renames_added_field_checks_actual_old_record() -> Result<(), String> {
     assert_eq!(routes.len(), 1);
     Ok(())
 }
+
+#[test]
+fn explicit_removal_does_not_hide_other_breaks() -> Result<(), String> {
+    let old = contract(2, "interface player { first: func(); second: func(); }")?;
+    let new = contract(3, "interface player { second: func(); }")?;
+    let empty = contract(3, "interface player {}")?;
+    let rules = Rules {
+        removed: BTreeSet::from(["fixture:api/player/first".into()]),
+        ..Default::default()
+    };
+    assert!(plan(&[&old, &new], &[Rules::default()]).is_err());
+    assert!(plan(&[&old, &old], std::slice::from_ref(&rules)).is_err());
+    assert!(plan(&[&old, &empty], std::slice::from_ref(&rules)).is_err());
+    let routes = plan(&[&old, &new], &[rules])?;
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0].source, "fixture:api/player/second");
+    Ok(())
+}

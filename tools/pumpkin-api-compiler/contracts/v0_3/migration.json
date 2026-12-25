@@ -4,6 +4,23 @@
     "renames": {},
     "defaults": {},
     "adapters": {},
-    "semantics": {}
+    "semantics": {},
+    "removed": [
+      "pumpkin:plugin/world/[method]chunk-buffer.fill-biome",
+      "pumpkin:plugin/world/[method]chunk-buffer.fill-cuboid",
+      "pumpkin:plugin/world/[method]chunk-buffer.fill-layer",
+      "pumpkin:plugin/world/[method]chunk-buffer.fill-range",
+      "pumpkin:plugin/world/[method]chunk-buffer.get-block-state-id",
+      "pumpkin:plugin/world/[method]chunk-buffer.get-height",
+      "pumpkin:plugin/world/[method]chunk-buffer.get-min-y",
+      "pumpkin:plugin/world/[method]chunk-buffer.get-x",
+      "pumpkin:plugin/world/[method]chunk-buffer.get-z",
+      "pumpkin:plugin/world/[method]chunk-buffer.set-biome",
+      "pumpkin:plugin/world/[method]chunk-buffer.set-block-state-id",
+      "pumpkin:plugin/world/[method]world.set-chunk-generator",
+      "pumpkin:plugin/world:plugin/export/handle-generate-phase",
+      "pumpkin:plugin/world:plugin/import/chunk-buffer",
+      "pumpkin:plugin/world:plugin/import/generation-phase"
+    ]
   }
 }
