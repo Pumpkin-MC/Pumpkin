@@ -157,7 +157,10 @@ impl World {
                 if let Some(server) = self.server.upgrade() {
                     event = server.plugin_manager.fire(&server, event).await;
 
-                    if !event.cancelled {
+                    let announced = player.client.java().is_some_and(|client| {
+                        client.join_event.load() == crate::net::java::JoinEventState::Announced
+                    });
+                    if !event.cancelled && (!player.client.spawn_pending() || announced) {
                         for recipient in server
                             .player_list()
                             .iter()

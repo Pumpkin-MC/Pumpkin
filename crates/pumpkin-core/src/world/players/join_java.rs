@@ -38,7 +38,7 @@ impl World {
         base_config: &BasicConfiguration,
         player: &Arc<Player>,
         server: &Arc<Server>,
-    ) {
+    ) -> bool {
         let dimensions: Vec<ResourceLocation> = server
             .dimensions
             .iter()
@@ -54,8 +54,11 @@ impl World {
         );
 
         let Some(client) = player.client.java() else {
-            return;
+            return false;
         };
+        if client.is_closed() || server.stop_token.is_cancelled() {
+            return false;
+        }
         let last_death_location = player
             .last_death_location
             .lock()
@@ -165,7 +168,10 @@ impl World {
             let info = &self.level_info.load();
             let spawn_position = Vector2::new(info.spawn_x, info.spawn_z);
             let chunk_pos = Vector2::new(info.spawn_x >> 4, info.spawn_z >> 4);
-            self.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
+            tokio::select! {
+                () = client.await_close_interrupt() => return false,
+                () = self.level.get_or_fetch_chunk(chunk_pos, |_| ()) => {}
+            }
             let pos_y = self.spawn_y_at(spawn_position, info.spawn_y);
 
             let position = Vector3::new(
@@ -180,9 +186,15 @@ impl World {
         player.living_entity.entity.set_pos(position);
         player.living_entity.entity.set_rotation(yaw, pitch);
         player.living_entity.entity.last_pos.store(position);
+        if client.is_closed() || server.stop_token.is_cancelled() {
+            return false;
+        }
         chunker::update_position(player);
-        if !self.send_center_chunk(player).await {
-            return;
+        if !self.send_center_chunk(player).await
+            || client.is_closed()
+            || server.stop_token.is_cancelled()
+        {
+            return false;
         }
 
         debug!("Sending player teleport to {}", player.gameprofile.name);
@@ -400,6 +412,10 @@ impl World {
                 java_client.send_packet_now(data).await;
             }
         }
+        if client.is_closed() || server.stop_token.is_cancelled() {
+            return false;
+        }
         self.announce_player_join(player, server).await;
+        !client.is_closed() && !server.stop_token.is_cancelled()
     }
 }

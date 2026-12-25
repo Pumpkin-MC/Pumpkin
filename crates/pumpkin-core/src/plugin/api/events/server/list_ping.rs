@@ -57,6 +57,7 @@ impl fmt::Display for ServerListPingAddress {
 
 /// An event that occurs when the server responds to a status ping.
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct ServerListPingEvent {
     /// The hostname the client used to ping the server.
     pub hostname: String,
@@ -65,15 +66,19 @@ pub struct ServerListPingEvent {
     pub address: ServerListPingAddress,
 
     /// The MOTD shown in the server list.
+    #[event(writable)]
     pub motd: TextComponent,
 
     /// The maximum player count.
+    #[event(writable)]
     pub max_players: u32,
 
     /// The current online player count.
+    #[event(writable)]
     pub num_players: u32,
 
     /// The favicon as a data URI (if any).
+    #[event(writable)]
     pub favicon: Option<String>,
 }
 

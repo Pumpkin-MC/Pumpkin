@@ -6,9 +6,11 @@ use crate::world::World;
 
 /// An event that occurs when a block gives experience (e.g. mining ore).
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct BlockExpEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,
+    #[event(writable)]
     pub exp: i32,
 }
 

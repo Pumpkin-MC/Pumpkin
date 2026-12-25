@@ -147,17 +147,7 @@ impl<T: GenerationCache> SculkLevel for T {
     }
 
     fn sculk_set(&mut self, pos: BlockPos, state: &'static BlockState) {
-        if self.contains_feature_position(pos) {
-            GenerationCache::set_block_state(self, &pos.0, state);
-            if matches!(
-                state.id.to_block_id(),
-                BlockId::SCULK_SENSOR | BlockId::SCULK_SHRIEKER | BlockId::SCULK_CATALYST
-            ) && let Some(chunk) = self.get_chunk_mut(pos.0.x >> 4, pos.0.z >> 4)
-                && chunk.get_block_state(&pos.0) == state.id
-            {
-                chunk.ensure_sculk_block_entity(pos, state);
-            }
-        }
+        self.set_feature_block(pos, state);
     }
 
     fn sculk_mark_vein(&mut self, pos: BlockPos) {

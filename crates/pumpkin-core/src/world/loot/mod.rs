@@ -553,24 +553,44 @@ pub fn generate_loot_from_handle(
 }
 
 /// Vanilla `LootContext.Builder.withOptionalRandomSeed` uses a legacy random source for explicit seeds.
-pub(crate) fn generate_archaeology_loot(
+pub(crate) fn generate_loot_with_optional_seed(
     world: &World,
     key: &str,
     handle: &LootTableHandle,
     seed: i64,
     params: &LootContextParameters,
+    single_slot: bool,
 ) -> Vec<ItemStack> {
     use pumpkin_util::identifier::Identifier;
     use pumpkin_util::random::legacy_rand::LegacyRand;
+    fn roll(
+        table: generation::Table<'_>,
+        rng: &mut impl RandomImpl,
+        params: &LootContextParameters,
+        single_slot: bool,
+    ) -> Vec<ItemStack> {
+        let mut items = generation::generate_with_random(table, rng, params);
+        // LootTable.fill uses the same random stream for the final shuffle.
+        if single_slot && items.len() > 1 {
+            // Splittable stacks follow the single items. One slot leaves no room to split.
+            items.sort_by_key(|item| item.item_count > 1);
+            shuffle(&mut items, rng);
+            tracing::warn!("Tried to over-fill a container");
+            items.truncate(1);
+        }
+        items
+    }
+
     let table = match handle {
         LootTableHandle::Static(table) => generation::Table::Static(table),
         LootTableHandle::Dynamic(table) => generation::Table::Dynamic(table),
     };
     if seed != 0 {
-        return generation::generate_with_random(
+        return roll(
             table,
             &mut LegacyRand::from_seed(seed as u64),
             params,
+            single_slot,
         );
     }
     // All bundled tables declare their own ID as random_sequence.
@@ -586,17 +606,18 @@ pub(crate) fn generate_archaeology_loot(
             .random_sequences
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        return generation::generate_with_random(
+        return roll(
             table,
             &mut sequences.get_or_create(&sequence, seed).rng,
             params,
+            single_slot,
         );
     }
     let mut random = world
         .random
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    generation::generate_with_random(table, &mut *random, params)
+    roll(table, &mut *random, params, single_slot)
 }
 
 /// Places loot into empty slots of `slots`. Occupied slots stay.
@@ -664,10 +685,7 @@ fn place_items(
 
     let mut rng = Xoroshiro::from_seed(seed as u64);
 
-    for i in (1..empty_slots.len()).rev() {
-        let j = rng.next_bounded_i32((i + 1) as i32) as usize;
-        empty_slots.swap(i, j);
-    }
+    shuffle(&mut empty_slots, &mut rng);
 
     shuffle_and_split_items(&mut items_to_place, empty_slots.len(), &mut rng);
 
@@ -740,8 +758,11 @@ fn shuffle_and_split_items(
 
     result.extend(splittable);
 
-    let n = result.len();
-    for i in (1..n).rev() {
+    shuffle(result, rng);
+}
+
+fn shuffle<T>(result: &mut [T], rng: &mut impl RandomImpl) {
+    for i in (1..result.len()).rev() {
         let j = rng.next_bounded_i32((i + 1) as i32) as usize;
         result.swap(i, j);
     }

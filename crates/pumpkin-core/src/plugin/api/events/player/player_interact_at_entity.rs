@@ -6,6 +6,7 @@ use std::sync::Arc;
 /// An event that occurs when a player interacts at a specific location on an entity.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PlayerInteractAtEntityEvent {
     /// The player.
     pub player: Arc<Player>,

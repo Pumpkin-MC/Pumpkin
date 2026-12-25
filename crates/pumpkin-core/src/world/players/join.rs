@@ -47,6 +47,19 @@ impl World {
         let mut event = PlayerJoinEvent::new(player.clone(), msg_comp);
         event = server.plugin_manager.fire(server, event).await;
 
+        if let Some(client) = player.client.java()
+            && player.client.spawn_pending()
+        {
+            use crate::net::java::JoinEventState;
+            // End-of-hook changes must persist even if the hook disconnected the player.
+            client.join_event.store(JoinEventState::Finished);
+            if client.is_closed() || server.stop_token.is_cancelled() {
+                return;
+            }
+            if !event.cancelled {
+                client.join_event.store(JoinEventState::Announced);
+            }
+        }
         if !event.cancelled {
             server.broadcast_editioned(
                 &CSystemChatMessage::new(&event.join_message, false),

@@ -186,6 +186,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:daylight_detector_normal_and_inverted_signal" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/daylight_detector_normal_and_inverted_signal.json"
         )),
+        "pumpkin:decorated_pot_contents" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/decorated_pot_contents.json"
+        )),
         "pumpkin:detector_rail_activates_on_chest_minecart" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/detector_rail_activates_on_chest_minecart.json"
         )),
@@ -506,6 +509,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:polished_blackstone_button_20_tick_pulse" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/polished_blackstone_button_20_tick_pulse.json"
+        )),
+        "pumpkin:potent_sulfur" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/potent_sulfur.json"
         )),
         "pumpkin:powered_rail_bidirectional_boost_from_center" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/powered_rail_bidirectional_boost_from_center.json"
@@ -1087,6 +1093,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:creaking_accepts_protected_hits",
         "pumpkin:creeper_should_run_from_cat",
         "pumpkin:daylight_detector_normal_and_inverted_signal",
+        "pumpkin:decorated_pot_contents",
         "pumpkin:detector_rail_activates_on_chest_minecart",
         "pumpkin:detector_rail_minecart",
         "pumpkin:detector_rail_powers_adjacent_powered_rail",
@@ -1194,6 +1201,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:placement_replaces_like_vanilla",
         "pumpkin:polar_bear_cub_defense_and_target_lifecycle",
         "pumpkin:polished_blackstone_button_20_tick_pulse",
+        "pumpkin:potent_sulfur",
         "pumpkin:powered_rail_bidirectional_boost_from_center",
         "pumpkin:powered_rail_deenergizes_beyond_8_blocks",
         "pumpkin:powered_rail_propagation",

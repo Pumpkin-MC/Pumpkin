@@ -8,10 +8,12 @@ use crate::{entity::EntityBase, world::World};
 /// An event that occurs when a block forms as a result of an entity's actions (e.g. frost walker, snow golem).
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct EntityBlockFormEvent {
     pub entity: Arc<dyn EntityBase>,
     pub block_pos: BlockPos,
     pub world: Arc<World>,
+    #[event(writable)]
     pub new_state_id: BlockStateId,
 }
 

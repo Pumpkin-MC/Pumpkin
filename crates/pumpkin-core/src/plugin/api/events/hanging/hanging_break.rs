@@ -6,6 +6,7 @@ use crate::entity::EntityBase;
 /// An event that occurs when a hanging entity (e.g. painting, item frame) is broken.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct HangingBreakEvent {
     /// The hanging entity that was broken.
     pub entity: Arc<dyn EntityBase>,

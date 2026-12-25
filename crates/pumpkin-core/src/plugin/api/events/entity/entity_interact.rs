@@ -4,6 +4,7 @@ use pumpkin_util::math::position::BlockPos;
 /// An event that occurs when an entity interacts with a block.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct EntityInteractEvent {
     /// The ID of the entity.
     pub entity_id: i32,

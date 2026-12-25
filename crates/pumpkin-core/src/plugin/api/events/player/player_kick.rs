@@ -5,11 +5,13 @@ use std::sync::Arc;
 /// An event that occurs when a player is kicked from the server.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerKickEvent {
     /// The player being kicked.
     pub player: Arc<Player>,
 
     /// The reason for the kick.
+    #[event(writable)]
     pub reason: String,
 }
 
