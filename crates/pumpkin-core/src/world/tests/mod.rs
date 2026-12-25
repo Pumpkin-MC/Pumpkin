@@ -3623,3 +3623,120 @@ async fn generated_shape_removal_respects_cancellation_and_retries_replacements(
     server.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn idle_passive_block_entities_do_not_tick_until_woken()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::block::entities::{
+        barrel::BarrelBlockEntity, chest::ChestBlockEntity, ender_chest::EnderChestBlockEntity,
+        hanging_sign::HangingSignBlockEntity, shulker_box::ShulkerBoxBlockEntity,
+        sign::SignBlockEntity, trapped_chest::TrappedChestBlockEntity,
+    };
+    use pumpkin_inventory::Inventory;
+    use pumpkin_world::chunk::ChunkData;
+    use rustc_hash::FxHashSet;
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let chunk_pos = Vector2::new(0, 0);
+    world
+        .level
+        .insert_loaded_chunk(chunk_pos, ChunkData::empty_sync(chunk_pos.x, chunk_pos.y));
+    let active = FxHashSet::from_iter([chunk_pos]);
+
+    let chest_pos = BlockPos::new(1, 64, 1);
+    let trapped_pos = BlockPos::new(2, 64, 1);
+    let barrel_pos = BlockPos::new(3, 64, 1);
+    let ender_pos = BlockPos::new(4, 64, 1);
+    let shulker_pos = BlockPos::new(5, 64, 1);
+    let sign_pos = BlockPos::new(6, 64, 1);
+    let hanging_pos = BlockPos::new(7, 64, 1);
+
+    let chest = Arc::new(ChestBlockEntity::new(chest_pos));
+    let trapped = Arc::new(TrappedChestBlockEntity::new(trapped_pos));
+    let barrel = Arc::new(BarrelBlockEntity::new(barrel_pos));
+    let ender = Arc::new(EnderChestBlockEntity::new(ender_pos));
+    let shulker = Arc::new(ShulkerBoxBlockEntity::new(shulker_pos));
+    let sign = Arc::new(SignBlockEntity::empty(sign_pos));
+    let hanging = Arc::new(HangingSignBlockEntity::empty(hanging_pos));
+
+    world.add_block_entity(chest.clone());
+    world.add_block_entity(trapped);
+    world.add_block_entity(barrel.clone());
+    world.add_block_entity(ender.clone());
+    world.add_block_entity(shulker.clone());
+    world.add_block_entity(sign.clone());
+    world.add_block_entity(hanging);
+
+    // None of the idle passive block entities should enter the active ticker list.
+    assert!(world.block_entities_to_tick(&active).is_empty());
+
+    // Opening a chest wakes it for one tick to emit its viewer update, then sleeps again.
+    chest.on_open();
+    let ticking = world.block_entities_to_tick(&active);
+    assert_eq!(ticking.len(), 1);
+    assert_eq!(ticking[0].get_position(), chest_pos);
+    for be in &ticking {
+        be.tick(&world);
+        world.sleep_if_inactive_block_entity(be);
+    }
+    assert!(world.block_entities_to_tick(&active).is_empty());
+
+    // Closing wakes it again and sleeps once the close update runs.
+    chest.on_close();
+    let ticking = world.block_entities_to_tick(&active);
+    assert_eq!(ticking.len(), 1);
+    for be in &ticking {
+        be.tick(&world);
+        world.sleep_if_inactive_block_entity(be);
+    }
+    assert!(world.block_entities_to_tick(&active).is_empty());
+
+    // Barrel and ender chest follow the same wake-tick-sleep lifecycle.
+    barrel.on_open();
+    ender.get_tracker().open_container();
+    let ticking = world.block_entities_to_tick(&active);
+    assert_eq!(ticking.len(), 2);
+    for be in &ticking {
+        be.tick(&world);
+        world.sleep_if_inactive_block_entity(be);
+    }
+    assert!(world.block_entities_to_tick(&active).is_empty());
+
+    // Shulker box stays awake for the full open animation, then sleeps once opened.
+    shulker.trigger_event(&world, 1);
+    assert_eq!(world.block_entities_to_tick(&active).len(), 1);
+    for _ in 0..10 {
+        let ticking = world.block_entities_to_tick(&active);
+        assert_eq!(ticking.len(), 1);
+        for be in &ticking {
+            be.tick(&world);
+            world.sleep_if_inactive_block_entity(be);
+        }
+    }
+    assert!(world.block_entities_to_tick(&active).is_empty());
+
+    // Sign wakes when an editor is assigned and sleeps once the missing editor is cleared.
+    *sign
+        .currently_editing_player
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(uuid::Uuid::new_v4());
+    world.wake_ticking_block_entity(sign_pos);
+    let ticking = world.block_entities_to_tick(&active);
+    assert_eq!(ticking.len(), 1);
+    assert_eq!(ticking[0].get_position(), sign_pos);
+    for be in &ticking {
+        be.tick(&world);
+        world.sleep_if_inactive_block_entity(be);
+    }
+    assert!(world.block_entities_to_tick(&active).is_empty());
+
+    // Removing a woken passive container untracks it cleanly.
+    chest.on_open();
+    assert_eq!(world.block_entities_to_tick(&active).len(), 1);
+    world.remove_block_entity(&chest_pos);
+    assert!(world.block_entities_to_tick(&active).is_empty());
+
+    world.level.shutdown().await;
+    Ok(())
+}

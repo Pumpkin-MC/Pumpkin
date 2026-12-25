@@ -403,6 +403,13 @@ impl BlockEntity for SignBlockEntity {
         true
     }
 
+    fn is_active_ticker(&self) -> bool {
+        self.currently_editing_player
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
     fn tick(&self, world: &Arc<World>) {
         drop(SignEntityRef::Sign(self).editor(world));
     }
