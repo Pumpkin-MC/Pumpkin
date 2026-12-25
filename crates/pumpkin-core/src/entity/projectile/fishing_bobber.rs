@@ -28,7 +28,7 @@ use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::statistic::{CustomStatistic, StatisticCategory};
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::tracked_data::fishing_bobber::{DATA_BITING, HOOKED_ENTITY};
-use pumpkin_protocol::bedrock::server::ActorEventID;
+use pumpkin_protocol::bedrock::types::ActorEventID;
 use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -862,14 +862,11 @@ impl EntityBase for FishingBobberEntity {
 
     fn entity_bedrock_spawn_metadata(
         &self,
-    ) -> Option<pumpkin_protocol::bedrock::client::set_actor_data::SyncedActorDataList> {
-        let mut meta =
-            pumpkin_protocol::bedrock::client::set_actor_data::SyncedActorDataList::new();
+    ) -> Option<pumpkin_protocol::bedrock::types::SyncedActorDataList> {
+        let mut meta = pumpkin_protocol::bedrock::types::SyncedActorDataList::new();
         meta.set(
-            pumpkin_protocol::bedrock::client::set_actor_data::entity_data_key::OWNER,
-            pumpkin_protocol::bedrock::client::set_actor_data::MetadataValue::Int64(i64::from(
-                self.owner_id,
-            )),
+            pumpkin_protocol::bedrock::packets::client::set_actor_data::entity_data_key::OWNER,
+            pumpkin_protocol::bedrock::types::MetadataValue::Int64(i64::from(self.owner_id)),
         );
         Some(meta)
     }

@@ -10,8 +10,8 @@ use pumpkin_data::{
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::{
     bedrock::{
-        client::level_event::{CVibrationSignal, VibrationTarget},
-        server::ActorEventID,
+        packets::client::level_event::{CVibrationSignal, VibrationTarget},
+        types::ActorEventID,
     },
     codec::var_int::VarInt,
     java::client::play::CParticle,

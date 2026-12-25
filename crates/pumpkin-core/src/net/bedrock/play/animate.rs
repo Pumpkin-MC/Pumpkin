@@ -2,7 +2,7 @@
 use super::*;
 
 impl BedrockClient {
-    pub fn handle_animate(&self, player: &Arc<Player>, packet: &SAnimate) {
+    pub fn handle_animate(&self, player: &Arc<Player>, packet: &BAnimate) {
         if !player.has_client_loaded() {
             return;
         }
@@ -17,7 +17,7 @@ impl BedrockClient {
             AnimateAction::MagicCriticalHit => Some(Animation::MagicCriticaleffect),
         };
 
-        let be_packet = SAnimate {
+        let be_packet = BAnimate {
             action: packet.action,
             target_actor_runtime_id: VarULong(entity.entity_id as u64),
             data: 0.0,

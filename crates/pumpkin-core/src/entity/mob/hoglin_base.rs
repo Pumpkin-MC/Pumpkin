@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityStatus;
-use pumpkin_protocol::bedrock::server::ActorEventID;
+use pumpkin_protocol::bedrock::types::ActorEventID;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::RandomImpl;
 

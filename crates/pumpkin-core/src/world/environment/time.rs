@@ -1,5 +1,7 @@
 use pumpkin_data::dimension::Dimension;
-use pumpkin_protocol::{bedrock::client::set_time::CSetTime, java::client::play::CUpdateTime};
+use pumpkin_protocol::{
+    bedrock::packets::client::set_time::CSetTime, java::client::play::CUpdateTime,
+};
 
 use pumpkin_world::world_info::LevelData;
 

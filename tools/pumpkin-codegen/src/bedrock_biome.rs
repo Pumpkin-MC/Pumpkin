@@ -63,7 +63,8 @@ struct VarInt(i32);
 
 impl PacketWrite for VarInt {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        VarUInt(self.0 as u32).write(writer)
+        let zigzag = ((self.0 << 1) ^ (self.0 >> 31)) as u32;
+        VarUInt(zigzag).write(writer)
     }
 }
 

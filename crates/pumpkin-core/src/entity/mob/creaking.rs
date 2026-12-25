@@ -15,11 +15,9 @@ use pumpkin_data::{
     tracked_data::creaking as tracked_data,
 };
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::{
-    bedrock::client::set_actor_data::{
-        CSetActorData, CreakingState, PropertySyncData, SyncedActorDataList,
-    },
-    codec::var_ulong::VarULong,
+use pumpkin_protocol::bedrock::{
+    packets::client::set_actor_data::{CSetActorData, CreakingState},
+    types::{PropertySyncData, SyncedActorDataList},
 };
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
@@ -185,10 +183,10 @@ impl CreakingEntity {
         entity.world.load().send_to_tracking_players_bedrock(
             entity,
             &CSetActorData {
-                target_runtime_id: VarULong(entity.entity_id as u64),
+                target_runtime_id: (entity.entity_id as u64).into(),
                 actor_data: SyncedActorDataList::new(),
                 synced_properties: self.bedrock_properties(pose),
-                tick: VarULong(0),
+                tick: 0.into(),
             },
         );
     }

@@ -3,7 +3,7 @@ use super::*;
 use crate::item::registry::should_try_block_placement;
 use pumpkin_data::item::Item;
 use pumpkin_data::tag::{self, Taggable};
-use pumpkin_protocol::bedrock::server::inventory_transaction::HandSlot;
+use pumpkin_protocol::bedrock::types::HandSlot;
 
 impl BedrockClient {
     fn correct_rejected_food_use(&self, player: &Player) {
@@ -37,12 +37,12 @@ impl BedrockClient {
         let mut updates = Vec::new();
         let result = 0u8;
 
-        if packet.actions.is_empty() && packet.legacy_request_id.0 != 0 {
+        if packet.transaction_data.actions().is_empty() && packet.legacy_request_id.0 != 0 {
             let mut player_screen_handler = player
                 .player_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for legacy_slot in &packet.legacy_set_item_slots {
+            for legacy_slot in packet.legacy_set_item_slots.iter().flatten() {
                 // Legacy slots may name the container instead of its id
                 let mapped_window_id = match i32::from(legacy_slot.container_id) {
                     28 | 29 => WINDOW_ID_INVENTORY, // HotBar or Inventory
@@ -90,8 +90,13 @@ impl BedrockClient {
         // Item descriptors in legacy actions are client claims; survival inventory changes go
         // through the validated `ItemStackRequest` path.
         let trust_client_items = player.gamemode.load() == GameMode::Creative;
-        for action in packet.actions.iter().filter(|_| trust_client_items) {
-            use pumpkin_protocol::bedrock::server::inventory_transaction::InventoryActionSource;
+        for action in packet
+            .transaction_data
+            .actions()
+            .iter()
+            .filter(|_| trust_client_items)
+        {
+            use pumpkin_protocol::bedrock::types::InventoryActionSource;
             let source_type = InventoryActionSource::from(action.source_type);
             if source_type == InventoryActionSource::World {
                 let old_stack = descriptor_to_stack(&action.old_item);
@@ -101,7 +106,7 @@ impl BedrockClient {
                 }
             } else if let Some(window_id) = action.window_id {
                 if let Some(screen_slot) =
-                    map_bedrock_slot_to_screen_handler(window_id, action.inventory_slot)
+                    map_bedrock_slot_to_screen_handler(i32::from(window_id), action.inventory_slot)
                 {
                     let item_stack = descriptor_to_stack(&action.new_item);
 
@@ -591,9 +596,12 @@ impl BedrockClient {
         }
 
         if packet.legacy_request_id.0 != 0 {
-            use pumpkin_protocol::bedrock::client::item_stack_response::{
-                CItemStackResponse, ItemStackResponseContainerInfo, ItemStackResponseInfo,
-                ItemStackResponseSlotInfo,
+            use pumpkin_protocol::bedrock::{
+                packets::client::item_stack_response::CItemStackResponse,
+                types::{
+                    ItemStackResponseContainerInfo, ItemStackResponseInfo,
+                    ItemStackResponseSlotInfo,
+                },
             };
 
             let mut container_infos = Vec::new();
@@ -611,7 +619,7 @@ impl BedrockClient {
                         amount: update.count,
                         item_stack_net_id: update.stack_id,
                         custom_name: String::new(),
-                        filtered_custom_name: String::new(),
+                        filtered_custom_name: None,
                         durability_correction: VarInt(0),
                     };
 
@@ -630,7 +638,7 @@ impl BedrockClient {
                 responses: vec![ItemStackResponseInfo {
                     result,
                     client_request_id: packet.legacy_request_id,
-                    containers: container_infos,
+                    containers: (!container_infos.is_empty()).then_some(container_infos),
                 }],
             });
         }

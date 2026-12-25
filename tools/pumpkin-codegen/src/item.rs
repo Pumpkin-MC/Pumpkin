@@ -2115,11 +2115,18 @@ pub fn build() -> TokenStream {
             .next_back()
             .unwrap();
 
+        // The overrides also list aux values from before Bedrock split its blocks into own items.
+        let data = if matches!(be_identifier.as_str(), "minecraft:banner" | "minecraft:bed") {
+            *be_item_data_overrides.get(name).unwrap_or(&0)
+        } else {
+            0
+        };
+
         be_item_remaps.insert(
             name,
             BedrockRemapEntry {
                 identifier: be_identifier,
-                data: *be_item_data_overrides.get(name).unwrap_or(&0),
+                data,
                 block_runtime_id_range: block.and_then(|b| {
                     let min = b.states.first();
                     let max = b.states.last();

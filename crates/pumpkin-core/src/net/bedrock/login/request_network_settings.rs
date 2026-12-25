@@ -1,3 +1,5 @@
+use pumpkin_protocol::bedrock::types::{PacketCompressionAlgorithm, SctpRecoveryProfile};
+
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::net::bedrock::BedrockVersions;
@@ -103,11 +105,11 @@ impl BedrockClient {
 
         self.send_packet(&CNetworkSettings {
             compression_threshold: compression.threshold as u16,
-            compression_algorithm: 0,
+            compression_algorithm: PacketCompressionAlgorithm::ZLib,
             client_throttle_enabled: false,
             client_throttle_threshold: 0,
             client_throttle_scalar: 0.0,
-            sctp_recovery_profile: CNetworkSettings::SCTP_RECOVERY_PROFILE_FAST,
+            sctp_recovery_profile: SctpRecoveryProfile::Fast,
         })
         .await;
         self.set_compression(compression).await;

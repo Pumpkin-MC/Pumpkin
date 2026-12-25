@@ -7,7 +7,7 @@ use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId};
-use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+use pumpkin_protocol::bedrock::types::ActorEventID;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_util::resource_location::ToResourceLocation;
 use pumpkin_world::world::BlockFlags;

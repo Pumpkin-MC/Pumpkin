@@ -2244,15 +2244,13 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Metadata which must accompany this mob whenever it is spawned for a Bedrock client.
     fn mob_bedrock_spawn_metadata(
         &self,
-    ) -> Option<pumpkin_protocol::bedrock::client::set_actor_data::SyncedActorDataList> {
+    ) -> Option<pumpkin_protocol::bedrock::types::SyncedActorDataList> {
         self.mob_metadata().map(|m| m.to_bedrock_actor_data())
     }
 
     /// Current properties for a new Bedrock observer, indexed by the login schema.
-    fn mob_bedrock_properties(
-        &self,
-    ) -> pumpkin_protocol::bedrock::client::set_actor_data::PropertySyncData {
-        pumpkin_protocol::bedrock::client::set_actor_data::PropertySyncData::default()
+    fn mob_bedrock_properties(&self) -> pumpkin_protocol::bedrock::types::PropertySyncData {
+        pumpkin_protocol::bedrock::types::PropertySyncData::default()
     }
 
     fn get_trading_player(&self) -> Option<Arc<Player>> {

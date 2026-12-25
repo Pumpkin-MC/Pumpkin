@@ -240,8 +240,9 @@ pub fn send_attribute_updates_for_living(
     living: &crate::entity::living::LivingEntity,
     attributes: Vec<Attributes>,
 ) {
-    use pumpkin_protocol::bedrock::client::update_attributes::{
-        AttributeData as BeAttribute, CUpdateAttributes as BePacket,
+    use pumpkin_protocol::bedrock::{
+        packets::client::update_attributes::CUpdateAttributes as BePacket,
+        types::AttributeData as BeAttribute,
     };
     use pumpkin_protocol::codec::var_int::VarInt;
     use pumpkin_protocol::codec::var_ulong::VarULong;

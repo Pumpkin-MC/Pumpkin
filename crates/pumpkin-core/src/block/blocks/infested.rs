@@ -7,7 +7,7 @@ use pumpkin_data::{
     item_stack::ItemStack,
     tag,
 };
-use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+use pumpkin_protocol::bedrock::types::ActorEventID;
 use pumpkin_util::{Difficulty, math::position::BlockPos};
 use uuid::Uuid;
 

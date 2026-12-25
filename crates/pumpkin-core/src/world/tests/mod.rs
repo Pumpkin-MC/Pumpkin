@@ -251,7 +251,7 @@ async fn tab_list_cleanup_keeps_a_reconnected_players_entry()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
-    use super::{CPlayerList, World};
+    use super::{CPlayerList, World, player_list};
     use crate::{
         entity::player::Player,
         net::{
@@ -298,7 +298,7 @@ async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
                     return None;
                 }
                 let _count = VarUInt::read(&mut payload).ok()?;
-                let (action, entry) = CPlayerList::read_entry_key(&mut payload)?;
+                let (action, entry) = player_list::Entry::read_entry_key(&mut payload)?;
                 (entry == id).then_some(action)
             })
             .collect::<Vec<_>>()
@@ -308,7 +308,7 @@ async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
     World::enqueue_bedrock_player_list_entry(&server, client, departing, &snapshot);
     assert_eq!(
         list_actions(test_packets(client).await),
-        [CPlayerList::ACTION_ADD]
+        [player_list::Type::Add]
     );
 
     departing.set_tab_list_listed(false);
@@ -316,20 +316,20 @@ async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
     let hidden = departing.bedrock_tab_list_update();
     assert_eq!(
         list_actions(test_packets(client).await),
-        [CPlayerList::ACTION_REMOVE]
+        [player_list::Type::Remove]
     );
     departing.set_tab_list_listed(true);
     World::enqueue_bedrock_player_list_entry(&server, client, departing, &hidden);
     assert_eq!(
         list_actions(test_packets(client).await),
-        [CPlayerList::ACTION_ADD]
+        [player_list::Type::Add]
     );
 
     assert!(world.remove_player(departing, true).await.is_some());
     World::enqueue_bedrock_player_list_entry(&server, client, departing, &snapshot);
     assert_eq!(
         list_actions(test_packets(client).await),
-        [CPlayerList::ACTION_REMOVE]
+        [player_list::Type::Remove]
     );
     Ok(())
 }

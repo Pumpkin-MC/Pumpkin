@@ -19,7 +19,9 @@ use std::{
 };
 
 use pumpkin_data::translation;
-use pumpkin_protocol::{BClientPacket, ClientPacket, Property};
+use pumpkin_protocol::{
+    BClientPacket, ClientPacket, Property, bedrock::types::DisconnectFailReason,
+};
 use pumpkin_util::{
     Hand, ProfileAction,
     text::TextComponent,
@@ -364,7 +366,7 @@ impl ClientPlatform {
     pub(crate) fn try_enqueue_transfer(&self, host: &str, port: u16) -> Enqueued {
         self.try_enqueue_editioned_tracked(
             &pumpkin_protocol::java::client::play::CTransfer::new(host, i32::from(port).into()),
-            &pumpkin_protocol::bedrock::client::transfer::CTransfer::new(
+            &pumpkin_protocol::bedrock::packets::client::transfer::CTransfer::new(
                 host.to_owned(),
                 port,
                 false,
@@ -745,6 +747,12 @@ pub enum DisconnectReason {
     HostAcceptsNoTypeOfAuth = 145,
     NotAuthenticatedFastFail = 146,
     EditorNotAllowed = 147,
+}
+
+impl From<DisconnectReason> for DisconnectFailReason {
+    fn from(reason: DisconnectReason) -> Self {
+        Self::from(reason as i32)
+    }
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use pumpkin_data::entity::EntityStatus;
 use pumpkin_data::villager::VillagerProfession;
-use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+use pumpkin_protocol::bedrock::types::ActorEventID;
 
 use super::super::super::memory::{GlobalPos, MemoryStatus, types};
 use super::super::OneShot;

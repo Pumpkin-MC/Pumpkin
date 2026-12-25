@@ -5,8 +5,10 @@ use pumpkin_data::{
     particle::Particle,
     sound::Sound,
 };
-use pumpkin_protocol::bedrock::client::level_event::CSonicExplosion;
-use pumpkin_protocol::bedrock::{client::set_actor_data::entity_data_flag, server::ActorEventID};
+use pumpkin_protocol::bedrock::packets::client::level_event::CSonicExplosion;
+use pumpkin_protocol::bedrock::{
+    packets::client::set_actor_data::entity_data_flag, types::ActorEventID,
+};
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::entity::{

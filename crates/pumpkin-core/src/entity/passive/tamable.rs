@@ -183,7 +183,7 @@ pub trait TamableAnimal: Animal {
 
     fn spawn_taming_particles(&self, success: bool) {
         use pumpkin_data::entity::EntityStatus;
-        use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+        use pumpkin_protocol::bedrock::types::ActorEventID;
 
         let entity = self.get_entity();
         let (java, bedrock) = if success {

@@ -13,21 +13,25 @@ use pumpkin_data::chunk::Biome;
 use pumpkin_data::item::{BedrockItem, BedrockItemVersion};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::poi_type::PoiType;
-use pumpkin_protocol::bedrock::client::item_registry::{CItemRegistry, ItemData};
-use pumpkin_protocol::bedrock::client::level_event::{CLevelEvent, LevelEvent};
-use pumpkin_protocol::bedrock::client::{
-    CBiomeDefinitionList, CJigsawStructureData, CUpdateBlock, CVoxelShapes,
-    block_actor_data::CBlockActorData,
+use pumpkin_protocol::bedrock::{
+    network_item::NetworkItemDescriptor,
+    packets::{
+        bidi::BBlockActorData,
+        client::{
+            CBiomeDefinitionList, CItemRegistry, CJigsawStructureData, CLevelEvent, CUpdateBlock,
+            CVoxelShapes,
+        },
+    },
+    types::{ItemData, LevelEvent, PlayerInputTick},
 };
-use pumpkin_protocol::bedrock::network_item::NetworkItemDescriptor;
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use pumpkin_world::tick::OrderedTick;
 use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids};
 use rayon::prelude::*;
+use std::sync::atomic::Ordering;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock, Weak};
-use std::{collections::HashMap, sync::atomic::Ordering};
 use tracing::{debug, error, info, trace, warn};
 
 pub mod chunks;
@@ -105,11 +109,9 @@ use pumpkin_inventory::Clearable;
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::screen_handler::InventoryPlayer;
 use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
-use pumpkin_protocol::bedrock::client::set_actor_data::{
-    CCreakingPropertySchema, CSetActorData, PropertySyncData,
-};
-use pumpkin_protocol::bedrock::client::start_game::{
-    BlockProperty, CStartGame, ServerTelemetryData,
+use pumpkin_protocol::bedrock::{
+    packets::client::{CCreakingPropertySchema, CSetActorData, CStartGame},
+    types::{BlockProperty, PropertySyncData, ServerTelemetryData},
 };
 use pumpkin_protocol::java::client::play::{
     CBlockUpdate, CRespawn, CSetBlockDestroyStage, CWorldEvent, PlayerSpawnData,
@@ -119,15 +121,15 @@ use pumpkin_protocol::java::client::play::{
 };
 use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
 use pumpkin_protocol::{
-    bedrock::client::{
-        block_event::CBlockEvent as CBedrockBlockEvent,
-        creative_content::{
-            CCreativeContent, CreativeCategory, CreativeGroupInfoPayload, CreativeItemEntryPayload,
+    bedrock::{
+        packets::client::{
+            CBlockEvent as CBedrockBlockEvent, CCreativeContent, CRemoveActor, CUpdateAttributes,
+            player_list::{self, CPlayerList},
         },
-        player_list::CPlayerList,
-        remove_actor::CRemoveActor,
-        start_game::{Experiments, GamePublishSetting, LevelSettings},
-        update_attributes::{AttributeData, CUpdateAttributes},
+        types::{
+            AttributeData, CreativeCategory, CreativeGroupInfoPayload, CreativeItemEntryPayload,
+            Experiments, GamePublishSetting, LevelSettings,
+        },
     },
     codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
     java::{
@@ -2209,7 +2211,7 @@ impl World {
                 {
                     self.broadcast_to_chunk_bedrock(
                         chunk_pos,
-                        &CBlockActorData::new(*block_pos, data),
+                        &BBlockActorData::new(*block_pos, data),
                     );
                 }
             }
@@ -2719,7 +2721,7 @@ impl World {
             new_nether: true,
             edu_shared_uri_button_name: String::new(),
             edu_shared_uri_link_uri: String::new(),
-            override_force_experimental_gameplay_has_value: false,
+            override_force_experimental_gameplay: None,
             chat_restriction_level: 0,
             disable_player_interactions: false,
             server_editor_connection_policy: VarInt(0),
@@ -2805,7 +2807,7 @@ impl World {
         }
 
         let item_registry = CItemRegistry {
-            items: BedrockItem::ALL_BEDROCK_ITEMS
+            item_data: BedrockItem::ALL_BEDROCK_ITEMS
                 .iter()
                 .map(|b| ItemData {
                     item_name: b.registry_key.into(),
@@ -2885,7 +2887,7 @@ impl World {
             client.send_game_packet(data).await;
         }
 
-        let crafting_data = pumpkin_protocol::bedrock::client::CCraftingData {
+        let crafting_data = pumpkin_protocol::bedrock::packets::client::CCraftingData {
             recipes: crate::net::bedrock::recipe::crafting_data(&server.recipe_manager),
             clean_recipes: true,
         };
@@ -2907,13 +2909,10 @@ impl World {
         let metadata = entity.bedrock_metadata();
 
         let actor_data = CSetActorData {
-            target_runtime_id: VarULong(runtime_id),
+            target_runtime_id: (runtime_id).into(),
             actor_data: metadata,
-            synced_properties: PropertySyncData {
-                int_entries_list: HashMap::new(),
-                float_entries_list: HashMap::new(),
-            },
-            tick: VarULong(0),
+            synced_properties: PropertySyncData::default(),
+            tick: PlayerInputTick(0),
         };
         if let Ok(data) = client.serialize_packet(&actor_data) {
             client.send_game_packet(data).await;
@@ -3230,13 +3229,10 @@ impl World {
             entity_id,
             skin_parts,
             &CSetActorData {
-                target_runtime_id: VarULong(entity_id as u64),
+                target_runtime_id: (entity_id as u64).into(),
                 actor_data: player.get_entity().bedrock_metadata(),
-                synced_properties: PropertySyncData {
-                    int_entries_list: HashMap::new(),
-                    float_entries_list: HashMap::new(),
-                },
-                tick: VarULong(0),
+                synced_properties: PropertySyncData::default(),
+                tick: PlayerInputTick(0),
             },
         );
 
@@ -3298,7 +3294,7 @@ impl World {
 
                 let je_packet = CSetEquipment::new(existing_player.entity_id().into(), equipment);
 
-                let be_mob_equipment = pumpkin_protocol::bedrock::client::CMobEquipment {
+                let be_mob_equipment = pumpkin_protocol::bedrock::packets::bidi::BMobEquipment {
                     target_runtime_id: (existing_player.entity_id() as u64).into(),
                     item: (&held_item).into(),
                     slot: 0,
@@ -3450,14 +3446,14 @@ impl World {
             .collect();
         let je_packet = CSetEquipment::new(from.entity_id().into(), equipment);
 
-        let be_mob_equipment = pumpkin_protocol::bedrock::client::CMobEquipment {
+        let be_mob_equipment = pumpkin_protocol::bedrock::packets::bidi::BMobEquipment {
             target_runtime_id: (from.entity_id() as u64).into(),
             item: (&held_item).into(),
             slot: 0,
             selected_slot: 0,
             container_id: 0,
         };
-        let be_offhand_equipment = pumpkin_protocol::bedrock::client::CMobEquipment {
+        let be_offhand_equipment = pumpkin_protocol::bedrock::packets::bidi::BMobEquipment {
             target_runtime_id: (from.entity_id() as u64).into(),
             item: (&from.inventory.get_slot(
                 pumpkin_inventory::player::player_inventory::PlayerInventory::OFF_HAND_SLOT,
@@ -3511,7 +3507,7 @@ impl World {
         if matches!(player.client.as_ref(), ClientPlatform::Java(_)) {
             self.broadcast_to_chunk_bedrock(
                 subject.chunk_pos.load(),
-                &CRemoveActor::new(VarLong(subject.entity_id.into())),
+                &CRemoveActor::new((subject.entity_id as i64).into()),
             );
         }
     }
@@ -3522,7 +3518,7 @@ impl World {
         }
 
         let (player_list, add_player) = subject.bedrock_spawn_packets();
-        let remove = CRemoveActor::new(VarLong(subject.entity_id().into()));
+        let remove = CRemoveActor::new((subject.entity_id() as i64).into());
 
         let Some(tracked) = self.entity_tracker.get_tracked_entity(subject.entity_id()) else {
             return;
@@ -3552,7 +3548,7 @@ impl World {
                             entity_tracker::TrackedEntity::without_list_entry(
                                 extra,
                                 id,
-                                CPlayerList::ACTION_REMOVE,
+                                player_list::Type::Remove,
                             )
                         },
                     );
@@ -3801,9 +3797,9 @@ impl World {
                     pitch,
                     target_world.dimension.minecraft_name.to_string(),
                 ),
-                &pumpkin_protocol::bedrock::client::CSetSpawnPosition {
+                &pumpkin_protocol::bedrock::packets::client::CSetSpawnPosition {
                     spawn_position_type:
-                        pumpkin_protocol::bedrock::client::SpawnPositionType::WorldRespawn,
+                        pumpkin_protocol::bedrock::types::SpawnPositionType::WorldRespawn,
                     block_position: spawn_block_pos,
                     dimension_type: bedrock_dimension.into(),
                     spawn_block_pos,
@@ -4235,7 +4231,7 @@ impl World {
                 .remove_entity(player.as_ref() as &dyn EntityBase, self);
             self.broadcast_editioned(
                 &CRemoveEntities::new(&[player.entity_id().into()]),
-                &CRemoveActor::new(VarLong(i64::from(player.entity_id()))),
+                &CRemoveActor::new(i64::from(player.entity_id()).into()),
             );
         }
         if let Some(ref player) = removed_player {
@@ -4377,11 +4373,11 @@ impl World {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let listed = player.tab_list_listed.load(Ordering::Relaxed);
-                (listed == (packet.action == CPlayerList::ACTION_ADD)
+                (listed == (packet.action() == player_list::Type::Add)
                     && server.is_player_list_entry_current(player))
                 .then_some(visibility)
             },
-            |extra| entity_tracker::TrackedEntity::without_list_entry(extra, id, packet.action),
+            |extra| entity_tracker::TrackedEntity::without_list_entry(extra, id, packet.action()),
         );
     }
 
@@ -4442,7 +4438,7 @@ impl World {
             .remove_entity(player.as_ref() as &dyn EntityBase, self);
         self.broadcast_editioned(
             &CRemoveEntities::new(&[player.entity_id().into()]),
-            &CRemoveActor::new(VarLong(i64::from(player.entity_id()))),
+            &CRemoveActor::new(i64::from(player.entity_id()).into()),
         );
         self.players_in_credits.rcu(|current_list| {
             let mut new_list = (**current_list).clone();
@@ -6565,7 +6561,7 @@ impl World {
         if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
             .or_else(|| block_entity.bedrock_block_actor_data(state.id))
         {
-            self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
+            self.broadcast_to_chunk_bedrock(chunk_pos, &BBlockActorData::new(block_pos, data));
         }
 
         // Track after the insert: the moving block tick drops tracked positions it can't find.
@@ -6799,7 +6795,7 @@ impl World {
         if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
             .or_else(|| block_entity.bedrock_block_actor_data(state.id))
         {
-            self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
+            self.broadcast_to_chunk_bedrock(chunk_pos, &BBlockActorData::new(block_pos, data));
         }
     }
 

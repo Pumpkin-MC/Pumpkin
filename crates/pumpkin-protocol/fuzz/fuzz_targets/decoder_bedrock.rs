@@ -1,12 +1,13 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use pumpkin_protocol::bedrock::packet_decoder::BedrockBatchDecoder;
-use pumpkin_protocol::bedrock::server::{
-    SAnimate, SBlockActorData, SBlockPickRequest, SClientCacheBlobStatus, SClientCacheStatus, SCommandRequest,
-    SContainerClose, SEmote, SEmoteList, SInteract, SInventoryTransaction, SItemStackRequest,
-    SLoadingScreen, SLogin, SMobEquipment, SModalFormResponse, SPacketViolationWarning,
-    SPlayerAction, SPlayerAuthInput, SPlayerHotbar, SRequestAbility, SRequestChunkRadius,
-    SRequestNetworkSettings, SResourcePackChunkRequest, SResourcePackClientResponse, SRespawn, SSetLocalPlayerAsInitialized,
+use pumpkin_protocol::bedrock::packets::server::{
+    SAnimate, SBlockActorData, SBlockPickRequest, SClientCacheBlobStatus, SClientCacheStatus,
+    SCommandRequest, SContainerClose, SEmote, SEmoteList, SInteract, SInventoryTransaction,
+    SItemStackRequest, SLoadingScreen, SLogin, SMobEquipment, SModalFormResponse,
+    SPacketViolationWarning, SPlayerAction, SPlayerAuthInput, SPlayerHotbar, SRequestAbility,
+    SRequestChunkRadius, SRequestNetworkSettings, SResourcePackChunkRequest,
+    SResourcePackClientResponse, SRespawn, SSetLocalPlayerAsInitialized,
     SSetPlayerInventoryOptions, SText,
 };
 use pumpkin_protocol::serial::{PacketRead, PacketReadSlice};

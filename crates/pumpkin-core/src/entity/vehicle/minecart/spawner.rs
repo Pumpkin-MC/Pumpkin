@@ -1,7 +1,7 @@
 use arc_swap::ArcSwap;
 use pumpkin_data::entity::EntityStatus;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+use pumpkin_protocol::bedrock::types::ActorEventID;
 
 use crate::{block::entities::mob_spawner::BaseSpawner, entity::Entity};
 

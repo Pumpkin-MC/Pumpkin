@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use pumpkin_protocol::bedrock::server::text::SText;
+use pumpkin_protocol::bedrock::packets::bidi::BText;
 use pumpkin_protocol::codec::bit_set::BitSet;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::{CDisguisedChatMessage, CPlayerChatMessage, FilterType};
@@ -348,7 +348,7 @@ impl OutgoingChatMessage {
                 let je_packet =
                     CDisguisedChatMessage::new(content, chat_type, sender_name, target_name);
                 let be_packet =
-                    SText::new(content.clone().get_text(), sender_name.clone().get_text());
+                    BText::new(content.clone().get_text(), sender_name.clone().get_text());
                 player.try_enqueue_packet_editioned(&je_packet, &be_packet);
             }
             Self::Player { message } => {
@@ -410,7 +410,7 @@ impl OutgoingChatMessage {
                         }
                     }
                     ClientPlatform::Bedrock(client) => {
-                        client.try_enqueue_client_packet(&SText::new(
+                        client.try_enqueue_client_packet(&BText::new(
                             message.decorated_content().get_text(),
                             sender_name.clone().get_text(),
                         ));

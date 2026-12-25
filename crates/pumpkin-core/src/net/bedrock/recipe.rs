@@ -1,11 +1,11 @@
 use pumpkin_data::item::{Item, JavaToBedrockItemMapping};
 use pumpkin_protocol::{
     bedrock::{
-        client::{
+        network_item::NetworkItemDescriptor,
+        types::{
             BedrockRecipe, BedrockShapedRecipe, BedrockShapelessRecipe, ItemDescriptorCount,
             RecipeUnlockRequirement,
         },
-        network_item::NetworkItemDescriptor,
     },
     codec::{
         recipe::{
@@ -254,7 +254,7 @@ fn append_dynamic_crafting_recipe(
                     block: "crafting_table".to_string(),
                     priority: VarInt(1),
                     assume_symmetry: true,
-                    unlock_requirement: RecipeUnlockRequirement { context: 1 },
+                    unlock_requirement: Some(RecipeUnlockRequirement::ALWAYS_UNLOCKED),
                     recipe_network_id: VarUInt(*network_id),
                 }));
                 *network_id += 1;
@@ -284,7 +284,7 @@ fn append_dynamic_crafting_recipe(
                     uuid: Uuid::from_u128(u128::from(*network_id)),
                     block: "crafting_table".to_string(),
                     priority: VarInt(1),
-                    unlock_requirement: RecipeUnlockRequirement { context: 1 },
+                    unlock_requirement: Some(RecipeUnlockRequirement::ALWAYS_UNLOCKED),
                     recipe_network_id: VarUInt(*network_id),
                 }));
                 *network_id += 1;
@@ -310,7 +310,7 @@ fn append_dynamic_stonecutter_recipe(
             uuid: Uuid::from_u128(u128::from(*network_id)),
             block: "stonecutter".to_string(),
             priority: VarInt(1),
-            unlock_requirement: RecipeUnlockRequirement { context: 1 },
+            unlock_requirement: Some(RecipeUnlockRequirement::ALWAYS_UNLOCKED),
             recipe_network_id: VarUInt(*network_id),
         }));
         *network_id += 1;
@@ -342,7 +342,7 @@ fn append_dynamic_cooking_recipe(
                 uuid: Uuid::from_u128(u128::from(*network_id)),
                 block: block.to_string(),
                 priority: VarInt(0),
-                unlock_requirement: RecipeUnlockRequirement { context: 1 },
+                unlock_requirement: Some(RecipeUnlockRequirement::ALWAYS_UNLOCKED),
                 recipe_network_id: VarUInt(*network_id),
             }));
             *network_id += 1;
@@ -353,8 +353,7 @@ fn append_dynamic_cooking_recipe(
 #[cfg(test)]
 mod tests {
     use pumpkin_protocol::{
-        bedrock::client::{ItemDescriptorCount, RecipeItemDescriptor},
-        codec::recipe::OwnedRecipeIngredient,
+        bedrock::types::ItemDescriptorCount, codec::recipe::OwnedRecipeIngredient,
     };
 
     use super::{ingredient_variants, owned_ingredient_options, stonecutter_output_for_recipe_id};
@@ -363,12 +362,20 @@ mod tests {
         ItemDescriptorCount::item(identifier.to_string(), 0)
     }
 
+    fn descriptor_value<'a>(option: &'a ItemDescriptorCount, key: &str) -> Option<&'a str> {
+        option
+            .descriptor
+            .iter()
+            .find(|entry| entry.key == key)
+            .map(|entry| entry.value.as_str())
+    }
+
     fn identifiers(variant: &[ItemDescriptorCount]) -> Vec<&str> {
         variant
             .iter()
-            .map(|option| match &option.descriptor {
-                RecipeItemDescriptor::Item { identifier, .. } => identifier.as_str(),
-                other => panic!("expected an item descriptor, got {other:?}"),
+            .map(|option| {
+                descriptor_value(option, "name")
+                    .unwrap_or_else(|| panic!("expected an item descriptor, got {option:?}"))
             })
             .collect()
     }
@@ -379,10 +386,12 @@ mod tests {
             owned_ingredient_options(&OwnedRecipeIngredient::Tagged("#minecraft:planks".into()));
 
         assert_eq!(options.len(), 1);
-        assert!(matches!(
-            options.first().map(|option| &option.descriptor),
-            Some(RecipeItemDescriptor::Tag(tag)) if tag == "minecraft:planks"
-        ));
+        assert_eq!(
+            options
+                .first()
+                .and_then(|option| descriptor_value(option, "item_tag")),
+            Some("minecraft:planks")
+        );
     }
 
     #[test]
@@ -391,10 +400,7 @@ mod tests {
             owned_ingredient_options(&OwnedRecipeIngredient::Tagged("#minecraft:oak_logs".into()));
         let identifiers = options
             .iter()
-            .filter_map(|option| match &option.descriptor {
-                RecipeItemDescriptor::Item { identifier, .. } => Some(identifier.as_str()),
-                RecipeItemDescriptor::Empty | RecipeItemDescriptor::Tag(_) => None,
-            })
+            .filter_map(|option| descriptor_value(option, "name"))
             .collect::<Vec<_>>();
 
         assert!(identifiers.contains(&"minecraft:oak_log"));

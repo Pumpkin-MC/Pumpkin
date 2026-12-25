@@ -9,7 +9,7 @@ use pumpkin_data::{
 };
 use pumpkin_data::{game_event::PositionSourceType, particle::Particle};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-use pumpkin_protocol::bedrock::client::level_event::{CVibrationSignal, VibrationTarget};
+use pumpkin_protocol::bedrock::packets::client::level_event::{CVibrationSignal, VibrationTarget};
 use pumpkin_protocol::{codec::var_int::VarInt, java::client::play::CParticle};
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};

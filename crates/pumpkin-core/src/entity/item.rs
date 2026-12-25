@@ -11,12 +11,10 @@ use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::Taggable;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::bedrock::client::CAddItemActor;
-use pumpkin_protocol::bedrock::network_item::ItemStackWrapper;
-use pumpkin_protocol::bedrock::server::actor_event::{ActorEventID, SActorEvent};
+use pumpkin_protocol::bedrock::packets::client::CAddItemActor;
+use pumpkin_protocol::bedrock::{packets::bidi::BActorEvent, types::ActorEventID};
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::codec::var_long::VarLong;
 use pumpkin_protocol::codec::var_ulong::VarULong;
 use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
 use pumpkin_util::math::atomic_f32::AtomicF32;
@@ -455,7 +453,7 @@ impl ItemEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .item_count;
-        let packet = SActorEvent {
+        let packet = BActorEvent {
             target_runtime_id: VarULong(self.entity.entity_id as u64),
             event_id: ActorEventID::UpdateStackSize,
             data: VarInt(i32::from(count)),
@@ -1005,9 +1003,9 @@ impl EntityBase for ItemEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let packet = CAddItemActor {
-                target_actor_id: VarLong(runtime_id as i64),
-                target_runtime_id: VarULong(runtime_id),
-                item: ItemStackWrapper::from(&*item_stack),
+                target_actor_id: (runtime_id as i64).into(),
+                target_runtime_id: runtime_id.into(),
+                item: (&*item_stack).into(),
                 position: self.bedrock_pos().to_f32_lossy(),
                 velocity: entity.velocity.load().to_f32_lossy(),
                 entity_data: entity.bedrock_metadata(),

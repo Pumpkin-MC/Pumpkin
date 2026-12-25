@@ -3,7 +3,8 @@ use std::num::NonZero;
 
 use pumpkin_data::item::{BedrockItem, JavaToBedrockItemMapping};
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperBedrock};
+use pumpkin_macros::TryFromRepr;
+use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperLittleEndian};
 
 use crate::{
     codec::{var_int::VarInt, var_uint::VarUInt},
@@ -121,7 +122,9 @@ impl NetworkItemDescriptor {
         } else {
             (-1i16).write(&mut buf)?;
             (1i8).write(&mut buf)?;
-            self.nbt_data.clone().write_to_writer_bedrock(&mut buf)?;
+            self.nbt_data
+                .clone()
+                .write_to_writer_little_endian(&mut buf)?;
         }
         write_user_data_strings(&mut buf, &self.place_on_blocks)?;
         write_user_data_strings(&mut buf, &self.destroy_blocks)?;
@@ -354,7 +357,11 @@ impl From<&ItemStack> for NetworkItemStackDescriptor {
                 Self::default(),
                 |mapping| {
                     // Empty NBT followed by empty can-place and can-destroy lists.
-                    let extra_data = vec![0; 10];
+                    let mut extra_data = vec![0; 10];
+                    if mapping.bedrock_item.id == BedrockItem::SHIELD.id {
+                        // Shield blocking tick.
+                        extra_data.extend([0; 8]);
+                    }
 
                     Self {
                         id: mapping.bedrock_item.id,
@@ -380,7 +387,7 @@ pub struct FullContainerName {
 }
 
 /// Identifies the container or inventory screen segment referenced by an item stack request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PacketRead, PacketWrite, TryFromRepr)]
 #[repr(u8)]
 pub enum ContainerName {
     AnvilInput,
@@ -457,105 +464,6 @@ pub enum ContainerName {
     VirtualContainer,
 }
 
-impl TryFrom<u8> for ContainerName {
-    type Error = Error;
-
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(Self::AnvilInput),
-            1 => Ok(Self::AnvilMaterial),
-            2 => Ok(Self::AnvilResultPreview),
-            3 => Ok(Self::SmithingTableInput),
-            4 => Ok(Self::SmithingTableMaterial),
-            5 => Ok(Self::SmithingTableResultPreview),
-            6 => Ok(Self::Armor),
-            7 => Ok(Self::LevelEntity),
-            8 => Ok(Self::BeaconPayment),
-            9 => Ok(Self::BrewingStandInput),
-            10 => Ok(Self::BrewingStandResult),
-            11 => Ok(Self::BrewingStandFuel),
-            12 => Ok(Self::CombinedHotBarAndInventory),
-            13 => Ok(Self::CraftingInput),
-            14 => Ok(Self::CraftingOutputPreview),
-            15 => Ok(Self::RecipeConstruction),
-            16 => Ok(Self::RecipeNature),
-            17 => Ok(Self::RecipeItems),
-            18 => Ok(Self::RecipeSearch),
-            19 => Ok(Self::RecipeSearchBar),
-            20 => Ok(Self::RecipeEquipment),
-            21 => Ok(Self::RecipeBook),
-            22 => Ok(Self::EnchantingInput),
-            23 => Ok(Self::EnchantingMaterial),
-            24 => Ok(Self::FurnaceFuel),
-            25 => Ok(Self::FurnaceIngredient),
-            26 => Ok(Self::FurnaceResult),
-            27 => Ok(Self::HorseEquip),
-            28 => Ok(Self::HotBar),
-            29 => Ok(Self::Inventory),
-            30 => Ok(Self::ShulkerBox),
-            31 => Ok(Self::TradeIngredient1),
-            32 => Ok(Self::TradeIngredient2),
-            33 => Ok(Self::TradeResultPreview),
-            34 => Ok(Self::Offhand),
-            35 => Ok(Self::CompoundCreatorInput),
-            36 => Ok(Self::CompoundCreatorOutputPreview),
-            37 => Ok(Self::ElementConstructorOutputPreview),
-            38 => Ok(Self::MaterialReducerInput),
-            39 => Ok(Self::MaterialReducerOutput),
-            40 => Ok(Self::LabTableInput),
-            41 => Ok(Self::LoomInput),
-            42 => Ok(Self::LoomDye),
-            43 => Ok(Self::LoomMaterial),
-            44 => Ok(Self::LoomResultPreview),
-            45 => Ok(Self::BlastFurnaceIngredient),
-            46 => Ok(Self::SmokerIngredient),
-            47 => Ok(Self::Trade2Ingredient1),
-            48 => Ok(Self::Trade2Ingredient2),
-            49 => Ok(Self::Trade2ResultPreview),
-            50 => Ok(Self::GrindstoneInput),
-            51 => Ok(Self::GrindstoneAdditional),
-            52 => Ok(Self::GrindstoneResultPreview),
-            53 => Ok(Self::StonecutterInput),
-            54 => Ok(Self::StonecutterResultPreview),
-            55 => Ok(Self::CartographyInput),
-            56 => Ok(Self::CartographyAdditional),
-            57 => Ok(Self::CartographyResultPreview),
-            58 => Ok(Self::Barrel),
-            59 => Ok(Self::Cursor),
-            60 => Ok(Self::CreatedOutput),
-            61 => Ok(Self::SmithingTableTemplate),
-            62 => Ok(Self::CrafterLevelEntity),
-            63 => Ok(Self::Dynamic),
-            64 => Ok(Self::RecipeFood),
-            65 => Ok(Self::RecipeBlocks),
-            66 => Ok(Self::RecipeFurnaceItems),
-            67 => Ok(Self::DiscPressBlock),
-            68 => Ok(Self::DiscPressDye),
-            69 => Ok(Self::DiscPressDisc),
-            70 => Ok(Self::DiscPressResultPreview),
-            71 => Ok(Self::VirtualContainer),
-            _ => Err(Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("Invalid ContainerName ID: {value}"),
-            )),
-        }
-    }
-}
-
-impl PacketWrite for ContainerName {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        (*self as u8).write(writer)?;
-        Ok(())
-    }
-}
-
-impl PacketRead for ContainerName {
-    fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
-        let value = u8::read(buf)?;
-        Self::try_from(value)
-    }
-}
-
 /// Compact representation of an item stack in network transactions with raw extra data bytes.
 #[derive(Debug, Clone)]
 pub struct NetworkItemStack {
@@ -604,7 +512,7 @@ fn write_user_data_strings<W: Write>(writer: &mut W, values: &[String]) -> Resul
         let bytes = value.as_bytes();
         let len = u16::try_from(bytes.len())
             .map_err(|_| Error::new(std::io::ErrorKind::InvalidInput, "item string too long"))?;
-        writer.write_all(&len.to_be_bytes())?;
+        writer.write_all(&len.to_le_bytes())?;
         writer.write_all(bytes)?;
     }
     Ok(())
@@ -622,7 +530,7 @@ fn read_user_data_strings<R: Read>(reader: &mut R) -> Result<Vec<String>, Error>
     for _ in 0..len {
         let mut length = [0; 2];
         reader.read_exact(&mut length)?;
-        let str_len = usize::from(u16::from_be_bytes(length));
+        let str_len = usize::from(u16::from_le_bytes(length));
         if str_len > 32767 {
             return Err(Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -651,7 +559,7 @@ fn read_user_data(
     let nbt_version = i16::read(&mut cursor)?;
     let nbt_data = if nbt_version == -1 {
         let _version = i8::read(&mut cursor)?;
-        let mut nbt_reader = NbtReadHelperBedrock::new(&mut cursor);
+        let mut nbt_reader = NbtReadHelperLittleEndian::new(&mut cursor);
         Nbt::read(&mut nbt_reader)
             .map_err(|error| Error::new(std::io::ErrorKind::InvalidData, error))?
     } else {
@@ -675,6 +583,51 @@ fn read_user_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pumpkin_data::item::Item;
+    use pumpkin_nbt::compound::NbtCompound;
+
+    #[test]
+    fn user_data_nbt_is_fixed_width_little_endian() {
+        let mut nbt = NbtCompound::new();
+        nbt.put_int("Damage", 5);
+        let item = NetworkItemDescriptor {
+            id: VarInt::from(BedrockItem::DIAMOND_SWORD.id),
+            stack_size: 1,
+            nbt_data: nbt.into(),
+            ..Default::default()
+        };
+        let mut encoded = Vec::new();
+        item.write(&mut encoded).unwrap();
+        let user_data = b"\xff\xff\x01\x0a\0\0\x03\x06\0Damage\x05\0\0\0\0\0\0\0\0\0\0\0\0";
+        assert!(encoded.ends_with(user_data));
+
+        let decoded = NetworkItemDescriptor::read(&mut encoded.as_slice()).unwrap();
+        assert_eq!(decoded.nbt_data.get_int("Damage"), Some(5));
+    }
+
+    #[test]
+    fn shields_carry_their_blocking_tick() {
+        let stack = ItemStack::new(1, &Item::SHIELD);
+        let mut encoded = Vec::new();
+        NetworkItemStackDescriptor::from(&stack)
+            .write(&mut encoded)
+            .unwrap();
+        let mut data = encoded.as_slice();
+        NetworkItemDescriptor::read(&mut data).unwrap();
+        assert!(data.is_empty());
+    }
+
+    #[test]
+    fn can_place_names_have_little_endian_lengths() {
+        let names = ["minecraft:stone".to_string()];
+        let mut encoded = Vec::new();
+        write_user_data_strings(&mut encoded, &names).unwrap();
+        assert_eq!(encoded[..6], [1, 0, 0, 0, 15, 0]);
+        assert_eq!(
+            read_user_data_strings(&mut encoded.as_slice()).unwrap(),
+            names
+        );
+    }
 
     #[test]
     fn parses_disc_press_and_virtual_container_names() {
