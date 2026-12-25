@@ -1111,15 +1111,29 @@ impl Player {
         let mut abilities = Abilities::default();
         abilities.set_for_gamemode(gamemode);
 
-        let mut bedrock_skin = Skin::steve();
-
-        // Standard_Custom is a shared placeholder. Give fallback skins a stable,
-        // per-player identity so Bedrock never sees duplicate skin IDs.
-        if bedrock_skin.skin_id == "Standard_Custom" {
+        // Clients cache skins by id, so a changed skin needs a new one.
+        let login_skin = client
+            .bedrock()
+            .and_then(|client| (**client.client_data.load()).clone())
+            .and_then(|data| {
+                let skin =
+                    Skin::from_login(&data, format!("pumpkin:{player_uuid}:{}", Uuid::new_v4()));
+                if skin.is_none() {
+                    warn!(
+                        "Bedrock player {player_uuid} sent an invalid skin, using the placeholder"
+                    );
+                }
+                skin
+            });
+        let bedrock_skin = login_skin.unwrap_or_else(|| {
+            // Standard_Custom is a shared placeholder. Give fallback skins a stable,
+            // per-player identity so Bedrock never sees duplicate skin IDs.
+            let mut skin = Skin::steve();
             let skin_id = format!("pumpkin:{player_uuid}");
-            bedrock_skin.skin_id.clone_from(&skin_id);
-            bedrock_skin.full_id = skin_id;
-        }
+            skin.skin_id.clone_from(&skin_id);
+            skin.full_id = skin_id;
+            skin
+        });
 
         let supports_player_loaded = match client.as_ref() {
             ClientPlatform::Java(client) => client.version.load() >= JavaMinecraftVersion::V_1_21_4,

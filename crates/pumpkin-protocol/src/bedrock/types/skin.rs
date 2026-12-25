@@ -134,7 +134,7 @@ pub(in crate::bedrock) fn skip_bytes(data: &mut &[u8]) -> Option<()> {
     Some(())
 }
 
-fn parse_color(color: &str) -> i32 {
+pub(super) fn parse_color(color: &str) -> i32 {
     let value = color.trim_start_matches('#');
     u32::from_str_radix(value, 16).unwrap_or_default() as i32
 }

@@ -55,6 +55,7 @@ pub mod legacy_set_item_slot;
 pub mod level_event;
 pub mod level_settings;
 pub mod loading_screen_packet_type;
+mod login_skin;
 pub mod managed_chat_join_info;
 pub mod matchmaking_state;
 pub mod matchmaking_state_options;
