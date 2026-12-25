@@ -59,6 +59,8 @@ pub enum Conversion {
     /// A host type registered through `#[api(import)]`, converted with `From` both ways.
     Registered,
     Record,
+    /// A record or variant that owns heap data. The host implements `From` both ways.
+    OwnedValue,
     Position,
     // The dialog adapter owns the nested text and item handles.
     Dialog,

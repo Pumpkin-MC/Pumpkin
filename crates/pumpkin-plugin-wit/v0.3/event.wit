@@ -122,6 +122,35 @@ interface event {
         level: u32
     }
 
+    /// A login plugin request on a custom channel.
+    record login-query {
+        channel: string,
+        data: list<u8>,
+    }
+
+    /// The client's answer to a `login-query`.
+    record login-query-answer {
+        channel: string,
+        /// None when the client does not know the channel.
+        data: option<list<u8>>,
+    }
+
+    /// The identity a plugin gives a player it accepts.
+    record login-identity {
+        id: uuid,
+        name: string,
+    }
+
+    /// What a plugin does with a login the session server rejected.
+    variant login-decision {
+        /// Kick the player.
+        deny,
+        /// Send a login plugin request. The event fires again with the answer.
+        query(login-query),
+        /// Let the player in. Bans, the whitelist and the other join checks still apply.
+        accept(login-identity),
+    }
+
     /// An event that occurs when a player is spawned and joined the game.
     ///
     /// This event contains information about the player joining and a message to display upon joining.
@@ -3100,6 +3129,32 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when the session server does not know a joining Java player.
+    ///
+    /// A blocking handler can take over the login through `decision`. Every
+    /// [`LoginDecision::Query`] fires the event again with the client's `answer`.
+    ///
+    /// It does not fire when the session servers are unreachable, or behind a proxy.
+    record player-authentication-failed-event {
+        /// Identifies the connection across the events of one login.
+        connection-id: u64,
+        /// The username sent by the client. It is not verified.
+        player-name: string,
+        /// The UUID sent by the client. It is not verified.
+        player-uuid: uuid,
+        /// The remote IP address.
+        ip-address: string,
+        /// The hash both sides derive from this connection's encryption keys. A client that signs it
+        /// proves its identity to this connection only, so the signature cannot be replayed.
+        server-hash: string,
+        /// The client's answer to the last query, `None` when the event first fires.
+        answer: option<login-query-answer>,
+        /// What happens to the login. Starts as [`LoginDecision::Deny`] each time.
+        decision: login-decision,
+        /// The kick message if the login is denied.
+        kick-message: text-component
+    }
+
     enum event-type {
         player-join,
         player-leave,
@@ -3388,6 +3443,7 @@ interface event {
         lightning-strike,
         player-chat-render,
         player-chat-viewer,
+        player-authentication-failed,
     }
 
     resource event {
@@ -4254,5 +4310,8 @@ interface event {
 
         get-player-chat-viewer: func() -> result<player-chat-viewer-event>;
         set-player-chat-viewer: func(data: player-chat-viewer-event) -> result;
+
+        get-player-authentication-failed: func() -> result<player-authentication-failed-event>;
+        set-player-authentication-failed: func(data: player-authentication-failed-event) -> result;
     }
 }

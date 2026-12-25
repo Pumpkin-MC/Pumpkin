@@ -198,6 +198,11 @@ fn value_conversion(
         Conversion::Registered | Conversion::Position | Conversion::BlockPosition => {
             (quote!(#value.into()), quote!(#input.into()))
         }
+        Conversion::OwnedValue => (quote!(#value.clone().into()), quote!(#input.into())),
+        Conversion::Option(inner) if **inner == Conversion::OwnedValue => (
+            quote!(#value.clone().map(Into::into)),
+            quote!(#input.map(Into::into)),
+        ),
         Conversion::Bytes => (quote!(#value.to_vec()), quote!(#input.into())),
         Conversion::Option(inner) if **inner == Conversion::Bytes => (
             quote!(#value.as_ref().map(|bytes| bytes.to_vec())),

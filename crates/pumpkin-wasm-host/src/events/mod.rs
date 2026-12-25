@@ -9,6 +9,7 @@ use crate::pumpkin::{
     plugin::event::{Event as WasmEvent, EventType},
 };
 use crate::{plugin::WasmPlugin, state::PluginHostState};
+use pumpkin_core::plugin::events::player::PlayerAuthenticationFailedEvent;
 use pumpkin_core::{
     plugin::{BoxFuture, DynEventHandler, EventPriority, Payload, QueuedEvent},
     server::Server,
@@ -17,10 +18,45 @@ use pumpkin_core::{
 pub mod cleanup;
 pub mod dialog;
 pub mod enchantment;
+mod login;
 pub mod server;
 pub mod world;
 
 pub use cleanup::*;
+
+/// The event a guest is handling.
+///
+/// A guest that fails must not have let a player in, so its changes to a
+/// [`PlayerAuthenticationFailedEvent`] are undone on drop unless [`Self::commit`] was called. A
+/// trap can drop the whole store before any code after the guest call runs.
+pub struct GuestEvent {
+    event: QueuedEvent,
+    login_before: Option<PlayerAuthenticationFailedEvent>,
+}
+
+impl GuestEvent {
+    fn new(event: QueuedEvent) -> Self {
+        let login_before = event.read().cloned();
+        Self {
+            event,
+            login_before,
+        }
+    }
+
+    fn commit(mut self) {
+        self.login_before = None;
+    }
+}
+
+impl Drop for GuestEvent {
+    fn drop(&mut self) {
+        if let Some(before) = self.login_before.take()
+            && let Some(login) = self.event.write()
+        {
+            *login = before;
+        }
+    }
+}
 
 fn map_event_resources<I: Iterator, T: CleanupEvent>(
     state: &mut PluginHostState,
@@ -76,7 +112,7 @@ fn take_event_resource<T: crate::state::FromResource>(
 fn take_event(
     state: &mut PluginHostState,
     event: &Resource<WasmEvent>,
-) -> wasmtime::Result<QueuedEvent> {
+) -> wasmtime::Result<GuestEvent> {
     state
         .get_mut(event)?
         .take()
@@ -91,6 +127,7 @@ fn get_event_inner<E: Payload + 'static, W: CleanupEvent>(
     let handle = take_event(state, event)?;
 
     let result = handle
+        .event
         .read::<E>()
         .map_or_else(|| Ok(Err(())), |value| read(value, state).map(Ok));
 
@@ -129,7 +166,7 @@ fn set_event_inner<E: Payload + 'static, W: CleanupEvent>(
         }
     };
 
-    let result = if let Some(value) = handle.write::<E>() {
+    let result = if let Some(value) = handle.event.write::<E>() {
         write(value, data, state).map(Ok)
     } else {
         data.cleanup_event(state);
@@ -353,7 +390,7 @@ impl DynEventHandler for WasmPluginEventHandler {
                 .call_guest_with_context(packet_writer, in_chat, move |mut guest| {
                     Box::pin(async move {
                         let owned =
-                            guest.with(|mut store| store.data_mut().add::<WasmEvent>(Some(event)))?;
+                            guest.with(|mut store| store.data_mut().add::<WasmEvent>(Some(GuestEvent::new(event))))?;
                         let server_resource = guest.with(|mut store| store.data_mut().add(server));
                         let result = match server_resource {
                             Ok(server) => {
@@ -365,11 +402,15 @@ impl DynEventHandler for WasmPluginEventHandler {
                             }
                             Err(error) => Err(error),
                         };
-                        let cleanup = guest.with(|mut store| store.data_mut().drop(owned));
+                        let cleanup = guest.with(|mut store| store.data_mut().take(owned));
                         if let Err(error) = &cleanup {
                             tracing::error!(handler_id, %error, "Failed to remove Wasm event resource");
                         }
-                        result.and(cleanup)
+                        result?;
+                        if let Some(event) = cleanup? {
+                            event.commit();
+                        }
+                        Ok(())
                     })
                 })
                 .await;
@@ -395,8 +436,11 @@ impl DynEventHandler for WasmPluginEventHandler {
 #[cfg(test)]
 mod tests {
     use super::{CleanupEvent, PluginHostState, ToFromWasmEvent};
+    use crate::pumpkin::plugin::event::{LoginDecision as WitLoginDecision, LoginIdentity};
     use pumpkin_core::plugin::{
-        server::server_broadcast::ServerBroadcastEvent, vehicle::vehicle_move::VehicleMoveEvent,
+        events::player::{LoginDecision, LoginQueryAnswer, PlayerAuthenticationFailedEvent},
+        server::server_broadcast::ServerBroadcastEvent,
+        vehicle::vehicle_move::VehicleMoveEvent,
     };
     use pumpkin_util::{math::vector3::Vector3, text::TextComponent};
 
@@ -455,6 +499,43 @@ mod tests {
         event.apply_wasm_event(data, &mut state)?;
         assert_eq!(event.message, TextComponent::text("server"));
         assert_eq!(event.sender, TextComponent::text("hello"));
+        assert!(state.resource_table.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn login_writeback_only_changes_the_decision() -> wasmtime::Result<()> {
+        let mut state = PluginHostState::new();
+        let mut event = PlayerAuthenticationFailedEvent {
+            connection_id: 7,
+            player_name: "Alice".into(),
+            player_uuid: uuid::Uuid::from_u128(1),
+            ip_address: ([127, 0, 0, 1], 25565).into(),
+            server_hash: "hash".into(),
+            answer: Some(LoginQueryAnswer {
+                channel: "test:auth".into(),
+                data: Some(vec![1, 2].into()),
+            }),
+            decision: LoginDecision::Deny,
+            kick_message: TextComponent::text("denied"),
+        };
+        let mut data = event.to_wasm_event(&mut state)?;
+        assert_eq!(data.answer.take().unwrap().data, Some(vec![1, 2]));
+        data.player_name = "Mallory".into();
+        data.decision = WitLoginDecision::Accept(LoginIdentity {
+            id: uuid::Uuid::from_u128(2).into(),
+            name: "Bob".into(),
+        });
+        event.apply_wasm_event(data, &mut state)?;
+        assert_eq!(event.player_name, "Alice");
+        assert!(event.answer.is_some());
+        assert_eq!(
+            event.decision,
+            LoginDecision::Accept {
+                uuid: uuid::Uuid::from_u128(2),
+                name: "Bob".into(),
+            }
+        );
         assert!(state.resource_table.is_empty());
         Ok(())
     }

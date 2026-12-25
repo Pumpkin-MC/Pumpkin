@@ -381,7 +381,8 @@ macro_rules! sdk_exports {
         pub use $crate::host::event:: { ServerboundPacket, ClientboundPacket,
         EventPriority, PlayerFishState, EntityInteractionAction, InteractAction,
         ServerListPingAddress, ServerLoadType, RawPacket, JavaConnectionState,
-        TargetReason, TeleportCause, EnchantmentOffer, EnchantmentValue, PlayerJoinEvent,
+        TargetReason, TeleportCause, EnchantmentOffer, EnchantmentValue, LoginQuery,
+        LoginQueryAnswer, LoginIdentity, LoginDecision, PlayerJoinEvent,
         PlayerLeaveEvent, PlayerTransferEvent, PlayerLoginEvent, PlayerChatEvent,
         PlayerCommandSendEvent, PlayerPermissionCheckEvent, PlayerMoveEvent,
         PlayerTeleportEvent, TeleportDetails, PlayerChangeWorldEvent, PlayerRespawnEvent,
@@ -470,7 +471,7 @@ macro_rules! sdk_exports {
         PlayerResourcePackStatusEvent, PlayerSpawnLocationEvent,
         PlayerUnregisterChannelEvent, RaidFinishEvent, RaidSpawnWaveEvent, RaidStopEvent,
         RaidTriggerEvent, LightningStrikeEvent, PlayerChatRenderEvent,
-        PlayerChatViewerEvent, EventType, Event };
+        PlayerChatViewerEvent, PlayerAuthenticationFailedEvent, EventType, Event };
     };
     (event) => {
         sdk_exports!(types event);

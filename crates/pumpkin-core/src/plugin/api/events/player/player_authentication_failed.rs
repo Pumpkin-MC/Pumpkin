@@ -11,6 +11,7 @@ use uuid::Uuid;
 ///
 /// It does not fire when the session servers are unreachable, or behind a proxy.
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerAuthenticationFailedEvent {
     /// Identifies the connection across the events of one login.
     pub connection_id: u64,
@@ -32,9 +33,11 @@ pub struct PlayerAuthenticationFailedEvent {
     pub answer: Option<LoginQueryAnswer>,
 
     /// What happens to the login. Starts as [`LoginDecision::Deny`] each time.
+    #[event(writable)]
     pub decision: LoginDecision,
 
     /// The kick message if the login is denied.
+    #[event(writable)]
     pub kick_message: TextComponent,
 }
 

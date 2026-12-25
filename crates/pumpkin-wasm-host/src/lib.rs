@@ -704,11 +704,10 @@ impl AccessorExt for Accessor<PluginHostState, HasSelf<PluginHostState>> {
 
 mod resource_with {
     use super::pumpkin::plugin;
-    use crate::state::FromResource;
-    use pumpkin_core::plugin::QueuedEvent;
+    use crate::{events::GuestEvent, state::FromResource};
 
     impl FromResource for plugin::event::Event {
-        type Internal = Option<QueuedEvent>;
+        type Internal = Option<GuestEvent>;
     }
 }
 
