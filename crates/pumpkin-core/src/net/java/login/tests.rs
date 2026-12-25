@@ -405,6 +405,9 @@ async fn undecided_logins_cannot_be_finished_by_the_client() -> TestResult {
     Ok(())
 }
 
+const UNRELATED_PACKET: i32 = 5;
+
+/// Sends an unrelated packet instead of login queries.
 struct CancelQueries;
 
 impl EventRwHandler<JavaConnectionPacketSentEvent> for CancelQueries {
@@ -414,7 +417,10 @@ impl EventRwHandler<JavaConnectionPacketSentEvent> for CancelQueries {
         event: &'a mut JavaConnectionPacketSentEvent,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            event.cancelled |= event.packet_id == CLoginPluginRequest::to_id(CURRENT_MC_VERSION);
+            if event.packet_id == CLoginPluginRequest::to_id(CURRENT_MC_VERSION) {
+                event.cancelled = true;
+                event.extra_packets.push((UNRELATED_PACKET, Bytes::new()));
+            }
         })
     }
 }
@@ -450,6 +456,7 @@ async fn cancelled_login_queries_kick_the_player() -> TestResult {
         .await;
     assert!(matches!(result, Some(PacketHandlerResult::Stop)));
     assert!(connection.pending_plugin_login.is_none());
+    assert_eq!(receive(&mut client).await?.id, UNRELATED_PACKET);
     assert_eq!(
         receive(&mut client).await?.id,
         CLoginDisconnect::to_id(CURRENT_MC_VERSION)

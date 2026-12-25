@@ -266,7 +266,7 @@ impl PendingConnection {
     }
 
     /// Encoded as `CURRENT_MC_VERSION`. `JavaConnectionPacketSentEvent` can rewrite it.
-    /// Returns false when nothing was sent, because a plugin cancelled it or writing failed.
+    /// Returns false when the packet was not sent, because a plugin cancelled it or writing failed.
     pub async fn send_packet_now<P: ClientPacket>(&mut self, packet: &P) -> bool {
         self.send_packet_now_as(packet, CURRENT_MC_VERSION).await
     }
@@ -283,8 +283,12 @@ impl PendingConnection {
             return false;
         }
         let (payload, extras) = self.translate_outgoing(Bytes::from(packet_buf)).await;
-        // A plugin can replace a cancelled packet with extra ones.
-        let sent = payload.is_some() || !extras.is_empty();
+        // A plugin can replace a cancelled packet with an extra one of the same kind.
+        let id = P::to_id(self.version.load());
+        let sent = payload.is_some()
+            || extras
+                .iter()
+                .any(|extra| (&extra[..]).get_var_int().is_ok_and(|extra| extra.0 == id));
         if let Some(payload) = payload
             && let Err(err) = self.network_writer.write_packet(payload).await
         {
