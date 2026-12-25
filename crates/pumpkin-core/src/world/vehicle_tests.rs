@@ -97,7 +97,7 @@ pub(super) fn activate_sensor_chunks(world: &World) {
         .unwrap_or_else(PoisonError::into_inner) = Arc::new(chunks.collect());
 }
 
-pub(super) fn mark_origin_chunk_sent(player: &crate::entity::player::Player) {
+pub fn mark_origin_chunk_sent(player: &crate::entity::player::Player) {
     player
         .chunk_sender
         .lock()
@@ -177,7 +177,7 @@ pub(super) async fn vehicle_world_with_spawn_protection(
     Ok((server, world))
 }
 
-pub(super) fn mount_pig(world: &Arc<World>, vehicle: &Arc<dyn EntityBase>) -> Arc<PigEntity> {
+pub fn mount_pig(world: &Arc<World>, vehicle: &Arc<dyn EntityBase>) -> Arc<PigEntity> {
     let rider = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
     world.spawn_entity(rider.clone());
     vehicle
@@ -3989,8 +3989,7 @@ async fn java_vehicle_correction_cannot_reach_the_replacement_mount() -> TestRes
     Ok(())
 }
 
-pub(super) type BedrockQueue =
-    tokio::sync::mpsc::UnboundedReceiver<crate::net::bedrock::OutgoingPacket>;
+pub type BedrockQueue = tokio::sync::mpsc::UnboundedReceiver<crate::net::bedrock::OutgoingPacket>;
 
 pub async fn bedrock_rider(
     server: &Arc<Server>,
@@ -10185,7 +10184,7 @@ async fn exit_recomputes_support_after_a_pose_callback() -> TestResult {
     Ok(())
 }
 
-pub(super) async fn shutdown_vehicle_world(world: &World) {
+pub async fn shutdown_vehicle_world(world: &World) {
     for player in world.players.load_full().iter() {
         player.client.clear_player();
         world.remove_player(player, false).await;
@@ -10204,31 +10203,84 @@ pub(super) async fn shutdown_vehicle_world(world: &World) {
 }
 
 fn riding_flags_of(payload: &[u8], id: i32) -> Option<i64> {
-    use pumpkin_protocol::{
-        bedrock::client::set_actor_data::{CSetActorData, entity_data_key},
-        codec::var_ulong::VarULong,
-    };
+    flag_word_of(
+        payload,
+        id,
+        pumpkin_protocol::bedrock::client::set_actor_data::entity_data_key::FLAGS,
+    )
+}
+
+fn flag_word_of(payload: &[u8], id: i32, key: u32) -> Option<i64> {
+    use pumpkin_protocol::{bedrock::client::CSetActorData, codec::var_ulong::VarULong};
     CSetActorData::long_field(
         payload,
         VarULong(id as u64),
         pumpkin_world::CURRENT_BEDROCK_MC_PROTOCOL,
-        entity_data_key::FLAGS,
+        key,
     )
     .ok()?
 }
 
-fn queued_riding_flags(packets: &mut BedrockQueue, id: i32) -> Vec<i64> {
-    use pumpkin_protocol::{Packet, bedrock::client::CSetActorData};
+pub fn queued_riding_flags(packets: &mut BedrockQueue, id: i32) -> Vec<i64> {
+    queued_flag_words(packets, id)
+        .into_iter()
+        .map(|(primary, _)| primary)
+        .collect()
+}
+
+pub fn queued_flag_words(packets: &mut BedrockQueue, id: i32) -> Vec<(i64, Option<i64>)> {
+    use pumpkin_protocol::{
+        Packet,
+        bedrock::client::{CSetActorData, set_actor_data::entity_data_key},
+    };
     let mut flags = Vec::new();
     while let Ok(packet) = packets.try_recv() {
         if let Some((kind, payload)) = crate::net::bedrock::split_raw_packet(&packet.data)
             && i32::from(kind) == CSetActorData::PACKET_ID
-            && let Some(value) = riding_flags_of(&payload, id)
+            && let Some(primary) = riding_flags_of(&payload, id)
         {
-            flags.push(value);
+            flags.push((
+                primary,
+                flag_word_of(&payload, id, entity_data_key::FLAGS_TWO),
+            ));
         }
     }
     flags
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_saddle_survives_leash_and_sprint_updates() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (viewer, mut packets) = bedrock_rider(&server, &world, "Handler").await?;
+    mark_origin_chunk_sent(&viewer);
+    let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+    pig.mob_entity.read_legacy_saddle(true);
+    assert!(world.spawn_entity(pig.clone()));
+    let entity = pig.get_entity();
+    let saddle = 1i64 << entity_data_flag::SADDLED;
+    let leash = 1i64 << entity_data_flag::LEASHED;
+    let sprint = 1i64 << entity_data_flag::SPRINTING;
+    world.entity_tracker.update_all(&world);
+    while packets.try_recv().is_ok() {}
+    for (flag, expected) in [(leash, saddle | leash), (sprint, saddle | leash | sprint)] {
+        if flag == leash {
+            assert!(entity.leash_to(viewer.clone()));
+        } else {
+            entity.set_sprinting(true);
+        }
+        world.entity_tracker.update_all(&world);
+        let flags = queued_riding_flags(&mut packets, entity.entity_id);
+        assert!(flags.first().is_some_and(|word| word & flag != 0));
+        assert_eq!(
+            flags.last().map(|word| word & (saddle | leash | sprint)),
+            Some(expected)
+        );
+        world.entity_tracker.update_all(&world);
+        assert!(queued_riding_flags(&mut packets, entity.entity_id).is_empty());
+    }
+    shutdown_vehicle_world(&world).await;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -10569,13 +10621,14 @@ async fn vehicle_switch_resets_shulker_body_yaw_only_on_success() -> TestResult 
     Ok(())
 }
 
-async fn portal_server(folder: &tempfile::TempDir) -> TestResult<Arc<Server>> {
+async fn portal_server(folder: &tempfile::TempDir, allow_end: bool) -> TestResult<Arc<Server>> {
     use crate::data::VanillaData;
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 
     let basic = BasicConfiguration {
         default_level_name: folder.path().to_string_lossy().into_owned(),
-        allow_end: false,
+        allow_end,
+        allow_nether: !allow_end,
         ..Default::default()
     };
     let mut advanced = AdvancedConfiguration::default();
@@ -10613,7 +10666,7 @@ async fn world_change_excludes_remount_until_the_player_arrives() -> TestResult 
     }
 
     let folder = tempfile::tempdir()?;
-    let server = portal_server(&folder).await?;
+    let server = portal_server(&folder, false).await?;
     let worlds = server.worlds.load_full();
     let [world, nether] = &worlds[..] else {
         return Err("missing nether".into());
@@ -10653,6 +10706,82 @@ async fn world_change_excludes_remount_until_the_player_arrives() -> TestResult 
     for level in worlds.iter() {
         shutdown_vehicle_world(level).await;
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn end_platform_creation_keeps_a_new_seat_in_the_source_world() -> TestResult {
+    use crate::plugin::api::events::{
+        block::block_break::BlockBreakEvent, player::player_teleport::TeleportCause,
+    };
+    use crate::world::{BlockFlags, portal::PortalType};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::math::position::BlockPos;
+
+    struct BoardOnBreak(Arc<dyn EntityBase>, Arc<dyn EntityBase>, AtomicBool);
+    impl EventRwHandler<BlockBreakEvent> for BoardOnBreak {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut BlockBreakEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                assert!(Entity::start_riding(self.0.clone(), self.1.clone(), true));
+                self.2.store(true, Ordering::Relaxed);
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = portal_server(&folder, true).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let end = server.get_world_from_dimension(&Dimension::THE_END);
+    let pig: Arc<dyn EntityBase> =
+        PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    assert!(world.spawn_entity(pig.clone()));
+    assert!(world.spawn_entity(boat.clone()));
+    let spawn = BlockPos::new(100, 50, 0);
+    for pos in [spawn, spawn.add(0, 0, -2)] {
+        let chunk = pos.chunk_position();
+        end.level
+            .loaded_chunks
+            .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+    }
+    end.set_block_state(&spawn, Block::STONE.default_state.id, BlockFlags::empty());
+    let transition = PortalType::end_destination(&world, end.clone(), pig.as_ref())
+        .await
+        .ok_or("missing End destination")?;
+    let listener = Arc::new(BoardOnBreak(
+        pig.clone(),
+        boat.clone(),
+        AtomicBool::new(false),
+    ));
+    server
+        .plugin_manager
+        .register_blocking(listener.clone(), EventPriority::Normal, None);
+    Entity::complete_portal_teleport(&world, &pig, TeleportCause::EndPortal, transition);
+    assert!(listener.2.load(Ordering::Relaxed));
+    assert_eq!(end.get_block(&spawn), &Block::AIR);
+    for x in -2..=2 {
+        for z in -2..=2 {
+            assert_eq!(end.get_block(&spawn.add(x, -2, z)), &Block::OBSIDIAN);
+        }
+    }
+    let source = world
+        .get_entity_by_id(pig.get_entity().entity_id)
+        .ok_or("pig left source world")?;
+    assert!(Arc::ptr_eq(&source, &pig));
+    assert!(
+        end.get_entity_by_uuid(pig.get_entity().entity_uuid)
+            .is_none()
+    );
+    assert_mounted(boat.get_entity(), pig.get_entity());
+    server.shutdown().await;
     Ok(())
 }
 
@@ -10935,7 +11064,7 @@ async fn check_player_teleport_seat(
         world::portal::TeleportTransition,
     };
     let folder = tempfile::tempdir()?;
-    let server = portal_server(&folder).await?;
+    let server = portal_server(&folder, false).await?;
     let worlds = server.worlds.load_full();
     let [world, nether] = &worlds[..] else {
         return Err("missing nether".into());

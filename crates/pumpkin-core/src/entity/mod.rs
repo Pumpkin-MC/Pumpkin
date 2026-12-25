@@ -2915,7 +2915,10 @@ impl Entity {
 
     fn bedrock_flag_word(&self) -> i64 {
         self.init_bedrock_flags();
-        let mut flags = self.bedrock_flags.load(Relaxed);
+        self.with_derived_flags(self.bedrock_flags.load(Relaxed))
+    }
+
+    fn with_derived_flags(&self, mut flags: i64) -> i64 {
         if self.age.load(Relaxed) < 0 {
             flags |= 1i64 << entity_data_flag::BABY;
         }
@@ -5929,15 +5932,19 @@ impl Entity {
 
         let world = self.world.load();
         let chunk_pos = self.chunk_pos.load();
-        let mut metadata = SyncedActorDataList(std::collections::HashMap::new());
+        let raw_words = || {
+            [
+                self.bedrock_flags.load(Relaxed),
+                self.bedrock_flags_two.load(Relaxed),
+            ]
+        };
+        let sent = raw_words();
+        let mut metadata = SyncedActorDataList::new();
         metadata.set(
             entity_data_key::FLAGS,
-            MetadataValue::Int64(self.bedrock_flags.load(Ordering::Relaxed)),
+            MetadataValue::Int64(self.with_derived_flags(sent[0])),
         );
-        metadata.set(
-            entity_data_key::FLAGS_TWO,
-            MetadataValue::Int64(self.bedrock_flags_two.load(Ordering::Relaxed)),
-        );
+        metadata.set(entity_data_key::FLAGS_TWO, MetadataValue::Int64(sent[1]));
         let packet = CSetActorData {
             target_runtime_id: VarULong(self.entity_id as u64),
             actor_data: metadata,
@@ -5951,6 +5958,19 @@ impl Entity {
             self.send_bedrock_actor_data(&packet.actor_data);
         } else {
             world.broadcast_to_chunk_bedrock(chunk_pos, &packet);
+            // A nested update may have landed first. Mob equipment and species flags
+            // are composed by the tracker, outside the caller's locks.
+            if !self.is_removed()
+                && (sent != raw_words()
+                    || world
+                        .entity_tracker
+                        .get_tracked_entity(self.entity_id)
+                        .is_some_and(|tracked| {
+                            tracked.has_bedrock_watchers() && tracked.entity.get_mob().is_some()
+                        }))
+            {
+                self.bedrock_flags_dirty.store(true, Ordering::Release);
+            }
         }
     }
 
@@ -6058,14 +6078,24 @@ impl Entity {
         revision: u64,
         mob_metadata: impl Fn() -> Option<mob::MobMetadata>,
     ) {
-        let flag_words = || {
-            let [primary, secondary] =
-                mob_metadata().map_or([0; 2], |metadata| metadata.bedrock_flag_words());
-            [
-                self.bedrock_flag_word() | primary,
-                self.bedrock_flags_two.load(Relaxed) | secondary,
-            ]
-        };
+        self.send_bedrock_flag_words(world, revision, || self.bedrock_flag_words(mob_metadata()));
+    }
+
+    fn bedrock_flag_words(&self, metadata: Option<mob::MobMetadata>) -> [i64; 2] {
+        let [primary, secondary] =
+            metadata.map_or([0; 2], |metadata| metadata.bedrock_flag_words());
+        [
+            self.bedrock_flag_word() | primary,
+            self.bedrock_flags_two.load(Relaxed) | secondary,
+        ]
+    }
+
+    fn send_bedrock_flag_words(
+        &self,
+        world: &Arc<World>,
+        revision: u64,
+        flag_words: impl Fn() -> [i64; 2],
+    ) {
         for _ in 0..2 {
             if self.is_removed() {
                 return;
@@ -6100,13 +6130,16 @@ impl Entity {
                 }
                 Some(vehicle)
             });
-            if !changed.get() {
+            // A leash broadcast can overtake this packet after its final validation.
+            if self.is_removed() || (!changed.get() && flag_words() == [primary, secondary]) {
                 return;
             }
         }
         // A listener can change flags on every send. Retry on the next tracker tick
         // after the immediate retry, without growing the synchronous callback chain.
-        self.bedrock_flags_dirty.store(true, Ordering::Release);
+        if !self.is_removed() {
+            self.bedrock_flags_dirty.store(true, Ordering::Release);
+        }
     }
 
     pub(crate) fn flush_bedrock_flags(&self, rider: &dyn EntityBase) {
@@ -7423,7 +7456,10 @@ impl Entity {
                 entity_data_key::LEASH_HOLDER,
                 MetadataValue::Int64(i64::from(holder_entity_id)),
             );
-            bedrock_meta.set(entity_data_key::FLAGS, MetadataValue::Int64(flags));
+            bedrock_meta.set(
+                entity_data_key::FLAGS,
+                MetadataValue::Int64(self.with_derived_flags(flags)),
+            );
             let be_packet = CSetActorData {
                 target_runtime_id: VarULong(self.entity_id as u64),
                 actor_data: bedrock_meta,
@@ -7437,6 +7473,10 @@ impl Entity {
                 &be_packet,
             );
         });
+        // A leash update replaces the whole primary word, including mob flags.
+        if !self.is_removed() {
+            self.bedrock_flags_dirty.store(true, Ordering::Release);
+        }
     }
 
     fn publish_leash_with(&self, mut holder_entity_id: i32, mut send: impl FnMut(i32, i64)) {
@@ -10843,6 +10883,104 @@ mod tests {
         rider.flush_bedrock_flags(rider.as_ref());
         assert!(!rider.bedrock_flags_dirty.load(Ordering::Acquire));
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn delayed_dismount_flags_preserve_a_new_leash() -> crate::world::vehicle_tests::TestResult
+    {
+        use crate::entity::{mob::Mob, vehicle::boat::BoatEntity};
+        use crate::world::vehicle_tests::*;
+        use std::cell::Cell;
+
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (front, mut first) = bedrock_rider(&server, &world, "Front").await?;
+        let (rear, mut second) = bedrock_rider(&server, &world, "Rear").await?;
+        mark_origin_chunk_sent(&front);
+        mark_origin_chunk_sent(&rear);
+        let boat: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::OAK_BOAT,
+        )));
+        assert!(world.spawn_entity(boat.clone()));
+        let leashed = 1i64 << entity_data_flag::LEASHED;
+        let riding = 1i64 << entity_data_flag::RIDING;
+        let no_ai = 1i64 << entity_data_flag::NO_AI;
+        let blocking = 1i64 << (entity_data_flag::BLOCKING - 64);
+        for interrupt_retry in [false, true] {
+            let pig = mount_pig(&world, &boat);
+            pig.mob_entity.set_no_ai(true);
+            let rider = pig.get_entity();
+            let id = rider.entity_id;
+            assert!(boat.get_entity().remove_passenger_before_teleport(id));
+            assert!(!rider.has_vehicle());
+            let revision = rider.riding_revision();
+            rider.flush_bedrock_flags(pig.as_ref());
+            assert!(!rider.bedrock_flags_dirty.load(Relaxed));
+            while first.try_recv().is_ok() {}
+            while second.try_recv().is_ok() {}
+            let samples = Cell::new(0);
+            rider.send_bedrock_flag_words(&world, revision, || {
+                let words = rider.bedrock_flag_words(pig.mob_metadata());
+                samples.set(samples.get() + 1);
+                // Each pass samples once, validates two viewers, then checks delivery.
+                // Interrupt the last validation after sampling, before the vehicle lock.
+                match samples.get() {
+                    3 => {
+                        assert!(rider.leash_to(front.clone()));
+                        // Isolate the retry from the leash publisher's own repair.
+                        rider.bedrock_flags_dirty.store(false, Relaxed);
+                    }
+                    7 if interrupt_retry => {
+                        rider.bedrock_flags_two.fetch_or(blocking, Relaxed);
+                    }
+                    _ => {}
+                }
+                words
+            });
+            assert!(rider.is_leashed());
+            assert_eq!(rider.riding_revision(), revision);
+            let mut sequences = [&mut first, &mut second].map(|queue| {
+                let flags = queued_flag_words(queue, id);
+                assert_eq!(
+                    flags.last().map(|(primary, secondary)| (
+                        primary & (leashed | riding | no_ai),
+                        secondary.map(|f| f & blocking)
+                    )),
+                    Some((leashed | no_ai, Some(0)))
+                );
+                flags
+                    .into_iter()
+                    .map(|(primary, _)| primary & leashed != 0)
+                    .collect::<Vec<_>>()
+            });
+            sequences.sort();
+            assert_eq!(
+                sequences,
+                [vec![false, true, true], vec![true, false, true]]
+            );
+            assert_eq!(samples.get(), 8);
+            assert_eq!(rider.bedrock_flags_dirty.load(Relaxed), interrupt_retry);
+            world.entity_tracker.update_all(&world);
+            for queue in [&mut first, &mut second] {
+                let flags = queued_flag_words(queue, id);
+                if interrupt_retry {
+                    let [(primary, Some(secondary))] = flags.as_slice() else {
+                        return Err("expected one complete flag repair".into());
+                    };
+                    assert_eq!(primary & (leashed | riding | no_ai), leashed | no_ai);
+                    assert_eq!(secondary & blocking, blocking);
+                } else {
+                    assert!(flags.is_empty());
+                }
+            }
+            world.entity_tracker.update_all(&world);
+            assert!(queued_riding_flags(&mut first, id).is_empty());
+            assert!(queued_riding_flags(&mut second, id).is_empty());
+        }
+        shutdown_vehicle_world(&world).await;
         Ok(())
     }
 
