@@ -744,6 +744,8 @@ enum {
     RANGE_COUNT, RANGE_ROOM, HOLES, HOLE_COUNT, FRONT, FRONT_END, SEEN
 };
 enum { BLOCK = 1 << 20, LARGE = 4096, SEEN_WORDS = 1024, MOST_ROOTS = 1 << 20 };
+/* The words of the holes a search looks at, and the smallest hole (`LEAST_HOLE`). */
+enum { SEARCHED = 512, LEAST_HOLE = 512 };
 
 /* Room for `add` more words in a buffer of the header, or null: then all the run made stays. */
 static int64_t *room(int64_t *a, int buffer, int64_t add) {
@@ -776,12 +778,32 @@ static void filled(int64_t *a, int64_t from, int64_t to) {
     a[RANGE_COUNT] += 2;
 }
 
-/* `size` bytes for an object the current block has no room for, or 0: the block grows while
- * nothing was taken after it; else a large object goes after all others and a small one starts
- * the next hole or a new block. */
+/* `size` bytes for an object the current block has no room for, or 0. They come from a hole
+ * that has them: a large object takes its part, a small one makes it the current block, whose
+ * rest takes the hole's place. With none the block grows while nothing was taken after it; else
+ * a large object goes after all others and a small one starts a new block. */
 static int64_t refill(int64_t *a, int64_t size) {
-    int64_t left = a[FRONT_END] - a[FRONT], at;
-    if (a[END] == a[FRONT] && !(size <= LARGE && a[HOLE_COUNT])) {
+    int64_t left = a[FRONT_END] - a[FRONT], at, start = 0, end = 0;
+    int64_t *holes = (int64_t *)(intptr_t)a[HOLES], count = a[HOLE_COUNT];
+    /* shortcut: only the last holes; sort them by size when a long run shows the front grow. */
+    for (int64_t i = count - 2; i >= 0 && i >= count - SEARCHED; i -= 2) {
+        if (holes[i + 1] - holes[i] < size) continue;
+        start = holes[i];
+        end = holes[i + 1];
+        if (size > LARGE) {
+            holes[i] = start + size;
+        } else {
+            holes[i] = a[NEXT];
+            holes[i + 1] = a[END];
+        }
+        if (holes[i + 1] - holes[i] < LEAST_HOLE) {
+            holes[i] = holes[count - 2];
+            holes[i + 1] = holes[count - 1];
+            a[HOLE_COUNT] -= 2;
+        }
+        break;
+    }
+    if (!start && a[END] == a[FRONT]) {
         int64_t more = (a[NEXT] + size - a[END] + BLOCK - 1) & -(int64_t)BLOCK;
         if (more > left) return 0;
         a[END] = a[FRONT] += more;
@@ -790,18 +812,13 @@ static int64_t refill(int64_t *a, int64_t size) {
         return at;
     }
     if (size > LARGE) {
-        if (size > left) return 0;
-        at = a[FRONT];
-        a[FRONT] += size;
-        if (a[MARK]) filled(a, at, at + size);
-        return at;
-    }
-    int64_t start = 0, end = 0;
-    int64_t *holes = (int64_t *)(intptr_t)a[HOLES];
-    while (a[HOLE_COUNT] && !start) {
-        a[HOLE_COUNT] -= 2;
-        end = holes[a[HOLE_COUNT] + 1];
-        if (end - holes[a[HOLE_COUNT]] >= size) start = holes[a[HOLE_COUNT]];
+        if (!start) {
+            if (size > left) return 0;
+            start = a[FRONT];
+            a[FRONT] += size;
+        }
+        if (a[MARK]) filled(a, start, start + size);
+        return start;
     }
     if (!start) {
         if (size > left) return 0;

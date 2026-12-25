@@ -18,7 +18,42 @@ pub(super) const FRONT_END: usize = 16;
 pub(super) const SEEN: usize = 17;
 pub(super) const SEEN_WORDS: usize = 1024;
 
-/// The smallest free space worth another object's search.
+/// Zeroes free space of the arena; the whole pages of one of `large` bytes go back to the
+/// system, which gives zeroed ones when they are used again.
+///
+/// # Safety
+/// `from..to` must be the arena's, an anonymous private mapping (`calloc` of 4 GiB), and free.
+pub(super) unsafe fn clear(from: usize, to: usize, large: usize) {
+    let zero = |from: usize, to: usize| {
+        // SAFETY: the caller's range.
+        unsafe { std::ptr::write_bytes(from as *mut u8, 0, to - from) };
+    };
+    #[cfg(target_os = "linux")]
+    if to - from >= large.max(2 * PAGE) {
+        unsafe extern "C" {
+            fn madvise(at: *mut std::ffi::c_void, bytes: usize, advice: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        const DONTNEED: std::ffi::c_int = 4;
+        let (first, last) = (from.next_multiple_of(PAGE), to / PAGE * PAGE);
+        // SAFETY: whole pages of the caller's range.
+        if unsafe { madvise(first as *mut std::ffi::c_void, last - first, DONTNEED) } == 0 {
+            zero(from, first);
+            zero(last, to);
+            return;
+        }
+    }
+    zero(from, to);
+}
+
+/// The smallest free space whose pages go back to the system: at a run's end, which comes
+/// often, and at a full collection.
+pub(super) const LARGE_OF_RUN: usize = 1 << 20;
+pub(super) const LARGE_OF_ALL: usize = 1 << 16;
+
+#[cfg(target_os = "linux")]
+const PAGE: usize = 4096;
+
+/// The smallest free space worth another object's search, as `general_runtime.c` has it.
 const LEAST_HOLE: usize = 512;
 
 /// By class id, an object's bytes (0 for no class) and its shape.
@@ -36,6 +71,12 @@ impl Shapes {
         }
         let (element, references) = super::general::array_element(tag)?;
         Some((8 + low as usize * element, references))
+    }
+
+    /// Whether an array's header names a class there is, if it names one: an old address may be
+    /// in the middle of a text now, whose letters would make an array of millions.
+    fn names_a_class(&self, header: i64) -> bool {
+        (header >> 32).checked_sub(super::general::TYPED_BASE).is_none_or(|class| class < self.0.len() as i64)
     }
 
     /// Whether what `outer` is made of goes on in `inner`, by their headers.
@@ -70,7 +111,8 @@ pub(super) struct Kept {
 
 /// Finds what of `made` the `roots` keep. `handle` gives the server's handle of a wrapper's
 /// address and `held` the module's words a handle's object holds. The header of
-/// an object of no known class, when one was reached: then all of it stays.
+/// an object of no known class and of the one that led to it, 0 for a root, when one was
+/// reached: then all of it stays.
 ///
 /// # Safety
 /// `made` and the roots must be the module's live memory, and no other thread may write it.
@@ -80,7 +122,7 @@ pub(super) unsafe fn mark(
     roots: &[i64],
     handle: &dyn Fn(usize) -> Option<u64>,
     held: &dyn Fn(u64) -> Vec<i64>,
-) -> Result<Kept, i64> {
+) -> Result<Kept, (i64, i64)> {
     let mut kept = Kept::default();
     let built: HashMap<usize, usize> =
         made.built.iter().enumerate().map(|(index, block)| (block.as_ptr() as usize, index)).collect();
@@ -91,30 +133,31 @@ pub(super) unsafe fn mark(
     // SAFETY: the callers' addresses are aligned and inside live memory, as each says.
     let read = |at: usize| unsafe { *(at as *const i64) };
     let mut marked: HashSet<usize> = HashSet::new();
-    let mut words: Vec<i64> = Vec::new();
-    let mut older: Vec<usize> = Vec::new();
+    // Each with the header of the object it is in.
+    let mut words: Vec<(i64, i64)> = Vec::new();
+    let mut older: Vec<(usize, i64)> = Vec::new();
     for &root in roots {
         if root & 1 != 0 {
-            words.push(root - 1);
+            words.push((root - 1, 0));
         } else if range(root as usize).is_none() && !built.contains_key(&(root as usize)) {
-            older.push(root as usize);
+            older.push((root as usize, 0));
         }
     }
     let mut followed: HashSet<usize> = HashSet::new();
     loop {
         // The object at `at` with this header and size, whose references are read.
-        let (at, header, bytes) = if let Some(at) = older.pop() {
+        let (at, header, bytes) = if let Some((at, from)) = older.pop() {
             if !followed.insert(at) {
                 continue;
             }
             let header = read(at);
-            let (bytes, references) = shapes.extent(header).ok_or(header)?;
+            let (bytes, references) = shapes.extent(header).ok_or((header, from))?;
             if !references {
                 continue;
             }
             (at, header, bytes)
         } else {
-            let Some(word) = words.pop() else {
+            let Some((word, from)) = words.pop() else {
                 break;
             };
             let at = word as usize;
@@ -123,7 +166,7 @@ pub(super) unsafe fn mark(
             }
             if let Some((_, end)) = range(at) {
                 let header = read(at);
-                let (bytes, references) = shapes.extent(header).ok_or(header)?;
+                let (bytes, references) = shapes.extent(header).ok_or((header, from))?;
                 let to = at + bytes.next_multiple_of(8);
                 // A number that looks like an address: no object goes past what the run filled.
                 if to > end {
@@ -139,17 +182,17 @@ pub(super) unsafe fn mark(
                 if let Some(&index) = built.get(&at) {
                     marked.insert(at);
                     kept.built.insert(index);
-                    words.extend(made.built[index][1..].iter().map(|&word| word as i64));
+                    words.extend(made.built[index][1..].iter().map(|&word| (word as i64, made.built[index][0] as i64)));
                 } else if let Some(handle) = handle(at)
                     && kept.handles.insert(handle)
                 {
-                    words.extend(held(handle));
+                    words.extend(held(handle).into_iter().map(|word| (word, 0)));
                 }
                 continue;
             }
         };
         for word in (at + 8..at + bytes).step_by(8).map(read) {
-            words.push(word);
+            words.push((word, header));
             let to = word as usize;
             // An older part of it may go on in the run's, also from a table the run made for a
             // map that grew.
@@ -158,7 +201,7 @@ pub(super) unsafe fn mark(
                 && range(to).is_none()
                 && shapes.goes_on(header, read(to))
             {
-                older.push(to);
+                older.push((to, header));
             }
         }
     }
@@ -194,9 +237,443 @@ pub(super) fn worth(gap: (usize, usize)) -> bool {
     gap.1 - gap.0 >= LEAST_HOLE
 }
 
+/// Whether an ended run's noted store still means something to the runs that go on: not one into
+/// an object of its own (`ranges`) that went, whose space another may have.
+pub(super) fn lasts(root: i64, ranges: &[(usize, usize)], kept: &[(usize, usize)]) -> bool {
+    let at = root as usize;
+    let after = ranges.partition_point(|&(from, _)| from <= at);
+    root & 1 != 0
+        || ranges[..after].last().is_none_or(|&(_, to)| at >= to)
+        || kept.binary_search_by_key(&at, |&(from, _)| from).is_ok()
+}
+
+/// The objects of the whole arena that something still reaches, one bit for each of its words.
+/// For a full collection: what a run keeps (`mark`) may go later, and only this finds out.
+pub(super) struct Live<'a> {
+    shapes: &'a Shapes,
+    arena: (usize, usize),
+    bits: Vec<u64>,
+    left: Vec<usize>,
+    /// The last words found, with the address of the object each was in: they wait here while
+    /// the processor brings their bit and header, which are nowhere near each other.
+    coming: [(usize, usize); COMING],
+    next: usize,
+    /// The objects marked and the words read in them.
+    pub looked: (usize, usize),
+    /// What led to each object, an address of the process for the first, when asked for.
+    pub parents: Option<HashMap<usize, usize>>,
+}
+
+const COMING: usize = 64;
+
+impl<'a> Live<'a> {
+    /// # Safety
+    /// `arena` must be the module's live memory, aligned, and no other thread may write it.
+    pub unsafe fn new(shapes: &'a Shapes, arena: (usize, usize)) -> Self {
+        Self { shapes, arena, bits: vec![0; (arena.1 - arena.0) / 512 + 1], left: Vec::new(), coming: [(0, 0); COMING], next: 0, looked: (0, 0), parents: None }
+    }
+
+    fn read(&self, at: usize) -> i64 {
+        debug_assert!(at >= self.arena.0 && at < self.arena.1);
+        // SAFETY: inside the arena, as `new` asks.
+        unsafe { *(at as *const i64) }
+    }
+
+    /// Reaches what `word`, in the object at `from` or outside the arena, may point to, a few
+    /// words later.
+    fn reach(&mut self, word: i64, from: usize) -> Result<(), (usize, usize)> {
+        let at = word as usize;
+        if at < self.arena.0 || at >= self.arena.1 || at % 8 != 0 {
+            return Ok(());
+        }
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: a hint, for an address inside the arena and one inside `bits`.
+        unsafe {
+            use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+            _mm_prefetch::<_MM_HINT_T0>(at as *const i8);
+            _mm_prefetch::<_MM_HINT_T0>(self.bits.as_ptr().add((at - self.arena.0) / 512).cast());
+        }
+        let (at, from) = std::mem::replace(&mut self.coming[self.next], (at, from));
+        self.next = (self.next + 1) % COMING;
+        self.arrive(at, from)
+    }
+
+    /// Marks the object at `at`, 0 for none. An object that leads to one of no known class stops
+    /// the collection, with both addresses; elsewhere such a word is an old value or a number.
+    fn arrive(&mut self, at: usize, from: usize) -> Result<(), (usize, usize)> {
+        if at == 0 {
+            return Ok(());
+        }
+        let index = (at - self.arena.0) / 8;
+        if self.bits[index / 64] >> (index % 64) & 1 != 0 {
+            return Ok(());
+        }
+        let header = self.read(at);
+        match self.shapes.extent(header).filter(|_| self.shapes.names_a_class(header)) {
+            Some((bytes, _)) if bytes <= self.arena.1 - at => {
+                self.bits[index / 64] |= 1 << (index % 64);
+                self.left.push(at);
+                self.looked.0 += 1;
+                if let Some(parents) = &mut self.parents {
+                    parents.insert(at, from);
+                }
+                Ok(())
+            }
+            None if header != 0 && (self.arena.0..self.arena.1).contains(&from) && !self.may_be_left(from) => {
+                Err((at, from))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the object at `from` may be what a collection no longer uses, a node it dropped or
+    /// the array it had before it grew: a run notes its stores there by the collection, so those
+    /// go on naming what the run gave back. Only an old address leads to one.
+    fn may_be_left(&self, from: usize) -> bool {
+        let header = self.read(from);
+        header >> 32 != 0 || self.shapes.0.get(header as usize).is_some_and(|&(_, shape)| shape == Shape::Node)
+    }
+
+    /// Reaches from words outside the arena, from the address `start` on.
+    pub fn roots(&mut self, start: usize, words: &[i64]) {
+        for (index, &word) in words.iter().enumerate() {
+            let _ = self.reach(word, start + index * 8);
+        }
+    }
+
+    /// Reaches all that the reached objects lead to.
+    pub fn follow(&mut self) -> Result<(), (usize, usize)> {
+        loop {
+            while let Some(at) = self.left.pop() {
+                let header = self.read(at);
+                let Some((bytes, true)) = self.shapes.extent(header) else { continue };
+                self.looked.1 += bytes / 8;
+                for word in (at + 8..at + bytes).step_by(8) {
+                    self.reach(self.read(word), at)?;
+                }
+            }
+            for slot in 0..COMING {
+                let (at, from) = std::mem::take(&mut self.coming[slot]);
+                self.arrive(at, from)?;
+            }
+            if self.left.is_empty() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The marked objects of each kind (a class, or any array of an element) and their bytes.
+    pub fn kinds(&self) -> HashMap<i64, (usize, usize)> {
+        let mut kinds: HashMap<i64, (usize, usize)> = HashMap::new();
+        for (index, &bits) in self.bits.iter().enumerate() {
+            for bit in (0..64).filter(|bit| bits >> bit & 1 != 0) {
+                let header = self.read(self.arena.0 + (index * 64 + bit) * 8);
+                let kind = kinds.entry(if header >> 32 == 0 { header } else { header >> 32 << 32 }).or_default();
+                kind.0 += 1;
+                kind.1 += self.shapes.extent(header).map_or(0, |(bytes, _)| bytes);
+            }
+        }
+        kinds
+    }
+
+    /// Gives each free space, in order, to `free`, and tells the objects' bytes.
+    pub fn sweep(&self, mut free: impl FnMut(usize, usize)) -> usize {
+        let (mut from, mut objects) = (self.arena.0, 0);
+        for (index, &bits) in self.bits.iter().enumerate() {
+            let mut bits = bits;
+            while bits != 0 {
+                let at = self.arena.0 + (index * 64 + bits.trailing_zeros() as usize) * 8;
+                bits &= bits - 1;
+                let bytes = self.shapes.extent(self.read(at)).map_or(8, |(bytes, _)| bytes.next_multiple_of(8));
+                if at > from {
+                    free(from, at);
+                }
+                // An old value may name the inside of an object: they overlap.
+                objects += (at + bytes).saturating_sub(from.max(at));
+                from = from.max(at + bytes);
+            }
+        }
+        if from < self.arena.1 {
+            free(from, self.arena.1);
+        }
+        objects
+    }
+}
+
+/// Gives `visit` the words, and where they start, of all the process's own writable memory outside `skip`: the
+/// module's statics, the server's heap and every thread's stack. Read through the system, as
+/// other threads may free some meanwhile. Around the address `dense`, one of the module's
+/// statics, a word may start at any byte, as Cranelift does not align them. The bytes read.
+#[cfg(target_os = "linux")]
+pub(super) fn process_words(
+    skip: &[(usize, usize)],
+    dense: usize,
+    mut visit: impl FnMut(usize, &[i64]),
+) -> std::io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    const PAGES: usize = 256;
+    let (memory, pages) = (std::fs::File::open("/proc/self/mem")?, std::fs::File::open("/proc/self/pagemap")?);
+    let mut words = vec![0_i64; PAGE * PAGES / 8];
+    let mut present = vec![0_u64; PAGES];
+    let mut read = 0;
+    let maps = std::fs::read_to_string("/proc/self/maps")?;
+    // Each writable mapping's range and file, if any.
+    let maps: Vec<(usize, usize, Option<&str>)> = maps
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_ascii_whitespace();
+            let (range, "rw-p") = (fields.next()?, fields.next()?) else { return None };
+            let (from, to) = range.split_once('-')?;
+            Some((usize::from_str_radix(from, 16).ok()?, usize::from_str_radix(to, 16).ok()?, fields.nth(3)))
+        })
+        .collect();
+    // The module's: its file's and the zeroed statics right after, without a name.
+    if let Some(first) = maps.iter().position(|&(from, to, _)| (from..to).contains(&dense)) {
+        let start = (0..=first).rev().find(|&at| maps[at].2.is_some()).unwrap_or(first);
+        let (from, mut to, _) = maps[start];
+        for &(next, end, _) in maps[start + 1..].iter().take_while(|(_, _, file)| file.is_none()) {
+            if next != to {
+                break;
+            }
+            // The kernel may have put other memory right after: more than any module's statics.
+            to = end.min(next + (64 << 20));
+        }
+        if !(from..to).contains(&dense) {
+            return Err(std::io::Error::other("no se encuentran los estáticos del módulo"));
+        }
+        let mut bytes = vec![0_u8; to - from];
+        memory.read_exact_at(&mut bytes, from as u64)?;
+        for shift in 1..8 {
+            for (index, part) in bytes[shift..].chunks(PAGE * PAGES).enumerate() {
+                let (whole, _) = part.as_chunks::<8>();
+                for (word, bytes) in words.iter_mut().zip(whole) {
+                    *word = i64::from_ne_bytes(*bytes);
+                }
+                visit(from + shift + index * PAGE * PAGES, &words[..whole.len()]);
+            }
+        }
+    }
+    for &(from, to, _) in &maps {
+        let mut at = from;
+        while at < to {
+            // Only the pages in use: a thread's reserved memory is mostly none.
+            let count = ((to - at) / PAGE).min(PAGES);
+            // SAFETY: the words of the vectors, as bytes that any value fits.
+            let bytes = unsafe { std::slice::from_raw_parts_mut(present.as_mut_ptr().cast::<u8>(), count * 8) };
+            pages.read_exact_at(bytes, (at / PAGE * 8) as u64)?;
+            let mut page = 0;
+            while page < count {
+                let start = page;
+                let used = |page: usize| {
+                    let address = at + page * PAGE;
+                    present[page] >> 62 != 0 && !skip.iter().any(|&(from, to)| address >= from && address + PAGE <= to)
+                };
+                while page < count && used(page) {
+                    page += 1;
+                }
+                if page > start {
+                    // SAFETY: as above.
+                    let bytes = unsafe {
+                        std::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), (page - start) * PAGE)
+                    };
+                    // What another thread gave back since holds nothing.
+                    if memory.read_exact_at(bytes, (at + start * PAGE) as u64).is_ok() {
+                        visit(at + start * PAGE, &words[..(page - start) * PAGE / 8]);
+                        read += (page - start) * PAGE;
+                    }
+                }
+                page += 1;
+            }
+            at += count * PAGE;
+        }
+    }
+    Ok(read)
+}
+
+/// Runs `calls` with this thread's registers in its stack, where a collection of another
+/// thread looks for the objects they hold.
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+pub(super) fn with_registers_stored<R>(calls: impl FnOnce() -> R) -> R {
+    let mut registers = [0_usize; 6];
+    // SAFETY: it stores the registers a call keeps into the six words.
+    unsafe {
+        std::arch::asm!(
+            "mov [{0}], rbx",
+            "mov [{0} + 8], rbp",
+            "mov [{0} + 16], r12",
+            "mov [{0} + 24], r13",
+            "mov [{0} + 32], r14",
+            "mov [{0} + 40], r15",
+            in(reg) registers.as_mut_ptr(),
+            options(nostack, preserves_flags)
+        );
+    }
+    let result = calls();
+    std::hint::black_box(&registers);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a root reaches stays, through cycles too; the rest is one free space with what was
+    /// free before, and an object that leads to one of no known class stops it.
+    #[test]
+    fn a_collection_frees_what_nothing_reaches() {
+        let shapes = Shapes(vec![(0, Shape::Plain), (24, Shape::Plain), (24, Shape::Node)]);
+        let mut memory = vec![0_i64; 32];
+        let base = memory.as_ptr() as i64;
+        let at = |word: usize| base + word as i64 * 8;
+        // 0 <-> 10 reached; 3 <-> 6 only by each other; 16 an array of them; 20 free since before.
+        let array = 2 | i64::from(super::super::general::reference_tag()) << 32;
+        for (from, words) in [
+            (0, [1, at(10), 7]),
+            (3, [1, at(6), 0]),
+            (6, [1, at(3), 0]),
+            (10, [1, at(0), at(16)]),
+            (16, [array, 0, at(0)]),
+        ] {
+            memory[from..from + 3].copy_from_slice(&words);
+        }
+        let arena = (at(0) as usize, at(32) as usize);
+        let collect = |roots: &[i64]| {
+            // SAFETY: `memory`, which nothing writes meanwhile.
+            let mut live = unsafe { Live::new(&shapes, arena) };
+            live.roots(8, roots);
+            live.follow()?;
+            let mut free = Vec::new();
+            let bytes = live.sweep(|from, to| free.push(((from as i64 - base) / 8, (to as i64 - base) / 8)));
+            Ok::<_, (usize, usize)>((bytes, free))
+        };
+        // A number, an address out of the arena and one inside a word are no objects.
+        assert_eq!(collect(&[at(10), 5, at(40), at(3) + 1]), Ok((72, vec![(3, 10), (13, 16), (19, 32)])));
+        assert_eq!(collect(&[]), Ok((0, vec![(0, 32)])));
+        // Letters where an object was.
+        memory[24] = 0x0001_0063_0000_0002;
+        assert_eq!(collect(&[at(24)]), Ok((0, vec![(0, 32)])));
+        memory[3] = 50;
+        assert_eq!(collect(&[at(3)]), Ok((0, vec![(0, 32)])));
+        assert_eq!(collect(&[at(6)]), Err((at(3) as usize, at(6) as usize)));
+        // From a node a map dropped it is only old.
+        memory[20..23].copy_from_slice(&[2, at(3), 0]);
+        assert_eq!(collect(&[at(20)]), Ok((24, vec![(0, 20), (23, 32)])));
+    }
+
+    /// The heap, the statics and another thread's stack and registers are looked at, and what is
+    /// to be skipped is not.
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn a_collection_sees_every_word_of_the_process() {
+        static KEPT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+        #[repr(align(8))]
+        struct Bytes([std::sync::atomic::AtomicU8; 16]);
+        static UNALIGNED: Bytes = Bytes([const { std::sync::atomic::AtomicU8::new(0) }; 16]);
+        let secret = |which: i64| std::hint::black_box(0x5ec2_e700_0000_1000_i64) + which * 8;
+        KEPT.store(secret(1), std::sync::atomic::Ordering::Relaxed);
+        for (byte, value) in UNALIGNED.0[3..].iter().zip(secret(5).to_ne_bytes()) {
+            byte.store(value, std::sync::atomic::Ordering::Relaxed);
+        }
+        let boxed = std::hint::black_box(Box::new(secret(2)));
+        // Or the optimizer drops what nobody reads.
+        std::hint::black_box((&KEPT, &UNALIGNED.0));
+        // A block of its own, whole pages of it skipped.
+        let skipped = vec![secret(3); 1 << 20];
+        let from = (skipped.as_ptr() as usize).next_multiple_of(4096);
+        let (ready, wait) = (std::sync::Barrier::new(2), std::sync::Barrier::new(2));
+        let mut found = [0; 6];
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let word = secret(4);
+                with_registers_stored(|| {
+                    ready.wait();
+                    wait.wait();
+                });
+                std::hint::black_box(word);
+            });
+            ready.wait();
+            super::process_words(&[(from, from + (4 << 20))], UNALIGNED.0.as_ptr() as usize, |_, words| {
+                for &word in words {
+                    if let Some(found) = found.get_mut((word.wrapping_sub(secret(0)) / 8) as usize) {
+                        *found += i32::from(word % 8 == 0);
+                    }
+                }
+            })
+            .unwrap();
+            wait.wait();
+        });
+        drop(boxed);
+        assert!(found[1] > 0 && found[2] > 0 && found[4] > 0 && found[5] > 0, "{found:?}");
+        assert!(found[3] <= 512 * 1025, "{found:?}");
+    }
+
+    #[test]
+    fn a_store_into_what_went_is_forgotten() {
+        let (ranges, kept) = ([(800, 1600), (2400, 3200)], [(880, 904), (2400, 2424)]);
+        let last = |root| super::lasts(root, &ranges, &kept);
+        // An older object, two that stay, the end of a range and a value a static took.
+        assert!([80, 880, 2400, 1600, 960 | 1].into_iter().all(last));
+        assert!(![800, 888, 3192].into_iter().any(last));
+    }
+
+    #[test]
+    fn a_cleared_range_is_zero_and_its_neighbours_stay() {
+        // As large as the arena's: its own anonymous mapping.
+        let mut block = vec![0_u8; 64 << 20];
+        block.fill(7);
+        let (from, to) = (24, (3 << 20) + 8);
+        let base = block.as_mut_ptr() as usize;
+        // SAFETY: the test's own block.
+        unsafe { super::clear(base + from, base + to, 1 << 20) };
+        assert!(block[from..to].iter().all(|&byte| byte == 0));
+        assert!(block[..from].iter().chain(&block[to..]).all(|&byte| byte == 7));
+    }
+
+    /// Large objects go into holes too, a small one takes the first that has room, and neither a
+    /// hole too small for one nor the rest of the block it leaves is lost.
+    #[test]
+    fn a_refill_uses_every_hole() {
+        let directory = std::env::temp_dir().join(format!("pumpkin-refill-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let (source, library) = (directory.join("runtime.c"), directory.join("runtime.so"));
+        // With the words the module itself defines.
+        std::fs::write(&source, concat!(include_str!("general_runtime.c"), "\nint64_t pumpkin_aot_refusal_site;\n")).unwrap();
+        let built = std::process::Command::new("cc")
+            .args(["-O1", "-shared", "-fPIC", "-o"])
+            .args([&library, &source])
+            .arg("-lm")
+            .status()
+            .unwrap();
+        assert!(built.success());
+        // SAFETY: the library is the module's runtime, whose routines take a header of 18 words.
+        unsafe {
+            let library = libloading::Library::new(&library).unwrap();
+            let reserve: libloading::Symbol<'_, unsafe extern "C" fn(*mut i64, i64)> =
+                library.get(b"pumpkin_arena_reserve").unwrap();
+            let mut header = [0_i64; SEEN + 1];
+            let a = header.as_mut_ptr();
+            reserve(a, 64 << 20);
+            let refill: extern "C" fn(*mut i64, i64) -> i64 = std::mem::transmute(*a.add(3));
+            let base = *a;
+            let at = |offset: i64| base + offset;
+            // The current block has 1000 bytes left; two holes, the last one small.
+            *a.add(1) = at(1000);
+            let mut holes = [(at(10_000), at(30_000)), (at(40_000), at(40_600))];
+            *a.add(HOLES) = holes.as_mut_ptr() as i64;
+            *a.add(HOLES + 1) = 4;
+            let front = *a.add(FRONT);
+            assert_eq!(refill(a, 5000), at(10_000));
+            assert_eq!(refill(a, 1008), at(15_000));
+            assert_eq!((*a, *a.add(1)), (at(16_008), at(30_000)));
+            assert_eq!(*a.add(FRONT), front);
+            assert_eq!(*a.add(HOLES + 1), 4);
+            assert_eq!(holes, [(at(0), at(1000)), (at(40_000), at(40_600))]);
+            // Nothing has room for it: it goes after all others.
+            assert_eq!(refill(a, 50_000), front);
+        }
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 
     /// A run's objects: what an older map's node, an older object and a static reach stays, in
     /// the arena, in the server's blocks and through the server's handles; the rest is free.

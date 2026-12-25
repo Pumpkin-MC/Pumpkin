@@ -118,7 +118,7 @@ const OPAQUE_TAG: i64 = Element::Ref as i64 + 2;
 /// The tag of an array of references made by `anewarray` of a class the module knows:
 /// `TYPED_BASE` plus the class id, so a cast to that class's array can be checked. Any other
 /// array of references keeps the reference tag, whose element type the module does not know.
-const TYPED_BASE: i64 = 1 << 16;
+pub(super) const TYPED_BASE: i64 = 1 << 16;
 
 /// An array element: its size, how it loads and stores, and the tag in the array header.
 #[derive(Clone, Copy)]

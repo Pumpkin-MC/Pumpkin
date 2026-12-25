@@ -23,7 +23,7 @@ use pumpkin_data::{
     fluid::Fluid,
     item_stack::ItemStack,
 };
-use pumpkin_hybrid_compat::aot::general_runtime::retain;
+use pumpkin_hybrid_compat::aot::general_runtime::retain_word;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{Hand, math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3}};
 use std::{
@@ -517,7 +517,9 @@ impl CodeBlockEntity {
             Some(made) => made,
             None => {
                 let made = MODULE.get()?.in_permanent_arena(|| self.make(id)).ok()?;
-                retain();
+                if let Some(word) = made {
+                    retain_word(word);
+                }
                 let made = made.map(|word| Made { word, ticker: None });
                 *self.made.lock().unwrap_or_else(PoisonError::into_inner) = Some(made);
                 made
@@ -594,7 +596,7 @@ impl CodeBlockEntity {
                 .unwrap_or(0),
             None => 0,
         };
-        retain();
+        retain_word(ticker);
         if let Some(Some(made)) = &mut *self.made.lock().unwrap_or_else(PoisonError::into_inner) {
             made.ticker = Some((id, ticker));
         }

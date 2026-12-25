@@ -8,9 +8,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use pumpkin_hybrid_compat::aot::general_runtime::{
-    array_list, list_push, read_string, retain,
-};
+use pumpkin_hybrid_compat::aot::general_runtime::{GeneralModule, array_list, list_push, read_string, retain};
 use zip::ZipArchive;
 
 use super::{JARS, MODULE, Object, add, argument, constant, together};
@@ -260,8 +258,8 @@ pub(super) fn serve(
     Some(answer)
 }
 
-/// Runs all registered `PackType.SERVER_DATA` reload listeners in registration order inside the
-/// module's permanent arena (without reclaiming, so loaded registries stay alive).
+/// Runs all registered `PackType.SERVER_DATA` reload listeners in registration order, each one's
+/// garbage given back after it: what their registries keep stays.
 pub(super) fn run_server_reloaders() {
     let Some(module) = MODULE.get() else {
         return;
@@ -274,73 +272,49 @@ pub(super) fn run_server_reloaders() {
         return;
     }
     let count = reloaders.len();
-    let _ = module.in_permanent_arena(|| {
-        together(|| {
-            let resource_manager =
-                constant(Object::ResourceManager, |known| matches!(known, Object::ResourceManager));
-            let barrier = constant(Object::PreparationBarrier, |known| {
-                matches!(known, Object::PreparationBarrier)
-            });
-            let profiler =
-                constant(Object::ProfilerFiller, |known| matches!(known, Object::ProfilerFiller));
-            let registry_access =
-                constant(Object::RegistryAccess, |known| matches!(known, Object::RegistryAccess));
-            let executor = constant(Object::Inert, |known| matches!(known, Object::Inert));
+    for reloader in reloaders {
+        let _ = super::reclaimable(module, || together(|| reload(module, reloader)));
+    }
+    println!("Recarga SERVER_DATA: {count} oyentes procesados");
+}
 
-            for reloader in reloaders {
-                let listener = match reloader {
-                    ServerReloader::Listener(word) => word,
-                    ServerReloader::Factory(id, factory) => {
-                        match module.run_lambda(factory, &[registry_access]) {
-                            Some(Ok((0, word))) if word != 0 => word,
-                            other => {
-                                tracing::warn!(
-                                    "Recarga SERVER_DATA: fábrica {id} falló ({other:?})"
-                                );
-                                continue;
-                            }
-                        }
-                    }
-                };
-                let Some((class, _)) = module.class_of(listener) else {
-                    tracing::warn!("Recarga SERVER_DATA: oyente sin clase");
-                    continue;
-                };
-                let class = class.to_owned();
-                match module.call(
-                    &class,
-                    "reload",
-                    RELOAD_DESCRIPTOR,
-                    &[
-                        listener,
-                        barrier,
-                        resource_manager,
-                        profiler,
-                        profiler,
-                        executor,
-                        executor,
-                    ],
-                ) {
-                    Ok((0, future_word)) => {
-                        let async_failed = matches!(
-                            argument(future_word),
-                            Some(Object::ModFuture(future))
-                                if matches!(future.borrow().outcome, super::futures::Outcome::Failed(_))
-                        );
-                        if async_failed {
-                            tracing::warn!(
-                                "Recarga SERVER_DATA: {class} completó futuro con error"
-                            );
-                        } else {
-                            println!("Recarga SERVER_DATA: {class} listo");
-                        }
-                    }
-                    other => {
-                        tracing::warn!("Recarga SERVER_DATA: {class} falló ({other:?})");
-                    }
+/// Runs one listener's `reload`.
+fn reload(module: &GeneralModule, reloader: ServerReloader) {
+    let resource_manager = constant(Object::ResourceManager, |known| matches!(known, Object::ResourceManager));
+    let barrier = constant(Object::PreparationBarrier, |known| matches!(known, Object::PreparationBarrier));
+    let profiler = constant(Object::ProfilerFiller, |known| matches!(known, Object::ProfilerFiller));
+    let executor = constant(Object::Inert, |known| matches!(known, Object::Inert));
+    let listener = match reloader {
+        ServerReloader::Listener(word) => word,
+        ServerReloader::Factory(id, factory) => {
+            let registry_access = constant(Object::RegistryAccess, |known| matches!(known, Object::RegistryAccess));
+            match module.run_lambda(factory, &[registry_access]) {
+                Some(Ok((0, word))) if word != 0 => word,
+                other => {
+                    tracing::warn!("Recarga SERVER_DATA: fábrica {id} falló ({other:?})");
+                    return;
                 }
             }
-        });
-    });
-    println!("Recarga SERVER_DATA: {count} oyentes procesados");
+        }
+    };
+    let Some((class, _)) = module.class_of(listener) else {
+        tracing::warn!("Recarga SERVER_DATA: oyente sin clase");
+        return;
+    };
+    let class = class.to_owned();
+    let words = [listener, barrier, resource_manager, profiler, profiler, executor, executor];
+    match module.call(&class, "reload", RELOAD_DESCRIPTOR, &words) {
+        Ok((0, future)) => {
+            let failed = matches!(
+                argument(future),
+                Some(Object::ModFuture(future)) if matches!(future.borrow().outcome, super::futures::Outcome::Failed(_))
+            );
+            if failed {
+                tracing::warn!("Recarga SERVER_DATA: {class} completó futuro con error");
+            } else {
+                println!("Recarga SERVER_DATA: {class} listo");
+            }
+        }
+        other => tracing::warn!("Recarga SERVER_DATA: {class} falló ({other:?})"),
+    }
 }

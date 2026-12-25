@@ -287,6 +287,18 @@ Límites conocidos:
 
 En algunos arranques, un rasgo (`cobblemon:apricorn_tree`, `cobblemon:type_gem`) dejaba de generarse porque su configuración guardada apuntaba a memoria ya liberada. `in_permanent()` leía la cuenta de `<clinit>` en curso sin tener el módulo: si otro hilo inicializaba una clase, este se daba por permanente y guardaba un objeto de una sola llamada. Ahora solo cuenta la inicialización del propio hilo.
 
+### La memoria del módulo
+
+Con un jugador moviéndose, la memoria del módulo (4 GiB) se llenaba a los 6 minutos y Cobblemon dejaba de responder (estado 3). Ahora:
+
+- Los huecos que deja una llamada se reutilizan para objetos de cualquier tamaño.
+- El host guarda solo el objeto que necesita y lo que este alcanza (`retain_word`), no todo lo creado en la llamada. Cada recargador de datos corre en su propia llamada.
+- A partir de 512 MiB nuevos, y luego cada 256, una recogida completa busca qué se alcanza todavía desde la memoria del proceso y libera el resto. Detiene el módulo mientras corre. Si un objeto vivo lleva a memoria sin clase, avisa con `COLLECT:` y no libera nada; los nodos y tablas que una colección ya soltó no cuentan.
+
+Prueba de 20 minutos (host `perf`, un jugador, nueve teletransportes): ningún fallo, 2,7 de los 4 GiB usados, dos recogidas de 0,7 y 1,3 s. El proceso llegó a 5,9 GB y seguía creciendo; después se dejó de crear un objeto por cada etiqueta consultada, y esa mejora no se ha medido en 20 minutos.
+
+Límites: la recogida completa solo existe en Linux x86_64. Generar gemas (`TypeGemFeature.place`) sigue siendo lento.
+
 ### Los mods de 26.3, repasados
 
 Con el código de Cobblemon dentro, los mods de 26.3 dan lo mismo que sus servidores reales: Alternate Current 140/140 en frío y en caliente, First Join Message 24/24, XP Tome 15/15, FallingTree 6/6, Starter Kit 5/5, Villager Names 8/8 y Flat Savanna con sus alturas de siempre (6356/6400).

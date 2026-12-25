@@ -483,7 +483,7 @@ pub(super) fn server_stopped(server: &Arc<pumpkin_core::server::Server>) {
         saved_data::save(module);
         engine_hooks::shutdown(module);
     }
-    if std::env::var_os("PUMPKIN_AOT_TRACE").is_some()
+    if (trace_on() || std::env::var_os("PUMPKIN_AOT_PROFILE").is_some())
         && let Some(used) = MODULE.get().and_then(|module| module.permanent_used())
     {
         eprintln!("PERMANENT {used} bytes");
@@ -492,11 +492,29 @@ pub(super) fn server_stopped(server: &Arc<pumpkin_core::server::Server>) {
                 eprintln!("ARENA {line}");
             }
         }
-        let [reclaimed, whole, bytes, kept] = pumpkin_hybrid_compat::aot::general_runtime::reclaim_stats();
-        eprintln!("RECLAIM {reclaimed} runs reclaimed but {kept} bytes, {whole} kept whole with {bytes} bytes");
+        let [reclaimed, whole, bytes, kept, lost] = pumpkin_hybrid_compat::aot::general_runtime::reclaim_stats();
+        eprintln!("RECLAIM {reclaimed} runs reclaimed but {kept} bytes, {whole} kept whole with {bytes} bytes, {lost} lost in small gaps");
+        if let Some((holes, free, largest)) = MODULE.get().map(|module| module.free_holes()) {
+            eprintln!("HOLES {holes} with {free} bytes, the largest {largest}");
+        }
         let (calls, waited, max_wait, held, max_held) = pumpkin_hybrid_compat::aot::general_runtime::lock_stats();
-        eprintln!("CONSTANTS {}", CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner).len());
+        let constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kinds: HashMap<_, usize> = HashMap::new();
+        for Constant(object) in constants.iter() {
+            *kinds.entry(std::mem::discriminant(object)).or_default() += 1;
+        }
+        let mut kinds: Vec<_> = kinds.into_iter().collect();
+        kinds.sort_unstable_by_key(|&(_, count)| std::cmp::Reverse(count));
+        kinds.truncate(8);
+        eprintln!("CONSTANTS {} of {} bytes, most {kinds:?}", constants.len(), size_of::<Constant>());
+        drop(constants);
         eprintln!("LOCK {calls} outer calls, waited {waited} ms (max {max_wait} ms), held {held} ms (max {max_held} ms)");
+        let mut slots: Vec<_> = SLOTS.lock().unwrap_or_else(PoisonError::into_inner).take().into_iter().flatten().collect();
+        slots.sort_unstable_by_key(|&(_, (_, time))| std::cmp::Reverse(time));
+        for (at, (calls, time)) in slots.into_iter().take(40) {
+            let name = MODULE.get().and_then(|module| module.slot_at(at));
+            eprintln!("SLOT {} ms, {calls} de {}", time.as_millis(), name.unwrap_or_default());
+        }
         eprintln!(
             "CODE FEATURE BLOCKS {}",
             CODE_FEATURE_BLOCKS.load(std::sync::atomic::Ordering::Relaxed)
@@ -1148,6 +1166,11 @@ fn add(object: Object) -> i64 {
             }
             &Object::ItemHolder(item) => {
                 return constant(object, |known| matches!(known, Object::ItemHolder(other) if *other == item));
+            }
+            // A block's tags are asked for one by one, millions of times by a placement.
+            Object::Tag(registry, id) => {
+                let (registry, id) = (*registry, id.clone());
+                return constant(object, |known| matches!(known, Object::Tag(other, of) if *other == registry && *of == id));
             }
             Object::LevelRandom => return constant(object, |known| matches!(known, Object::LevelRandom)),
             Object::RegistryAccess => return constant(object, |known| matches!(known, Object::RegistryAccess)),
@@ -2357,6 +2380,10 @@ fn identity(name: &str, receiver: u64, this: &Object, arguments: &[i64]) -> Opti
     Some(i64::from(hash))
 }
 
+/// With `PUMPKIN_AOT_PROFILE`, each slot's calls and their time, with what they call in turn, by
+/// the slot's address: the module's live for the process.
+static SLOTS: Mutex<Option<HashMap<usize, (u64, std::time::Duration)>>> = Mutex::new(None);
+
 /// The slot a handler calls, served on Pumpkin's objects; `None` for one Pumpkin does not
 /// model, which the module reports as `UNSUPPORTED` and the log names once.
 fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i64> {
@@ -2367,7 +2394,9 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
     if !(slot.class == "java/lang/Object" || matches!(slot.name.as_str(), "compareTo" | "equals" | "hashCode" | "toString")) {
         pumpkin_hybrid_compat::aot::general_runtime::yield_to_others();
     }
-    let started = trace_on().then(std::time::Instant::now);
+    static MEASURED: OnceLock<bool> = OnceLock::new();
+    let measured = *MEASURED.get_or_init(|| std::env::var_os("PUMPKIN_AOT_PROFILE").is_some());
+    let started = (measured || trace_on()).then(std::time::Instant::now);
     // With `PUMPKIN_AOT_TRACE_ENTER`, each slot as it starts: a call that never returns is named.
     static TRACE_ENTER: OnceLock<bool> = OnceLock::new();
     if *TRACE_ENTER.get_or_init(|| std::env::var_os("PUMPKIN_AOT_TRACE_ENTER").is_some()) {
@@ -2377,9 +2406,18 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
         .or_else(|| inert_codec(slot, receiver))
         .or_else(|| unmodelled_registration(slot, receiver, arguments));
     if let Some(started) = started
+        && trace_on()
         && started.elapsed().as_millis() > 1000
     {
         eprintln!("SLOWSLOT {}.{} {} ms", slot.class, slot.name, started.elapsed().as_millis());
+    }
+    if let Some(started) = started.filter(|_| measured) {
+        let mut slots = SLOTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let (calls, time) = slots.get_or_insert_default().entry(std::ptr::from_ref(slot) as usize).or_insert_with(|| {
+            (0, std::time::Duration::ZERO)
+        });
+        *calls += 1;
+        *time += started.elapsed();
     }
     if trace_on() {
         LAST_CALLS.with(|last| {
@@ -2479,7 +2517,7 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
                 warn(&format!("Registro {registry}: {key} es {kind}"));
             }
             // Kept for iterating and looking up the registry (`items::registry_entries` / `Registry.get`).
-            pumpkin_hybrid_compat::aot::general_runtime::retain();
+            pumpkin_hybrid_compat::aot::general_runtime::retain_word(arguments[2]);
             items::record_mod_entry(&registry, key_id, arguments[2]);
             let mut named = NAMED.lock().unwrap_or_else(PoisonError::into_inner);
             if !named.contains(&registry) {
