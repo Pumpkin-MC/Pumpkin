@@ -1094,6 +1094,12 @@ interface %world {
         get-pathfinding-malus: func(node-type: path-node-type) -> f32;
         look-at: func(pos: position);
         look-at-entity: func(target: entity);
+        /// Scales the input the mob moves with each tick, from 0 (its AI can't move it) to 1 (unchanged).
+        /// The movement speed attribute stays as it is. Knockback, gravity and jumps still move the mob,
+        /// and so do mobs that push themselves, like ghasts.
+        /// Other values are clamped, and one that is not finite is ignored. It lasts until the mob unloads.
+        @since(version = 0.3.0)
+        set-movement-input-scale: func(scale: f64);
         /// Returns the specialized mob-specific data for this mob.
         get-mob-data: func() -> mob-data;
         /// Sets the specialized mob-specific data for this mob.
