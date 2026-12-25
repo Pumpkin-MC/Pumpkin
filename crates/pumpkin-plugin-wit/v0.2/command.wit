@@ -22,6 +22,9 @@ interface command {
         execute-with-handler-id: func(handler-id: u32);
         suggest-with-handler-id: func(handler-id: u32);
         require-with-handler-id: func(handler-id: u32);
+        /// Hides this node from senders without the permission and rejects them when parsing.
+        @since(version = 0.2.1)
+        require-permission: func(permission: string);
     }
 
     record suggestion-request {
