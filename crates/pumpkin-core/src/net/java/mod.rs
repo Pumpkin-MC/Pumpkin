@@ -1955,6 +1955,7 @@ impl JavaClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block::entities::sign::SignBlockEntity;
     use crate::entity::{
         EntityBase,
         ai::test_support::{java_sound_recipient, server, wait_for_java_packets},
@@ -2956,6 +2957,153 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(ids, expected, "prediction {seq}");
         }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    fn exposed_sign(world: &World, pos: BlockPos, text: &str) -> Arc<SignBlockEntity> {
+        use pumpkin_data::Block;
+        use pumpkin_world::chunk::palette::BlockPalette;
+
+        let chunk_pos = pos.chunk_position();
+        let chunk = ChunkData::empty_sync(chunk_pos.x, chunk_pos.y);
+        let section = (-chunk.section.min_y) as usize / BlockPalette::SIZE;
+        chunk.section.block_sections.write().unwrap()[section] =
+            BlockPalette::Homogeneous(Block::STONE.default_state.id);
+        let relative = pos.chunk_relative_position();
+        chunk.section.set_block_absolute_y(
+            relative.x as usize,
+            pos.0.y,
+            relative.z as usize,
+            Block::OAK_SIGN.default_state.id,
+        );
+        chunk.section.set_block_absolute_y(
+            relative.x as usize,
+            pos.0.y + 1,
+            relative.z as usize,
+            Block::AIR.default_state.id,
+        );
+        world.level.loaded_chunks.insert(chunk_pos, chunk);
+        let sign = Arc::new(SignBlockEntity::new(
+            pos,
+            true,
+            [Box::from(text), Box::from(""), Box::from(""), Box::from("")],
+        ));
+        world.add_block_entity(sign.clone());
+        sign
+    }
+
+    fn refresh_sign_on_bypass(server: &Arc<Server>, sign: Arc<SignBlockEntity>) {
+        use crate::plugin::player::player_permission_check::PlayerPermissionCheckEvent;
+        use chunk_data::anti_xray::BYPASS_PERMISSION;
+
+        struct RefreshSignOnBypass {
+            sign: Arc<SignBlockEntity>,
+            done: AtomicBool,
+        }
+        impl EventRwHandler<PlayerPermissionCheckEvent> for RefreshSignOnBypass {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerPermissionCheckEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.permission == BYPASS_PERMISSION
+                        && !self.done.swap(true, Ordering::AcqRel)
+                    {
+                        self.sign
+                            .front_text
+                            .set_message(0, Box::from("FRESH_SIGN"), None);
+                        let entity: Arc<dyn crate::block::entities::BlockEntity> =
+                            self.sign.clone();
+                        event.player.world().update_block_entity(&entity);
+                    }
+                })
+            }
+        }
+        server.plugin_manager.register_blocking(
+            Arc::new(RefreshSignOnBypass {
+                sign,
+                done: AtomicBool::new(false),
+            }),
+            EventPriority::Normal,
+            None,
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn anti_xray_resync_samples_block_entity_after_permission_hook()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::read_java_packets_through_marker;
+        use chunk_data::anti_xray::AntiXraySettings;
+        use pumpkin_config::world::AntiXrayConfig;
+        use pumpkin_data::packet::clientbound::play::{BLOCK_CHANGED_ACK, BLOCK_ENTITY_DATA};
+        use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.anti_xray.store(Arc::new(AntiXraySettings::new(
+            AntiXrayConfig {
+                enabled: true,
+                use_permission: true,
+                update_radius: 0,
+                hidden_blocks: vec!["campfire".into()],
+                ..Default::default()
+            },
+            &Dimension::OVERWORLD,
+        )));
+
+        let pos = BlockPos::new(8, 4, 5);
+        let sign = exposed_sign(&world, pos, "STALE_SIGN");
+        let (player, peer) = java_sound_recipient(&server, &world, "ResyncSign")?;
+        player
+            .watched_section
+            .store(Cylindrical::new(pos.chunk_position(), 2u8.try_into()?));
+        refresh_sign_on_bypass(&server, sign);
+        let client = player.client.java().ok_or("Expected Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        player.sync_block_state(&world, pos);
+        client.update_sequence(1);
+        player.process_inbound_packets();
+        assert!(client.try_send_packet(&CKeepAlive::new(2)));
+        let packets = read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 2).await?;
+
+        let ack = packets
+            .iter()
+            .position(|packet| packet.id == BLOCK_CHANGED_ACK.0)
+            .ok_or("missing block-change ACK")?;
+        let block_entity_packets: Vec<_> = packets
+            .iter()
+            .filter(|packet| packet.id == BLOCK_ENTITY_DATA.0)
+            .collect();
+        assert!(
+            !block_entity_packets.is_empty(),
+            "missing block entity resync"
+        );
+        assert!(
+            packets
+                .iter()
+                .enumerate()
+                .filter(|(_, packet)| packet.id == BLOCK_ENTITY_DATA.0)
+                .all(|(index, _)| index > ack),
+            "block entity data must follow the ACK"
+        );
+        assert!(
+            block_entity_packets.iter().all(|packet| !packet
+                .payload
+                .windows(10)
+                .any(|bytes| bytes == b"STALE_SIGN")),
+            "resync sent stale sign text"
+        );
+        assert!(
+            block_entity_packets.iter().any(|packet| packet
+                .payload
+                .windows(10)
+                .any(|bytes| bytes == b"FRESH_SIGN")),
+            "resync did not include the updated text"
+        );
+
         server.shutdown().await;
         Ok(())
     }

@@ -437,6 +437,30 @@ impl AntiXray {
         self.states[usize::from(id.as_u16())].contains(State::SOLID)
     }
 
+    /// Invalidate cached masked packets whose shared horizontal face contains this block.
+    pub(crate) fn invalidate_neighbor_packets(&self, position: BlockPos) {
+        if position.0.y >= self.max_block_height {
+            return;
+        }
+        let chunk = position.chunk_position();
+        let relative = position.chunk_relative_position();
+        let invalidate = |x, z| {
+            self.encoded_chunks.invalidate(Vector2::new(x, z));
+        };
+        if relative.x == 0 {
+            invalidate(chunk.x - 1, chunk.y);
+        }
+        if relative.x == LAST as i32 {
+            invalidate(chunk.x + 1, chunk.y);
+        }
+        if relative.z == 0 {
+            invalidate(chunk.x, chunk.y - 1);
+        }
+        if relative.z == LAST as i32 {
+            invalidate(chunk.x, chunk.y + 1);
+        }
+    }
+
     pub(crate) fn palette_state(
         palettes: &[BlockPalette],
         min_y: i32,

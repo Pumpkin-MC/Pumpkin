@@ -2174,10 +2174,14 @@ impl World {
         let was_solid = rules.is_solid(old);
         if was_solid == rules.is_solid(new)
             || position.0.y > rules.max_block_height
-            || rules.update_radius == 0
-            || self.players.load().is_empty()
             || !self.level.is_chunk_loaded(&position.chunk_position())
         {
+            return;
+        }
+
+        // A cached masked packet depends on the contact face of its loaded neighbors.
+        rules.invalidate_neighbor_packets(position);
+        if rules.update_radius == 0 || self.players.load().is_empty() {
             return;
         }
 
@@ -7555,7 +7559,11 @@ impl World {
                 .is_none_or(|(current, faces)| current != id || faces.open == 0)
     }
 
-    fn anti_xray_bypass(&self, settings: &AntiXraySettings, client: &JavaClient) -> bool {
+    pub(crate) fn anti_xray_bypass(
+        &self,
+        settings: &AntiXraySettings,
+        client: &JavaClient,
+    ) -> bool {
         // Permission hooks may reload the rules or move the player. Never run one under a lock.
         settings.config.use_permission
             && self

@@ -450,6 +450,99 @@ async fn wind_burst_block_toggles_draw_from_the_world_random()
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anti_xray_boundary_change_invalidates_masked_neighbor_cache()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use crate::net::chunk_sender::{ChunkSender, PreparedBatch, PreparedChunk};
+    use crate::net::java::chunk_data::anti_xray::{AntiXraySettings, LoadedChunks};
+    use pumpkin_config::world::AntiXrayConfig;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::version::JavaMinecraftVersion;
+    use pumpkin_world::chunk::{ChunkData, palette::BlockPalette};
+    use pumpkin_world::world::BlockFlags;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let settings = AntiXraySettings::new(
+        AntiXrayConfig {
+            enabled: true,
+            update_radius: 0,
+            hidden_blocks: vec!["diamond_ore".into()],
+            ..Default::default()
+        },
+        &Dimension::OVERWORLD,
+    );
+    let rules = settings.rules.clone().ok_or("missing Anti-Xray rules")?;
+    world.anti_xray.store(Arc::new(settings));
+
+    let pos = Vector2::new(0, 0);
+    let neighbor_pos = Vector2::new(1, 0);
+    let chunk = ChunkData::empty_sync(pos.x, pos.y);
+    let neighbor = ChunkData::empty_sync(neighbor_pos.x, neighbor_pos.y);
+    let section = (-chunk.section.min_y) as usize / BlockPalette::SIZE;
+    chunk
+        .section
+        .block_sections
+        .write()
+        .map_err(|_| "chunk sections")?[section] =
+        BlockPalette::Homogeneous(Block::STONE.default_state.id);
+    neighbor
+        .section
+        .block_sections
+        .write()
+        .map_err(|_| "neighbor sections")?[section] =
+        BlockPalette::Homogeneous(Block::STONE.default_state.id);
+    chunk
+        .section
+        .set_block_absolute_y(15, 4, 8, Block::DIAMOND_ORE.default_state.id);
+    neighbor
+        .section
+        .set_block_absolute_y(0, 4, 8, Block::AIR.default_state.id);
+
+    world.level.loaded_chunks.insert(pos, chunk.clone());
+    world
+        .level
+        .loaded_chunks
+        .insert(neighbor_pos, neighbor.clone());
+    let loaded = Arc::new(LoadedChunks::default());
+    loaded.insert(pos, chunk.clone());
+    loaded.insert(neighbor_pos, neighbor);
+    let batch = PreparedBatch {
+        chunks: vec![PreparedChunk {
+            position: pos,
+            chunk,
+        }],
+        loaded_chunks: loaded,
+        biome_zoom_seed: 0,
+        has_skylight: true,
+        epoch_snapshot: 0,
+        target_version: JavaMinecraftVersion::V_1_20_2,
+    };
+    let encode = || {
+        ChunkSender::encode_batch_for(&batch, &world.encoded_chunk_cache, Some(&rules))
+            .pop()
+            .map(|chunk| chunk.payload)
+            .ok_or("masked chunk was not encoded")
+    };
+
+    let exposed = encode()?;
+    world.set_block_state(
+        &BlockPos::new(16, 4, 8),
+        Block::STONE.default_state.id,
+        BlockFlags::empty(),
+    );
+    let cached = encode()?;
+    rules.encoded_chunks.clear();
+    let fresh = encode()?;
+    assert_ne!(exposed, fresh);
+    assert_eq!(cached, fresh);
+
+    server.shutdown().await;
+    Ok(())
+}
+
 fn force_test_chunk(world: &super::World) {
     let chunk = Vector2::new(0, 0);
     world.level.loaded_chunks.insert(

@@ -3527,20 +3527,23 @@ impl Player {
             });
             resync.reverse();
         }
-        let server = world.server.upgrade();
         let player_handle = client.player.load_full();
         for (source, pos, expected) in resync {
             if source.as_ptr() != Arc::as_ptr(&world) {
                 continue;
             }
-            // The target can become hidden or lose its bypass between prediction and ACK.
-            if world.anti_xray.load().rules.is_some()
-                && world.inspect_block_state(client, pos) != Some(expected)
+            let settings = world.anti_xray.load();
+            // Resolve bypass before sampling NBT: the permission hook can change the block
+            // entity and broadcast a newer update.
+            let bypass = settings.rules.is_some() && world.anti_xray_bypass(&settings, client);
+            // The hook can also move the player or change the block state.
+            if !Arc::ptr_eq(&self.living_entity.entity.world.load(), &world)
+                || (world.anti_xray.load().rules.is_some()
+                    && world.inspect_block_state(client, pos) != Some(expected))
             {
                 continue;
             }
-            if Arc::ptr_eq(&self.living_entity.entity.world.load(), &world)
-                && let Some(block_entity) = world.get_block_entity(&pos)
+            if let Some(block_entity) = world.get_block_entity(&pos)
                 && world.can_send_block_entity(pos, block_entity.as_ref())
                 && let Some(nbt) = block_entity.chunk_data_nbt()
             {
@@ -3553,11 +3556,6 @@ impl Player {
                             bytes.as_ref().into(),
                         );
                         if let Ok(data) = client.serialize_packet(&packet) {
-                            let settings = world.anti_xray.load();
-                            let bypass = settings.rules.is_some()
-                                && server.as_ref().is_some_and(|server| {
-                                    settings.view_for(client, server).is_none()
-                                });
                             let check = world.resync_block_entity_check(
                                 pos,
                                 entity_id,
