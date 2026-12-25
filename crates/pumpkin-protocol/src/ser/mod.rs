@@ -1168,11 +1168,10 @@ impl<W: Write> NetworkWriteExt for W {
     }
 
     fn write_string_bounded(&mut self, data: &str, bound: usize) -> Result<(), WritingError> {
-        if data.len() > bound {
+        // Java limits UTF-16 code units, but the wire prefix counts UTF-8 bytes.
+        if data.len() > bound && data.encode_utf16().nth(bound).is_some() {
             return Err(WritingError::Message(format!(
-                "string length {} exceeds bound {}",
-                data.len(),
-                bound
+                "string exceeds the limit of {bound} UTF-16 code units"
             )));
         }
         self.write_var_int(&data.len().try_into().map_err(|_| {

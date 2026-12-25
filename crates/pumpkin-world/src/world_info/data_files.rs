@@ -15,6 +15,7 @@ use tracing::warn;
 
 use crate::world_info::{
     LevelData, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldGenSettings, WorldInfoError,
+    anvil::replace_compound,
 };
 
 // Vanilla ChunkMap.FORCED_TICKET_LEVEL is the entity-ticking level (31 in 26.4).
@@ -202,7 +203,6 @@ pub fn read_weather(level_folder: &Path) -> WeatherData {
 pub fn write_weather(level_folder: &Path, data: &WeatherData) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("weather.dat");
-    let file = File::create(&path)?;
     let mut data_comp = NbtCompound::new();
     data_comp.put_int("clear_weather_time", data.clear_weather_time);
     data_comp.put_int("rain_time", data.rain_time);
@@ -212,8 +212,7 @@ pub fn write_weather(level_folder: &Path, data: &WeatherData) -> Result<(), Worl
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", data.data_version);
     root.put_compound("data", data_comp);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    replace_compound(&path, root, None)
 }
 
 /// Reads persistent `/forceload` chunks for one dimension.
@@ -564,7 +563,6 @@ pub fn write_world_gen_settings(
 ) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("world_gen_settings.dat");
-    let file = File::create(&path)?;
     let mut inner = NbtCompound::new();
     inner.put_int("DataVersion", data_version);
     inner.put_long("seed", settings.seed);
@@ -612,8 +610,7 @@ pub fn write_world_gen_settings(
 
     let mut root = NbtCompound::new();
     root.put_compound("data", inner);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    replace_compound(&path, root, None)
 }
 
 #[must_use]
@@ -705,10 +702,8 @@ pub fn write_game_rules(
     let path = dir.join("game_rules.dat");
 
     let compound = game_rules_to_nbt(level, data_version);
-    let file = File::create(&path)?;
 
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(compound, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    replace_compound(&path, compound, None)
 }
 
 pub fn read_world_clocks(level_folder: &Path) -> WorldClocksData {
@@ -774,10 +769,7 @@ pub fn write_world_clocks(
     let mut root = NbtCompound::new();
     root.put_compound("data", inner);
 
-    let file = File::create(&path)?;
-
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    replace_compound(&path, root, None)
 }
 
 /// Reads trader spawn settings, preferring root data over Paper's overworld copy.
@@ -827,15 +819,13 @@ pub fn write_wandering_trader(
 ) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("wandering_trader.dat");
-    let file = File::create(&path)?;
     let mut data_comp = NbtCompound::new();
     data_comp.put_int("spawn_delay", data.spawn_delay);
     data_comp.put_int("spawn_chance", data.spawn_chance);
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", data.data_version);
     root.put_compound("data", data_comp);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    replace_compound(&path, root, None)
 }
 
 pub fn write_custom_boss_events_stub(
@@ -852,9 +842,7 @@ pub fn write_custom_boss_events_stub(
     root.put_int("DataVersion", data_version);
     root.put_compound("data", NbtCompound::new());
 
-    let file = File::create(&path)?;
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    replace_compound(&path, root, None)
 }
 
 /// Creates an empty root scheduled-events file only when neither supported layout has one.
@@ -881,9 +869,7 @@ pub fn write_scheduled_events_stub(
     root.put_int("DataVersion", data_version);
     root.put_compound("data", inner);
 
-    let file = File::create(&path)?;
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    replace_compound(&path, root, None)
 }
 
 pub fn write_random_sequences_stub(
@@ -903,25 +889,7 @@ pub fn write_random_sequences_stub(
     root.put_int("DataVersion", data_version);
     root.put_compound("data", inner);
 
-    let file = File::create(&path)?;
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
-}
-
-pub fn write_scoreboard_stub(level_folder: &Path, data_version: i32) -> Result<(), WorldInfoError> {
-    let dir = ensure_minecraft_data_dir(level_folder)?;
-    let path = dir.join("scoreboard.dat");
-    if path.exists() {
-        return Ok(());
-    }
-
-    let mut root = NbtCompound::new();
-    root.put_int("DataVersion", data_version);
-    root.put_compound("data", NbtCompound::new());
-
-    let file = File::create(&path)?;
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    replace_compound(&path, root, None)
 }
 
 pub fn write_stopwatches_stub(
@@ -940,9 +908,7 @@ pub fn write_stopwatches_stub(
     root.put_int("DataVersion", data_version);
     root.put_compound("data", inner);
 
-    let file = File::create(&path)?;
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    replace_compound(&path, root, None)
 }
 
 #[derive(Clone, PartialEq, Debug)]

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use pumpkin_data::block_properties::{
     ChestLikeProperties, Half, HorizontalFacing, OakTrapdoorLikeProperties, SlabType,
-    SnowLikeProperties, WhiteWoolSlabLikeProperties,
+    SnowLikeProperties, WaterLikeProperties, WhiteWoolSlabLikeProperties,
 };
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -315,6 +315,22 @@ pub(super) async fn test_placement_replaces_like_vanilla(
     test.set_block_default(&grass, &Block::SHORT_GRASS).await?;
     placer.place(&test, &Block::STONE, grass, Face::Up, 0.5)?;
     test.assert_block_present(&grass, &Block::STONE).await?;
+
+    // Conduits accept full flowing water as well as sources.
+    for (x, level, waterlogged) in [(1, 0, true), (2, 7, false), (3, 8, true), (4, 15, true)] {
+        let pos = BlockPos::new(x, 1, 6);
+        test.set_block(
+            &pos,
+            WaterLikeProperties { level }.to_state_id(&Block::WATER),
+        )
+        .await?;
+        placer.place(&test, &Block::CONDUIT, pos.down(), Face::Up, 1.0)?;
+        test.assert_block_present(&pos, &Block::CONDUIT).await?;
+        test.assert_true(
+            test.block_state_id(&pos).await.is_waterlogged() == waterlogged,
+            format!("Wrong conduit waterlogging at water level {level}"),
+        )?;
+    }
     test.succeed();
     Ok(())
 }
@@ -464,5 +480,284 @@ pub(super) async fn test_suspicious_blocks_break_when_they_land(
             .await
         })
         .then_succeed();
+    Ok(())
+}
+
+pub(super) async fn test_banner_placement_and_drops(test: GameTestContext) -> GameTestResult<()> {
+    use crate::entity::{EntityBase, mob::raider::create_ominous_banner};
+    use pumpkin_data::block_properties::BannerProperties;
+    use pumpkin_world::world::BlockFlags;
+
+    test.set_dimensions(7, 4, 7).await?;
+    test.build_floor(7, 7, &Block::STONE).await?;
+    let placer = Placer::spawn(&test).await?;
+    let world = server_world(&test)?;
+    let center = BlockPos::new(3, 1, 3);
+    let pos = test.absolute_pos(&center);
+    let player = placer.player.get_entity();
+    for rotation in 0..16 {
+        player.set_rotation(f32::from(rotation) * 22.5 - 180.0, 0.0);
+        placer.place(&test, &Block::RED_BANNER, center.down(), Face::Up, 1.0)?;
+        let state = world.get_block_state_id(&pos);
+        test.assert_true(
+            state.to_block() == &Block::RED_BANNER
+                && BannerProperties::from_state_id(state).rotation == rotation,
+            format!("Wrong standing banner rotation at segment {rotation}"),
+        )?;
+        test.set_block_default(&center, &Block::AIR).await?;
+    }
+
+    // South has no support. The wall state on the east support must win before DOWN.
+    player.set_rotation(0.0, 25.0);
+    let support = pos.add(1, 0, 0);
+    world.set_block_state(
+        &support,
+        Block::STONE.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    test.set_block_default(&center, &Block::SHORT_GRASS).await?;
+    let banner = create_ominous_banner();
+    let context = BlockPlaceContext {
+        clicked_pos: pos,
+        clicked_face: BlockDirection::Up,
+        cursor_pos: Vector3::new(0.5, 0.5, 0.5),
+    };
+    let placed = placer.server.block_registry.place_block(
+        &placer.player,
+        &Block::WHITE_BANNER,
+        &placer.server,
+        &context,
+        &banner,
+    );
+    test.assert_true(
+        matches!(placed, Ok(Some(_))) && world.get_block(&pos) == &Block::WHITE_WALL_BANNER,
+        "Banner did not attach to the available wall",
+    )?;
+    world.set_block_state(
+        &support,
+        Block::AIR.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    test.assert_true(
+        world.get_block_state(&pos).is_air(),
+        "Unsupported wall banner remained",
+    )?;
+    test.assert_true(
+        world
+            .get_nearby_entities(pos.to_centered_f64(), 1.0)
+            .values()
+            .any(|entity| {
+                entity.get_item_entity().is_some_and(|item| {
+                    item.get_item_stack()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .are_equal(&banner)
+                })
+            }),
+        "Wall banner lost its ominous components on support removal",
+    )?;
+    test.succeed();
+    Ok(())
+}
+
+pub(super) async fn test_end_portal_frame_ring(test: GameTestContext) -> GameTestResult<()> {
+    use pumpkin_data::block_properties::EndPortalFrameLikeProperties;
+    use pumpkin_util::Hand;
+
+    test.set_dimensions(7, 4, 7).await?;
+    test.build_floor(7, 7, &Block::STONE).await?;
+    let player = test
+        .spawn_simulated_player("Portal", Vector3::new(2.5, 1., 0.5), GameMode::Survival)
+        .await?;
+    player.set_held_item(Hand::Right, ItemStack::new(2, &Item::ENDER_EYE))?;
+    let center = BlockPos::new(3, 1, 3);
+    let last = BlockPos::new(2, 1, 1);
+    let frame = &Block::END_PORTAL_FRAME;
+    for side in BlockDirection::horizontal() {
+        let outward = side.to_offset();
+        let facing = absolute_facing(&test, center.offset(outward), center)
+            .ok_or_else(|| test.fail("missing frame direction"))?;
+        for offset in -1..=1 {
+            let pos = center
+                .offset_dir(outward, 2)
+                .offset_dir(side.rotate_clockwise().to_offset(), offset);
+            let mut props = EndPortalFrameLikeProperties::default(frame);
+            props.facing = facing;
+            props.eye = pos != last;
+            test.set_block(&pos, props.to_state_id(frame)).await?;
+        }
+    }
+    // An extra corner frame must not make the last frame look like the middle of a side.
+    test.set_block_default(&BlockPos::new(1, 1, 1), frame)
+        .await?;
+    test.set_block_default(&center, &Block::DIRT).await?;
+    player.use_block(&test.absolute_pos(&last), Hand::Right)?;
+    test.assert_true(
+        player.inventory_count(&Item::ENDER_EYE) == 1,
+        "expected one eye to be consumed",
+    )?;
+    for x in -1..=1 {
+        for z in -1..=1 {
+            test.assert_block_present(&center.add(x, 0, z), &Block::END_PORTAL)
+                .await?;
+        }
+    }
+    test.assert_item_entity_present("minecraft:dirt", &center, 2.)
+        .await?;
+    test.succeed();
+    Ok(())
+}
+
+pub(super) async fn test_skull_placement_and_power(test: GameTestContext) -> GameTestResult<()> {
+    use crate::entity::EntityBase;
+    use pumpkin_data::block_properties::{
+        SkeletonSkullLikeProperties, SkeletonWallSkullLikeProperties,
+    };
+    use pumpkin_world::world::BlockFlags;
+
+    test.set_dimensions(7, 4, 7).await?;
+    test.build_floor(7, 7, &Block::STONE).await?;
+    let placer = Placer::spawn(&test).await?;
+    let world = server_world(&test)?;
+    let center = BlockPos::new(3, 1, 3);
+    let pos = test.absolute_pos(&center);
+    let player = placer.player.get_entity();
+    for rotation in 0..16 {
+        player.set_rotation(f32::from(rotation) * 22.5, 0.0);
+        placer.place(&test, &Block::DRAGON_HEAD, center.down(), Face::Up, 1.0)?;
+        let state = world.get_block_state_id(&pos);
+        test.assert_true(
+            state.to_block() == &Block::DRAGON_HEAD
+                && SkeletonSkullLikeProperties::from_state_id(state).rotation == rotation,
+            format!("Wrong dragon head rotation at segment {rotation}"),
+        )?;
+        test.set_block_default(&center, &Block::AIR).await?;
+    }
+
+    // Looking south and down, a later horizontal support still beats the floor.
+    player.set_rotation(0.0, 25.0);
+    let support = pos.add(1, 0, 0);
+    world.set_block_state(
+        &support,
+        Block::REDSTONE_BLOCK.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    test.set_block_default(&center, &Block::SHORT_GRASS).await?;
+    placer.place(&test, &Block::PIGLIN_HEAD, center, Face::Up, 0.5)?;
+    let state = world.get_block_state_id(&pos);
+    test.assert_true(
+        state.to_block() == &Block::PIGLIN_WALL_HEAD
+            && SkeletonWallSkullLikeProperties::from_state_id(state).facing
+                == HorizontalFacing::West
+            && SkeletonWallSkullLikeProperties::from_state_id(state).powered,
+        "Piglin head did not attach to the powered support",
+    )?;
+    world.set_block_state(
+        &support,
+        Block::AIR.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    let state = world.get_block_state_id(&pos);
+    test.assert_true(
+        state.to_block() == &Block::PIGLIN_WALL_HEAD
+            && !SkeletonWallSkullLikeProperties::from_state_id(state).powered,
+        "Wall head must survive support removal and lose power",
+    )?;
+    test.succeed();
+    Ok(())
+}
+
+pub(super) async fn test_chiseled_bookshelf_contents(test: GameTestContext) -> GameTestResult<()> {
+    use pumpkin_data::{
+        block_properties::ChiseledBookshelfLikeProperties, data_component_impl::ContainerImpl,
+    };
+    use pumpkin_util::Hand;
+
+    test.set_dimensions(5, 4, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let player = Placer::spawn(&test).await?.simulated;
+    let shelf = BlockPos::new(2, 1, 2);
+    let pos = test.absolute_pos(&shelf);
+    let mut stack = ItemStack::new(1, &Item::CHISELED_BOOKSHELF);
+    stack.set_data_component(ContainerImpl {
+        items: vec![(0, ItemStack::new(1, &Item::BOOK))],
+    });
+    player.set_held_item(Hand::Right, stack)?;
+    player.use_block(&pos, Hand::Right)?;
+    test.assert_container_contains_count(&shelf, "minecraft:book", 1)
+        .await?;
+    test.assert_block_state(&shelf, Block::CHISELED_BOOKSHELF.default_state.id)
+        .await?;
+
+    // The first interaction also reveals the book placed via the container component.
+    player.set_held_item(Hand::Right, ItemStack::new(1, &Item::ENCHANTED_BOOK))?;
+    player.use_block(&pos, Hand::Right)?;
+    let state = ChiseledBookshelfLikeProperties::from_state_id(test.block_state_id(&shelf).await);
+    test.assert_true(
+        state.slot_0_occupied && state.slot_4_occupied,
+        "Expected both books to be visible",
+    )?;
+    player.use_block(&pos, Hand::Right)?;
+    test.assert_true(
+        player.inventory_count(&Item::ENCHANTED_BOOK) == 2,
+        "Expected the creative player to keep and retrieve the book",
+    )?;
+    test.succeed();
+    Ok(())
+}
+
+pub(super) async fn test_potent_sulfur(test: GameTestContext) -> GameTestResult<()> {
+    use crate::entity::EntityBase;
+    use pumpkin_data::block_properties::{PotentSulfurLikeProperties, PotentSulfurState};
+
+    test.set_dimensions(5, 6, 5).await?;
+    let pos = BlockPos::new(2, 1, 2);
+    test.set_block_default(&pos.down(), &Block::LAVA).await?;
+    test.set_block_default(&pos.up(), &Block::WATER).await?;
+    test.set_block_default(&pos, &Block::POTENT_SULFUR).await?;
+    // A horizontal shape update must correct a stale state, including its ticker.
+    test.set_block_default(&BlockPos::new(1, 1, 2), &Block::STONE)
+        .await?;
+    test.assert_block_state(
+        &pos,
+        PotentSulfurLikeProperties {
+            potent_sulfur_state: PotentSulfurState::Continuous,
+        }
+        .to_state_id(&Block::POTENT_SULFUR),
+    )
+    .await?;
+
+    let world = server_world(&test)?;
+    let sulfur = world
+        .get_block_entity(&test.absolute_pos(&pos))
+        .ok_or_else(|| test.fail("Missing potent sulfur"))?;
+    let placer = Placer::spawn(&test).await?;
+    placer
+        .simulated
+        .teleport_to(test.absolute_pos(&pos.up()).to_centered_f64())?;
+    let entity = placer.player.get_entity();
+    test.set_block_default(&pos.up_height(2), &Block::GLASS_PANE)
+        .await?;
+    sulfur.tick(&world);
+    test.assert_true(
+        entity.velocity.load().y == 0.0,
+        "Blocked geyser launched the player",
+    )?;
+    test.set_block_default(&pos.up_height(2), &Block::AIR)
+        .await?;
+    placer.player.set_flying(true);
+    entity.fall_distance.store(5.0);
+    sulfur.tick(&world);
+    test.assert_true(
+        entity.velocity.load().y == 0.0 && entity.fall_distance.load() <= 1.0,
+        "Flying must skip the launch but still limit fall distance",
+    )?;
+    placer.player.set_flying(false);
+    sulfur.tick(&world);
+    test.assert_true(
+        entity.velocity.load().y > 0.0,
+        "Open geyser did not launch the player",
+    )?;
+    test.succeed();
     Ok(())
 }

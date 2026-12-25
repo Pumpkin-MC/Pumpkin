@@ -3,7 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::block::entities::BlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
@@ -121,7 +121,7 @@ pub enum CommandSender {
     ///
     /// Contains the block entity responsible for the command and the
     /// world context it exists in for coordinate-relative execution (e.g., `~ ~ ~`).
-    CommandBlock(Arc<CommandBlockEntity>, Arc<World>),
+    CommandBlock(Arc<CommandBlockEntity>, Arc<World>, Arc<AtomicBool>),
     /// Nothingness. Anything sent to this sender is void.
     /// Has the same permissions as that of `CommandBlock`.
     Dummy,
@@ -129,45 +129,56 @@ pub enum CommandSender {
 
 impl fmt::Display for CommandSender {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(
-            f,
-            "{}",
-            match self {
-                Self::Console => "Server",
-                Self::Player(p) => &p.gameprofile.name,
-                Self::CommandBlock(..) => "@",
-                Self::Dummy => "",
-            }
-        )
+        match self {
+            Self::Console => f.write_str("Server"),
+            Self::Player(p) => f.write_str(&p.gameprofile.name),
+            Self::CommandBlock(entity, ..) => f.write_str(&entity.name().get_text()),
+            Self::Dummy => Ok(()),
+        }
     }
 }
 
 impl CommandSender {
+    pub(crate) fn command_block(entity: Arc<CommandBlockEntity>, world: Arc<World>) -> Self {
+        let open = entity.track_output.load(Ordering::Relaxed);
+        Self::CommandBlock(entity, world, Arc::new(AtomicBool::new(open)))
+    }
+
+    /// Cloned sources must stop delivering feedback when this execution ends.
+    pub(crate) fn close_command_block_output(&self) {
+        if let Self::CommandBlock(_, _, open) = self {
+            open.store(false, Ordering::Release);
+        }
+    }
+
     pub fn send_message(&self, text: TextComponent) {
         match self {
             #[allow(clippy::print_stdout)]
             Self::Console => println!("{}", text.to_pretty_console()),
             Self::Player(c) => c.send_system_message(&text),
-            Self::CommandBlock(block_entity, _) => {
-                let mut last_output = block_entity
-                    .last_output
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-                let now = time::OffsetDateTime::now_utc();
+            Self::CommandBlock(block_entity, world, open) => {
+                if !open.load(Ordering::Acquire) {
+                    return;
+                }
+                let now = time::OffsetDateTime::now_local()
+                    .unwrap_or_else(|_| time::OffsetDateTime::now_utc());
                 let format = time::macros::format_description!("[hour]:[minute]:[second]");
                 let timestamp = now
                     .format(&format)
                     .unwrap_or_else(|_| "00:00:00".to_string());
 
-                *last_output = format!("[{}] {}", timestamp, text.get_text());
+                block_entity.set_last_output(Some(
+                    TextComponent::text(format!("[{timestamp}] ")).add_child(text),
+                ));
+                block_entity.dirty.store(true, Ordering::Relaxed);
+                block_entity.on_updated(world);
             }
             Self::Dummy => {}
         }
     }
 
     pub fn set_success_count(&self, count: u32) {
-        if let Self::CommandBlock(c, _) = self {
+        if let Self::CommandBlock(c, ..) = self {
             c.success_count
                 .store(count, std::sync::atomic::Ordering::SeqCst);
         }
@@ -232,7 +243,7 @@ impl CommandSender {
         match self {
             Self::Console | Self::Dummy => None,
             Self::Player(p) => Some(p.living_entity.entity.pos.load()),
-            Self::CommandBlock(c, _) => Some(c.get_position().to_centered_f64()),
+            Self::CommandBlock(c, ..) => Some(c.get_position().to_centered_f64()),
         }
     }
 
@@ -241,7 +252,7 @@ impl CommandSender {
         match self {
             Self::Console | Self::Dummy => None,
             Self::Player(player) => Some(player.rotation()),
-            Self::CommandBlock(command_block, world) => {
+            Self::CommandBlock(command_block, world, _) => {
                 let pos = command_block.get_position();
                 let (chunk_coordinate, relative) = pos.chunk_and_chunk_relative_position();
                 let state_id = world.level.read_chunk_sync(&chunk_coordinate, |chunk| {
@@ -269,7 +280,7 @@ impl CommandSender {
             // fall back to the first world instead.
             Self::Console | Self::Dummy => None,
             Self::Player(p) => Some(p.living_entity.entity.world.load_full()),
-            Self::CommandBlock(_, w) => Some(w.clone()),
+            Self::CommandBlock(_, w, _) => Some(w.clone()),
         }
     }
 
@@ -298,8 +309,9 @@ impl CommandSender {
     #[must_use]
     pub fn should_receive_feedback(&self) -> bool {
         match self {
-            Self::CommandBlock(_, world) => {
-                world.level_info.load().game_rules.send_command_feedback
+            Self::CommandBlock(_, world, open) => {
+                open.load(Ordering::Acquire)
+                    && world.level_info.load().game_rules.send_command_feedback
             }
             Self::Player(player) => {
                 player
@@ -317,7 +329,10 @@ impl CommandSender {
     #[must_use]
     pub fn should_broadcast_console_to_ops(&self) -> bool {
         match self {
-            Self::CommandBlock(_, world) => world.level_info.load().game_rules.command_block_output,
+            Self::CommandBlock(_, world, open) => {
+                open.load(Ordering::Acquire)
+                    && world.level_info.load().game_rules.command_block_output
+            }
             Self::Player(..) => true,
             Self::Console => BROADCAST_CONSOLE_TO_OPS.load(std::sync::atomic::Ordering::Relaxed),
             Self::Dummy => false,
@@ -325,10 +340,11 @@ impl CommandSender {
     }
 
     #[must_use]
-    pub const fn should_track_output(&self) -> bool {
+    pub fn should_track_output(&self) -> bool {
         match self {
             Self::Dummy => false,
-            Self::Player(..) | Self::Console | Self::CommandBlock(..) => true,
+            Self::Player(..) | Self::Console => true,
+            Self::CommandBlock(_, _, open) => open.load(Ordering::Acquire),
         }
     }
 
@@ -358,29 +374,21 @@ impl CommandSender {
                 player.get_display_name(),
                 server.clone(),
             ),
-            Self::CommandBlock(command_entity, world) => {
+            Self::CommandBlock(command_entity, world, open) => {
                 let pos = command_entity.position;
 
                 let (_block, state_id) = world.get_block_and_state_id(&pos);
                 let command_block_props = CommandBlockLikeProperties::from_state_id(state_id);
                 let facing = command_block_props.facing;
 
-                let horizontal_direction = match facing {
-                    Facing::South => 0.0,
-                    Facing::West => 90.0,
-                    Facing::North => 180.0,
-                    Facing::Up | Facing::Down | Facing::East => 270.0,
-                };
-
-                // TODO: when command blocks get custom names, add a check for it
-                let name = TextComponent::text("@");
+                let name = command_entity.name();
 
                 CommandSource::new(
-                    Self::CommandBlock(command_entity, world.clone()),
+                    Self::CommandBlock(command_entity, world.clone(), open),
                     world,
                     None,
                     pos.to_centered_f64(),
-                    Vector2::new(0.0, horizontal_direction),
+                    Vector2::new(0.0, command_block_y_rot(facing)),
                     name.clone().get_text(),
                     name,
                     server.clone(),

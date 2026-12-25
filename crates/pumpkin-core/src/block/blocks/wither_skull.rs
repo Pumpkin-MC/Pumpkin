@@ -49,7 +49,12 @@ pub(super) fn can_spawn_wither(world: &World, pos: &BlockPos) -> bool {
 pub(super) fn check_spawn(world: &Arc<World>, pos: &BlockPos) {
     if pos.0.y < world.min_y
         || world.level_info.load().difficulty == Difficulty::Peaceful
-        || world.get_block_entity(pos).is_none()
+        || !cell_matches(b'^', world.get_block_state_id(pos))
+        || !world.get_block_entity(pos).is_some_and(|entity| {
+            entity
+                .as_any()
+                .is::<crate::block::entities::skull::SkullBlockEntity>()
+        })
     {
         return;
     }

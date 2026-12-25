@@ -281,7 +281,11 @@ impl BedrockClient {
                     } else {
                         let mut stack = held_item;
                         // TODO: vanilla ItemStack.useOn awards ITEM_USED after Item.useOn, only on a successful item interaction
-                        if !stack.is_empty() {
+                        if !stack.is_empty()
+                            && server
+                                .item_registry
+                                .should_record_use_on(stack.item, || block)
+                        {
                             crate::item::record_item_use(player, stack.item);
                             stack = player.inventory().held_item();
                         }

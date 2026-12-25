@@ -1,8 +1,8 @@
 use crate::block::entities::BlockEntity;
-use crate::world::World;
+use crate::world::{World, game_event::GameEventContext};
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_inventory::{Clearable, Inventory, sync_write_items_to_nbt};
+use pumpkin_inventory::{Clearable, Inventory};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
@@ -15,7 +15,6 @@ pub struct ShelfBlockEntity {
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
     pub align_items_to_bottom: AtomicBool,
     pub dirty: AtomicBool,
-    pub comparator_dirty: AtomicBool,
     world: OnceLock<Weak<World>>,
 }
 
@@ -26,25 +25,20 @@ impl BlockEntity for ShelfBlockEntity {
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.write_inventory_nbt(nbt, true);
-        if self.align_items_to_bottom.load(Ordering::Relaxed) {
-            nbt.put_bool("align_items_to_bottom", true);
-        }
+        nbt.put_bool(
+            "align_items_to_bottom",
+            self.align_items_to_bottom.load(Ordering::Relaxed),
+        );
     }
 
     fn from_nbt(nbt: &pumpkin_nbt::compound::NbtCompound, position: BlockPos) -> Self
     where
         Self: Sized,
     {
-        let align_items_to_bottom = nbt.get_bool("align_items_to_bottom").unwrap_or(false);
-        let mut shelf = Self {
-            position,
-            items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
-            align_items_to_bottom: AtomicBool::new(align_items_to_bottom),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
-            world: OnceLock::new(),
-        };
-
+        let mut shelf = Self::new(position);
+        *shelf.align_items_to_bottom.get_mut() = nbt
+            .get_numeric_byte("align_items_to_bottom")
+            .is_some_and(|value| value != 0);
         pumpkin_inventory::sync_read_items_from_nbt(
             nbt,
             shelf
@@ -68,12 +62,8 @@ impl BlockEntity for ShelfBlockEntity {
         Some(self)
     }
 
-    fn is_comparator_dirty(&self) -> bool {
-        self.comparator_dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_comparator_dirty(&self) {
-        self.comparator_dirty.store(false, Ordering::Relaxed);
+    fn set_changed(&self, _world: &Arc<World>) {
+        self.mark_dirty();
     }
 
     fn is_dirty(&self) -> bool {
@@ -86,12 +76,7 @@ impl BlockEntity for ShelfBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(items) = self.items.try_read() {
-            sync_write_items_to_nbt(items.as_slice(), &mut nbt);
-        }
-        if self.align_items_to_bottom.load(Ordering::Relaxed) {
-            nbt.put_bool("align_items_to_bottom", true);
-        }
+        self.write_nbt(&mut nbt);
         Some(nbt)
     }
 
@@ -115,22 +100,24 @@ impl BlockEntity for ShelfBlockEntity {
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
-        let Some(container) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::ContainerImpl>()
-        else {
-            return;
-        };
         let mut items = self
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         items.fill_with(|| ItemStack::EMPTY.clone());
-        for (slot, item) in &container.items {
-            let idx = usize::from(*slot);
-            if idx < Self::INVENTORY_SIZE {
-                items[idx] = item.clone();
-            }
-        }
+        super::apply_container_items_to_slice(stack, &mut *items);
+    }
+
+    fn collect_pick_item_components(&self, stack: &mut ItemStack) {
+        let items = self
+            .items
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stack.set_data_component(super::container_contents(&*items));
+    }
+
+    fn remove_components_from_tag(&self, nbt: &mut NbtCompound) {
+        nbt.child_tags.remove("Items");
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -149,13 +136,22 @@ impl ShelfBlockEntity {
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             align_items_to_bottom: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
             world: OnceLock::new(),
         }
     }
 
+    fn max_stack_size(&self, stack: &ItemStack) -> u8 {
+        self.get_max_count_per_stack()
+            .min(stack.get_max_stack_size())
+    }
+
+    pub(crate) fn limit_stack_size(&self, stack: &mut ItemStack) {
+        stack.item_count = stack.item_count.min(self.max_stack_size(stack));
+    }
+
     /// Vanilla `ShelfBlockEntity.swapItemNoUpdate`.
-    pub fn swap_item_no_update(&self, slot: usize, held_item_stack: ItemStack) -> ItemStack {
+    pub fn swap_item_no_update(&self, slot: usize, mut held_item_stack: ItemStack) -> ItemStack {
+        self.limit_stack_size(&mut held_item_stack);
         let mut items = self
             .items
             .write()
@@ -166,14 +162,17 @@ impl ShelfBlockEntity {
     /// Vanilla `ShelfBlockEntity.setChanged(@Nullable Holder<GameEvent>)`.
     pub fn mark_dirty_with_event(&self, event: Option<GameEvent>) {
         self.dirty.store(true, Ordering::Relaxed);
-        self.comparator_dirty.store(true, Ordering::Relaxed);
         if let Some(world) = self.world.get().and_then(Weak::upgrade) {
+            let state = world.get_block_state(&self.position);
+            world.update_neighbour_for_output_signal(&self.position, state.id.to_block());
             if let Some(event) = event {
-                world.emit_game_event(event.name(), self.position.to_centered_f64());
+                world.emit_game_event_with_context(
+                    event.name(),
+                    self.position.to_centered_f64(),
+                    &GameEventContext::new(None, Some(state)),
+                );
             }
-            if let Some(entity) = world.get_block_entity(&self.position) {
-                world.update_block_entity(&entity);
-            }
+            world.register_block_change(self.position, world.get_block_state_id(&self.position));
         }
     }
 }
@@ -200,15 +199,7 @@ impl Inventory for ShelfBlockEntity {
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
-        let removed = {
-            let mut items = self
-                .items
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::replace(&mut items[slot], ItemStack::EMPTY.clone())
-        };
-        self.mark_dirty();
-        removed
+        self.swap_item_no_update(slot, ItemStack::EMPTY.clone())
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
@@ -217,29 +208,55 @@ impl Inventory for ShelfBlockEntity {
                 .items
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !items[slot].is_empty() && amount > 0 {
-                items[slot].split(amount)
-            } else {
-                ItemStack::EMPTY.clone()
-            }
+            pumpkin_inventory::split_stack_slice(&mut *items, slot, amount)
         };
-        self.mark_dirty();
+        if !res.is_empty() {
+            self.mark_dirty();
+        }
         res
     }
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
-        self.items
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)[slot] = stack;
+        self.swap_item_no_update(slot, stack);
         self.mark_dirty();
     }
 
+    fn is_valid_slot_for(&self, slot: usize, stack: &ItemStack) -> bool {
+        let items = self
+            .items
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        items.get(slot).is_some_and(|current| {
+            current.is_empty() || current.item_count < self.max_stack_size(stack)
+        })
+    }
+
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        pumpkin_inventory::update_locked_stack(&self.items, slot, update)
+        let mut was_empty = false;
+        let changed = pumpkin_inventory::update_locked_stack(&self.items, slot, &mut |stack| {
+            was_empty = stack.is_empty();
+            if !update(stack) {
+                return false;
+            }
+            if was_empty {
+                self.limit_stack_size(stack);
+            }
+            true
+        });
+        // An insertion into an empty slot calls setItem before the hopper's own setChanged.
+        if changed && was_empty {
+            self.mark_dirty();
+        }
+        changed
     }
 
     fn mark_dirty(&self) {
         self.mark_dirty_with_event(Some(GameEvent::BlockActivate));
+    }
+
+    /// Vanilla only calls `setItem` for an emptied slot, `update_stack` already covers that.
+    fn mark_restored(&self) {
+        self.dirty.store(true, Ordering::Relaxed);
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -253,6 +270,53 @@ impl Clearable for ShelfBlockEntity {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .fill_with(|| ItemStack::EMPTY.clone());
-        self.mark_dirty();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::{data_component_impl::ContainerImpl, item::Item};
+
+    #[test]
+    fn picked_shelf_keeps_items_in_components_only() -> Result<(), &'static str> {
+        let mut nbt = NbtCompound::new();
+        let mut item = ItemStack::new(6, &Item::EMERALD)
+            .to_nbt()
+            .ok_or("missing item")?;
+        item.put_int("Slot", 2);
+        nbt.put_list("Items", vec![pumpkin_nbt::tag::NbtTag::Compound(item)]);
+        nbt.put_int("align_items_to_bottom", 1);
+        let shelf = ShelfBlockEntity::from_nbt(&nbt, BlockPos::new(0, 0, 0));
+        let mut pick = ItemStack::new(1, &Item::OAK_SHELF);
+        shelf.collect_pick_item_components(&mut pick);
+        shelf.remove_components_from_tag(&mut nbt);
+        assert!(nbt.get("Items").is_none());
+        let contents = pick
+            .get_data_component::<ContainerImpl>()
+            .ok_or("missing container")?;
+        assert_eq!(contents.items[0].0, 2);
+        assert_eq!(contents.items[0].1.item_count, 6);
+        shelf.apply_item_components(&ItemStack::new(1, &Item::OAK_SHELF));
+        let update = shelf.update_packet_nbt().ok_or("missing shelf update")?;
+        assert_eq!(update.get_bool("align_items_to_bottom"), Some(true));
+        assert!(matches!(update.get_list("Items"), Some([])));
+        shelf.apply_item_components(&pick);
+        assert_eq!(shelf.get_stack(2).item_count, 6);
+        Ok(())
+    }
+
+    #[test]
+    fn shelf_swap_limits_stacks_without_triggering_updates() {
+        let shelf = ShelfBlockEntity::new(BlockPos::new(0, 0, 0));
+        let pearls = ItemStack::new(25, &Item::ENDER_PEARL);
+        shelf.swap_item_no_update(0, pearls.clone());
+        assert_eq!(shelf.get_stack(0).item_count, 16);
+        assert!(!shelf.is_valid_slot_for(0, &pearls));
+        assert!(shelf.remove_stack_specific(1, 1).is_empty());
+        assert!(!shelf.is_dirty());
+        shelf.remove_stack_specific(0, 1);
+        assert!(shelf.is_dirty());
+        assert!(shelf.is_valid_slot_for(0, &pearls));
     }
 }

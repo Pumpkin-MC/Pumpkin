@@ -477,6 +477,7 @@ mod tests {
     use crate::entity::ai::{goal::Goal, test_support};
     use crate::entity::item::ItemEntity;
     use crate::entity::r#type::from_type;
+    use crate::test_support::TestWorld;
     use pumpkin_data::{dimension::Dimension, effect::StatusEffect, potion::Effect};
     use pumpkin_util::math::vector3::Vector3;
     use uuid::Uuid;
@@ -519,8 +520,7 @@ mod tests {
 
     #[tokio::test]
     async fn charged_creeper_drops_only_the_first_eligible_head() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = test_support::world(&folder);
+        let world = TestWorld::new();
         let killer = CreeperEntity::new(Entity::new(world.clone(), POS, &EntityType::CREEPER));
         killer.set_charged(true);
         for kind in [&EntityType::COW, &EntityType::ZOMBIE, &EntityType::SKELETON] {
