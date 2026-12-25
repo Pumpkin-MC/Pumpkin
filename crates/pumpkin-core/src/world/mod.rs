@@ -5,7 +5,7 @@ use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::potent_sulfur::PotentSulfurBlockEntity;
-use crate::block::entities::{BlockEntity, BlockEntityChanges, block_entity_from_nbt};
+use crate::block::entities::{BlockEntity, block_entity_from_nbt};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
 use dashmap::DashMap;
@@ -1385,8 +1385,6 @@ impl World {
     }
 
     fn serialize_block_entity_nbt(&self, block_entity: &dyn BlockEntity) -> NbtCompound {
-        // Clear dirty before reading live state so a concurrent mutation isn't lost.
-        block_entity.clear_dirty();
         let mut nbt = NbtCompound::new();
         block_entity.write_internal(&mut nbt);
         if let Some(custom_data) = self
@@ -1407,17 +1405,29 @@ impl World {
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
         loop {
             let revision = chunk.block_entity_snapshot_revision.load(Ordering::Acquire);
-            let mut serialized: Vec<_> = block_entities
-                .iter()
-                .map(|entity| {
-                    let entity = entity.as_ref();
-                    (
-                        entity.get_position(),
-                        entity,
-                        self.serialize_block_entity_nbt(entity),
-                    )
-                })
-                .collect();
+            let is_live = |live: &FxHashMap<BlockPos, Arc<dyn BlockEntity>>,
+                           pos: &BlockPos,
+                           entity: &dyn BlockEntity| {
+                live.get(pos)
+                    .is_some_and(|current| std::ptr::addr_eq(current.as_ref(), entity))
+            };
+            let mut serialized: Vec<_> = {
+                let Some(live) = self.block_entities.get(&chunk_pos) else {
+                    return;
+                };
+                block_entities
+                    .iter()
+                    .map(|entity| (entity.as_ref().get_position(), entity.as_ref()))
+                    .filter(|(pos, entity)| is_live(&live, pos, *entity))
+                    // Clear dirty before reading live state so a concurrent mutation isn't lost,
+                    // but only while the entity is in this world: another one may own it by now.
+                    .inspect(|(_, entity)| entity.clear_dirty())
+                    .map(|(pos, entity)| (pos, entity, NbtCompound::new()))
+                    .collect()
+            };
+            for (_, entity, nbt) in &mut serialized {
+                *nbt = self.serialize_block_entity_nbt(*entity);
+            }
             let mut pending = chunk
                 .pending_block_entities
                 .lock()
@@ -1430,10 +1440,7 @@ impl World {
             let Some(live) = self.block_entities.get(&chunk_pos) else {
                 return;
             };
-            serialized.retain(|(pos, entity, _)| {
-                live.get(pos)
-                    .is_some_and(|current| std::ptr::addr_eq(current.as_ref(), *entity))
-            });
+            serialized.retain(|(pos, entity, _)| is_live(&live, pos, *entity));
             if serialized.is_empty() {
                 return;
             }
@@ -6145,6 +6152,10 @@ impl World {
         /// each other.
         const MAX_ROUNDS: usize = 64;
         let mut unsaved = Vec::new();
+        // The chunk system can take a published chunk back for relighting, with its entities
+        // still live. Marked again after the drain, so they wait for the next tick.
+        let mut skipped_comparators = Vec::new();
+        let mut skipped_saves = Vec::new();
         // A comparator callback can change another entity, so drain until nothing is queued.
         for _ in 0..MAX_ROUNDS {
             let mut batch: Vec<BlockPos> =
@@ -6156,21 +6167,28 @@ impl World {
             batch.sort_unstable_by_key(|pos| (pos.0.x, pos.0.z, pos.0.y));
             batch.dedup();
             for pos in batch {
+                // Taken under the shard lock, so not from an entity that moved to another world.
+                let taken = self
+                    .block_entities
+                    .get(&pos.chunk_position())
+                    .and_then(|live| {
+                        let be = live.get(&pos)?;
+                        Some((be.clone(), be.changes()?.take_pending()))
+                    });
                 // Removed or unloaded since it was queued.
-                let Some(be) = self.get_live_block_entity(&pos) else {
+                let Some((be, pending)) = taken else {
                     continue;
                 };
-                let Some(pending) = be.changes().map(BlockEntityChanges::take_pending) else {
-                    continue;
-                };
+                // Vanilla `BlockEntity.setChanged` -> `Level.updateNeighbourForOutputSignal`.
+                if pending.comparator {
+                    if let Some(state_id) = self.get_block_state_id_if_loaded(&pos) {
+                        self.update_neighbour_for_output_signal(&pos, state_id.to_block());
+                    } else {
+                        skipped_comparators.push(be.clone());
+                    }
+                }
                 if pending.unsaved {
                     unsaved.push(be);
-                }
-                // Vanilla `BlockEntity.setChanged` -> `Level.updateNeighbourForOutputSignal`.
-                if pending.comparator
-                    && let Some(state_id) = self.get_block_state_id_if_loaded(&pos)
-                {
-                    self.update_neighbour_for_output_signal(&pos, state_id.to_block());
                 }
             }
         }
@@ -6191,9 +6209,18 @@ impl World {
             .chunk_by(|a, b| a.get_position().chunk_position() == b.get_position().chunk_position())
         {
             let chunk_pos = group[0].get_position().chunk_position();
-            self.level.read_chunk_sync(&chunk_pos, |chunk| {
+            let written = self.level.read_chunk_sync(&chunk_pos, |chunk| {
                 self.write_block_entities_to_chunk(chunk, group);
             });
+            if written.is_none() {
+                skipped_saves.extend_from_slice(group);
+            }
+        }
+        for changes in skipped_comparators.iter().filter_map(|be| be.changes()) {
+            changes.mark_comparator();
+        }
+        for changes in skipped_saves.iter().filter_map(|be| be.changes()) {
+            changes.mark_unsaved();
         }
     }
 

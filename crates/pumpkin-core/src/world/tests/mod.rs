@@ -2905,6 +2905,96 @@ fn set_test_ticket(world: &super::World, chunk_pos: Vector2<i32>, add: bool) {
 }
 
 #[tokio::test]
+async fn a_stale_flush_keeps_the_changes_of_an_entity_that_moved_to_another_world()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+    use pumpkin_world::chunk::ChunkData;
+
+    let folders = [tempfile::tempdir()?, tempfile::tempdir()?];
+    let [old, new] = [0, 1].map(|i| crate::entity::ai::test_support::world(&folders[i]));
+    let chunks = [&old, &new].map(|world| {
+        let chunk = ChunkData::empty_sync(0, 0);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), chunk.clone());
+        chunk
+    });
+    let chest = Arc::new(ChestBlockEntity::new(BlockPos::new(3, 64, 3)));
+    old.add_block_entity(chest.clone());
+    // What a flush of the old world has gathered when the chest moves.
+    let gathered: [Arc<dyn BlockEntity>; 1] = [chest.clone()];
+    old.remove_block_entity(&chest.position);
+    new.add_block_entity(chest.clone());
+    new.flush_block_entities();
+
+    chest.set_stack(0, ItemStack::new(5, &Item::DIAMOND));
+    old.write_block_entities_to_chunk(&chunks[0], &gathered);
+    assert!(chest.is_dirty(), "only the owning world clears the flag");
+    new.flush_block_entities();
+
+    assert!(!chest.is_dirty());
+    let saved = |chunk: &ChunkData| {
+        let pending = chunk.pending_block_entities.lock().unwrap();
+        pending
+            .get(&chest.position)
+            .map(|nbt| ChestBlockEntity::from_nbt(nbt, chest.position))
+    };
+    assert!(saved(&chunks[0]).is_none());
+    assert_eq!(
+        saved(&chunks[1]).map(|chest| chest.get_stack(0).item_count),
+        Some(5)
+    );
+    old.level.shutdown().await;
+    new.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn changes_in_an_unpublished_chunk_are_flushed_once_it_is_back()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+    use pumpkin_world::chunk::ChunkData;
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let chunk_pos = Vector2::new(0, 0);
+    let chunk = ChunkData::empty_sync(0, 0);
+    let publish = || world.level.loaded_chunks.insert(chunk_pos, chunk.clone());
+    publish();
+    let chest = Arc::new(ChestBlockEntity::new(BlockPos::new(3, 64, 3)));
+    world.add_block_entity(chest.clone());
+    world.flush_block_entities();
+
+    // Relighting takes the chunk back while its block entities stay live.
+    world.level.loaded_chunks.remove(&chunk_pos);
+    chest.set_stack(0, ItemStack::new(5, &Item::DIAMOND));
+    for _ in 0..2 {
+        world.flush_block_entities();
+        assert!(chest.is_dirty() && chest.is_comparator_dirty());
+    }
+    publish();
+    world.flush_block_entities();
+
+    assert!(!chest.is_dirty() && !chest.is_comparator_dirty());
+    let saved = chunk
+        .pending_block_entities
+        .lock()
+        .unwrap()
+        .get(&chest.position)
+        .cloned()
+        .ok_or("missing saved chest")?;
+    let restored = ChestBlockEntity::from_nbt(&saved, chest.position);
+    assert_eq!(restored.get_stack(0).item_count, 5);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn stale_block_entity_snapshot_cannot_undo_a_save_or_removal()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
