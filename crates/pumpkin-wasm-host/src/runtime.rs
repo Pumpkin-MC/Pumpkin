@@ -576,21 +576,9 @@ pub async fn on_unload(
         .shutdown(move |mut guest| {
             Box::pin(async move {
                 let plugin = guest_exports::<crate::Plugin>(&plugin_instance)?;
-                let (context_res, context_rep) = guest.with(|mut store| {
-                    let resource = store.data_mut().add(context)?;
-                    let rep = resource.rep();
-                    Ok::<_, wasmtime::Error>((resource, rep))
-                })?;
-
-                let result = plugin.call_on_unload(&mut guest, context_res).await;
-
-                guest.with(|mut store| {
-                    let _ = store.data_mut().resource_table.delete::<Arc<Context>>(
-                        wasmtime::component::Resource::new_own(context_rep),
-                    );
-                });
-
-                result
+                let context_res = guest.with(|mut store| store.data_mut().add(context))?;
+                // The guest owns the context once lowered, including its destruction.
+                plugin.call_on_unload(&mut guest, context_res).await
             })
         })
         .await

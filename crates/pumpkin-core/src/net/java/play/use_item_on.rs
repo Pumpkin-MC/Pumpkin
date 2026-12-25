@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use crate::item::registry::should_try_block_placement;
+use crate::block::BlockPlaceContext;
+use crate::item::registry::{should_defer_use_on_stat, should_try_block_placement};
 use pumpkin_data::block_properties::BlockProperties;
 use pumpkin_inventory::Inventory;
 
@@ -36,6 +37,17 @@ impl JavaClient {
             return Err(BlockPlacingError::InvalidHand);
         };
 
+        let world = player.world();
+        if world.is_in_spawn_protection(player, &position) {
+            player.send_system_message(&TextComponent::translate_cross(
+                pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
+                pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
+                [TextComponent::text(player.gameprofile.name.clone())],
+            ));
+            player.sync_block_state(&world, position);
+            return Ok(());
+        }
+
         if player.gamemode.load() == GameMode::Spectator {
             let entity = &player.get_entity();
             let world = entity.world.load_full();
@@ -54,7 +66,7 @@ impl JavaClient {
                 server;
                 event;
                 'cancelled: {
-                    player.sync_block_state(&world, position);
+                    resend_use_item_on(player, &world, position, face);
                     return Ok(());
                 }
             }}
@@ -90,7 +102,7 @@ impl JavaClient {
             server;
             event;
             'cancelled: {
-                player.sync_block_state(&world, position);
+                resend_use_item_on(player, &world, position, face);
                 return Ok(());
             }
         }}
@@ -102,9 +114,16 @@ impl JavaClient {
 
         let inventory = player.inventory();
         let mut item = inventory.get_stack_in_hand(hand);
-        // TODO: vanilla ItemStack.useOn awards ITEM_USED after Item.useOn, only on a successful item interaction
-        if !item.is_empty() {
-            player.increment_stat(StatisticCategory::Used, item.item.id as i32, 1);
+        let defer_item_stat =
+            !item.is_empty() && should_defer_use_on_stat(world.get_block(&position));
+        // TODO: move the remaining blocks to their own use statistics before deferring all items.
+        if !defer_item_stat
+            && !item.is_empty()
+            && server
+                .item_registry
+                .should_record_use_on(item.item, || world.get_block(&position))
+        {
+            crate::item::record_item_use(player, item.item);
         }
         if !Arc::ptr_eq(&player.world(), &world) {
             return Ok(());
@@ -173,9 +192,9 @@ impl JavaClient {
         // TODO: reject unloaded target (get_block_state_id_if_loaded), teleport may unload it
         // fresh block: event and block handlers may change it
         let block = world.get_block(&position);
-        let item_result = server
-            .item_registry
-            .use_on_block(&mut item, player, position, face, cursor_pos, block, server);
+        let item_result = server.item_registry.use_on_block_with_hand(
+            &mut item, player, position, face, cursor_pos, block, server, hand,
+        );
 
         // use_on_block may have moved the player, skip placement and old-world reads
         let still_in_world = Arc::ptr_eq(&player.world(), &world);
@@ -184,15 +203,13 @@ impl JavaClient {
             // Check if the item is a block, because not every item can be placed :D
             let item_id = item.item.id;
             if let Some(block) = Block::from_item_id(item_id) {
-                should_try_decrement = Self::run_is_block_place(
-                    player,
-                    block,
-                    server,
-                    use_item_on,
-                    position,
-                    face,
-                    &item,
-                )?;
+                let place_context = BlockPlaceContext {
+                    clicked_pos: position,
+                    clicked_face: face,
+                    cursor_pos,
+                };
+                should_try_decrement =
+                    Self::run_is_block_place(player, block, server, &place_context, &item)?;
             }
         }
 
@@ -202,6 +219,10 @@ impl JavaClient {
             if player.gamemode.load() != GameMode::Creative {
                 item.decrement(1);
             }
+        }
+
+        if defer_item_stat && (should_try_decrement || item_result.consumes_action()) {
+            crate::item::record_item_use(player, before.item);
         }
 
         // placement events may also have moved the player
@@ -283,20 +304,14 @@ impl JavaClient {
         player: &Arc<Player>,
         block: &'static Block,
         server: &Arc<Server>,
-        use_item_on: &SUseItemOn,
-        location: BlockPos,
-        face: BlockDirection,
+        place_context: &BlockPlaceContext,
         held_stack: &ItemStack,
     ) -> Result<bool, BlockPlacingError> {
-        match server.block_registry.place_block(
-            player,
-            block,
-            server,
-            use_item_on,
-            location,
-            face,
-            held_stack,
-        ) {
+        let placement_world = player.world();
+        match server
+            .block_registry
+            .place_block(player, block, server, place_context, held_stack)
+        {
             Ok(Some((final_block_pos, new_state))) => {
                 player.try_send_client_packet(&CBlockUpdate::new(
                     final_block_pos,
@@ -304,7 +319,15 @@ impl JavaClient {
                 ));
                 Ok(true)
             }
-            Ok(None) => Ok(false),
+            Ok(None) => {
+                resend_use_item_on(
+                    player,
+                    &placement_world,
+                    place_context.clicked_pos,
+                    place_context.clicked_face,
+                );
+                Ok(false)
+            }
             Err(crate::block::registry::BlockPlacingError::InvalidGamemode) => {
                 Err(BlockPlacingError::InvalidGamemode)
             }
@@ -313,6 +336,17 @@ impl JavaClient {
             }
         }
     }
+}
+
+/// Resends the clicked block and the one next to it, like the end of `handleUseItemOn`.
+fn resend_use_item_on(
+    player: &Player,
+    world: &Arc<World>,
+    position: BlockPos,
+    face: BlockDirection,
+) {
+    player.sync_block_state(world, position);
+    player.sync_block_state(world, position.offset(face.to_offset()));
 }
 
 fn trigger_item_used_on_block_advancement(
@@ -360,7 +394,8 @@ fn sync_used_hand_item(
 
     // Broadcast the break entity status before the slot sync; the client
     // needs the old item texture in the slot for break particles.
-    if before.is_damageable() && stack.is_empty() {
+    // A transferred tool keeps its item ID at count zero. Durability breakage clears it.
+    if before.is_damageable() && stack.is_empty() && after.item == &Item::AIR {
         let slot = if matches!(hand, Hand::Right) {
             &EquipmentSlot::MAIN_HAND
         } else {
@@ -381,4 +416,471 @@ fn sync_used_hand_item(
     };
     inventory.set_stack(slot_index, stack.clone());
     player.sync_hand_slot(slot_index, stack);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use crate::plugin::block::block_place::BlockPlaceEvent;
+    use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
+    use crate::test_support::TestServer;
+    use pumpkin_data::{
+        item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION,
+        packet::clientbound::play::BLOCK_UPDATE,
+    };
+    use pumpkin_protocol::{
+        codec::var_int::VarInt, java::client::play::CKeepAlive,
+        java::packet_decoder::TCPNetworkDecoder, ser::NetworkReadExt,
+    };
+    use pumpkin_util::permission::PermissionLvl;
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct CancelInteract(AtomicBool);
+    impl EventRwHandler<PlayerInteractEvent> for CancelInteract {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerInteractEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move { event.cancelled = self.0.load(Ordering::Relaxed) })
+        }
+    }
+
+    struct CancelPlace(AtomicBool, AtomicUsize);
+    impl EventRwHandler<BlockPlaceEvent> for CancelPlace {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPlaceEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.1.fetch_add(1, Ordering::Relaxed);
+                event.cancelled = self.0.load(Ordering::Relaxed);
+            })
+        }
+    }
+
+    struct SwitchWorld(AtomicBool, Arc<World>);
+    impl EventRwHandler<BlockPlaceEvent> for SwitchWorld {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPlaceEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.0.load(Ordering::Relaxed) {
+                    event.cancelled = true;
+                    event
+                        .player
+                        .living_entity
+                        .entity
+                        .world
+                        .store(self.1.clone());
+                }
+            })
+        }
+    }
+
+    fn start_offhand_brushing(
+        server: &Arc<Server>,
+        player: &Arc<Player>,
+        pos: BlockPos,
+    ) -> Result<ItemStack, Box<dyn std::error::Error>> {
+        use pumpkin_nbt::compound::NbtCompound;
+
+        let world = player.world();
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &pos.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(
+            &pos,
+            Block::SUSPICIOUS_SAND.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let mut tag = NbtCompound::new();
+        tag.put_string("LootTable", "minecraft:archaeology/desert_pyramid".into());
+        tag.put_int("LootTableSeed", 1);
+        assert_eq!(world.load_block_entity_nbt(pos, &tag), Some(true));
+        player.set_client_loaded(true);
+        player.permission_lvl.store(PermissionLvl::Four);
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_player(player);
+        player.teleport(Vector3::new(8.5, 64.0, 11.5), None, None, player.world());
+        player.get_entity().set_rotation(180.0, 0.0);
+        let brush = ItemStack::new(1, &Item::BRUSH);
+        player
+            .inventory
+            .set_stack_in_hand(Hand::Left, brush.clone());
+        let packet = SUseItemOn {
+            hand: VarInt(1),
+            position: pos,
+            face: VarInt(BlockDirection::South.to_index().into()),
+            cursor_pos: Vector3::new(0.5, 0.5, 1.0),
+            inside_block: false,
+            is_against_world_border: false,
+            sequence: VarInt(1),
+        };
+        player
+            .client
+            .java()
+            .ok_or("missing client")?
+            .handle_use_item_on(player, &packet, server)?;
+        assert_eq!(
+            player.living_entity.item_use_time.load(Ordering::Relaxed),
+            200
+        );
+        Ok(brush)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn spectator_switch_stops_brushing() -> Result<(), Box<dyn std::error::Error>> {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Spectator")?;
+        let pos = BlockPos::new(8, 65, 8);
+        start_offhand_brushing(&server, &player, pos)?;
+        assert!(player.set_gamemode(GameMode::Spectator));
+        assert_eq!(
+            player.living_entity.item_use_time.load(Ordering::Relaxed),
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn brush_offhand_excavates_seeded_loot_on_tenth_stroke()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::SuspiciousSandLikeProperties;
+        use pumpkin_nbt::compound::NbtCompound;
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Excavator")?;
+        let pos = BlockPos::new(8, 65, 8);
+        let brush = start_offhand_brushing(&server, &player, pos)?;
+        let tick = |time| {
+            world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .load_from(0, i64::from(time));
+            server
+                .item_registry
+                .on_use_tick(&brush, player.as_ref(), 201 - time);
+        };
+        let stage =
+            || SuspiciousSandLikeProperties::from_state_id(world.get_block_state_id(&pos)).dusted;
+        tick(4);
+        assert_eq!(stage(), 0);
+        for (time, expected) in [
+            (5, 1),
+            (15, 1),
+            (25, 2),
+            (35, 2),
+            (45, 2),
+            (55, 3),
+            (65, 3),
+            (75, 3),
+            (85, 3),
+        ] {
+            tick(time);
+            assert_eq!(stage(), expected, "tick {time}");
+        }
+        assert!(
+            player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .progress
+                .map
+                .get(pumpkin_data::advancement::Advancement::ADVENTURE_SALVAGE_SHERD)
+                .is_some_and(|progress| progress
+                    .get_completed_criteria()
+                    .any(|key| &*key == "desert_pyramid"))
+        );
+        let entity = world.get_block_entity(&pos).ok_or("missing brushable")?;
+        let update = entity.chunk_data_nbt().ok_or("missing update")?;
+        assert_eq!(update.get_byte("hit_direction"), Some(3));
+        assert_eq!(
+            update
+                .get_compound("item")
+                .and_then(|item| item.get_string("id")),
+            Some("minecraft:tnt")
+        );
+        let mut save = NbtCompound::new();
+        entity.write_nbt(&mut save);
+        assert!(save.get("LootTable").is_none());
+        assert!(save.get_compound("item").is_some());
+        assert_eq!(
+            player.inventory.get_stack_in_hand(Hand::Left).get_damage(),
+            0
+        );
+        tick(95);
+        assert_eq!(world.get_block(&pos).id, Block::SAND.id);
+        assert_eq!(
+            player.inventory.get_stack_in_hand(Hand::Left).get_damage(),
+            1
+        );
+        let drops = world.get_nearby_entities(pos.to_centered_f64(), 2.0);
+        assert_eq!(drops.len(), 1);
+        let drop = drops.values().next().ok_or("missing drop")?;
+        assert_eq!(drop.get_entity().pos.load(), Vector3::new(8.5, 65.625, 9.5));
+        assert_eq!(drop.get_entity().velocity.load(), Vector3::default());
+        player.get_entity().set_rotation(0.0, 0.0);
+        tick(96);
+        assert_eq!(
+            player.living_entity.item_use_time.load(Ordering::Relaxed),
+            0
+        );
+        Ok(())
+    }
+
+    fn use_on_top(position: BlockPos) -> SUseItemOn {
+        SUseItemOn {
+            hand: VarInt(0),
+            position,
+            face: VarInt(BlockDirection::Up.to_index().into()),
+            cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+            inside_block: false,
+            is_against_world_border: false,
+            sequence: VarInt(1),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sign_formatting_and_applicator_statistics() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::entities::sign::SignEntityRef;
+        use pumpkin_data::{
+            packet::clientbound::play::OPEN_SIGN_EDITOR, statistic::StatisticCategory,
+        };
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "SignWriter")?;
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &pos.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        player.set_client_loaded(true);
+        player.permission_lvl.store(PermissionLvl::Four);
+        player.teleport(Vector3::new(8.5, 64.0, 10.5), None, None, player.world());
+        player.get_entity().set_rotation(180.0, 35.0);
+        let client = player.client.java().ok_or("missing Java client")?;
+        player
+            .inventory()
+            .set_stack(0, ItemStack::new(1, &Item::OAK_SIGN));
+        client.handle_use_item_on(&player, &use_on_top(pos.down()), &server)?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        assert!(client.try_send_packet(&CKeepAlive::new(1)));
+        let packets =
+            test_support::read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 1)
+                .await?;
+        let open = packets
+            .iter()
+            .position(|p| p.id == OPEN_SIGN_EDITOR.0)
+            .ok_or("missing sign editor")?;
+        assert!(packets[..open].iter().any(|p| p.id == BLOCK_UPDATE.0
+            && p.payload.as_ref().get_block_pos(&CURRENT_MC_VERSION).ok() == Some(pos)));
+        client.handle_sign_update(
+            &player,
+            &SUpdateSign {
+                location: pos,
+                is_front_text: true,
+                line_1: "§Aaa§o§rΩ§x§§4終§",
+                line_2: "",
+                line_3: "",
+                line_4: "",
+            },
+        );
+        let live = world.get_block_entity(&pos).ok_or("missing sign")?;
+        let sign = SignEntityRef::from_block_entity(&*live).ok_or("wrong sign type")?;
+        assert_eq!(
+            serde_json::from_str::<pumpkin_util::text::TextComponent>(
+                &sign.front_text().get_message(0, false)
+            )?
+            .get_text(),
+            "aaΩ§x§終§"
+        );
+        player
+            .inventory()
+            .set_stack(0, ItemStack::new(2, &Item::RED_DYE));
+        for _ in 0..2 {
+            client.handle_use_item_on(&player, &use_on_top(pos), &server)?;
+            assert_eq!(
+                player.get_stat(StatisticCategory::Used, i32::from(Item::RED_DYE.id)),
+                1
+            );
+            assert_eq!(player.inventory().get_stack(0).item_count, 1);
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pot_insertion_counts_only_accepted_items_and_never_breaks_tools()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::statistic::StatisticCategory;
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "PotUser")?;
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &pos,
+            Block::DECORATED_POT.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        player.set_client_loaded(true);
+        player.permission_lvl.store(PermissionLvl::Four);
+        player.teleport(Vector3::new(8.5, 64.0, 10.5), None, None, player.world());
+        player.get_entity().set_rotation(180.0, 35.0);
+        let client = player.client.java().ok_or("missing Java client")?;
+        let tool = &Item::IRON_PICKAXE;
+        for item in [tool, &Item::EMERALD] {
+            player.inventory().set_stack(0, ItemStack::new(1, item));
+            client.handle_use_item_on(&player, &use_on_top(pos), &server)?;
+        }
+        assert_eq!(
+            player.get_stat(StatisticCategory::Used, i32::from(tool.id)),
+            1
+        );
+        assert_eq!(
+            player.get_stat(StatisticCategory::Broken, i32::from(tool.id)),
+            0
+        );
+        assert_eq!(
+            player.get_stat(StatisticCategory::Used, i32::from(Item::EMERALD.id)),
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_placement_resends_clicked_and_neighbour_block()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "Builder")?;
+        let cancel_interact = Arc::new(CancelInteract(AtomicBool::new(false)));
+        let cancel_place = Arc::new(CancelPlace(AtomicBool::new(false), AtomicUsize::new(0)));
+        server.plugin_manager.register_blocking(
+            cancel_interact.clone(),
+            EventPriority::Normal,
+            None,
+        );
+        server
+            .plugin_manager
+            .register_blocking(cancel_place.clone(), EventPriority::Normal, None);
+
+        let switch_world = Arc::new(SwitchWorld(
+            AtomicBool::new(false),
+            server.create_world(
+                "other-world".into(),
+                pumpkin_data::dimension::Dimension::THE_NETHER.clone(),
+            ),
+        ));
+        server
+            .plugin_manager
+            .register_blocking(switch_world.clone(), EventPriority::Normal, None);
+
+        let clicked = BlockPos::new(8, 63, 8);
+        let neighbour = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(clicked.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &clicked,
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        player.set_client_loaded(true);
+        player.permission_lvl.store(PermissionLvl::Four);
+        player
+            .inventory()
+            .set_stack(0, ItemStack::new(8, &Item::STONE));
+        player.teleport(Vector3::new(8.5, 65.0, 9.5), None, None, player.world());
+
+        let client = player.client.java().ok_or("missing Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packet = SUseItemOn {
+            hand: VarInt(0),
+            position: clicked,
+            face: VarInt(BlockDirection::Up.to_index().into()),
+            cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+            inside_block: false,
+            is_against_world_border: false,
+            sequence: VarInt(1),
+        };
+
+        for (marker, cancel, switches_world) in [
+            (1, &cancel_interact.0, false),
+            (2, &cancel_place.0, false),
+            (3, &switch_world.0, true),
+        ] {
+            cancel.store(true, Ordering::Relaxed);
+            // drop what the setup sent so only the answer to the click is read
+            assert!(client.try_send_packet(&CKeepAlive::new(marker)));
+            test_support::read_java_packets_through_marker(
+                &mut decoder,
+                CURRENT_MC_VERSION,
+                marker,
+            )
+            .await?;
+
+            client.handle_use_item_on(&player, &packet, &server)?;
+
+            assert!(client.try_send_packet(&CKeepAlive::new(marker + 10)));
+            let resent: Vec<BlockPos> = test_support::read_java_packets_through_marker(
+                &mut decoder,
+                CURRENT_MC_VERSION,
+                marker + 10,
+            )
+            .await?
+            .iter()
+            .filter(|p| p.id == BLOCK_UPDATE.0)
+            .map(|p| p.payload.as_ref().get_block_pos(&CURRENT_MC_VERSION))
+            .collect::<Result<_, _>>()?;
+            if switches_world {
+                assert!(
+                    resent.is_empty(),
+                    "blocks of another world resent: {resent:?}"
+                );
+                player.living_entity.entity.world.store(world.clone());
+            } else {
+                assert!(
+                    resent.contains(&clicked),
+                    "clicked block not resent: {resent:?}"
+                );
+                assert!(
+                    resent.contains(&neighbour),
+                    "neighbour not resent after cancel {marker}: {resent:?}"
+                );
+            }
+            cancel.store(false, Ordering::Relaxed);
+        }
+        assert_eq!(cancel_place.1.load(Ordering::Relaxed), 2);
+        assert_eq!(world.get_block(&neighbour), &Block::AIR);
+        server.shutdown().await;
+        Ok(())
+    }
 }

@@ -135,6 +135,203 @@ pub(super) async fn test_team_join_moves_membership(test: GameTestContext) -> Ga
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the criteria share the same two-player command fixture"
+)]
+pub(super) async fn test_scoreboard_automatic_criteria(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    use std::sync::atomic::Ordering;
+
+    use pumpkin_protocol::java::client::play::RenderType;
+
+    test.set_dimensions(5, 3, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let source = test
+        .spawn_simulated_player(
+            "CriteriaSource",
+            Vector3::new(1.5, 1.0, 1.5),
+            GameMode::Survival,
+        )
+        .await?;
+    let target = test
+        .spawn_simulated_player(
+            "CriteriaTarget",
+            Vector3::new(3.5, 1.0, 3.5),
+            GameMode::Survival,
+        )
+        .await?;
+    source.set_permission_level(PermissionLvl::Four)?;
+
+    let world = server_world(&test)?;
+    let player = world
+        .get_player_by_id(source.entity_id())
+        .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
+    let prefix = source.name().to_string();
+    let name = |criterion: &str| format!("{prefix}_{criterion}");
+    let objectives = [
+        ("hp", "health"),
+        ("food", "food"),
+        ("air", "air"),
+        ("armor", "armor"),
+        ("xp", "xp"),
+        ("level", "level"),
+        ("jumps", "minecraft.custom:minecraft.jump"),
+        ("deaths", "deathCount"),
+        ("kills", "totalKillCount"),
+        ("players", "playerKillCount"),
+        ("teamkill", "teamkill.blue"),
+        ("killedbyteam", "killedByTeam.red"),
+        ("killedplayer", "minecraft.killed:minecraft.player"),
+        ("since_death", "minecraft.custom:minecraft.time_since_death"),
+    ];
+    for (short, criterion) in objectives {
+        source.run_command(&format!(
+            "scoreboard objectives add {} {criterion}",
+            name(short)
+        ))?;
+    }
+    for criterion in [
+        "unknown",
+        "teamkill.chartreuse",
+        "minecraft.mined:minecraft.missing",
+    ] {
+        test.assert_true(
+            source
+                .run_command(&format!(
+                    "scoreboard objectives add {} {criterion}",
+                    name("invalid")
+                ))
+                .is_err(),
+            format!("The command accepted invalid criterion {criterion}"),
+        )?;
+    }
+    {
+        let board = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        test.assert_true(
+            board
+                .get_objective(&name("hp"))
+                .is_some_and(|objective| objective.render_type == RenderType::Hearts),
+            "Health did not default to hearts",
+        )
+    }?;
+    test.assert_true(
+        source
+            .run_command(&format!("scoreboard players set @s {} 30", name("hp")))
+            .is_err(),
+        "The health criterion allowed a command to write its score",
+    )?;
+
+    let red_team = name("red");
+    let blue_team = name("blue");
+    for command in [
+        format!("team add {red_team}"),
+        format!("team add {blue_team}"),
+        format!("team modify {red_team} color red"),
+        format!("team modify {blue_team} color blue"),
+        format!("team join {red_team} @s"),
+        format!("team join {blue_team} {}", target.name()),
+        format!("scoreboard players set @s {} 5", name("jumps")),
+        format!(
+            "scoreboard players set {} {} 9",
+            target.name(),
+            name("since_death")
+        ),
+        "damage @s 5.5 minecraft:generic".to_string(),
+        "effect give @s minecraft:absorption 30 0 true".to_string(),
+        "attribute @s minecraft:armor base set 5".to_string(),
+        "experience add @s 7 points".to_string(),
+        "experience set @s 4 levels".to_string(),
+    ] {
+        source.run_command(&command)?;
+    }
+    player.hunger_manager.level.store(12);
+    player.breath_manager.air_supply.store(1, Ordering::Relaxed);
+    player.jump();
+
+    let live_prefix = prefix.clone();
+    let holder = source.name().to_string();
+    test.start_sequence()
+        .then_wait_until(move |test| {
+            let holder = holder.clone();
+            let prefix = live_prefix.clone();
+            async move {
+                let world = server_world(&test)?;
+                let board = world
+                    .scoreboard
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for (name, expected) in [
+                    ("hp", 19),
+                    ("food", 12),
+                    ("armor", 5),
+                    ("xp", 7),
+                    ("level", 4),
+                    ("jumps", 6),
+                ] {
+                    let score = board.get_score_value(&holder, &format!("{prefix}_{name}"));
+                    test.assert_true(
+                        score == Some(expected),
+                        format!("{name} was {score:?}, expected {expected}"),
+                    )?;
+                }
+                test.assert_true(
+                    board
+                        .get_score_value(&holder, &format!("{prefix}_air"))
+                        .is_some_and(|air| air < 300),
+                    "Air score did not follow the player's breath",
+                )
+            }
+        })
+        .then_execute(move |test| {
+            let source = source.clone();
+            let target = target.clone();
+            let prefix = prefix.clone();
+            let red_team = red_team.clone();
+            let blue_team = blue_team.clone();
+            async move {
+                source.run_command(&format!(
+                    "damage {} 100 minecraft:player_attack by @s",
+                    target.name()
+                ))?;
+                {
+                    let world = server_world(&test)?;
+                    let board = world
+                        .scoreboard
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for (holder, name, expected) in [
+                        (source.name(), "kills", 1),
+                        (source.name(), "players", 1),
+                        (source.name(), "teamkill", 1),
+                        (source.name(), "killedplayer", 1),
+                        (target.name(), "killedbyteam", 1),
+                        (target.name(), "deaths", 1),
+                        (target.name(), "since_death", 0),
+                    ] {
+                        let score = board.get_score_value(holder, &format!("{prefix}_{name}"));
+                        test.assert_true(
+                            score == Some(expected),
+                            format!("{name} was {score:?}, expected {expected}"),
+                        )?;
+                    }
+                }
+                for (name, _) in objectives {
+                    source.run_command(&format!("scoreboard objectives remove {prefix}_{name}"))?;
+                }
+                source.run_command(&format!("team remove {red_team}"))?;
+                source.run_command(&format!("team remove {blue_team}"))?;
+                Ok(())
+            }
+        })
+        .then_succeed();
+    Ok(())
+}
+
 pub(super) async fn test_spreadplayers_lands_under_height_limit(
     test: GameTestContext,
 ) -> GameTestResult<()> {

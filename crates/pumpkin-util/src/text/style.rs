@@ -69,6 +69,24 @@ pub struct Style {
 }
 
 impl Style {
+    /// Reads a style from its SNBT representation.
+    pub fn from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Result<Self, serde::de::value::Error> {
+        if !matches!(tag, pumpkin_nbt::tag::NbtTag::Compound(_)) {
+            return Err(serde::de::Error::custom("Expected a style compound"));
+        }
+        Self::deserialize(super::nbt_de::TagDeserializer(tag))
+    }
+
+    /// Encodes the style without text content for a scoreboard number format.
+    #[must_use]
+    pub fn to_nbt_compound(&self) -> pumpkin_nbt::NbtCompound {
+        let mut component = super::TextComponent::empty();
+        *component.0.style = self.clone();
+        let mut compound = component.0.to_nbt_compound();
+        compound.child_tags.remove("text");
+        compound
+    }
+
     /// Returns `true` if no styling options are set.
     #[must_use]
     pub const fn is_empty(&self) -> bool {

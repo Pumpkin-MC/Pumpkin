@@ -637,6 +637,26 @@ mod tests {
     }
 
     #[test]
+    fn team_filters_allow_repeated_exclusions_only() {
+        for (input, valid) in [
+            ("@e[team=!red,team=!blue]", true),
+            ("@e[team=!,team=!blue]", true),
+            ("@e[team=!red,team=blue]", false),
+            ("@e[team=red,team=!blue]", false),
+            ("@e[team=red,team=blue]", false),
+        ] {
+            let mut reader = StringReader::new(input);
+            assert_eq!(
+                EntitySelectorParser::new(&mut reader, true)
+                    .parse_and_consume()
+                    .is_ok(),
+                valid,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
     fn parse_predicate_option() {
         assert!(parse("@e[predicate=minecraft:tool/can_shear]"));
         assert!(parse("@e[predicate=!minecraft:tool/can_shear]"));
