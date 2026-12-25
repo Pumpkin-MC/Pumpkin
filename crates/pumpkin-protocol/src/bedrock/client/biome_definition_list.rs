@@ -6,7 +6,6 @@ use pumpkin_macros::packet;
 use crate::serial::PacketWrite;
 
 /// Sent by the server to synchronize all available biome definitions and properties with the client.
-// TODO: Also send the biomes of datapacks and plugins, the generated list only has the vanilla ones.
 #[packet(122)]
 pub struct CBiomeDefinitionList;
 

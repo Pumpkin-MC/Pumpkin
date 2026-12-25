@@ -4,6 +4,7 @@ use pumpkin_util::math::vector3::Vector3;
 /// An event that occurs when a lightning bolt strikes in a world.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct LightningStrikeEvent {
     /// The location of the strike.
     pub position: Vector3<f64>,

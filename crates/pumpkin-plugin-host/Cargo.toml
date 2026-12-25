@@ -1,0 +1,33 @@
+[package]
+name = "pumpkin-plugin-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+bytes.workspace = true
+postcard.workspace = true
+pumpkin-config.workspace = true
+pumpkin-core.workspace = true
+pumpkin-data.workspace = true
+pumpkin-inventory.workspace = true
+pumpkin-macros.workspace = true
+pumpkin-nbt.workspace = true
+pumpkin-protocol.workspace = true
+pumpkin-util.workspace = true
+pumpkin-world.workspace = true
+rand.workspace = true
+ref-cast.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sysinfo.workspace = true
+time = { workspace = true, features = ["formatting", "parsing", "macros", "local-offset"] }
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+tracing-serde-structured.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

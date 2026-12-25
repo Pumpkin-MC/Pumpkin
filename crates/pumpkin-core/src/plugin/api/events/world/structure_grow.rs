@@ -23,6 +23,7 @@ pub enum TreeType {
 /// An event that occurs when a structure (like a tree or mushroom) grows.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct StructureGrowEvent {
     /// The origin block position where growth started.
     pub block_pos: BlockPos,

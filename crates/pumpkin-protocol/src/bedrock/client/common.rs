@@ -2,7 +2,7 @@ use pumpkin_util::GameMode;
 
 use crate::{codec::var_long::VarLong, serial::PacketWrite};
 
-/// The platform shown for a player. The protocol of 1.26.70 has no other values.
+/// Operating system or client platform identifier reported by the client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PacketWrite)]
 #[repr(i32)]
 pub enum BuildPlatform {
@@ -11,11 +11,15 @@ pub enum BuildPlatform {
     Ios = 2,
     Osx = 3,
     Amazon = 4,
+    GearVr = 5,
+    Uwp = 7,
     Win32 = 8,
     Dedicated = 9,
+    TvOs = 10,
     Sony = 11,
     Nintendo = 12,
     Xbox = 13,
+    WindowsPhone = 14,
     Linux = 15,
 }
 
@@ -118,7 +122,7 @@ pub struct ActorLink {
     pub ridden_unique_id: VarLong,
     /// Unique entity ID of the passenger / rider.
     pub rider_unique_id: VarLong,
-    /// 0 removes the link, 1 is the rider in control, 2 any other passenger.
+    /// Type of link (e.g. 0 for passenger, 1 for vehicle).
     pub link_type: u8,
     /// Whether the link takes effect immediately without smooth transition.
     pub immediate: bool,

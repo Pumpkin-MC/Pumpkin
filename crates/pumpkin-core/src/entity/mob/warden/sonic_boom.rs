@@ -153,9 +153,7 @@ fn fire(mob: &dyn Mob, target: &dyn EntityBase) {
     };
     for i in 1..(length.floor() as i32 + 7) {
         let point = origin + direction * f64::from(i);
-        let particle = CSonicExplosion {
-            position: point.to_f32_lossy(),
-        };
+        let particle = CSonicExplosion(point.to_f32_lossy());
         for player in world.players.load().iter() {
             if !super::in_particle_range(player, point) {
                 continue;

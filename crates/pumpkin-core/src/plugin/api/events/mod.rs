@@ -1,23 +1,3 @@
-// TODO: plugins can listen to these events, but the server never fires them: ArrowBodyCountChange,
-// AsyncPlayerChat, BatToggleSleep, BlockDispenseArmor, BlockDispenseLoot, BlockFade,
-// BlockMultiPlace, BlockReceiveGame, ChunkLoad, ChunkSave, EnderDragonChangePhase,
-// EntityCombustByBlock, EntityCombustByEntity, EntityPortalEnter, EntityPortalExit, EntityRemove,
-// EntitySpellCast, EntityTargetBlock, EntityTargetLivingEntity, ExpBottle, FluidLevelChange,
-// HangingBreak, HangingBreakByEntity, HangingPlace, InventoryBlockStart, MapInitialize, PigZap,
-// PlayerArmorStandManipulate, PlayerExpCooldownChange, PlayerHideEntity, PlayerNameEntity,
-// PlayerPortal, PlayerPreLogin, PlayerShowEntity, SculkBloom, SheepDyeWool, SheepRegrowWool,
-// VaultDisplayItem, VillagerAcquireTrade, VillagerCareerChange, VillagerReplenishTrade,
-// VillagerReputationChange.
-
-// TODO: plugins can change these fields, but the server ignores the change: EntityPotionEffect
-// (duration, amplifier), EntityRegainHealth (amount), EntityDamage (type), PlayerDeath and
-// EntityDeath (experience, keep_inventory), EntityCombust (duration), ExplosionPrime (radius,
-// fire), HorseJump (power), PlayerItemMend, PlayerItemHeld (new_slot), PlayerKick (reason),
-// PlayerLinksSend (links), PlayerDropItem (count), PrepareAnvil, PrepareSmithing,
-// PrepareGrindstone and PrepareInventoryResult (results), PlayerRecipeBookClick, PlayerInput,
-// CauldronLevelChange (new_level), BlockSpread and EntityChangeBlock (new block), VehicleDamage
-// (damage), FurnaceSmelt (result), ServerCommand (command), SpawnChange.
-
 use std::any::Any;
 use std::sync::Arc;
 

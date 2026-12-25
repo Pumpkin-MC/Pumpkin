@@ -52,12 +52,7 @@ impl SyncedActorDataList {
         for (key, value) in other.0 {
             let value = match (self.0.get(&key), value) {
                 (Some(MetadataValue::Int64(base)), MetadataValue::Int64(extra))
-                    if matches!(
-                        key,
-                        entity_data_key::FLAGS
-                            | entity_data_key::FLAGS_TWO
-                            | entity_data_key::FLAGS_THREE
-                    ) =>
+                    if key == entity_data_key::FLAGS || key == entity_data_key::FLAGS_TWO =>
                 {
                     MetadataValue::Int64(base | extra)
                 }
@@ -98,14 +93,8 @@ impl SyncedActorDataList {
     pub fn set_actor_flag(&mut self, flag_index: u32, value: bool) {
         if flag_index < 64 {
             self.set_flag(entity_data_key::FLAGS, flag_index as u8, value);
-        } else if flag_index < 128 {
-            self.set_flag(entity_data_key::FLAGS_TWO, (flag_index - 64) as u8, value);
         } else {
-            self.set_flag(
-                entity_data_key::FLAGS_THREE,
-                (flag_index - 128) as u8,
-                value,
-            );
+            self.set_flag(entity_data_key::FLAGS_TWO, (flag_index - 64) as u8, value);
         }
     }
 }
@@ -407,8 +396,9 @@ pub mod entity_data_key {
     pub const AIM_ASSIST_PRIORITY_PRESET_ID: u32 = 136;
     pub const AIM_ASSIST_PRIORITY_CATEGORY_ID: u32 = 137;
     pub const AIM_ASSIST_PRIORITY_ACTOR_ID: u32 = 138;
-    pub const FLAGS_THREE: u32 = 139;
-    pub const NAMEPLATE_RENDER_DISTANCE_MAX: u32 = 140;
+    pub const ARROW_SHOOTER_ID: u32 = 139;
+    pub const FIREWORK_DIRECTION: u32 = 140;
+    pub const FIREWORK_SHOOTER_ID: u32 = 141;
 }
 
 pub mod entity_data_flag {
@@ -539,10 +529,7 @@ pub mod entity_data_flag {
     pub const BODY_ROTATION_ALWAYS_FOLLOWS_HEAD: u32 = 124;
     pub const CAN_USE_VERTICAL_MOVEMENT_ACTION: u32 = 125;
     pub const ROTATION_LOCKED_TO_VEHICLE: u32 = 126;
-    pub const USES_LEGACY_FRICTION: u32 = 127;
-    pub const USES_UNIFORM_AIR_DRAG: u32 = 128;
-    pub const NAMEPLATE_DEPTH_TESTED: u32 = 129;
-    pub const NOT_PICKABLE_FROM_INSIDE: u32 = 130;
+    pub const COUNT: u32 = 127;
 }
 
 #[cfg(test)]

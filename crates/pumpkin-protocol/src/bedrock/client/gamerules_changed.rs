@@ -21,31 +21,13 @@ pub struct GameRule {
     pub rule_value: RuleValue,
 }
 
-/// The typed value of a gamerule.
-#[derive(Clone, Copy, Debug, PartialEq)]
+// TODO: flesh out RuleValue
 pub enum RuleValue {
     Null,
-    Bool(bool),
-    Int(i32),
-    Float(f32),
 }
 
 impl PacketWrite for RuleValue {
     fn write<W: std::io::prelude::Write>(&self, writer: &mut W) -> Result<(), std::io::Error> {
-        match self {
-            Self::Null => VarUInt(0).write(writer),
-            Self::Bool(value) => {
-                VarUInt(1).write(writer)?;
-                value.write(writer)
-            }
-            Self::Int(value) => {
-                VarUInt(2).write(writer)?;
-                value.write(writer)
-            }
-            Self::Float(value) => {
-                VarUInt(3).write(writer)?;
-                value.write(writer)
-            }
-        }
+        VarUInt(0).write(writer)
     }
 }

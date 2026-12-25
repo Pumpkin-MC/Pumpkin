@@ -3,7 +3,7 @@ use std::str::FromStr;
 
 /// Wrapper type that serializes and deserializes an enum or value as its string representation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EnumAsStr<T>(pub T);
+pub struct EnumAsStr<T>(T);
 
 impl<T: FromStr> FromStr for EnumAsStr<T>
 where

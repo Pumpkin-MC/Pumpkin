@@ -84,26 +84,6 @@ pub struct EventRef<'a, E> {
     _kind: PhantomData<fn() -> E>,
 }
 
-impl EventRef<'_, PlayerTeleportEvent> {
-    /// Reads the requested rotation and cause of this teleport.
-    ///
-    /// # Errors
-    /// Returns [`EventAccessError`] if the host rejects the read.
-    pub fn teleport_details(&self) -> Result<TeleportDetails, EventAccessError> {
-        self.event.teleport_details().map_err(|()| EventAccessError)
-    }
-
-    /// Updates the rotation and cause without replacing the destination.
-    ///
-    /// # Errors
-    /// Returns [`EventAccessError`] for a read-only notification.
-    pub fn set_teleport_details(&self, details: TeleportDetails) -> Result<(), EventAccessError> {
-        self.event
-            .set_teleport_details(details)
-            .map_err(|()| EventAccessError)
-    }
-}
-
 impl<'a, E: EventKind> EventRef<'a, E> {
     fn new(event: &'a Event) -> Self {
         Self {
@@ -276,6 +256,7 @@ macro_rules! event_kinds {
     (
         by_value { $($vrecord:ident => $vvariant:ident, $vget:ident, $vset:ident;)* }
         by_ref { $($rrecord:ident => $rvariant:ident, $rget:ident, $rset:ident;)* }
+        extensions { $($erecord:ident => $eget:ident, $eset:ident, $etype:ident;)* }
     ) => {
         $(
             pub use crate::host::event::$vrecord;
@@ -305,6 +286,26 @@ macro_rules! event_kinds {
 
                 fn set(self, event: &Event) -> Result<(), EventAccessError> {
                     event.$rset(&self).map_err(|()| EventAccessError)
+                }
+            }
+        )*
+
+        $(
+            impl EventRef<'_, $erecord> {
+                #[doc = concat!("Reads the [`", stringify!($etype), "`] added to this event after it was published.")]
+                ///
+                /// # Errors
+                /// Returns [`EventAccessError`] if the host rejects the read.
+                pub fn $eget(&self) -> Result<crate::host::event::$etype, EventAccessError> {
+                    self.event.$eget().map_err(|()| EventAccessError)
+                }
+
+                #[doc = concat!("Updates the [`", stringify!($etype), "`] without replacing the rest of the event.")]
+                ///
+                /// # Errors
+                /// Returns [`EventAccessError`] for a read-only notification.
+                pub fn $eset(&self, data: crate::host::event::$etype) -> Result<(), EventAccessError> {
+                    self.event.$eset(data).map_err(|()| EventAccessError)
                 }
             }
         )*

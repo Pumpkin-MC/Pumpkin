@@ -81,45 +81,41 @@ pub struct CStartGame {
     pub telemetry: ServerTelemetryData,
 }
 
-/// What the client shows about the server the player is joining.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PacketWrite)]
+#[derive(PacketWrite)]
 pub struct ServerJoinInformation {
-    pub gathering: Option<GatheringJoinInfo>,
-    pub store_entry_point: Option<StoreEntryPointInfo>,
-    pub presence: Option<PresenceInfo>,
-    pub managed_chat: Option<ManagedChatJoinInfo>,
+    gathering: Option<GatheringJoinInfo>,
+    store_entry_point: Option<StoreEntryPointInfo>,
+    presence: Option<PresenceInfo>,
+    managed_chat: Option<ManagedChatJoinInfo>,
 }
 
-/// Whether the server routes chat through Mojang Managed Chat.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PacketWrite)]
+#[derive(PacketWrite)]
 pub struct ManagedChatJoinInfo {
-    pub enabled: bool,
+    enabled: bool,
 }
 
-/// The gathering (experience) the player is joining.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PacketWrite)]
+#[derive(PacketWrite)]
 pub struct GatheringJoinInfo {
-    pub experience_id: Uuid,
-    pub experience_name: String,
-    pub world_id: Option<Uuid>,
-    pub world_name: Option<String>,
-    pub creator_id: String,
-    pub target_id: Option<Uuid>,
-    pub scenario_id: Option<String>,
-    pub server_id: Option<String>,
+    experience_id: Uuid,
+    experience_name: String,
+    experience_world_id: Uuid,
+    experience_world_name: String,
+    creator_id: String,
+    unknown_uuid_1: Uuid,
+    unknown_uuid_2: Uuid,
+    server_id: String,
 }
 
-/// The store page the client offers for this server.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PacketWrite)]
+#[derive(PacketWrite)]
 pub struct StoreEntryPointInfo {
-    pub store_id: String,
-    pub store_name: String,
+    store_id: String,
+    store_name: String,
 }
 
-/// Overrides the rich presence the client picks itself.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PacketWrite)]
+#[derive(PacketWrite)]
 pub struct PresenceInfo {
-    pub rich_presence_id: Option<String>,
+    experience_name: String,
+    world_name: String,
 }
 
 #[derive(PacketWrite)]
@@ -191,7 +187,7 @@ pub struct LevelSettings {
     pub new_nether: bool,
     pub edu_shared_uri_button_name: String,
     pub edu_shared_uri_link_uri: String,
-    pub override_force_experimental_gameplay: Option<bool>,
+    pub override_force_experimental_gameplay_has_value: bool,
     pub chat_restriction_level: i8,
     pub disable_player_interactions: bool,
     pub server_editor_connection_policy: VarInt,

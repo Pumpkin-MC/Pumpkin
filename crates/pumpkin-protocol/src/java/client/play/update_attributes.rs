@@ -13,11 +13,11 @@ use crate::{ClientPacket, ServerPacket};
 #[java_packet(UPDATE_ATTRIBUTES)]
 pub struct CUpdateAttributes {
     pub entity_id: VarInt,
-    pub properties: Vec<AttributeProperty>,
+    pub properties: Vec<Property>,
 }
 
 #[derive(Debug, PartialEq, Clone)]
-pub struct AttributeProperty {
+pub struct Property {
     pub id: VarInt,
     pub value: f64,
     pub modifiers: Vec<AttributeModifier>,
@@ -32,7 +32,7 @@ pub struct AttributeModifier {
 
 impl CUpdateAttributes {
     #[must_use]
-    pub const fn new(entity_id: VarInt, properties: Vec<AttributeProperty>) -> Self {
+    pub const fn new(entity_id: VarInt, properties: Vec<Property>) -> Self {
         Self {
             entity_id,
             properties,
@@ -40,7 +40,7 @@ impl CUpdateAttributes {
     }
 }
 
-impl AttributeProperty {
+impl Property {
     #[must_use]
     pub const fn new(id: VarInt, value: f64, modifiers: Vec<AttributeModifier>) -> Self {
         Self {
@@ -393,7 +393,7 @@ impl<'a> ServerPacket<'a> for CUpdateAttributes {
                 modifiers.push(AttributeModifier::new(id, amount, operation));
             }
 
-            properties.push(AttributeProperty::new(id, value, modifiers));
+            properties.push(Property::new(id, value, modifiers));
         }
 
         Ok(Self {
@@ -411,12 +411,12 @@ mod tests {
 
     use crate::{ClientPacket, VarInt, packet::MultiVersionJavaPacket, ser::NetworkReadExt};
 
-    use super::{AttributeModifier, AttributeProperty, CUpdateAttributes};
+    use super::{AttributeModifier, CUpdateAttributes, Property};
 
     fn encoded_armor_attributes(version: JavaMinecraftVersion) -> Vec<u8> {
         let packet = CUpdateAttributes::new(
             VarInt(1),
-            vec![AttributeProperty::new(
+            vec![Property::new(
                 VarInt(i32::from(Attributes::ARMOR.id)),
                 0.0,
                 vec![AttributeModifier::new(

@@ -1,9 +1,10 @@
 use pumpkin_macros::packet;
 
-use crate::{bedrock::client::start_game::GatheringJoinInfo, serial::PacketWrite};
+use std::io::{Error, Write};
+
+use crate::serial::PacketWrite;
 
 /// Instructs the client to disconnect and reconnect to another server address and port.
-#[derive(PacketWrite)]
 #[packet(85)]
 pub struct CTransfer {
     /// Destination server hostname or IP address.
@@ -12,22 +13,18 @@ pub struct CTransfer {
     pub server_port: u16,
     /// Whether the client should reload its local world context upon transferring.
     pub reload_world: bool,
-    /// The gathering the destination belongs to.
-    pub gathering: Option<GatheringJoinInfo>,
-    /// Changes the screen shown during the transfer.
-    pub ui_options: Option<TransferUiOptions>,
 }
 
-/// The transfer screen. Unset fields keep the client's default.
-#[derive(Clone, Debug, Default, PartialEq, PacketWrite)]
-pub struct TransferUiOptions {
-    pub title_text: Option<String>,
-    pub body_text: Option<String>,
-    pub title_visible: Option<bool>,
-    pub body_visible: Option<bool>,
-    pub cancel_button_text: Option<String>,
-    pub cancel_button_visible: Option<bool>,
-    pub cancel_button_delay_seconds: Option<f32>,
+impl PacketWrite for CTransfer {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        self.server_address.write(writer)?;
+        self.server_port.write(writer)?;
+        self.reload_world.write(writer)?;
+        // Optional GatheringsConfigurationJoinInfo.
+        false.write(writer)?;
+        // Optional TransferPlayerUIOptions.
+        false.write(writer)
+    }
 }
 
 impl CTransfer {
@@ -38,8 +35,6 @@ impl CTransfer {
             server_address,
             server_port,
             reload_world,
-            gathering: None,
-            ui_options: None,
         }
     }
 }

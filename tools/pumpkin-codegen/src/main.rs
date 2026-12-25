@@ -2,9 +2,10 @@
 
 use proc_macro2::TokenStream;
 use rayon::prelude::*;
-use std::{path::Path, process::Command, time::Instant};
+use std::{error::Error, path::Path, process::Command, time::Instant};
 
 mod assets;
+mod compiler;
 mod layout;
 mod names;
 mod output;
@@ -27,9 +28,13 @@ const HEADER: &str = "/* This file is generated. Do not edit manually. */\n";
 /// Runs all generators in parallel and writes their output.
 ///
 /// Arguments select outputs by name: `cargo run -- item` only regenerates `item.rs`, and `wit` the
-/// data of the plugin API.
-fn main() {
+/// plugin API. The commands of the API compiler such as `api check` run on their own.
+fn main() -> Result<(), Box<dyn Error>> {
     std::env::set_current_dir(env!("CARGO_MANIFEST_DIR")).expect("the source directory is gone");
+    let filters: Vec<String> = std::env::args().skip(1).collect();
+    if compiler::run(&filters)? {
+        return Ok(());
+    }
     download_datapack();
 
     let areas = [
@@ -57,7 +62,6 @@ fn main() {
         );
     }
 
-    let filters: Vec<String> = std::env::args().skip(1).collect();
     let matches =
         |filter: &str, file: &str| filter == file || Some(filter) == file.strip_suffix(".rs");
     for filter in &filters {
@@ -70,7 +74,8 @@ fn main() {
         |file: &str| filters.is_empty() || filters.iter().any(|filter| matches(filter, file));
 
     if selected("wit") {
-        wit::build();
+        pumpkin_api_compiler::versions::ensure_development()?;
+        wit::current::main()?;
     }
     generators.retain(|(_, file, _)| selected(file));
     generators.par_iter().for_each(|(build, file, path)| {
@@ -79,6 +84,7 @@ fn main() {
         output::write_if_changed(path, &format!("{HEADER}{code}"));
         println!("Generated {file} in {} ms", start.elapsed().as_millis());
     });
+    Ok(())
 }
 
 /// The build script of `pumpkin-data-tables` downloads the datapack if it is missing.

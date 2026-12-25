@@ -10,7 +10,7 @@ pub struct EntitySpawnEvent {
     /// The ID of the spawned entity.
     pub entity_id: i32,
 
-    /// The number of the `EntityType`.
+    /// The registry name of the entity type.
     pub entity_type: String,
 
     /// The position where the entity is spawned.

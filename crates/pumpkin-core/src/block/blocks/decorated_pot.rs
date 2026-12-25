@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, atomic::Ordering};
 
 use pumpkin_data::block_properties::DecoratedPotLikeProperties;
 use pumpkin_data::fluid::Fluid;
@@ -6,8 +6,9 @@ use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::statistic::StatisticCategory;
-use pumpkin_data::tag::Taggable;
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockState, BlockStateId};
+use pumpkin_inventory::Inventory;
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -21,9 +22,11 @@ use crate::block::{
     OnPlaceArgs, OnProjectileHitArgs, OnStateReplacedArgs, OnSyncedBlockEventArgs,
     PathComputationType, UseWithItemArgs,
 };
+use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::entity::projectile::{may_break, may_interact};
 use crate::world::World;
+use crate::world::game_event::GameEventContext;
 
 const EVENT_POT_WOBBLES: u8 = 1;
 const WOBBLE_POSITIVE: u8 = 0;
@@ -33,35 +36,48 @@ const WOBBLE_NEGATIVE: u8 = 1;
 pub struct DecoratedPotBlock;
 
 impl DecoratedPotBlock {
-    pub fn player_will_destroy(
+    pub(crate) fn will_destroy(
         world: &Arc<World>,
         position: &BlockPos,
-        broken_block: &Block,
         state: &'static BlockState,
         cause: Option<&Arc<Player>>,
-    ) -> &'static BlockState {
-        let Some(player) = cause.filter(|_| broken_block == &Block::DECORATED_POT) else {
-            return state;
-        };
-        let destroyed_with = player.inventory().held_item();
-        if destroyed_with
-            .item
-            .has_tag(&pumpkin_data::tag::Item::MINECRAFT_BREAKS_DECORATED_POTS)
-            && !destroyed_with.has_enchantment_tag(
-                &pumpkin_data::tag::Enchantment::MINECRAFT_PREVENTS_DECORATED_POT_SHATTERING,
-            )
-        {
-            let mut props = DecoratedPotLikeProperties::from_state_id(state.id);
-            props.cracked = true;
-            let cracked_id = props.to_state_id(&Block::DECORATED_POT);
-            world.set_block_state(
-                position,
-                cracked_id,
-                BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE,
-            );
-            return BlockState::from_id(cracked_id);
+        breaker: Option<&dyn EntityBase>,
+    ) -> Option<&'static BlockState> {
+        if state.id.to_block() != &Block::DECORATED_POT {
+            return Some(state);
         }
-        state
+        if let Some(player) = cause {
+            let tool = player.inventory().held_item();
+            if !tool
+                .item
+                .has_tag(&tag::Item::MINECRAFT_BREAKS_DECORATED_POTS)
+                || tool.has_enchantment_tag(
+                    &tag::Enchantment::MINECRAFT_PREVENTS_DECORATED_POT_SHATTERING,
+                )
+            {
+                return Some(state);
+            }
+        } else if let Some(projectile) =
+            breaker.filter(|entity| entity.get_projectile_owner().is_some())
+        {
+            // BlockBreakEvent can change the NBT matched by can_break without changing the state.
+            if !may_interact(projectile, world, position) || !may_break(projectile, world, position)
+            {
+                return None;
+            }
+        } else {
+            return Some(state);
+        }
+
+        let mut props = DecoratedPotLikeProperties::from_state_id(state.id);
+        props.cracked = true;
+        let cracked = props.to_state_id(&Block::DECORATED_POT);
+        world.set_block_state(
+            position,
+            cracked,
+            BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK,
+        );
+        Some(BlockState::from_id(cracked))
     }
 }
 
@@ -69,7 +85,8 @@ impl BlockBehaviour for DecoratedPotBlock {
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
         let mut props = DecoratedPotLikeProperties::from_state_id(args.block.default_state.id);
         props.facing = args.player.living_entity.entity.get_horizontal_facing();
-        props.waterlogged = args.replacing.water_source();
+        let (fluid, state) = args.world.get_fluid_and_fluid_state(args.position);
+        props.waterlogged = fluid.matches_type(&Fluid::WATER) && state.is_source;
         props.to_state_id(args.block)
     }
 
@@ -82,7 +99,7 @@ impl BlockBehaviour for DecoratedPotBlock {
             args.world.schedule_fluid_tick(
                 &Fluid::WATER,
                 *args.position,
-                pumpkin_data::fluid::Fluid::WATER.flow.tick_delay,
+                Fluid::WATER.flow.tick_delay,
                 TickPriority::Normal,
             );
         }
@@ -93,46 +110,61 @@ impl BlockBehaviour for DecoratedPotBlock {
         let Some(block_entity) = args.world.get_block_entity(args.position) else {
             return BlockActionResult::Pass;
         };
-        let Ok(pot_entity) = Arc::downcast::<DecoratedPotBlockEntity>(block_entity) else {
+        let Some(pot_entity) = block_entity
+            .as_any()
+            .downcast_ref::<DecoratedPotBlockEntity>()
+        else {
             return BlockActionResult::Pass;
         };
 
-        DecoratedPotBlockEntity::unpack_loot_table(&pot_entity, args.world);
-
-        if args.item_stack.is_empty() {
-            return BlockActionResult::PassToDefaultBlockAction;
+        // A loot handler may move the player or replace the pot or held stack.
+        let inventory = args.player.inventory();
+        let slot = inventory.equipment_slot_index(args.equipment_slot);
+        if pot_entity.unpack_loot_table()
+            && (!Arc::ptr_eq(&args.player.world(), args.world)
+                || slot != inventory.equipment_slot_index(args.equipment_slot)
+                || slot.is_none_or(|index| !inventory.get_stack(index).are_equal(args.item_stack))
+                || !args
+                    .world
+                    .get_live_block_entity(args.position)
+                    .is_some_and(|live| Arc::ptr_eq(&live, &block_entity)))
+        {
+            return BlockActionResult::Consume;
         }
-
-        let pot_item = pot_entity.get_item();
-        let can_insert = match &pot_item {
-            None => true,
-            Some(existing) if existing.is_empty() => true,
-            Some(existing) => {
-                existing.are_items_and_components_equal(args.item_stack)
-                    && existing.item_count < existing.get_max_stack_size()
-            }
-        };
-        if !can_insert {
-            return BlockActionResult::PassToDefaultBlockAction;
-        }
-
-        args.world.add_synced_block_event(
-            *args.position,
-            &Block::DECORATED_POT,
-            EVENT_POT_WOBBLES,
-            WOBBLE_POSITIVE,
-        );
+        let mut pitch_bend = 0.0;
         let used_item_id = i32::from(args.item_stack.item.id);
-        let mut awarded = args
-            .item_stack
-            .split_unless_creative(args.player.gamemode.load(), 1);
-        let Some((new_count, max_stack)) = pot_entity.try_insert_item(&mut awarded, 1) else {
+        let inserted = pot_entity.update_stack(0, &mut |stored| {
+            if args.item_stack.is_empty()
+                || (!stored.is_empty()
+                    && (!stored.are_items_and_components_equal(args.item_stack)
+                        || stored.item_count >= stored.get_max_stack_size()))
+            {
+                return false;
+            }
+            args.world.add_synced_block_event(
+                *args.position,
+                args.block,
+                EVENT_POT_WOBBLES,
+                WOBBLE_POSITIVE,
+            );
+            let awarded = args
+                .item_stack
+                .split_unless_creative(args.player.gamemode.load(), 1);
+            if stored.is_empty() {
+                *stored = awarded;
+            } else {
+                stored.increment(1);
+            }
+            pitch_bend = f32::from(stored.item_count) / f32::from(stored.get_max_stack_size());
+            true
+        });
+        if !inserted {
             return BlockActionResult::PassToDefaultBlockAction;
-        };
+        }
+
+        // Stat listeners can read the pot, so release the slot lock first.
         args.player
             .increment_stat(StatisticCategory::Used, used_item_id, 1);
-
-        let pitch_bend = f32::from(new_count) / f32::from(max_stack.max(1));
         args.world.play_sound_fine(
             Sound::BlockDecoratedPotInsert,
             SoundCategory::Blocks,
@@ -151,11 +183,13 @@ impl BlockBehaviour for DecoratedPotBlock {
             7,
             Particle::DustPlume,
         );
+        pot_entity.dirty.store(true, Ordering::Relaxed);
         args.world
             .update_neighbour_for_output_signal(args.position, args.block);
-        args.world.emit_game_event(
+        args.world.emit_game_event_with_context(
             GameEvent::BlockChange.name(),
             args.position.to_centered_f64(),
+            &GameEventContext::new(Some(args.player.as_ref()), None),
         );
         BlockActionResult::Success
     }
@@ -178,9 +212,10 @@ impl BlockBehaviour for DecoratedPotBlock {
                 EVENT_POT_WOBBLES,
                 WOBBLE_NEGATIVE,
             );
-            args.world.emit_game_event(
+            args.world.emit_game_event_with_context(
                 GameEvent::BlockChange.name(),
                 args.position.to_centered_f64(),
+                &GameEventContext::new(Some(args.player.as_ref()), None),
             );
             return BlockActionResult::Success;
         }
@@ -188,22 +223,37 @@ impl BlockBehaviour for DecoratedPotBlock {
     }
 
     fn on_synced_block_event(&self, args: OnSyncedBlockEventArgs<'_>) -> bool {
-        args.r#type == EVENT_POT_WOBBLES && args.data <= WOBBLE_NEGATIVE
+        if args.r#type != EVENT_POT_WOBBLES || args.data > WOBBLE_NEGATIVE {
+            return false;
+        }
+        let Some(entity) = args.world.get_block_entity(args.position) else {
+            return false;
+        };
+        let Some(pot) = entity.as_any().downcast_ref::<DecoratedPotBlockEntity>() else {
+            return false;
+        };
+        *pot.last_wobble
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some((args.world.get_world_age(), args.data));
+        true
     }
 
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {
         if may_interact(args.projectile, args.world, args.position)
-            && may_break(args.projectile, args.world)
-        {
-            let mut props = DecoratedPotLikeProperties::from_state_id(args.state.id);
-            props.cracked = true;
-            args.world.set_block_state(
+            && may_break(args.projectile, args.world, args.position)
+            && let Some(broken) = args.world.break_block_if_state(
                 args.position,
-                props.to_state_id(args.block),
-                BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE,
+                args.state.id,
+                BlockFlags::NOTIFY_ALL,
+                Some(args.projectile),
+            )
+        {
+            args.world.emit_game_event_with_context(
+                GameEvent::BlockDestroy.name(),
+                args.position.to_centered_f64(),
+                &GameEventContext::new(Some(args.projectile), Some(BlockState::from_id(broken))),
             );
-            args.world
-                .break_block(args.position, None, BlockFlags::NOTIFY_ALL);
         }
     }
 
@@ -213,15 +263,7 @@ impl BlockBehaviour for DecoratedPotBlock {
     }
 
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {
-        if let Some(block_entity) = args.world.get_block_entity(args.position)
-            && let Some(pot_entity) = block_entity
-                .as_any()
-                .downcast_ref::<DecoratedPotBlockEntity>()
-        {
-            Some(pot_entity.get_comparator_output())
-        } else {
-            Some(0)
-        }
+        Some(crate::block::container_comparator_output(&args).unwrap_or(0))
     }
 
     fn is_pathfindable(&self, _state: &BlockState, _computation_type: PathComputationType) -> bool {

@@ -8,11 +8,13 @@ use crate::world::World;
 /// An event that occurs when a campfire starts cooking an item.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct CampfireStartEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,
     pub item: ItemStack,
     pub slot: u8,
+    #[event(writable)]
     pub cooking_time: i32,
 }
 

@@ -34,7 +34,7 @@ pub struct PassengerOfBlockData {
 
 /// Sent by the server to attach or detach an entity to/from a block.
 #[derive(Clone, Debug, PartialEq, PacketWrite)]
-#[packet(357)]
+#[packet(335)]
 pub struct CSetPassengerOfBlock {
     /// Unique entity ID of the passenger.
     pub passenger_unique_id: VarLong,

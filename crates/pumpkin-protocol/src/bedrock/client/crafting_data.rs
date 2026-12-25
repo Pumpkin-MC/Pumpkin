@@ -106,6 +106,12 @@ pub struct BedrockShapelessRecipe {
     pub recipe_network_id: VarUInt,
 }
 
+fn write_bedrock_uuid<W: Write>(uuid: Uuid, writer: &mut W) -> Result<(), Error> {
+    let (msb, lsb) = uuid.as_u64_pair();
+    writer.write_all(&msb.to_le_bytes())?;
+    writer.write_all(&lsb.to_le_bytes())
+}
+
 impl PacketWrite for BedrockShapelessRecipe {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         self.recipe_id.write(writer)?;
@@ -123,7 +129,7 @@ impl PacketWrite for BedrockShapelessRecipe {
         }
 
         // uuid
-        self.uuid.write(writer)?;
+        write_bedrock_uuid(self.uuid, writer)?;
 
         // block
         self.block.write(writer)?;
@@ -174,7 +180,7 @@ impl PacketWrite for BedrockShapedRecipe {
         }
 
         // uuid
-        self.uuid.write(writer)?;
+        write_bedrock_uuid(self.uuid, writer)?;
 
         // block
         self.block.write(writer)?;

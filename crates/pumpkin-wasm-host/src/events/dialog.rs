@@ -1,421 +1,392 @@
-use bytes::Bytes;
-use pumpkin_nbt::tag::NbtTag;
-use pumpkin_protocol::java::client::dialog::{self as protocol, DialogAction, DialogLayout};
-use pumpkin_util::text::TextComponent;
+use pumpkin_protocol::java::client::dialog::{
+    ActionButton as ProtocolActionButton, Dialog as ProtocolDialog, DialogAction,
+    DialogBody as ProtocolDialogBody, DialogInput as ProtocolDialogInput, DialogLink,
+};
 use std::sync::Arc;
 use tokio::sync::Mutex;
-use wasmtime::component::Resource;
 
-use crate::common::{from_wit_nbt_tree, to_wit_nbt_tree};
 use crate::state::PluginHostState;
 use crate::{
-    events::{CleanupEvent, ToFromWasmEvent, consume_player},
-    player::text_component_from_resource,
+    events::CleanupEvent,
     pumpkin::plugin::{
-        event::{
-            DialogClearEvent as DialogClearEventData,
-            DialogClickActionEvent as DialogClickActionEventData,
-            DialogShowEvent as DialogShowEventData,
+        item_stack::ItemStack,
+        java_dialogs::{
+            Action, ActionButton, AfterAction, CustomClickAction, Dialog, DialogBody, DialogInput,
+            DialogInputBool, DialogInputNumberRange, DialogInputSingleOption, DialogInputText,
+            DialogType, Link, LinkLabel,
         },
-        java_dialogs as wit,
-        text::TextComponent as WitTextComponent,
+        text::TextComponent,
     },
 };
-use pumpkin_core::plugin::api::events::dialog::{
-    DialogClearEvent, DialogClickActionEvent, DialogShowEvent,
-};
+use wasmtime::component::Resource;
 
-pub(crate) fn dialog_from_wit(
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "The dialog owns nested handles that must not be reused after cleanup"
+)]
+pub(crate) fn take_dialog(
+    state: &mut PluginHostState,
+    dialog: Dialog,
+) -> wasmtime::Result<ProtocolDialog> {
+    let result = protocol_dialog_from_wasm(state, &dialog);
+    dialog.cleanup_event(state);
+    result
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn protocol_dialog_from_wasm(
     state: &PluginHostState,
-    dialog: &wit::Dialog,
-) -> Result<protocol::Dialog, String> {
-    let layout = match &dialog.layout {
-        wit::DialogLayout::Notice(action) => DialogLayout::Notice {
-            action: optional_button_from_wit(state, action.as_ref())?,
-        },
-        wit::DialogLayout::Confirmation(buttons) => DialogLayout::Confirmation {
-            yes: button_from_wit(state, &buttons.yes)?,
-            no: button_from_wit(state, &buttons.no)?,
-        },
-        wit::DialogLayout::MultiAction(layout) => {
-            if layout.actions.is_empty() {
-                return Err("a multi-action dialog needs at least one action".to_owned());
-            }
-            let actions = layout.actions.iter();
-            DialogLayout::MultiAction {
-                actions: actions
-                    .map(|button| button_from_wit(state, button))
-                    .collect::<Result<_, _>>()?,
-                list: button_list_from_wit(state, &layout.list)?,
-            }
-        }
-        wit::DialogLayout::DialogList(layout) => DialogLayout::DialogList {
-            dialogs: layout.dialogs.clone(),
-            list: button_list_from_wit(state, &layout.list)?,
-        },
-        wit::DialogLayout::ServerLinks(list) => DialogLayout::ServerLinks {
-            list: button_list_from_wit(state, list)?,
-        },
-    };
-    let body = dialog.body.iter().map(|body| match body {
-        wit::DialogBody::PlainMessage(contents) => Ok(protocol::DialogBody::PlainMessage {
-            contents: text_component_from_resource(state, contents),
-        }),
-        wit::DialogBody::Item(item) => {
-            let item = state.get(item).map_err(|error| error.to_string())?;
-            let item = item.try_lock().map_err(|error| error.to_string())?;
-            Ok(protocol::DialogBody::Item { item: item.clone() })
-        }
-    });
-    let inputs = dialog.inputs.iter().map(|input| protocol::DialogInput {
-        key: input.key.clone(),
-        label: text_component_from_resource(state, &input.label),
-        control: control_from_wit(state, &input.control),
-    });
+    dialog: &Dialog,
+) -> wasmtime::Result<ProtocolDialog> {
+    let title = state.get(&dialog.title)?.clone();
 
-    Ok(protocol::Dialog {
-        layout,
-        title: text_component_from_resource(state, &dialog.title),
-        external_title: optional_text_from_wit(state, dialog.external_title.as_ref()),
-        body: body.collect::<Result<_, String>>()?,
-        inputs: inputs.collect(),
-        after_action: match dialog.after_action {
-            wit::AfterAction::Close => protocol::DialogAfterAction::Close,
-            wit::AfterAction::None => protocol::DialogAfterAction::None,
-            wit::AfterAction::WaitForResponse => protocol::DialogAfterAction::WaitForResponse,
-        },
-        can_close_with_escape: dialog.can_close_with_escape,
-        pause: dialog.pause,
-    })
-}
-
-fn optional_text_from_wit(
-    state: &PluginHostState,
-    text: Option<&Resource<WitTextComponent>>,
-) -> Option<TextComponent> {
-    text.map(|text| text_component_from_resource(state, text))
-}
-
-fn control_from_wit(
-    state: &PluginHostState,
-    control: &wit::DialogInputControl,
-) -> protocol::DialogInputControl {
-    use protocol::DialogInputControl;
-    match control {
-        wit::DialogInputControl::Bool(initial) => DialogInputControl::Boolean { initial: *initial },
-        wit::DialogInputControl::Text(text) => DialogInputControl::Text {
-            initial: text.initial.clone(),
-            max_length: text.max_length,
-        },
-        wit::DialogInputControl::NumberRange(range) => DialogInputControl::NumberRange {
-            start: range.start,
-            end: range.end,
-            initial: range.initial,
-            step: range.step,
-            label_format: range.label_format.clone(),
-        },
-        wit::DialogInputControl::SingleOption(input) => {
-            let options = input.options.iter().map(|option| protocol::DialogOption {
-                id: option.id.clone(),
-                display: optional_text_from_wit(state, option.display.as_ref()),
-            });
-            DialogInputControl::SingleOption {
-                options: options.collect(),
-                initial: input.initial,
-            }
-        }
-    }
-}
-
-fn button_list_from_wit(
-    state: &PluginHostState,
-    list: &wit::ButtonList,
-) -> Result<protocol::DialogButtonList, String> {
-    Ok(protocol::DialogButtonList {
-        exit_action: optional_button_from_wit(state, list.exit_action.as_ref())?,
-        columns: list.columns,
-        button_width: list.button_width,
-    })
-}
-
-fn optional_button_from_wit(
-    state: &PluginHostState,
-    button: Option<&wit::ActionButton>,
-) -> Result<Option<protocol::ActionButton>, String> {
-    button
-        .map(|button| button_from_wit(state, button))
-        .transpose()
-}
-
-fn button_from_wit(
-    state: &PluginHostState,
-    button: &wit::ActionButton,
-) -> Result<protocol::ActionButton, String> {
-    let action = button.action.as_ref().map(action_from_wit).transpose()?;
-    Ok(protocol::ActionButton {
-        label: text_component_from_resource(state, &button.label),
-        tooltip: optional_text_from_wit(state, button.tooltip.as_ref()),
-        width: button.width,
-        action,
-    })
-}
-
-fn action_from_wit(action: &wit::Action) -> Result<DialogAction, String> {
-    Ok(match action {
-        wit::Action::OpenUrl(url) => DialogAction::OpenUrl(url.clone()),
-        wit::Action::RunCommand(command) => DialogAction::RunCommand(command.clone()),
-        wit::Action::SuggestCommand(command) => DialogAction::SuggestCommand(command.clone()),
-        wit::Action::CopyToClipboard(value) => DialogAction::CopyToClipboard(value.clone()),
-        wit::Action::CustomClick(action) => DialogAction::Custom {
-            id: action.id.clone(),
-            payload: action.payload.as_ref().map(from_wit_nbt_tree).transpose()?,
-        },
-        wit::Action::RunCommandTemplate(template) => {
-            DialogAction::RunCommandTemplate(template.clone())
-        }
-        wit::Action::CustomClickWithInputs(action) => DialogAction::CustomWithInputs {
-            id: action.id.clone(),
-            additions: match action.payload.as_ref().map(from_wit_nbt_tree).transpose()? {
-                None => None,
-                Some(NbtTag::Compound(additions)) => Some(additions),
-                Some(_) => return Err(format!("the payload of {} is no compound", action.id)),
-            },
-        },
-    })
-}
-
-pub(crate) fn dialog_to_wit(state: &mut PluginHostState, dialog: &protocol::Dialog) -> wit::Dialog {
-    let layout = match &dialog.layout {
-        DialogLayout::Notice { action } => {
-            wit::DialogLayout::Notice(optional_button_to_wit(state, action.as_ref()))
-        }
-        DialogLayout::Confirmation { yes, no } => {
-            wit::DialogLayout::Confirmation(wit::ConfirmationButtons {
-                yes: button_to_wit(state, yes),
-                no: button_to_wit(state, no),
+    let body: Vec<_> = dialog
+        .body
+        .iter()
+        .map(|b| {
+            Ok(match b {
+                DialogBody::PlainMessage(c) => ProtocolDialogBody::PlainMessage {
+                    contents: state.get(c)?.clone(),
+                },
+                DialogBody::Item(item) => {
+                    state.get(item)?;
+                    ProtocolDialogBody::Item { item: 0 }
+                }
             })
-        }
-        DialogLayout::MultiAction { actions, list } => {
-            let actions = actions.iter();
-            wit::DialogLayout::MultiAction(wit::MultiActionLayout {
-                actions: actions.map(|button| button_to_wit(state, button)).collect(),
-                list: button_list_to_wit(state, list),
-            })
-        }
-        DialogLayout::DialogList { dialogs, list } => {
-            wit::DialogLayout::DialogList(wit::DialogListLayout {
-                dialogs: dialogs.clone(),
-                list: button_list_to_wit(state, list),
-            })
-        }
-        DialogLayout::ServerLinks { list } => {
-            wit::DialogLayout::ServerLinks(button_list_to_wit(state, list))
-        }
-    };
-    let body = dialog.body.iter();
-    let body = body.map(|body| match body {
-        protocol::DialogBody::PlainMessage { contents } => {
-            wit::DialogBody::PlainMessage(text_to_wit(state, contents))
-        }
-        protocol::DialogBody::Item { item } => wit::DialogBody::Item(
-            state
-                .add(Arc::new(Mutex::new(item.clone())))
-                .expect("failed to add item stack resource"),
-        ),
-    });
-    let body = body.collect();
-    let inputs = dialog.inputs.iter();
-    let inputs = inputs.map(|input| wit::DialogInput {
-        key: input.key.clone(),
-        label: text_to_wit(state, &input.label),
-        control: control_to_wit(state, &input.control),
-    });
+        })
+        .collect::<wasmtime::Result<_>>()?;
 
-    wit::Dialog {
-        layout,
+    let inputs: Vec<_> = dialog
+        .inputs
+        .iter()
+        .map(|i| {
+            Ok(match i {
+                DialogInput::Bool(b) => ProtocolDialogInput::Boolean {
+                    label: state.get(&b.label)?.clone(),
+                    default_value: b.default_value,
+                },
+                DialogInput::Text(t) => ProtocolDialogInput::Text {
+                    label: state.get(&t.label)?.clone(),
+                    placeholder: state.get(&t.placeholder)?.clone(),
+                    default_value: t.default_value.clone(),
+                },
+                DialogInput::NumberRange(n) => ProtocolDialogInput::NumberRange {
+                    label: state.get(&n.label)?.clone(),
+                    min: n.min_value,
+                    max: n.max_value,
+                    initial: n.initial_value,
+                    step: n.step,
+                    label_format: n.label_format.clone(),
+                },
+                DialogInput::SingleOption(s) => ProtocolDialogInput::SingleOption {
+                    label: state.get(&s.label)?.clone(),
+                    options: s
+                        .options
+                        .iter()
+                        .map(|o| state.get(o).cloned())
+                        .collect::<wasmtime::Result<_>>()?,
+                    initial_index: s.initial_index,
+                },
+            })
+        })
+        .collect::<wasmtime::Result<_>>()?;
+
+    let buttons: Vec<_> = dialog
+        .buttons
+        .iter()
+        .map(|b| {
+            Ok(ProtocolActionButton {
+                text: state.get(&b.text)?.clone(),
+                tooltip: b
+                    .tooltip
+                    .as_ref()
+                    .map(|t| state.get(t).cloned())
+                    .transpose()?,
+                width: b.width,
+                action: match &b.action {
+                    Action::OpenUrl(u) => DialogAction::OpenUrl { url: u.clone() },
+                    Action::CustomClick(c) => DialogAction::Custom {
+                        id: c.id.clone(),
+                        payload: c.payload.clone(),
+                    },
+                },
+            })
+        })
+        .collect::<wasmtime::Result<_>>()?;
+
+    let links: Vec<_> = dialog
+        .links
+        .iter()
+        .map(|l| {
+            let label = match &l.label {
+                LinkLabel::BuiltIn(t) => pumpkin_protocol::Label::BuiltIn((*t).into()),
+                LinkLabel::Custom(c) => {
+                    pumpkin_protocol::Label::TextComponent(Box::new(state.get(c)?.clone()))
+                }
+            };
+            Ok(DialogLink {
+                label,
+                url: l.url.clone(),
+            })
+        })
+        .collect::<wasmtime::Result<_>>()?;
+
+    Ok(ProtocolDialog {
+        r#type: match dialog.type_ {
+            DialogType::Notice => "minecraft:notice".to_string(),
+            DialogType::Confirmation => "minecraft:confirmation".to_string(),
+            DialogType::MultiAction => "minecraft:multi_action".to_string(),
+            DialogType::DialogList => "minecraft:dialog_list".to_string(),
+            DialogType::ServerLinks => "minecraft:server_links".to_string(),
+        },
+        title,
         body,
-        inputs: inputs.collect(),
-        title: text_to_wit(state, &dialog.title),
-        external_title: optional_text_to_wit(state, dialog.external_title.as_ref()),
-        after_action: match dialog.after_action {
-            protocol::DialogAfterAction::Close => wit::AfterAction::Close,
-            protocol::DialogAfterAction::None => wit::AfterAction::None,
-            protocol::DialogAfterAction::WaitForResponse => wit::AfterAction::WaitForResponse,
-        },
+        inputs,
+        buttons,
+        links,
+        exit_action: None,
+        after_action: dialog.after_action.map(|a| match a {
+            AfterAction::Peek => "peek".to_string(),
+            AfterAction::Pop => "pop".to_string(),
+        }),
         can_close_with_escape: dialog.can_close_with_escape,
-        pause: dialog.pause,
+        external_title: dialog
+            .external_title
+            .as_ref()
+            .map(|t| state.get(t).cloned())
+            .transpose()?,
+    })
+}
+
+// Track only handles inserted by this conversion. No guest code runs while building a dialog.
+#[derive(Default)]
+struct Allocations {
+    texts: Vec<Resource<TextComponent>>,
+    items: Vec<Resource<ItemStack>>,
+}
+
+impl Allocations {
+    fn text(
+        &mut self,
+        state: &mut PluginHostState,
+        value: &pumpkin_util::text::TextComponent,
+    ) -> wasmtime::Result<Resource<TextComponent>> {
+        let handle = state.add::<TextComponent>(value.clone())?;
+        self.texts.push(Resource::new_own(handle.rep()));
+        Ok(handle)
     }
 }
 
-fn text_to_wit(state: &mut PluginHostState, text: &TextComponent) -> Resource<WitTextComponent> {
-    state
-        .add(text.clone())
-        .expect("failed to add text component")
+pub(super) fn protocol_dialog_to_wasm(
+    state: &mut PluginHostState,
+    dialog: &ProtocolDialog,
+) -> wasmtime::Result<Dialog> {
+    let mut handles = Allocations::default();
+    let result = encode_dialog(state, dialog, &mut handles);
+    if result.is_err() {
+        handles.texts.cleanup_event(state);
+        handles.items.cleanup_event(state);
+    }
+    result
 }
 
-fn optional_text_to_wit(
+#[allow(clippy::too_many_lines)]
+fn encode_dialog(
     state: &mut PluginHostState,
-    text: Option<&TextComponent>,
-) -> Option<Resource<WitTextComponent>> {
-    text.map(|text| text_to_wit(state, text))
-}
+    dialog: &ProtocolDialog,
+    handles: &mut Allocations,
+) -> wasmtime::Result<Dialog> {
+    let title = handles.text(state, &dialog.title)?;
 
-fn control_to_wit(
-    state: &mut PluginHostState,
-    control: &protocol::DialogInputControl,
-) -> wit::DialogInputControl {
-    use protocol::DialogInputControl;
-    match control {
-        DialogInputControl::Boolean { initial } => wit::DialogInputControl::Bool(*initial),
-        DialogInputControl::Text {
-            initial,
-            max_length,
-        } => wit::DialogInputControl::Text(wit::DialogInputText {
-            initial: initial.clone(),
-            max_length: *max_length,
-        }),
-        DialogInputControl::NumberRange {
-            start,
-            end,
-            initial,
-            step,
-            label_format,
-        } => wit::DialogInputControl::NumberRange(wit::DialogInputNumberRange {
-            start: *start,
-            end: *end,
-            initial: *initial,
-            step: *step,
-            label_format: label_format.clone(),
-        }),
-        DialogInputControl::SingleOption { options, initial } => {
-            let options = options.iter().map(|option| wit::DialogOption {
-                id: option.id.clone(),
-                display: optional_text_to_wit(state, option.display.as_ref()),
-            });
-            wit::DialogInputControl::SingleOption(wit::DialogInputSingleOption {
-                options: options.collect(),
-                initial: *initial,
+    let type_ = match dialog.r#type.as_str() {
+        "minecraft:confirmation" => DialogType::Confirmation,
+        "minecraft:multi_action" => DialogType::MultiAction,
+        "minecraft:dialog_list" => DialogType::DialogList,
+        "minecraft:server_links" => DialogType::ServerLinks,
+        _ => DialogType::Notice,
+    };
+
+    let body = dialog
+        .body
+        .iter()
+        .map(|b| {
+            Ok(match b {
+                ProtocolDialogBody::PlainMessage { contents } => {
+                    let comp = handles.text(state, contents)?;
+                    DialogBody::PlainMessage(comp)
+                }
+                ProtocolDialogBody::Item { item: _ } => {
+                    let item_res = state.add::<ItemStack>(Arc::new(Mutex::new(
+                        pumpkin_data::item_stack::ItemStack::new(0, &pumpkin_data::item::Item::AIR),
+                    )))?;
+                    handles.items.push(Resource::new_own(item_res.rep()));
+                    DialogBody::Item(item_res)
+                }
             })
-        }
-    }
-}
+        })
+        .collect::<wasmtime::Result<_>>()?;
 
-fn button_list_to_wit(
-    state: &mut PluginHostState,
-    list: &protocol::DialogButtonList,
-) -> wit::ButtonList {
-    wit::ButtonList {
-        exit_action: optional_button_to_wit(state, list.exit_action.as_ref()),
-        columns: list.columns,
-        button_width: list.button_width,
-    }
-}
-
-fn optional_button_to_wit(
-    state: &mut PluginHostState,
-    button: Option<&protocol::ActionButton>,
-) -> Option<wit::ActionButton> {
-    button.map(|button| button_to_wit(state, button))
-}
-
-fn button_to_wit(
-    state: &mut PluginHostState,
-    button: &protocol::ActionButton,
-) -> wit::ActionButton {
-    wit::ActionButton {
-        label: text_to_wit(state, &button.label),
-        tooltip: optional_text_to_wit(state, button.tooltip.as_ref()),
-        width: button.width,
-        action: button.action.as_ref().map(action_to_wit),
-    }
-}
-
-fn action_to_wit(action: &DialogAction) -> wit::Action {
-    match action {
-        DialogAction::OpenUrl(url) => wit::Action::OpenUrl(url.clone()),
-        DialogAction::RunCommand(command) => wit::Action::RunCommand(command.clone()),
-        DialogAction::SuggestCommand(command) => wit::Action::SuggestCommand(command.clone()),
-        DialogAction::CopyToClipboard(value) => wit::Action::CopyToClipboard(value.clone()),
-        DialogAction::Custom { id, payload } => wit::Action::CustomClick(wit::CustomClickAction {
-            id: id.clone(),
-            payload: payload.clone().map(to_wit_nbt_tree),
-        }),
-        DialogAction::RunCommandTemplate(template) => {
-            wit::Action::RunCommandTemplate(template.clone())
-        }
-        DialogAction::CustomWithInputs { id, additions } => {
-            wit::Action::CustomClickWithInputs(wit::CustomClickAction {
-                id: id.clone(),
-                payload: additions.clone().map(NbtTag::Compound).map(to_wit_nbt_tree),
+    let inputs = dialog
+        .inputs
+        .iter()
+        .map(|i| {
+            Ok(match i {
+                ProtocolDialogInput::Boolean {
+                    label,
+                    default_value,
+                } => {
+                    let lbl = handles.text(state, label)?;
+                    DialogInput::Bool(DialogInputBool {
+                        label: lbl,
+                        default_value: *default_value,
+                    })
+                }
+                ProtocolDialogInput::Text {
+                    label,
+                    placeholder,
+                    default_value,
+                } => {
+                    let lbl = handles.text(state, label)?;
+                    let ph = handles.text(state, placeholder)?;
+                    DialogInput::Text(DialogInputText {
+                        label: lbl,
+                        placeholder: ph,
+                        default_value: default_value.clone(),
+                    })
+                }
+                ProtocolDialogInput::NumberRange {
+                    label,
+                    min,
+                    max,
+                    initial,
+                    step,
+                    label_format,
+                } => {
+                    let lbl = handles.text(state, label)?;
+                    DialogInput::NumberRange(DialogInputNumberRange {
+                        label: lbl,
+                        min_value: *min,
+                        max_value: *max,
+                        initial_value: *initial,
+                        step: *step,
+                        label_format: label_format.clone(),
+                    })
+                }
+                ProtocolDialogInput::SingleOption {
+                    label,
+                    options,
+                    initial_index,
+                } => {
+                    let lbl = handles.text(state, label)?;
+                    let opts = options
+                        .iter()
+                        .map(|o| handles.text(state, o))
+                        .collect::<wasmtime::Result<_>>()?;
+                    DialogInput::SingleOption(DialogInputSingleOption {
+                        label: lbl,
+                        options: opts,
+                        initial_index: *initial_index,
+                    })
+                }
             })
-        }
-    }
+        })
+        .collect::<wasmtime::Result<_>>()?;
+
+    let buttons = dialog
+        .buttons
+        .iter()
+        .map(|b| {
+            let text = handles.text(state, &b.text)?;
+            let tooltip = b
+                .tooltip
+                .as_ref()
+                .map(|t| handles.text(state, t))
+                .transpose()?;
+            let action = match &b.action {
+                DialogAction::OpenUrl { url } => Action::OpenUrl(url.clone()),
+                DialogAction::Custom { id, payload } => Action::CustomClick(CustomClickAction {
+                    id: id.clone(),
+                    payload: payload.clone(),
+                }),
+            };
+            Ok(ActionButton {
+                text,
+                tooltip,
+                width: b.width,
+                action,
+            })
+        })
+        .collect::<wasmtime::Result<_>>()?;
+
+    let links = dialog
+        .links
+        .iter()
+        .map(|l| {
+            let label = match &l.label {
+                pumpkin_protocol::Label::BuiltIn(t) => LinkLabel::BuiltIn((*t).into()),
+                pumpkin_protocol::Label::TextComponent(c) => {
+                    let comp = handles.text(state, c)?;
+                    LinkLabel::Custom(comp)
+                }
+            };
+            Ok(Link {
+                label,
+                url: l.url.clone(),
+            })
+        })
+        .collect::<wasmtime::Result<_>>()?;
+
+    let external_title = dialog
+        .external_title
+        .as_ref()
+        .map(|t| handles.text(state, t))
+        .transpose()?;
+
+    Ok(Dialog {
+        title,
+        type_,
+        body,
+        inputs,
+        buttons,
+        links,
+        after_action: dialog.after_action.as_deref().map(|a| match a {
+            "peek" => AfterAction::Peek,
+            _ => AfterAction::Pop,
+        }),
+        can_close_with_escape: dialog.can_close_with_escape,
+        external_title,
+    })
 }
 
-impl ToFromWasmEvent for DialogClickActionEvent {
-    type Wit = DialogClickActionEventData;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_util::text::TextComponent;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
-        Self::Wit {
-            player: state
-                .add(self.player.clone())
-                .expect("failed to add player resource"),
-            id: self.id.clone(),
-            payload: self.payload.as_ref().map(|p| p.to_vec()),
-            cancelled: self.cancelled,
-        }
-    }
+    #[test]
+    fn nested_failure_releases_text_and_item_handles() -> wasmtime::Result<()> {
+        let mut state = PluginHostState::new();
+        let dialog = ProtocolDialog {
+            r#type: "minecraft:notice".into(),
+            title: TextComponent::text("notice"),
+            body: vec![ProtocolDialogBody::Item { item: 0 }],
+            inputs: vec![],
+            buttons: vec![],
+            links: vec![],
+            exit_action: None,
+            after_action: None,
+            can_close_with_escape: true,
+            external_title: Some(TextComponent::text("external")),
+        };
+        state.resource_table.set_max_capacity(2);
+        assert!(protocol_dialog_to_wasm(&mut state, &dialog).is_err());
+        assert!(state.resource_table.is_empty());
 
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            id: data.id,
-            payload: data.payload.map(Bytes::from),
-            cancelled: data.cancelled,
-        }
-    }
-}
-
-impl ToFromWasmEvent for DialogClearEvent {
-    type Wit = DialogClearEventData;
-
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
-        Self::Wit {
-            player: state
-                .add(self.player.clone())
-                .expect("failed to add player resource"),
-            cancelled: self.cancelled,
-        }
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            cancelled: data.cancelled,
-        }
-    }
-}
-
-impl ToFromWasmEvent for DialogShowEvent {
-    type Wit = DialogShowEventData;
-
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
-        let dialog = dialog_to_wit(state, &self.dialog);
-        Self::Wit {
-            player: state
-                .add(self.player.clone())
-                .expect("failed to add player resource"),
-            dialog,
-            cancelled: self.cancelled,
-        }
-    }
-
-    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
-        match dialog_from_wit(state, &data.dialog) {
-            Ok(dialog) => self.dialog = dialog,
-            Err(error) => tracing::warn!("A plugin returned an invalid dialog: {error}"),
-        }
-        data.cleanup_event(state);
-        self.cancelled = data.cancelled;
+        state.resource_table.set_max_capacity(3);
+        let returned = protocol_dialog_to_wasm(&mut state, &dialog)?;
+        returned.title.cleanup_event(&mut state);
+        assert!(take_dialog(&mut state, returned).is_err());
+        assert!(state.resource_table.is_empty());
+        Ok(())
     }
 }

@@ -173,6 +173,19 @@ impl ClientPlatform {
         })
     }
 
+    pub(crate) fn spawn_pending(&self) -> bool {
+        self.java()
+            .is_some_and(|client| client.spawn_pending.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn can_save_player_data(&self) -> bool {
+        let placement_finished = !self.spawn_pending()
+            || self
+                .java()
+                .is_some_and(|client| client.join_event.load() != java::JoinEventState::Pending);
+        placement_finished && self.should_persist_player_data()
+    }
+
     pub(crate) const fn should_persist_player_data(&self) -> bool {
         match self {
             Self::SimulatedPlayer(client) => client.persistent,
@@ -603,7 +616,7 @@ pub enum DisconnectReason {
     UnrecoverableError = 3,
     ThirdPartyBlocked = 4,
     ThirdPartyNoInternet = 5,
-    ThirdPartyBadIp = 6,
+    ThirdPartyBadIP = 6,
     ThirdPartyNoServerOrServerLocked = 7,
     VersionMismatch = 8,
     SkinIssue = 9,
@@ -635,7 +648,7 @@ pub enum DisconnectReason {
     OutdatedClient = 35,
     NoPremiumPlatform = 36,
     MultiplayerDisabled = 37,
-    NoWifi = 38,
+    NoWiFi = 38,
     WorldCorruption = 39,
     NoReason = 40,
     Disconnected = 41,
@@ -676,11 +689,11 @@ pub enum DisconnectReason {
     EmptyUrlFromDiscovery = 76,
     ExpiredAuthFromDiscovery = 77,
     UnknownSignalServiceSignInFailure = 78,
-    XblJoinLobbyFailure = 79,
+    XBLJoinLobbyFailure = 79,
     UnspecifiedClientInstanceDisconnection = 80,
     NetherNetSessionNotFound = 81,
     NetherNetCreatePeerConnection = 82,
-    NetherNetIce = 83,
+    NetherNetICE = 83,
     NetherNetConnectRequest = 84,
     NetherNetConnectResponse = 85,
     NetherNetNegotiationTimeout = 86,
@@ -745,18 +758,6 @@ pub enum DisconnectReason {
     HostAcceptsNoTypeOfAuth = 145,
     NotAuthenticatedFastFail = 146,
     EditorNotAllowed = 147,
-    MissingStructureData = 148,
-    UnsupportedTransport = 149,
-    SubClientLoginNotBound = 150,
-    SessionRuntimeError = 151,
-    SessionInvalidResponse = 152,
-    SessionNetworkError = 153,
-    SessionServiceError = 154,
-    SessionServiceUnavailable = 155,
-    SessionThrottled = 156,
-    SessionRequestRejected = 157,
-    SessionUnknownError = 158,
-    BrokenData = 159,
 }
 
 #[cfg(test)]

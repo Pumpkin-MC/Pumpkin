@@ -51,8 +51,8 @@ impl From<u32> for InventoryActionSource {
 
 #[derive(Debug)]
 pub enum TransactionData {
-    Normal,
-    Mismatch,
+    Normal(NormalTransactionData),
+    Mismatch(MismatchTransactionData),
     UseItem(UseItemTransactionData),
     UseItemOnEntity(UseItemOnEntityTransactionData),
     ReleaseItem(ReleaseItemTransactionData),
@@ -118,6 +118,12 @@ impl PacketRead for InventoryAction {
         })
     }
 }
+
+#[derive(Debug, PacketRead)]
+pub struct NormalTransactionData;
+
+#[derive(Debug, PacketRead)]
+pub struct MismatchTransactionData;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PacketRead)]
 #[repr(u8)]
@@ -204,8 +210,8 @@ impl PacketRead for SInventoryTransaction {
         let has_value = !actions.is_empty();
 
         let transaction_data = match transaction_type.0 {
-            0 => TransactionData::Normal,
-            1 => TransactionData::Mismatch,
+            0 => TransactionData::Normal(NormalTransactionData::read(buf)?),
+            1 => TransactionData::Mismatch(MismatchTransactionData::read(buf)?),
             2 => TransactionData::UseItem(UseItemTransactionData::read(buf)?),
             3 => TransactionData::UseItemOnEntity(UseItemOnEntityTransactionData::read(buf)?),
             4 => TransactionData::ReleaseItem(ReleaseItemTransactionData::read(buf)?),

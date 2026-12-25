@@ -8,8 +8,8 @@ use crate::serial::PacketRead;
 #[derive(PacketRead)]
 #[packet(312)]
 pub struct SLoadingScreen {
-    pub loading_screen_packet_type: LoadingScreenPacketType,
-    pub loading_screen_id: Option<u32>,
+    loading_screen_packet_type: LoadingScreenPacketType,
+    _loading_screen_id: Option<u32>,
 }
 
 /// Type of loading screen transition event.

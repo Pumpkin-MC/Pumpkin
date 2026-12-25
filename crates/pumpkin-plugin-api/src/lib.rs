@@ -55,19 +55,7 @@ pub mod worldgen;
     missing_docs
 )]
 pub mod wit {
-    wit_bindgen::generate!({
-        path: "../pumpkin-plugin-wit/v0.2",
-        world: "plugin",
-        pub_export_macro: true,
-        additional_type_attributes: {
-            "pumpkin:plugin/uuid@0.2.1/uuid": [#[derive(PartialEq, Eq, Hash)]],
-        },
-        chainable_methods: [
-            "pumpkin:plugin/command@0.2.1#command",
-            "pumpkin:plugin/command@0.2.1#command-node",
-            "pumpkin:plugin/text@0.2.1#text-component"
-        ]
-    });
+    include!("generated/bindings.rs");
 }
 
 /// Host interfaces, with the async and synchronous functions the WIT declares
@@ -155,10 +143,9 @@ pub mod advancement {
 /// Java dialog WIT API re-exports.
 pub mod java_dialog {
     pub use crate::wit::pumpkin::plugin::java_dialogs::{
-        Action, ActionButton, AfterAction, ButtonList, ConfirmationButtons, CustomClickAction,
-        Dialog, DialogBody, DialogInput, DialogInputControl, DialogInputNumberRange,
-        DialogInputSingleOption, DialogInputText, DialogLayout, DialogListLayout, DialogOption,
-        MultiActionLayout,
+        Action, ActionButton, AfterAction, CustomClickAction, Dialog, DialogBody, DialogInput,
+        DialogInputBool, DialogInputNumberRange, DialogInputSingleOption, DialogInputText,
+        DialogType, Link, LinkLabel, LinkType,
     };
 }
 
