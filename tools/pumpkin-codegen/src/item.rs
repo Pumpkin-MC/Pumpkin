@@ -1,4 +1,3 @@
-use crate::bedrock_item_names::ItemNames;
 use crate::block::{Block, BlockAssets};
 use crate::enchantments::AttributeModifierSlot;
 use heck::{ToPascalCase, ToShoutySnakeCase};
@@ -1998,7 +1997,16 @@ pub fn build() -> TokenStream {
     )
     .expect("Failed to parse bedrock/runtime_item_states.json");
 
-    let be_item_names = ItemNames::load();
+    let be_item_data_overrides: BTreeMap<String, u32> = serde_json::from_str(
+        &fs::read_to_string("../../assets/bedrock/item_data_overrides.json").unwrap(),
+    )
+    .expect("Failed to parse bedrock/item_data_overrides.json");
+
+    let be_valid_item_identifiers = be_runtime_item_states
+        .iter()
+        .map(|item| &item.name)
+        .collect::<HashSet<_>>();
+
     let mut be_item_remaps = indexmap::IndexMap::new();
 
     let mut item_to_block: BTreeMap<u16, &Block> = BTreeMap::new();
@@ -2009,7 +2017,94 @@ pub fn build() -> TokenStream {
     }
 
     for (name, item) in &items {
-        let bedrock_item = be_item_names.get(name);
+        // THIS COERCES CODEGEN FOR JAVA 26.3
+        // This is for coercing the codegen into working for java 26.3 temporarily.
+        /// Remove `let mut be_identifier =` and replace with `let be_identifier =` to undo this.
+        let mut be_identifier = "minecraft:".to_owned()
+            + &match &**name {
+                "bricks" => "brick_block".into(),
+                "cobblestone_stairs" => "stone_stairs".into(),
+                "cobweb" => "web".into(),
+                "dead_bush" => "deadbush".into(),
+                "debug_stick" => "stick".into(),
+                "dirt_path" => "grass_path".into(),
+                "end_stone_bricks" => "end_bricks".into(),
+                "end_stone_brick_stairs" => "end_brick_stairs".into(),
+                "flowering_azalea_leaves" => "azalea_leaves_flowered".into(),
+                "frogspawn" => "frog_spawn".into(),
+                "furnace_minecart" => "hopper_minecart".into(),
+                "glow_item_frame" => "glow_frame".into(),
+                "item_frame" => "frame".into(),
+                "jack_o_lantern" => "lit_pumpkin".into(),
+                "light" => "light_block".into(),
+                "light_gray_glazed_terracotta" => "silver_glazed_terracotta".into(),
+                "lily_pad" => "waterlily".into(),
+                "knowledge_book" => "book".into(),
+                "magma_block" => "magma".into(),
+                "map" => "empty_map".into(),
+                "melon" => "melon_block".into(),
+                "nether_brick" => "netherbrick".into(),
+                "nether_bricks" => "nether_brick".into(),
+                "nether_quartz_ore" => "quartz_ore".into(),
+                "note_block" => "noteblock".into(),
+                "oak_button" => "wooden_button".into(),
+                "oak_door" => "wooden_door".into(),
+                "oak_fence_gate" => "fence_gate".into(),
+                "oak_pressure_plate" => "wooden_pressure_plate".into(),
+                "oak_trapdoor" => "trapdoor".into(),
+                "powered_rail" => "golden_rail".into(),
+                "prismarine_brick_stairs" => "prismarine_bricks_stairs".into(),
+                "red_nether_bricks" => "red_nether_brick".into(),
+                "rooted_dirt" => "dirt_with_roots".into(),
+                "scute" => "turtle_scute".into(),
+                "shulker_box" => "undyed_shulker_box".into(),
+                "slime_block" => "slime".into(),
+                "small_dripleaf" => "small_dripleaf_block".into(),
+                "snow" => "snow_layer".into(),
+                "snow_block" => "snow".into(),
+                "spawner" => "mob_spawner".into(),
+                "stonecutter" => "stonecutter_block".into(),
+                "stone_stairs" => "normal_stone_stairs".into(),
+                "terracotta" => "hardened_clay".into(),
+                "test_block" => "unknown".into(),
+                "test_instance_block" => "unknown".into(),
+                "tipped_arrow" | "spectral_arrow" => "arrow".into(),
+                "waxed_copper_block" => "waxed_copper".into(),
+                "zombified_piglin_spawn_egg" => "zombie_pigman_spawn_egg".into(),
+                n => {
+                    if n.ends_with("banner") {
+                        "banner".into()
+                    } else if n.ends_with("bed") && n != "straw_bed" {
+                        "bed".into()
+                    } else if n.starts_with("stone_slab") {
+                        n.replace("stone_slab", "normal_stone_slab")
+                    } else if n.starts_with("double_stone_slab") {
+                        n.replace("double_stone_slab", "stone_block_slab")
+                    } else if n.ends_with("_map") {
+                        let candidate = format!("minecraft:{n}");
+                        if be_valid_item_identifiers.contains(&candidate) {
+                            n.into()
+                        } else {
+                            "filled_map".into()
+                        }
+                    } else {
+                        n.into()
+                    }
+                }
+            };
+
+        // THIS COERCES CODEGEN FOR JAVA 26.3
+        // This is for coercing the codegen into working for java 26.3 temporarily.
+        /// Remove the if statement and replace with the assert statement below.
+        /// replace with:
+        /// assert!(
+        ///     be_valid_item_identifiers.contains(&be_identifier),
+        ///     "Invalid Bedrock identifier `{be_identifier}`. From Java name `{name}`"
+        /// );
+        if !be_valid_item_identifiers.contains(&be_identifier) {
+            be_identifier = "minecraft:unknown".into();
+        }
+
         let block = item_to_block.get(&item.id);
 
         let type_suffix = name
@@ -2020,11 +2115,18 @@ pub fn build() -> TokenStream {
             .next_back()
             .unwrap();
 
+        // The overrides also list aux values from before Bedrock split its blocks into own items.
+        let data = if matches!(be_identifier.as_str(), "minecraft:banner" | "minecraft:bed") {
+            *be_item_data_overrides.get(name).unwrap_or(&0)
+        } else {
+            0
+        };
+
         be_item_remaps.insert(
             name,
             BedrockRemapEntry {
-                identifier: bedrock_item.identifier,
-                data: bedrock_item.data,
+                identifier: be_identifier,
+                data,
                 block_runtime_id_range: block.and_then(|b| {
                     let min = b.states.first();
                     let max = b.states.last();

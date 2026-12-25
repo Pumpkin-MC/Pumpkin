@@ -13,7 +13,6 @@ use pumpkin_data::item::{BedrockItem, BedrockItemVersion};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::poi_type::PoiType;
 use pumpkin_protocol::bedrock::{
-    item_components::creative_nbt,
     network_item::NetworkItemDescriptor,
     packets::{
         bidi::BBlockActorData,
@@ -2870,7 +2869,7 @@ impl World {
                         stack_size: 1,
                         aux_value: VarUInt(e.item_aux_value),
                         block_runtime_id: VarInt(0),
-                        nbt_data: creative_nbt(e).into(),
+                        nbt_data: pumpkin_nbt::Nbt::default(),
                         place_on_blocks: Vec::new(),
                         destroy_blocks: Vec::new(),
                         shield_blocking_tick: 0,
@@ -2883,11 +2882,6 @@ impl World {
         });
         let creative_content = CCreativeContent { groups, entries };
         if let Ok(data) = client.serialize_packet(&creative_content) {
-            client.send_game_packet(data).await;
-        }
-
-        // The client needs the trims before the recipes that use them.
-        if let Ok(data) = client.serialize_packet(&crate::net::bedrock::recipe::trim_data()) {
             client.send_game_packet(data).await;
         }
 

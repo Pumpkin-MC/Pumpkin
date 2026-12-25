@@ -1,5 +1,5 @@
-use crate::bedrock_java_recipe::JavaRecipes;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     fs,
     io::{Cursor, Error, ErrorKind, Read, Write},
@@ -8,7 +8,10 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use flate2::read::GzDecoder;
 use proc_macro2::{Literal, TokenStream};
-use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperLittleEndian};
+use pumpkin_nbt::{
+    Nbt,
+    deserializer::{NbtDataSource, NbtReadHelper},
+};
 use quote::quote;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -102,9 +105,89 @@ impl PacketWrite for UuidLe {
     }
 }
 
-pub fn parse_le_nbt(bytes: &[u8]) -> Nbt {
+/// Standard fixed-width Little-Endian NBT reader for Bedrock's `userDataBuf`
+/// and `block_state_b64` blobs.
+struct LeNbtReadHelper<D> {
+    reader: D,
+}
+
+impl<D> LeNbtReadHelper<D> {
+    const fn new(reader: D) -> Self {
+        Self { reader }
+    }
+}
+
+impl<'a, D: NbtDataSource<'a>> LeNbtReadHelper<D> {
+    fn get_string_len(&mut self) -> pumpkin_nbt::deserializer::Result<u16> {
+        let mut buf = [0u8; 2];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(u16::from_le_bytes(buf))
+    }
+}
+
+impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for LeNbtReadHelper<D> {
+    type Reader = D;
+
+    fn reader(&mut self) -> &mut D {
+        &mut self.reader
+    }
+
+    fn skip_string(&mut self) -> pumpkin_nbt::deserializer::Result<()> {
+        let len = i64::from(self.get_string_len()?);
+        self.skip_bytes(len)
+    }
+
+    fn get_u8(&mut self) -> pumpkin_nbt::deserializer::Result<u8> {
+        self.reader.read_u8()
+    }
+
+    fn get_i8(&mut self) -> pumpkin_nbt::deserializer::Result<i8> {
+        Ok(self.reader.read_u8()? as i8)
+    }
+
+    fn get_i16(&mut self) -> pumpkin_nbt::deserializer::Result<i16> {
+        let mut buf = [0u8; 2];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(i16::from_le_bytes(buf))
+    }
+
+    fn get_i32(&mut self) -> pumpkin_nbt::deserializer::Result<i32> {
+        let mut buf = [0u8; 4];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(i32::from_le_bytes(buf))
+    }
+
+    fn get_i64(&mut self) -> pumpkin_nbt::deserializer::Result<i64> {
+        let mut buf = [0u8; 8];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(i64::from_le_bytes(buf))
+    }
+
+    fn get_f32(&mut self) -> pumpkin_nbt::deserializer::Result<f32> {
+        let mut buf = [0u8; 4];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(f32::from_le_bytes(buf))
+    }
+
+    fn get_f64(&mut self) -> pumpkin_nbt::deserializer::Result<f64> {
+        let mut buf = [0u8; 8];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(f64::from_le_bytes(buf))
+    }
+
+    fn get_string(&mut self) -> pumpkin_nbt::deserializer::Result<Cow<'a, str>> {
+        let len = usize::from(self.get_string_len()?);
+        self.reader.read_string(len)
+    }
+
+    fn get_byte_array(&mut self, len: usize) -> pumpkin_nbt::deserializer::Result<Cow<'a, [i8]>> {
+        self.reader.read_byte_array(len)
+    }
+}
+
+fn parse_le_nbt(bytes: &[u8]) -> Nbt {
     let mut cursor = Cursor::new(bytes);
-    let mut helper = NbtReadHelperLittleEndian::new(&mut cursor);
+    let mut helper = LeNbtReadHelper::new(&mut cursor);
     let nbt = Nbt::read(&mut helper).expect("Invalid Little-Endian NBT blob");
     assert_eq!(
         cursor.position() as usize,
@@ -140,9 +223,9 @@ struct RecipesDocumentJson {
     container_mixes: Vec<ContainerMixJson>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Deserialize)]
 #[serde(tag = "type")]
-pub enum IngredientJson {
+enum IngredientJson {
     #[serde(rename = "default")]
     Default {
         count: i32,
@@ -162,49 +245,49 @@ pub enum IngredientJson {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct OutputItemJson {
+struct OutputItemJson {
     #[serde(rename = "legacyId")]
-    pub legacy_id: i16,
-    pub id: String,
+    legacy_id: i16,
+    id: String,
     #[serde(default = "default_count")]
-    pub count: u16,
+    count: u16,
     #[serde(default)]
-    pub damage: u32,
-    pub nbt_b64: Option<String>,
+    damage: u32,
+    nbt_b64: Option<String>,
 }
 
-pub const fn default_count() -> u16 {
+const fn default_count() -> u16 {
     1
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ShapelessRecipeJson {
+struct ShapelessRecipeJson {
     #[serde(rename = "type")]
-    pub _recipe_type: u8,
-    pub id: String,
-    pub input: Vec<IngredientJson>,
-    pub output: Vec<OutputItemJson>,
-    pub block: String,
-    pub priority: i32,
+    _recipe_type: u8,
+    id: String,
+    input: Vec<IngredientJson>,
+    output: Vec<OutputItemJson>,
+    block: String,
+    priority: i32,
     #[serde(default)]
-    pub unlock_context: Option<String>,
+    unlock_context: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ShapedRecipeJson {
+struct ShapedRecipeJson {
     #[serde(rename = "type")]
-    pub _recipe_type: u8,
-    pub id: String,
-    pub input: BTreeMap<String, IngredientJson>,
-    pub output: Vec<OutputItemJson>,
-    pub shape: Vec<String>,
-    pub block: String,
-    pub priority: i32,
-    pub assume_symmetry: bool,
+    _recipe_type: u8,
+    id: String,
+    input: BTreeMap<String, IngredientJson>,
+    output: Vec<OutputItemJson>,
+    shape: Vec<String>,
+    block: String,
+    priority: i32,
+    assume_symmetry: bool,
     #[serde(default)]
-    pub unlock_context: Option<String>,
+    unlock_context: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -539,29 +622,6 @@ pub fn build() -> TokenStream {
             other => panic!("Unsupported Bedrock recipe type {other} in recipes.json.gz"),
         }
     }
-
-    // Java crafts these with special recipes, so they have no entry of their own there.
-    let is_special = |output: &[OutputItemJson]| {
-        output.iter().any(|item| match item.id.as_str() {
-            "minecraft:arrow" => item.damage > 0,
-            "minecraft:firework_rocket" | "minecraft:firework_star" => true,
-            _ => false,
-        })
-    };
-    let has_java_recipes = |block: &str| matches!(block, "crafting_table" | "stonecutter");
-    let java = JavaRecipes::load();
-    shaped_entries.retain(|recipe: &ShapedRecipeJson| {
-        !has_java_recipes(&recipe.block) || is_special(&recipe.output)
-    });
-    shaped_entries.extend(java.shaped);
-    shapeless_entries.retain(|recipe: &ShapelessRecipeJson| {
-        !has_java_recipes(&recipe.block) || is_special(&recipe.output)
-    });
-    shapeless_entries.extend(java.shapeless);
-    user_data_shapeless_entries.retain(|recipe: &ShapelessRecipeJson| {
-        !has_java_recipes(&recipe.block) || is_special(&recipe.output)
-    });
-    user_data_shapeless_entries.extend(java.user_data_shapeless);
 
     let mut next_net_id = 1u32;
 

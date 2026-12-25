@@ -594,14 +594,41 @@ impl BedrockClient {
         if packet.legacy_request_id.0 != 0 {
             use pumpkin_protocol::bedrock::{
                 packets::client::item_stack_response::CItemStackResponse,
-                types::ItemStackResponseInfo,
+                types::{
+                    ItemStackResponseContainerInfo, ItemStackResponseInfo,
+                    ItemStackResponseSlotInfo,
+                },
             };
 
-            let container_infos = if result == 0 {
-                item_stack_request::container_infos(updates)
-            } else {
-                Vec::new()
-            };
+            let mut container_infos = Vec::new();
+            if result == 0 {
+                for update in updates {
+                    let container_info = container_infos.iter_mut().find(
+                        |info: &&mut ItemStackResponseContainerInfo| {
+                            info.full_container_name == update.container_name
+                        },
+                    );
+
+                    let slot_info = ItemStackResponseSlotInfo {
+                        requested_slot: update.slot_id,
+                        slot: update.slot_id,
+                        amount: update.count,
+                        item_stack_net_id: update.stack_id,
+                        custom_name: String::new(),
+                        filtered_custom_name: None,
+                        durability_correction: VarInt(0),
+                    };
+
+                    if let Some(info) = container_info {
+                        info.slots.push(slot_info);
+                    } else {
+                        container_infos.push(ItemStackResponseContainerInfo {
+                            full_container_name: update.container_name.clone(),
+                            slots: vec![slot_info],
+                        });
+                    }
+                }
+            }
 
             self.try_enqueue_client_packet(&CItemStackResponse {
                 responses: vec![ItemStackResponseInfo {

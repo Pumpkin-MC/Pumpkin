@@ -7,7 +7,6 @@ use pumpkin_macros::TryFromRepr;
 use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperLittleEndian};
 
 use crate::{
-    bedrock::item_components::{item_aux_value, item_nbt},
     codec::{var_int::VarInt, var_uint::VarUInt},
     serial::{PacketRead, PacketWrite},
 };
@@ -118,7 +117,15 @@ impl NetworkItemDescriptor {
         }
 
         let mut buf = Vec::new();
-        write_user_data_nbt(&mut buf, &self.nbt_data)?;
+        if self.nbt_data.is_empty() {
+            (0i16).write(&mut buf)?;
+        } else {
+            (-1i16).write(&mut buf)?;
+            (1i8).write(&mut buf)?;
+            self.nbt_data
+                .clone()
+                .write_to_writer_little_endian(&mut buf)?;
+        }
         write_user_data_strings(&mut buf, &self.place_on_blocks)?;
         write_user_data_strings(&mut buf, &self.destroy_blocks)?;
         if self.id.0 == i32::from(BedrockItem::SHIELD.id) {
@@ -139,9 +146,9 @@ impl From<&ItemStack> for NetworkItemDescriptor {
                 |mapping| Self {
                     id: VarInt::from(mapping.bedrock_item.id),
                     stack_size: stack.item_count as u16,
-                    aux_value: VarUInt(item_aux_value(stack, mapping)),
+                    aux_value: VarUInt(mapping.bedrock_data),
                     block_runtime_id: VarInt::from(mapping.bedrock_block_state),
-                    nbt_data: item_nbt(stack).into(),
+                    nbt_data: Nbt::default(),
                     place_on_blocks: Vec::default(),
                     destroy_blocks: Vec::default(),
                     shield_blocking_tick: 0,
@@ -252,9 +259,9 @@ impl From<&ItemStack> for ItemStackWrapper {
                 |mapping| Self {
                     id: mapping.bedrock_item.id,
                     stack_size: stack.item_count as u16,
-                    aux_value: VarUInt(item_aux_value(stack, mapping)),
+                    aux_value: VarUInt(mapping.bedrock_data),
                     block_runtime_id: VarInt::from(mapping.bedrock_block_state),
-                    nbt_data: item_nbt(stack).into(),
+                    nbt_data: Nbt::default(),
                     place_on_blocks: Vec::default(),
                     destroy_blocks: Vec::default(),
                     shield_blocking_tick: 0,
@@ -349,19 +356,13 @@ impl From<&ItemStack> for NetworkItemStackDescriptor {
             JavaToBedrockItemMapping::from_java_item_id(stack.get_item().id).map_or(
                 Self::default(),
                 |mapping| {
-                    let mut extra_data = Vec::with_capacity(10);
-                    let nbt = item_nbt(stack).into();
-                    // Writing to a `Vec` only fails for NBT strings that are too long.
-                    if write_user_data_nbt(&mut extra_data, &nbt).is_err() {
-                        extra_data = vec![0; 2];
-                    }
-                    // Empty can-place and can-destroy lists.
-                    extra_data.extend([0; 8]);
+                    // Empty NBT followed by empty can-place and can-destroy lists.
+                    let extra_data = vec![0; 10];
 
                     Self {
                         id: mapping.bedrock_item.id,
                         stack_size: stack.item_count as u16,
-                        aux_value: VarUInt(item_aux_value(stack, mapping)),
+                        aux_value: VarUInt(mapping.bedrock_data),
                         block_runtime_id: VarUInt(mapping.bedrock_block_state as u32),
                         extra_data,
                         net_id: Some(stack.uid),
@@ -501,15 +502,6 @@ impl PacketRead for NetworkItemStack {
     }
 }
 
-fn write_user_data_nbt(buf: &mut Vec<u8>, nbt: &Nbt) -> Result<(), Error> {
-    if nbt.is_empty() {
-        return (0i16).write(buf);
-    }
-    (-1i16).write(buf)?;
-    (1i8).write(buf)?;
-    nbt.clone().write_to_writer_little_endian(buf)
-}
-
 fn write_user_data_strings<W: Write>(writer: &mut W, values: &[String]) -> Result<(), Error> {
     (values.len() as i32).write(writer)?;
     for value in values {
@@ -587,6 +579,26 @@ fn read_user_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pumpkin_nbt::compound::NbtCompound;
+
+    #[test]
+    fn user_data_nbt_is_fixed_width_little_endian() {
+        let mut nbt = NbtCompound::new();
+        nbt.put_int("Damage", 5);
+        let item = NetworkItemDescriptor {
+            id: VarInt::from(BedrockItem::DIAMOND_SWORD.id),
+            stack_size: 1,
+            nbt_data: nbt.into(),
+            ..Default::default()
+        };
+        let mut encoded = Vec::new();
+        item.write(&mut encoded).unwrap();
+        let user_data = b"\xff\xff\x01\x0a\0\0\x03\x06\0Damage\x05\0\0\0\0\0\0\0\0\0\0\0\0";
+        assert!(encoded.ends_with(user_data));
+
+        let decoded = NetworkItemDescriptor::read(&mut encoded.as_slice()).unwrap();
+        assert_eq!(decoded.nbt_data.get_int("Damage"), Some(5));
+    }
 
     #[test]
     fn parses_disc_press_and_virtual_container_names() {

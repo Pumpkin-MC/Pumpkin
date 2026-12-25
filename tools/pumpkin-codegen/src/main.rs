@@ -30,8 +30,6 @@ mod attributes;
 mod banner_pattern;
 mod bedrock_biome;
 mod bedrock_creative;
-mod bedrock_item_names;
-mod bedrock_java_recipe;
 mod bedrock_jigsaw;
 mod bedrock_recipe;
 mod bedrock_voxel_shape;
