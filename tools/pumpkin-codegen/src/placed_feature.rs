@@ -401,10 +401,20 @@ pub fn value_to_block_predicate(v: &Value) -> TokenStream {
         "minecraft:matching_fluids" => {
             let offset = value_to_offset_predicate(&v["offset"]);
             let fluids = value_to_matching_blocks_wrapper(&v["fluids"]);
+            let source = match v["state"]["source"].as_str() {
+                Some(value) => {
+                    let value = value
+                        .parse::<bool>()
+                        .expect("Invalid fluid source predicate");
+                    quote! { Some(#value) }
+                }
+                None => quote! { None },
+            };
             quote! {
                 BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                     offset: #offset,
                     fluids: #fluids,
+                    source: #source,
                 })
             }
         }
