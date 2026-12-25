@@ -2,13 +2,12 @@ use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CPl
 use pumpkin_world::level::SyncChunk;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 use std::{io::Write, sync::Arc};
 
 use bytes::Bytes;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
-use pumpkin_data::translation;
 use pumpkin_protocol::java::server::play::{
     SAttack, SBlockEntityTagQuery, SBundleItemSelected, SChangeDifficulty, SChangeGameMode,
     SChatAck, SChatCommand, SChatCommandSigned, SChatMessage, SChunkBatch, SClickSlot,
@@ -341,92 +340,46 @@ impl JavaClient {
             return;
         };
 
+        // Separate loops: a keep-alive tick must not cancel a partly read packet.
         let keep_alive_time = server.advanced_config.networking.java.keep_alive_time;
-        let mut keep_alive_interval =
-            tokio::time::interval(std::time::Duration::from_secs(keep_alive_time.max(1)));
-        let timeout_duration =
-            std::time::Duration::from_secs(keep_alive_time.saturating_mul(2).max(1));
+        tokio::select! {
+            () = self.read_packets(&mut network_reader, player, server) => {}
+            () = self.send_keep_alives(keep_alive_time) => {}
+            () = self.close_token.cancelled() => {}
+        }
+    }
 
-        // Skip the immediate first tick so we don't send a keep-alive the exact millisecond they join
-        keep_alive_interval.tick().await;
+    /// Queues incoming packets for the player until the connection ends.
+    async fn read_packets(
+        &self,
+        network_reader: &mut TCPNetworkDecoder<BufReader<JavaReadHalf>>,
+        player: &Player,
+        server: &Server,
+    ) {
+        while let Some(packet) = self.get_packet_with_reader(network_reader).await {
+            self.last_packet_time.store(Instant::now());
 
-        loop {
-            tokio::select! {
-                // KEEP-ALIVE TIMER
-                _ = keep_alive_interval.tick() => {
-                    // Check if the client has timed out on keep-alive responses or no packet activity
-                    let has_timed_out = {
-                        let pending = self
-                            .pending_keep_alives
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        pending.iter().any(|(_, send_time)| send_time.elapsed() > timeout_duration)
-                    } || (self.wait_for_keep_alive.load(Ordering::Relaxed) && self.last_keep_alive_time.load().elapsed() > timeout_duration)
-                      || (self.last_packet_time.load().elapsed() > timeout_duration);
-
-                    if has_timed_out {
-                        self.kick(pumpkin_macros::translate_cross!(translation::java::DISCONNECT_TIMEOUT, translation::bedrock::DISCONNECT_TIMEOUT)).await;
-                        break;
-                    }
-
-                    let keep_alive_id = i64::from(
-                        SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as i32,
-                    );
-
-                    self.keep_alive_id.store(keep_alive_id);
-                    self.wait_for_keep_alive.store(true, Ordering::Relaxed);
-                    self.last_keep_alive_time.store(Instant::now());
-                    {
-                        let mut pending = self
-                            .pending_keep_alives
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        pending.push((keep_alive_id, Instant::now()));
-                        if pending.len() > 16 {
-                            pending.remove(0);
-                        }
-                    }
-                    let packet = pumpkin_protocol::java::client::play::CKeepAlive::new(keep_alive_id);
-                    self.enqueue_client_packet(&packet).await;
-                }
-
-                () = self.close_token.cancelled() => {
-                    break;
-                }
-
-                // INCOMING PACKETS
-                packet_opt = self.get_packet_with_reader(&mut network_reader) => {
-                    let Some(packet) = packet_opt else {
-                        break;
-                    };
-                    self.last_packet_time.store(Instant::now());
-
-                    if !self.packet_limiter.check_packet() {
-                        warn!(
-                            "Client {} ({}) exceeded packet rate limit (rate: {}/s)",
-                            self.id,
-                            self.gameprofile.name,
-                            self.packet_limiter.max_rate()
-                        );
-                        self.kick(TextComponent::text(
-                            server
-                                .advanced_config
-                                .networking
-                                .java
-                                .packet_limiter
-                                .kick_message
-                                .clone(),
-                        ))
-                        .await;
-                        break;
-                    }
-
-                    player.inbound_packets.push(packet);
-                }
+            if !self.packet_limiter.check_packet() {
+                warn!(
+                    "Client {} ({}) exceeded packet rate limit (rate: {}/s)",
+                    self.id,
+                    self.gameprofile.name,
+                    self.packet_limiter.max_rate()
+                );
+                self.kick(TextComponent::text(
+                    server
+                        .advanced_config
+                        .networking
+                        .java
+                        .packet_limiter
+                        .kick_message
+                        .clone(),
+                ))
+                .await;
+                return;
             }
+
+            player.inbound_packets.push(packet);
         }
     }
 
@@ -919,6 +872,7 @@ impl JavaClient {
         self.close_token.cancelled().await;
     }
 
+    /// Not cancel safe, see [`TCPNetworkDecoder::get_raw_packet`].
     pub async fn get_packet_with_reader(
         &self,
         network_reader: &mut TCPNetworkDecoder<BufReader<JavaReadHalf>>,
