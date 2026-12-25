@@ -132,6 +132,18 @@ pub(crate) fn imports(
                     });
                     continue;
                 }
+                // A retired resource has no remaining methods to link.
+                let prefix = format!("{owner}/[method]{resource}.");
+                if before
+                    .operations
+                    .keys()
+                    .any(|name| name.starts_with(&prefix))
+                    && !members
+                        .clone()
+                        .any(|route| route.source.starts_with(&prefix))
+                {
+                    continue;
+                }
                 return Err(format!("{path}: missing retained resource"));
             }
             let marker = format_ident!("{}", resource.to_upper_camel_case());
