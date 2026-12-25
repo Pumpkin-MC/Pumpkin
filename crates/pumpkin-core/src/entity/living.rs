@@ -3880,7 +3880,12 @@ impl LivingEntity {
                 self.set_health(1.0);
             }
 
-            self.apply_consume_effects_slice(caller, &death_protection.death_effects);
+            self.apply_consume_effects_slice(
+                caller,
+                &death_protection.death_effects,
+                None,
+                &protection_item,
+            );
             self.entity.world.load().send_entity_status(
                 &self.entity,
                 EntityStatus::ProtectedFromDeath,
@@ -5466,7 +5471,7 @@ impl EntityBase for LivingEntity {
                             .get_stack_in_hand(caller, hand)
                             .are_items_and_components_equal(item)
                         {
-                            self.consume_food_and_effects(caller, item);
+                            self.consume_food_and_effects(caller, item, Some(hand));
                         }
                         let stack = self.get_stack_in_hand(caller, hand);
                         if stack.are_items_and_components_equal(item) {
@@ -5491,15 +5496,14 @@ impl EntityBase for LivingEntity {
                             // remainders, so commit the hand first; delivery fires plugin
                             // events that may change it.
                             for mut extra in extra_remainders {
-                                if !player.inventory.insert_stack_anywhere(&mut extra)
-                                    && !extra.is_empty()
-                                {
+                                player.inventory.insert_stack_anywhere(&mut extra);
+                                if !extra.is_empty() {
                                     player.drop_item(extra);
                                 }
                             }
                         }
                     } else {
-                        self.consume_food_and_effects(caller, item);
+                        self.consume_food_and_effects(caller, item, None);
                     }
                 }
 
@@ -5607,32 +5611,47 @@ impl LivingEntity {
         super_factor + efficiency * (1.0 - super_factor)
     }
 
-    pub(crate) fn consume_food_and_effects(&self, caller: &dyn EntityBase, item: &ItemStack) {
+    pub(crate) fn consume_food_and_effects(
+        &self,
+        caller: &dyn EntityBase,
+        item: &ItemStack,
+        hand: Option<Hand>,
+    ) {
         self.on_consume_food(caller, item);
 
         if caller.get_player().is_none() && item.get_data_component::<ConsumableImpl>().is_some() {
             self.play_consume_sound(caller, item);
         }
-        self.apply_consumable_effects(caller, item);
+        self.apply_consumable_effects(caller, item, hand);
+        if !self.has_used_item_in_hand(caller, hand, item) {
+            return;
+        }
 
         if item
             .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
             .is_some()
         {
             let effects = crate::item::potion::PotionContents::read_potion_effects(item);
-            crate::item::potion::PotionContents::apply_effects_to(
+            crate::item::potion::PotionContents::apply_effects_to_while(
                 self,
                 effects,
                 1.0,
                 crate::item::potion::PotionApplicationSource::Normal,
                 None,
                 None,
+                || self.has_used_item_in_hand(caller, hand, item),
             );
+            if !self.has_used_item_in_hand(caller, hand, item) {
+                return;
+            }
         }
 
         if let Some(ominous) = item
             .get_data_component::<pumpkin_data::data_component_impl::OminousBottleAmplifierImpl>()
         {
+            if !self.has_used_item_in_hand(caller, hand, item) {
+                return;
+            }
             self.add_effect(Effect {
                 effect_type: &StatusEffect::BAD_OMEN,
                 duration: 120_000,
@@ -5648,6 +5667,9 @@ impl LivingEntity {
             .get_data_component::<pumpkin_data::data_component_impl::SuspiciousStewEffectsImpl>()
         {
             for entry in stew.effects.iter() {
+                if !self.has_used_item_in_hand(caller, hand, item) {
+                    return;
+                }
                 if let Some(effect_type) = StatusEffect::from_minecraft_name(&entry.effect) {
                     self.add_effect(Effect {
                         effect_type,
@@ -5661,6 +5683,18 @@ impl LivingEntity {
                 }
             }
         }
+    }
+
+    fn has_used_item_in_hand(
+        &self,
+        caller: &dyn EntityBase,
+        hand: Option<Hand>,
+        item: &ItemStack,
+    ) -> bool {
+        hand.is_none_or(|hand| {
+            self.get_stack_in_hand(caller, hand)
+                .are_items_and_components_equal(item)
+        })
     }
 
     pub(crate) fn apply_use_remainder(
@@ -5749,16 +5783,30 @@ impl LivingEntity {
 
     /// Applies data-driven `apply_effects` consume effects after an item completes use.
     /// Vanilla: `Consumable.onConsume` invokes every configured effect server-side.
-    fn apply_consumable_effects(&self, caller: &dyn EntityBase, item: &ItemStack) {
+    fn apply_consumable_effects(
+        &self,
+        caller: &dyn EntityBase,
+        item: &ItemStack,
+        hand: Option<Hand>,
+    ) {
         let Some(consumable) = item.get_data_component::<ConsumableImpl>() else {
             return;
         };
-        self.apply_consume_effects_slice(caller, &consumable.effects);
+        self.apply_consume_effects_slice(caller, &consumable.effects, hand, item);
     }
 
     /// Executes a slice of `ConsumeEffect`s on `self` (shared by `Consumable` and `DeathProtection`).
-    fn apply_consume_effects_slice(&self, caller: &dyn EntityBase, effects: &[ConsumeEffect]) {
+    fn apply_consume_effects_slice(
+        &self,
+        caller: &dyn EntityBase,
+        effects: &[ConsumeEffect],
+        hand: Option<Hand>,
+        item: &ItemStack,
+    ) {
         for consume_effect in effects {
+            if !self.has_used_item_in_hand(caller, hand, item) {
+                return;
+            }
             match consume_effect {
                 ConsumeEffect::ApplyEffects((effects, probability)) => {
                     if !consume_effect_probability_applies(*probability, rand::random()) {
@@ -5766,6 +5814,9 @@ impl LivingEntity {
                     }
 
                     for effect in effects.iter() {
+                        if !self.has_used_item_in_hand(caller, hand, item) {
+                            return;
+                        }
                         let Some(effect_type) =
                             StatusEffect::from_minecraft_name(&effect.effect_id)
                         else {
@@ -6312,6 +6363,23 @@ mod tests {
     }
 
     use super::*;
+    use crate::plugin::api::events::entity::entity_potion_effect::EntityPotionEffectEvent;
+    use crate::plugin::{BoxFuture, EventRwHandler};
+
+    struct ClearHeldItemOnRegeneration(Arc<crate::entity::player::Player>);
+    impl EventRwHandler<EntityPotionEffectEvent> for ClearHeldItemOnRegeneration {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<crate::server::Server>,
+            event: &'a mut EntityPotionEffectEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.effect_name == "effect.minecraft.regeneration" {
+                    self.0.inventory.set_held_item(ItemStack::EMPTY.clone());
+                }
+            })
+        }
+    }
 
     fn plugin_test_server() -> Result<crate::test_support::TestServer, Box<dyn std::error::Error>> {
         use crate::data::VanillaData;
@@ -6397,11 +6465,11 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::ai::test_support::java_sound_recipient;
         use crate::plugin::api::events::{
-            EventPriority, entity::entity_potion_effect::EntityPotionEffectEvent,
-            player::player_advancement_done::PlayerAdvancementDoneEvent,
+            EventPriority, player::player_advancement_done::PlayerAdvancementDoneEvent,
         };
         use crate::plugin::{BoxFuture, EventRwHandler};
         use pumpkin_data::dimension::Dimension;
+        use pumpkin_data::effect::StatusEffect;
         use pumpkin_data::item::Item;
 
         struct ClearHeldItem;
@@ -6417,21 +6485,6 @@ mod tests {
                             .player
                             .inventory
                             .set_held_item(ItemStack::EMPTY.clone());
-                    }
-                })
-            }
-        }
-
-        struct ClearHeldItemOnRegeneration(Arc<crate::entity::player::Player>);
-        impl EventRwHandler<EntityPotionEffectEvent> for ClearHeldItemOnRegeneration {
-            fn handle<'a>(
-                &'a self,
-                _server: &'a Arc<crate::server::Server>,
-                event: &'a mut EntityPotionEffectEvent,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async move {
-                    if event.effect_name == "effect.minecraft.regeneration" {
-                        self.0.inventory.set_held_item(ItemStack::EMPTY.clone());
                     }
                 })
             }
@@ -6477,6 +6530,130 @@ mod tests {
         player.living_entity.set_active_hand(Hand::Right, apples, 1);
         player.tick(&server);
         assert!(player.inventory.held_item().is_empty());
+        assert!(
+            player
+                .living_entity
+                .get_effect(&StatusEffect::ABSORPTION)
+                .is_none()
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn finishing_item_use_stops_potion_effects_after_a_hand_change()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::java_sound_recipient;
+        use pumpkin_data::data_component_impl::{PotionContentsImpl, StatusEffectInstance};
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_data::effect::StatusEffect;
+        use pumpkin_data::item::Item;
+        use std::borrow::Cow;
+
+        let server = plugin_test_server()?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "Drinker")?;
+        server.plugin_manager.register_blocking(
+            Arc::new(ClearHeldItemOnRegeneration(player.clone())),
+            crate::plugin::api::events::EventPriority::Normal,
+            None,
+        );
+
+        let mut potion = ItemStack::new(1, &Item::POTION);
+        potion.set_data_component(PotionContentsImpl {
+            potion_id: None,
+            custom_color: None,
+            custom_effects: vec![
+                StatusEffectInstance {
+                    effect_id: Cow::Borrowed(StatusEffect::REGENERATION.minecraft_name),
+                    amplifier: 0,
+                    duration: 100,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                },
+                StatusEffectInstance {
+                    effect_id: Cow::Borrowed(StatusEffect::ABSORPTION.minecraft_name),
+                    amplifier: 0,
+                    duration: 100,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                },
+            ],
+            custom_name: None,
+        });
+        player.inventory.set_held_item(potion.clone());
+        player.living_entity.set_active_hand(Hand::Right, potion, 1);
+        player.tick(&server);
+
+        assert!(player.inventory.held_item().is_empty());
+        assert!(
+            player
+                .living_entity
+                .get_effect(&StatusEffect::ABSORPTION)
+                .is_none()
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn finishing_item_use_drops_partially_inserted_remainders()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::java_sound_recipient;
+        use crate::entity::item::ItemEntity;
+        use crate::test_support::TestServer;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_data::item::Item;
+        use pumpkin_inventory::Inventory;
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "Drinker")?;
+        let slots = player
+            .inventory
+            .main_inventory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
+        for slot in 0..slots {
+            player
+                .inventory
+                .set_stack(slot, ItemStack::new(64, &Item::STONE));
+        }
+        player
+            .inventory
+            .set_stack(5, ItemStack::new(63, &Item::GLASS_BOTTLE));
+
+        let mut honey = ItemStack::new(2, &Item::HONEY_BOTTLE);
+        honey.set_data_component(UseRemainderImpl {
+            remainder: Some(ItemStack::new(2, &Item::GLASS_BOTTLE)),
+        });
+        player.hunger_manager.level.store(10);
+        player.inventory.set_held_item(honey.clone());
+        player.living_entity.set_active_hand(Hand::Right, honey, 1);
+        player.tick(&server);
+
+        assert_eq!(player.inventory.get_stack(5).item_count, 64);
+        let dropped: Vec<_> = world
+            .entities
+            .load()
+            .iter()
+            .filter_map(|entity| entity.cast_any().downcast_ref::<ItemEntity>())
+            .map(|entity| {
+                entity
+                    .get_item_stack()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            })
+            .collect();
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(
+            (dropped[0].item.id, dropped[0].item_count),
+            (Item::GLASS_BOTTLE.id, 1)
+        );
 
         Ok(())
     }

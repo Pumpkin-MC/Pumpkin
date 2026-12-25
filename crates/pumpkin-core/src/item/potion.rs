@@ -91,7 +91,31 @@ impl PotionContents {
         effect_source: Option<EffectSource<'_>>,
         entity_source: Option<&dyn crate::entity::EntityBase>,
     ) {
+        Self::apply_effects_to_while(
+            target,
+            effects,
+            scale,
+            source,
+            effect_source,
+            entity_source,
+            || true,
+        );
+    }
+
+    /// Apply potion effects until `should_apply` returns false.
+    pub fn apply_effects_to_while(
+        target: &LivingEntity,
+        effects: Vec<(&'static StatusEffect, i32, u8, bool, bool, bool)>,
+        scale: f32,
+        source: PotionApplicationSource,
+        effect_source: Option<EffectSource<'_>>,
+        entity_source: Option<&dyn crate::entity::EntityBase>,
+        mut should_apply: impl FnMut() -> bool,
+    ) {
         for (effect_type, duration, amplifier, ambient, show_particles, show_icon) in effects {
+            if !should_apply() {
+                break;
+            }
             // Like vanilla, instant effects are applied once and never added to the active
             // effects, where they would linger.
             if !target.apply_instant_effect(
