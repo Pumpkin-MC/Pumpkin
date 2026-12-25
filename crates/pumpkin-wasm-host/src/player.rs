@@ -163,8 +163,10 @@ pub(crate) const fn to_wasm_java_version(
         JavaMinecraftVersion::V_26_1 => pumpkin::plugin::player::JavaMinecraftVersion::V261,
         JavaMinecraftVersion::V_26_2 => pumpkin::plugin::player::JavaMinecraftVersion::V262,
         JavaMinecraftVersion::V_26_3 => pumpkin::plugin::player::JavaMinecraftVersion::V263,
-        JavaMinecraftVersion::V_26_4 => pumpkin::plugin::player::JavaMinecraftVersion::V264,
-        JavaMinecraftVersion::V_26_4_1 => pumpkin::plugin::player::JavaMinecraftVersion::V2641,
+        // WIT 0.2.1 predates 26.4.1. Plugins can still register 26.4 for translation.
+        JavaMinecraftVersion::V_26_4 | JavaMinecraftVersion::V_26_4_1 => {
+            pumpkin::plugin::player::JavaMinecraftVersion::V264
+        }
         JavaMinecraftVersion::Unknown => pumpkin::plugin::player::JavaMinecraftVersion::Unknown,
     }
 }
@@ -226,7 +228,6 @@ pub(crate) const fn from_wasm_java_version(
         pumpkin::plugin::player::JavaMinecraftVersion::V262 => JavaMinecraftVersion::V_26_2,
         pumpkin::plugin::player::JavaMinecraftVersion::V263 => JavaMinecraftVersion::V_26_3,
         pumpkin::plugin::player::JavaMinecraftVersion::V264 => JavaMinecraftVersion::V_26_4,
-        pumpkin::plugin::player::JavaMinecraftVersion::V2641 => JavaMinecraftVersion::V_26_4_1,
         pumpkin::plugin::player::JavaMinecraftVersion::Unknown => JavaMinecraftVersion::Unknown,
     }
 }

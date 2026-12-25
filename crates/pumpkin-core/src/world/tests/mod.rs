@@ -152,8 +152,10 @@ async fn interrupted_join_transfer_releases_both_worlds_during_a_save()
 
     let server = TestServer::new();
     let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
-    let destination =
-        server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None)?;
+    let destination = {
+        let _runtime = server.runtime.enter();
+        server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None)?
+    };
     let pos = BlockPos::new(2, 64, 2);
     destination
         .level

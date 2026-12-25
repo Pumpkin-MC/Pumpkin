@@ -108,9 +108,12 @@ impl LevelTime {
     #[must_use]
     pub fn for_dimension(dimension: &Dimension, level_data: &LevelData) -> Self {
         let mut level_time = Self::new();
-        if *dimension == Dimension::OVERWORLD {
-            level_time.load_from(level_data.day_time, 0);
-        }
+        let time_of_day = if *dimension == Dimension::OVERWORLD {
+            level_data.day_time
+        } else {
+            level_time.time_of_day
+        };
+        level_time.load_from(time_of_day, level_data.time);
         level_time
     }
 
@@ -374,6 +377,36 @@ mod tests {
         clock.set_paused(true);
         clock.tick();
         assert_eq!(clock.total_ticks, 4);
+    }
+
+    #[tokio::test]
+    async fn saved_game_time_survives_a_daylight_change() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use pumpkin_world::world_info::{WorldInfoReader, anvil::AnvilLevelInfo};
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let game_time = {
+            let mut clock = world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            clock.load_from(6000, 4_000_000_000);
+            clock.tick(false);
+            clock.set_time(18_000);
+            clock.query_gametime()
+        };
+        server.save_world_info()?;
+        let saved = AnvilLevelInfo.read_world_info(&server.basic_config.get_world_path())?;
+        let overworld = LevelTime::for_dimension(&Dimension::OVERWORLD, &saved);
+        let nether = LevelTime::for_dimension(&Dimension::THE_NETHER, &saved);
+        assert_eq!(overworld.time_of_day, 18_000);
+        assert_eq!(overworld.world_age, game_time);
+        assert_eq!(nether.world_age, overworld.world_age);
+        assert_eq!(nether.time_of_day, 0);
+        server.shutdown().await;
+        Ok(())
     }
 
     #[test]
