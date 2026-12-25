@@ -3473,7 +3473,6 @@ fn assert_saved_post_processing_contains(world: &super::World, pending: BlockPos
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[expect(clippy::too_many_lines, reason = "generated block removal scenarios")]
 async fn generated_shape_removal_respects_cancellation_and_retries_replacements()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::plugin::api::events::{EventPriority, block::block_destroy::BlockDestroyEvent};
