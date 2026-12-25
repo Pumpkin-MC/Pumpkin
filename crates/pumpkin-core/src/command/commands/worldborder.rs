@@ -73,7 +73,7 @@ fn set_size(
             .worldborder
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let current = border.new_diameter;
+        let current = border.size();
 
         if (current - distance).abs() < f64::EPSILON {
             return Err(ERROR_SAME_SIZE.create_without_context());
@@ -177,7 +177,7 @@ fn get_size(source: &CommandSource) -> Result<i32, CommandSyntaxError> {
         .worldborder
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .new_diameter;
+        .size();
 
     source.send_feedback(
         TextComponent::translate_cross(
@@ -315,7 +315,7 @@ impl CommandExecutor for SetSizeExecutor {
                 .worldborder
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .new_diameter;
+                .size();
             current + distance
         } else {
             distance

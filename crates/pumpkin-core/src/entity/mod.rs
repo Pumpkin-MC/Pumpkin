@@ -12,7 +12,7 @@ use crate::{
     server::Server,
     world::{
         Explosion, World,
-        portal::{NetherPortal, PortalProcessor, PortalType, SourcePortalInfo},
+        portal::{PortalProcessor, PortalType},
     },
 };
 use arc_swap::ArcSwap;
@@ -4234,7 +4234,6 @@ impl Entity {
                 let world_clone = self.world.load_full();
                 let portal_type = portal_processor.portal_type;
                 let dest_world_opt = portal_processor.destination_world.clone();
-                let src_portal = portal_processor.source_portal.clone();
                 let entry_pos = portal_processor.entry_position;
                 let entity_id = self.entity_id;
 
@@ -4266,7 +4265,6 @@ impl Entity {
                                 dest_world_opt,
                                 entity_arc.as_ref(),
                                 entry_pos,
-                                src_portal.as_ref(),
                                 gateway_request,
                             )
                             .await;
@@ -4530,29 +4528,6 @@ impl Entity {
             }
             current.entry_position = pos;
             current.inside_portal_this_tick = true;
-        }
-        if portal_type == PortalType::Nether
-            && let Some(current) = manager.as_mut()
-            && current.source_portal.is_none()
-        {
-            let (block, state) = world.get_block_and_state_id(&pos);
-            if block == &pumpkin_data::Block::NETHER_PORTAL {
-                let axis =
-                    pumpkin_data::block_properties::NetherPortalLikeProperties::from_state_id(
-                        state,
-                    )
-                    .axis;
-                if let Some(portal) = NetherPortal::get_on_axis(&world, &pos, axis)
-                    && portal.was_already_valid()
-                {
-                    current.set_source_portal(SourcePortalInfo {
-                        lower_corner: portal.lower_corner(),
-                        axis: portal.axis(),
-                        width: portal.width(),
-                        height: portal.height(),
-                    });
-                }
-            }
         }
         true
     }

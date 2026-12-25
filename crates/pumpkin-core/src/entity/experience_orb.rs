@@ -111,7 +111,7 @@ impl ExperienceOrbEntity {
                 .worldborder
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let half = border.new_diameter * 0.5;
+            let half = border.size() * 0.5;
             let epsilon = f64::from(1.0e-5f32);
             collisions.retain(|shape| {
                 shape.min.x >= border.center_x - half
