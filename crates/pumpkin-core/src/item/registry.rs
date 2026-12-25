@@ -23,6 +23,12 @@ pub(crate) const fn should_try_block_placement(result: &BlockActionResult) -> bo
     matches!(result, BlockActionResult::Pass)
 }
 
+// Shelves handle the click themselves. Only a successful item fallback counts as use.
+pub(crate) fn should_defer_use_on_stat(target: &Block) -> bool {
+    use pumpkin_data::tag::{self, Taggable};
+    target == &Block::CHISELED_BOOKSHELF || target.has_tag(&tag::Block::MINECRAFT_WOODEN_SHELVES)
+}
+
 pub(crate) enum SignApplicator<'a> {
     Wax(&'a HoneyCombItem),
     Glow(&'a GlowingInkSacItem),

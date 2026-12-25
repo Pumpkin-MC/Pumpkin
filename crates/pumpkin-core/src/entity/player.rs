@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
-use crate::world::scoreboard::{BedrockScoreboard, Scoreboard};
+use crate::world::scoreboard::{BedrockScoreboard, Scoreboard, criteria::ObjectiveCriterion};
 use advancement::PlayerAdvancement;
 use arc_swap::ArcSwap;
 use crossbeam::atomic::AtomicCell;
@@ -684,6 +684,16 @@ impl PendingTransfer {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct ScoreboardPlayerValues {
+    health_and_absorption: f32,
+    food: u8,
+    air: i32,
+    armor: i32,
+    experience: i32,
+    level: i32,
+}
+
 #[repr(C)]
 pub struct Player {
     /// The underlying living entity object that represents the player.
@@ -741,6 +751,7 @@ pub struct Player {
     pub abilities: std::sync::Mutex<Abilities>,
     /// Player statistics
     pub stats: std::sync::Mutex<statistics::Statistics>,
+    scoreboard_values: AtomicCell<Option<ScoreboardPlayerValues>>,
     /// The current stage of block destruction of the block the player is breaking.
     pub current_block_destroy_stage: AtomicI32,
     /// The per-tick block destruction progress last sent to Bedrock clients.
@@ -803,6 +814,7 @@ pub struct Player {
     pub experience_progress: AtomicCell<f32>,
     /// The player's total experience points.
     pub experience_points: AtomicI32,
+    experience_total: AtomicI32,
     pub item_cooldowns: std::sync::Mutex<HashMap<String, ItemCooldown>>,
     pub experience_pick_up_delay: Mutex<u32>,
     pub chunk_sender: Mutex<crate::net::ChunkSender>,
@@ -813,7 +825,7 @@ pub struct Player {
     root_vehicle_uuid: AtomicCell<Option<Uuid>>,
     pub chat_session: Arc<Mutex<ChatSession>>,
     pub signature_cache: Mutex<MessageCache>,
-    pending_beacon_refunds: Mutex<Vec<ItemStack>>,
+    pending_item_refunds: Mutex<Vec<ItemStack>>,
     pub player_screen_handler: Arc<std::sync::Mutex<PlayerScreenHandler>>,
     pub current_screen_handler: std::sync::Mutex<Arc<std::sync::Mutex<dyn ScreenHandler>>>,
     pub screen_handler_sync_id: AtomicU8,
@@ -1111,6 +1123,7 @@ impl Player {
             delayed_tick_start: AtomicI32::new(0),
             abilities: std::sync::Mutex::new(abilities),
             stats: std::sync::Mutex::new(statistics::Statistics::default()),
+            scoreboard_values: AtomicCell::new(None),
             gamemode: AtomicCell::new(gamemode),
             previous_gamemode: AtomicCell::new(None),
             camera_target_id: AtomicCell::new(None),
@@ -1158,6 +1171,7 @@ impl Player {
             experience_level: AtomicI32::new(0),
             experience_progress: AtomicCell::new(0.0),
             experience_points: AtomicI32::new(0),
+            experience_total: AtomicI32::new(0),
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
             chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
@@ -1172,7 +1186,7 @@ impl Player {
             root_vehicle_uuid: AtomicCell::new(None),
             chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
             signature_cache: Mutex::new(MessageCache::default()),
-            pending_beacon_refunds: Mutex::default(),
+            pending_item_refunds: Mutex::default(),
             player_screen_handler: player_screen_handler.clone(),
             current_screen_handler: std::sync::Mutex::new(player_screen_handler),
             screen_handler_sync_id: AtomicU8::new(0),
@@ -1706,10 +1720,10 @@ impl Player {
                 .remove_passenger_on_disconnect(self.entity_id());
         }
 
-        self.stats
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .increment_custom(statistics::CustomStatistic::LeaveGame, 1);
+        self.record_stat_increments(
+            StatisticCategory::Custom,
+            std::iter::once((statistics::CustomStatistic::LeaveGame as i32, 1)),
+        );
         let world = self.world();
         if world.remove_player(self, true).await.is_none() {
             // A dimension change can detach the player before disconnect.
@@ -2764,11 +2778,7 @@ impl Player {
 
         self.sleeping_since.store(Some(0));
         self.sleeping_bed_pos.store(Some(bed_head_pos));
-        self.set_stat(
-            statistics::StatisticCategory::Custom,
-            statistics::CustomStatistic::TimeSinceRest as i32,
-            0,
-        );
+        self.reset_custom_stat(statistics::CustomStatistic::TimeSinceRest);
         // Vanilla `connection.teleport` in `ServerPlayer.startSleeping`.
         self.send_position_correction();
         self.sync_position_to_trackers();
@@ -2952,11 +2962,7 @@ impl Player {
 
         self.stop_sleeping(!moved_by_handler);
 
-        self.set_stat(
-            statistics::StatisticCategory::Custom,
-            statistics::CustomStatistic::TimeSinceRest as i32,
-            0,
-        );
+        self.reset_custom_stat(statistics::CustomStatistic::TimeSinceRest);
 
         if update_level_list {
             world.update_sleeping_player_list();
@@ -3489,12 +3495,20 @@ impl Player {
             if let Some(block_entity) = world.get_block_entity(&pos)
                 && let Some(nbt) = block_entity.chunk_data_nbt()
             {
-                let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-                client.try_send_packet(&CBlockEntityData::new(
-                    pos,
-                    VarInt(block_entity.get_id() as i32),
-                    bytes.as_ref().into(),
-                ));
+                match pumpkin_nbt::Nbt::from(nbt).try_write_unnamed() {
+                    Ok(bytes) => {
+                        client.try_send_packet(&CBlockEntityData::new(
+                            pos,
+                            VarInt(block_entity.get_id() as i32),
+                            bytes.as_ref().into(),
+                        ));
+                    }
+                    Err(error) => {
+                        tracing::error!(
+                            "Failed to serialize block entity resync at {pos:?}: {error}"
+                        );
+                    }
+                }
             }
         }
     }
@@ -3607,6 +3621,8 @@ impl Player {
     /// Inbound packets go first, for all players, so every tick sees this tick's moves.
     #[expect(clippy::too_many_lines)]
     pub fn tick<'a>(&'a self, server: &'a Server) {
+        use statistics::CustomStatistic;
+
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
         }
@@ -3771,26 +3787,25 @@ impl Player {
             }
         }
 
-        // Statistics updates
-        {
-            let mut stats = self
-                .stats
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            stats.increment_custom(statistics::CustomStatistic::PlayTime, 1);
-            stats.increment_custom(statistics::CustomStatistic::TotalWorldTime, 1);
-            if !self.living_entity.dead.load(Ordering::Relaxed)
-                && self.living_entity.health.load() > 0.0
-            {
-                stats.increment_custom(statistics::CustomStatistic::TimeSinceDeath, 1);
-            }
-            if !self.is_sleeping() {
-                stats.increment_custom(statistics::CustomStatistic::TimeSinceRest, 1);
-            }
-            if self.living_entity.entity.sneaking.load(Ordering::Relaxed) {
-                stats.increment_custom(statistics::CustomStatistic::SneakTime, 1);
-            }
-        }
+        let ticking_stats = [
+            (CustomStatistic::PlayTime, true),
+            (CustomStatistic::TotalWorldTime, true),
+            (
+                CustomStatistic::TimeSinceDeath,
+                !self.living_entity.is_dead_or_dying(),
+            ),
+            (CustomStatistic::TimeSinceRest, !self.is_sleeping()),
+            (
+                CustomStatistic::SneakTime,
+                self.living_entity.entity.sneaking.load(Ordering::Relaxed),
+            ),
+        ];
+        self.record_stat_increments(
+            StatisticCategory::Custom,
+            ticking_stats
+                .into_iter()
+                .filter_map(|(stat, active)| active.then_some((stat as i32, 1))),
+        );
 
         if let Ok(mut xp) = self.experience_pick_up_delay.try_lock()
             && *xp > 0
@@ -4048,7 +4063,7 @@ impl Player {
         self.check_inventory_advancements();
         if self.tick_counter.load(Ordering::Relaxed) % 20 == 0 {
             if !self.living_entity.is_dead_or_dying()
-                && let Ok(mut pending) = self.pending_beacon_refunds.try_lock()
+                && let Ok(mut pending) = self.pending_item_refunds.try_lock()
             {
                 pending.retain_mut(|stack| {
                     self.inventory.insert_stack_anywhere(stack);
@@ -4069,6 +4084,7 @@ impl Player {
         // experience handling
         self.tick_experience();
         self.tick_health();
+        self.tick_scoreboard_criteria(server);
         self.tick_raid_omen();
         self.tick_maps(server);
 
@@ -4271,10 +4287,10 @@ impl Player {
     }
 
     pub fn jump(&self) {
-        self.stats
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .increment_custom(statistics::CustomStatistic::Jump, 1);
+        self.record_stat_increments(
+            StatisticCategory::Custom,
+            std::iter::once((statistics::CustomStatistic::Jump as i32, 1)),
+        );
         if self.living_entity.entity.is_sprinting() {
             self.add_exhaustion(0.2);
         } else {
@@ -4810,11 +4826,69 @@ impl Player {
         } else {
             amount
         };
-        // A one-time increment can arrive during this player's tick in another world.
-        self.stats
+        self.record_stat_increments(category, std::iter::once((stat, final_amount)));
+    }
+
+    fn record_stat_increments(
+        &self,
+        category: StatisticCategory,
+        increments: impl Iterator<Item = (i32, i32)> + Clone,
+    ) {
+        let world = self.world();
+        let track_scores = Self::tracks_statistics(&world);
+        // Serialize stat awards and resets from different dimensions in the same order.
+        let scoreboard = track_scores.then(|| {
+            world
+                .scoreboard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        {
+            let mut stats = self
+                .stats
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (stat, amount) in increments.clone() {
+                stats.increment(category, stat, amount);
+            }
+        }
+        let Some(mut scoreboard) = scoreboard else {
+            return;
+        };
+        for (stat, amount) in increments {
+            scoreboard.add_criterion_score(
+                &world,
+                self,
+                ObjectiveCriterion::Statistic(category, stat),
+                amount,
+            );
+        }
+    }
+
+    fn tracks_statistics(world: &World) -> bool {
+        world
+            .server
+            .upgrade()
+            .is_none_or(|server| server.tracked_criteria.statistics.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn reset_custom_stat(&self, stat: statistics::CustomStatistic) {
+        let world = self.world();
+        if !Self::tracks_statistics(&world) {
+            self.set_custom_stat(stat, 0);
+            return;
+        }
+        let mut scoreboard = world
+            .scoreboard
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .increment(category, stat, final_amount);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.set_custom_stat(stat, 0);
+        scoreboard.set_criterion_score(
+            &world,
+            self,
+            ObjectiveCriterion::Statistic(StatisticCategory::Custom, stat as i32),
+            0,
+        );
     }
 
     pub fn set_stat(&self, category: statistics::StatisticCategory, stat: i32, value: i32) {
@@ -5329,15 +5403,7 @@ impl Player {
             return Some(team.clone());
         }
         drop(guard);
-        let world = self.world();
-        let sb = world
-            .scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if sb.get_teams().is_empty() {
-            return None;
-        }
-        sb.get_entity_team(&self.gameprofile.name).cloned()
+        self.get_shared_team()
     }
 
     pub fn get_team_name(&self) -> Option<String> {
@@ -5352,16 +5418,7 @@ impl Player {
             return Some(team.name.clone());
         }
         drop(guard);
-        let world = self.world();
-        let sb = world
-            .scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if sb.get_teams().is_empty() {
-            return None;
-        }
-        sb.get_entity_team(&self.gameprofile.name)
-            .map(|team| team.name.clone())
+        self.get_shared_team_name()
     }
 
     pub fn set_compass_target(&self, pos: pumpkin_util::math::position::BlockPos) {
@@ -6832,6 +6889,77 @@ impl Player {
         }
     }
 
+    fn tick_scoreboard_criteria(&self, server: &Server) {
+        let current = ScoreboardPlayerValues {
+            health_and_absorption: self.living_entity.health.load()
+                + self.living_entity.get_absorption(),
+            food: self.hunger_manager.level.load(),
+            air: self.breath_manager.air_supply.load(Ordering::Relaxed),
+            armor: self
+                .living_entity
+                .get_attribute_value(&Attributes::ARMOR)
+                .floor() as i32,
+            experience: self.experience_total.load(Ordering::Relaxed),
+            level: self.get_experience_level(),
+        };
+        let previous = self.scoreboard_values.swap(Some(current));
+        if previous == Some(current)
+            || !server
+                .tracked_criteria
+                .player_values
+                .load(Ordering::Acquire)
+        {
+            return;
+        }
+        let world = self.world();
+        let mut board = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut update = |criterion, value, changed| {
+            if changed {
+                board.set_criterion_score(&world, self, criterion, value);
+            }
+        };
+        update(
+            ObjectiveCriterion::Health,
+            current.health_and_absorption.ceil() as i32,
+            previous.is_none_or(|old| old.health_and_absorption != current.health_and_absorption),
+        );
+        update(
+            ObjectiveCriterion::Food,
+            i32::from(current.food),
+            previous.is_none_or(|old| old.food != current.food),
+        );
+        update(
+            ObjectiveCriterion::Air,
+            current.air,
+            previous.is_none_or(|old| old.air != current.air),
+        );
+        update(
+            ObjectiveCriterion::Armor,
+            current.armor,
+            previous.is_none_or(|old| old.armor != current.armor),
+        );
+        update(
+            ObjectiveCriterion::Experience,
+            (current.experience as f32).ceil() as i32,
+            previous.is_none_or(|old| old.experience != current.experience),
+        );
+        update(
+            ObjectiveCriterion::Level,
+            (current.level as f32).ceil() as i32,
+            previous.is_none_or(|old| old.level != current.level),
+        );
+    }
+
+    pub(crate) fn reset_scoreboard_values_on_respawn(&self, keep_experience: bool) {
+        self.scoreboard_values.store(None);
+        if !keep_experience {
+            self.experience_total.store(0, Ordering::Relaxed);
+        }
+    }
+
     // TODO: port vanilla `BadOmenMobEffect` (peaceful/raid level checks, player pos, no fallback).
     pub fn tick_raid_omen(&self) {
         if self.is_spectator() {
@@ -7497,10 +7625,10 @@ impl Player {
         ItemEntity::new_with_velocity(entity, item_stack, velocity, 40)
     }
 
-    fn refund_beacon_payment(&self, mut payment: ItemStack) {
-        let item = self.create_dropped_item(payment.clone());
+    pub(crate) fn drop_or_refund(&self, mut stack: ItemStack) {
+        let item = self.create_dropped_item(stack.clone());
         let world = self.world();
-        if world.fire_item_spawn_event(item.get_entity(), &payment)
+        if world.fire_item_spawn_event(item.get_entity(), &stack)
             && world.spawn_entity(Arc::new(item))
         {
             return;
@@ -7508,13 +7636,13 @@ impl Player {
 
         // Respawn can clear the inventory again before restoring health.
         if !self.living_entity.is_dead_or_dying() {
-            self.inventory.insert_stack_anywhere(&mut payment);
+            self.inventory.insert_stack_anywhere(&mut stack);
         }
-        if !payment.is_empty() {
-            self.pending_beacon_refunds
+        if !stack.is_empty() {
+            self.pending_item_refunds
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(payment);
+                .push(stack);
         }
     }
 
@@ -7997,6 +8125,7 @@ impl Player {
         // Vanilla uses IntMath.saturatedAdd here and resets everything when the level goes negative.
         let new_level = current_level.saturating_add(added_levels);
         if new_level < 0 {
+            self.experience_total.store(0, Ordering::Relaxed);
             self.set_experience(0, 0.0, 0);
         } else {
             self.set_experience_level(new_level, true);
@@ -8039,6 +8168,21 @@ impl Player {
             experience::add_points_to_level(current_level, current_points, added_points);
         let progress = experience::progress_in_level(new_points, new_level);
 
+        if new_level == 0
+            && new_points == 0
+            && i64::from(experience::points_to_level(current_level))
+                + i64::from(current_points)
+                + i64::from(added_points)
+                < 0
+        {
+            self.experience_total.store(0, Ordering::Relaxed);
+        } else {
+            let _ =
+                self.experience_total
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
+                        Some(total.wrapping_add(added_points).max(0))
+                    });
+        }
         // A pending advancement can finish after this player has left the world.
         self.set_experience_for(new_level, progress, new_points, || Some(self.clone()));
     }
@@ -8229,7 +8373,7 @@ impl Player {
 
         // Spawn callbacks can close the player's current menu.
         if let Some(payment) = payment {
-            self.refund_beacon_payment(payment);
+            self.drop_or_refund(payment);
         }
     }
 
@@ -9627,11 +9771,13 @@ impl EntityBase for Player {
     }
 
     fn get_name(&self) -> TextComponent {
-        //TODO: team color
         TextComponent::text(self.gameprofile.name.clone())
     }
 
-    fn get_display_name(&self) -> TextComponent {
+    fn get_display_name_with_team(
+        &self,
+        team: Option<&crate::world::scoreboard::Team>,
+    ) -> TextComponent {
         if let Some(display_name) = self
             .display_name
             .lock()
@@ -9640,15 +9786,15 @@ impl EntityBase for Player {
         {
             return display_name.clone();
         }
-        let name = self.get_name();
-        let name_clone = name.clone();
+        let raw_name = self.get_name();
+        let name = crate::world::scoreboard::Team::format_member_name(team, raw_name.clone());
         let mut name = name.click_event(ClickEvent::SuggestCommand {
             command: format!("/tell {} ", self.gameprofile.name.clone()).into(),
         });
         name = name.hover_event(HoverEvent::show_entity(
             self.living_entity.entity.entity_uuid.to_string(),
             self.living_entity.entity.entity_type.resource_name.into(),
-            Some(name_clone),
+            Some(raw_name),
         ));
         name.insertion(self.gameprofile.name.clone())
     }
@@ -9662,11 +9808,12 @@ impl EntityBase for Player {
         self.write_shoulders(nbt);
         nbt.put_int("DataVersion", DATA_VERSION);
         let refunds = self
-            .pending_beacon_refunds
+            .pending_item_refunds
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.inventory.write_nbt(nbt);
         if !refunds.is_empty() {
+            // Keep the original key so existing beacon refunds survive upgrades.
             nbt.put(
                 "PumpkinBeaconRefunds",
                 NbtTag::List(
@@ -9686,11 +9833,9 @@ impl EntityBase for Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .write_nbt(nbt);
 
-        let total_exp = experience::points_to_level(self.experience_level.load(Ordering::Relaxed))
-            .saturating_add(self.experience_points.load(Ordering::Relaxed));
         nbt.put_float("XpP", self.experience_progress.load());
         nbt.put_int("XpLevel", self.experience_level.load(Ordering::Relaxed));
-        nbt.put_int("XpTotal", total_exp);
+        nbt.put_int("XpTotal", self.experience_total.load(Ordering::Relaxed));
         nbt.put_int("XpSeed", self.enchantment_seed.load(Ordering::Relaxed));
         nbt.put_int("Score", self.score.load(Ordering::Relaxed));
         nbt.put_short("SleepTimer", self.sleeping_since.load().unwrap_or(0) as i16);
@@ -9803,7 +9948,7 @@ impl EntityBase for Player {
         self.read_shoulders(nbt);
         self.inventory.read_nbt_non_mut(nbt);
         *self
-            .pending_beacon_refunds
+            .pending_item_refunds
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
             .get_list("PumpkinBeaconRefunds")
@@ -9819,6 +9964,7 @@ impl EntityBase for Player {
         let xp_p = nbt.get_float("XpP").unwrap_or(0.0);
         let xp_level = nbt.get_int("XpLevel");
         let total_exp = nbt.get_int("XpTotal").unwrap_or(0);
+        self.experience_total.store(total_exp, Ordering::Relaxed);
 
         if let Some(level) = xp_level {
             self.experience_level.store(level, Ordering::Relaxed);
@@ -10306,11 +10452,8 @@ impl LastSeenMessagesValidator {
         let mut last_seen_entries = Vec::new();
 
         for i in 0..self.last_seen_count {
-            let is_acknowledged = if i / 8 < acknowledged.len() {
-                (acknowledged[i / 8] & (1 << (i % 8))) != 0
-            } else {
-                false
-            };
+            let is_acknowledged =
+                i / 8 < acknowledged.len() && (acknowledged[i / 8] & (1 << (i % 8))) != 0;
 
             let message = self.tracked_messages.get(i).cloned().flatten();
             if is_acknowledged {
@@ -11048,6 +11191,7 @@ mod tests {
         Player, bedrock_container_slot, bedrock_container_type, read_last_death_location,
         read_root_vehicle, write_last_death_location, write_root_vehicle,
     };
+    use crate::test_support::TestServer;
     use crate::{
         data::VanillaData,
         net::{
@@ -11383,14 +11527,16 @@ mod tests {
         };
         let mut advanced = AdvancedConfiguration::default();
         advanced.networking.bedrock.online_mode = false;
-        let server = Server::new(
-            basic,
-            advanced,
-            TelemetryConfig::default(),
-            VanillaData::default(),
-            vec![],
-        )
-        .await?;
+        let server = TestServer::configured(
+            directory,
+            Server::new(
+                basic,
+                advanced,
+                TelemetryConfig::default(),
+                VanillaData::default(),
+                vec![],
+            ),
+        )?;
         let world = server.worlds.load().first().cloned().ok_or("No world")?;
         let (transport, peer) = tokio::io::duplex(8192);
         let (read, write) = tokio::io::split(transport);

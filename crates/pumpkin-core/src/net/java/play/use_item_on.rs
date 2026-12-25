@@ -1,7 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::block::BlockPlaceContext;
-use crate::item::registry::should_try_block_placement;
+use crate::item::registry::{should_defer_use_on_stat, should_try_block_placement};
 use pumpkin_data::block_properties::BlockProperties;
 use pumpkin_inventory::Inventory;
 
@@ -114,8 +114,11 @@ impl JavaClient {
 
         let inventory = player.inventory();
         let mut item = inventory.get_stack_in_hand(hand);
-        // TODO: vanilla ItemStack.useOn awards ITEM_USED after Item.useOn, only on a successful item interaction
-        if !item.is_empty()
+        let defer_item_stat =
+            !item.is_empty() && should_defer_use_on_stat(world.get_block(&position));
+        // TODO: move the remaining blocks to their own use statistics before deferring all items.
+        if !defer_item_stat
+            && !item.is_empty()
             && server
                 .item_registry
                 .should_record_use_on(item.item, || world.get_block(&position))
@@ -216,6 +219,10 @@ impl JavaClient {
             if player.gamemode.load() != GameMode::Creative {
                 item.decrement(1);
             }
+        }
+
+        if defer_item_stat && (should_try_decrement || item_result.consumes_action()) {
+            crate::item::record_item_use(player, before.item);
         }
 
         // placement events may also have moved the player
@@ -416,6 +423,7 @@ mod tests {
     use crate::entity::ai::test_support;
     use crate::plugin::block::block_place::BlockPlaceEvent;
     use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
+    use crate::test_support::TestServer;
     use pumpkin_data::{
         item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION,
         packet::clientbound::play::BLOCK_UPDATE,
@@ -536,8 +544,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn spectator_switch_stops_brushing() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Spectator")?;
         let pos = BlockPos::new(8, 65, 8);
@@ -556,8 +563,7 @@ mod tests {
         use pumpkin_data::block_properties::SuspiciousSandLikeProperties;
         use pumpkin_nbt::compound::NbtCompound;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Excavator")?;
         let pos = BlockPos::new(8, 65, 8);
@@ -645,8 +651,7 @@ mod tests {
         use pumpkin_data::{
             packet::clientbound::play::OPEN_SIGN_EDITOR, statistic::StatisticCategory,
         };
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, peer) = test_support::java_sound_recipient(&server, &world, "SignWriter")?;
         let pos = BlockPos::new(8, 64, 8);

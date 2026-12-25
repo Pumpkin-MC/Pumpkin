@@ -1,5 +1,9 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
 use pumpkin_protocol::{
@@ -15,17 +19,62 @@ use pumpkin_protocol::{
         RenderType, TeamMethod, TeamParameters,
     },
 };
-use pumpkin_util::text::{TextComponent, color::NamedColor};
+use pumpkin_util::text::{TextComponent, color::NamedColor, hover::HoverEvent};
 use tracing::warn;
 
 use super::World;
 use crate::{
-    entity::player::Player,
+    entity::{EntityBase, player::Player},
     net::bedrock::{BedrockClient, nethernet::MAX_FRAME_SIZE},
 };
 
+pub(crate) mod criteria;
+mod persistence;
+
+pub use criteria::ObjectiveCriterion;
+
 #[cfg(test)]
 mod server_tests;
+
+pub(crate) const DISPLAY_SLOTS: &[(&str, ScoreboardDisplaySlot)] = &[
+    ("list", ScoreboardDisplaySlot::List),
+    ("sidebar", ScoreboardDisplaySlot::Sidebar),
+    ("below_name", ScoreboardDisplaySlot::BelowName),
+    ("sidebar.team.black", ScoreboardDisplaySlot::TeamBlack),
+    (
+        "sidebar.team.dark_blue",
+        ScoreboardDisplaySlot::TeamDarkBlue,
+    ),
+    (
+        "sidebar.team.dark_green",
+        ScoreboardDisplaySlot::TeamDarkGreen,
+    ),
+    (
+        "sidebar.team.dark_aqua",
+        ScoreboardDisplaySlot::TeamDarkAqua,
+    ),
+    ("sidebar.team.dark_red", ScoreboardDisplaySlot::TeamDarkRed),
+    (
+        "sidebar.team.dark_purple",
+        ScoreboardDisplaySlot::TeamDarkPurple,
+    ),
+    ("sidebar.team.gold", ScoreboardDisplaySlot::TeamGold),
+    ("sidebar.team.gray", ScoreboardDisplaySlot::TeamGray),
+    (
+        "sidebar.team.dark_gray",
+        ScoreboardDisplaySlot::TeamDarkGray,
+    ),
+    ("sidebar.team.blue", ScoreboardDisplaySlot::TeamBlue),
+    ("sidebar.team.green", ScoreboardDisplaySlot::TeamGreen),
+    ("sidebar.team.aqua", ScoreboardDisplaySlot::TeamAqua),
+    ("sidebar.team.red", ScoreboardDisplaySlot::TeamRed),
+    (
+        "sidebar.team.light_purple",
+        ScoreboardDisplaySlot::TeamLightPurple,
+    ),
+    ("sidebar.team.yellow", ScoreboardDisplaySlot::TeamYellow),
+    ("sidebar.team.white", ScoreboardDisplaySlot::TeamWhite),
+];
 
 pub trait ScoreboardTarget: Send + Sync {
     fn send_editioned<J: ClientPacket + Sync, B: BClientPacket + Sync>(
@@ -134,18 +183,110 @@ impl ScoreboardTarget for crate::server::Server {
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct TrackedCriteria {
+    pub statistics: AtomicBool,
+    pub player_values: AtomicBool,
+}
+
+#[derive(Debug, Default)]
+struct ObjectiveSignal(Option<Arc<TrackedCriteria>>);
+
+impl Clone for ObjectiveSignal {
+    fn clone(&self) -> Self {
+        // Snapshots and private scoreboards do not change the server's signal.
+        Self::default()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Scoreboard {
+    track_displayed_objectives: bool,
     objectives: FxHashMap<String, ScoreboardObjective>,
+    objectives_by_criterion: FxHashMap<ObjectiveCriterion, FxHashSet<String>>,
+    objective_signal: ObjectiveSignal,
     display_slots: FxHashMap<ScoreboardDisplaySlot, String>,
     scores: FxHashMap<String, FxHashMap<String, ScoreboardScore>>,
+    /// Removing an objective keeps its holders, so this can hold names without any score.
+    tracked_holders: FxHashSet<String>,
     teams: FxHashMap<String, Team>,
+    team_by_member: FxHashMap<String, String>,
+    /// The saved file couldn't be read or moved aside yet, so it must not be overwritten.
+    /// Snapshots share this.
+    unread_file: Arc<AtomicBool>,
+    /// Keep the original before replacing a file that did not round-trip.
+    preserve_original: Arc<AtomicBool>,
 }
 
 impl Scoreboard {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) const fn track_displayed_objectives(mut self) -> Self {
+        self.track_displayed_objectives = true;
+        self
+    }
+
+    pub(crate) fn track_criteria(&mut self) -> Arc<TrackedCriteria> {
+        let active = Arc::new(TrackedCriteria::default());
+        self.objective_signal.0 = Some(active.clone());
+        self.refresh_objective_signal();
+        active
+    }
+
+    fn refresh_objective_signal(&self) {
+        if let Some(active) = &self.objective_signal.0 {
+            active.player_values.store(
+                self.objectives_by_criterion
+                    .keys()
+                    .any(|criterion| criterion.is_read_only()),
+                Ordering::Release,
+            );
+            active.statistics.store(
+                self.objectives_by_criterion
+                    .keys()
+                    .any(|criterion| matches!(criterion, ObjectiveCriterion::Statistic(..))),
+                Ordering::Release,
+            );
+        }
+    }
+
+    fn has_display_slot(&self, name: &str) -> bool {
+        self.display_slots
+            .values()
+            .any(|objective| objective == name)
+    }
+
+    fn has_displayed_objective(&self) -> bool {
+        self.display_slots
+            .values()
+            .any(|name| self.objectives.contains_key(name))
+    }
+
+    fn is_java_visible(&self, name: &str) -> bool {
+        !self.track_displayed_objectives || self.has_display_slot(name)
+    }
+
+    fn send_java_objective(
+        &self,
+        objective: &ScoreboardObjective,
+        send_objective: impl FnOnce(&CUpdateObjectives),
+        mut send_display: impl FnMut(&CDisplayObjective),
+        mut send_score: impl FnMut(&CUpdateScore),
+    ) {
+        send_objective(&objective.java_packet(Mode::Add));
+        for &(_, slot) in DISPLAY_SLOTS {
+            if self.get_display_objective(slot) == Some(&objective.name) {
+                send_display(&CDisplayObjective::new(slot, objective.name.clone()));
+            }
+        }
+        if let Some(scores) = self.scores.get(&objective.name) {
+            for score in scores.values() {
+                send_score(&score.java_packet());
+            }
+        }
     }
 
     #[must_use]
@@ -156,10 +297,6 @@ impl Scoreboard {
     #[must_use]
     pub fn get_objective(&self, name: &str) -> Option<&ScoreboardObjective> {
         self.objectives.get(name)
-    }
-
-    pub fn get_objective_mut(&mut self, name: &str) -> Option<&mut ScoreboardObjective> {
-        self.objectives.get_mut(name)
     }
 
     #[must_use]
@@ -207,6 +344,34 @@ impl Scoreboard {
         entity_scores
     }
 
+    pub(crate) const fn tracked_holders(&self) -> &FxHashSet<String> {
+        &self.tracked_holders
+    }
+
+    fn insert_score(&mut self, score: ScoreboardScore) {
+        self.tracked_holders.insert(score.entity_name.clone());
+        self.scores
+            .entry(score.objective_name.clone())
+            .or_default()
+            .insert(score.entity_name.clone(), score);
+    }
+
+    /// Creates a missing zero score without telling clients, and returns whether it was missing.
+    /// The first write to a new score has to be sent even when it leaves the value at zero.
+    pub(crate) fn create_score(&mut self, entity_name: &str, objective_name: &str) -> bool {
+        let is_new = self.get_score(entity_name, objective_name).is_none();
+        if is_new {
+            self.insert_score(ScoreboardScore::new(
+                entity_name,
+                objective_name,
+                VarInt(0),
+                None,
+                None,
+            ));
+        }
+        is_new
+    }
+
     #[must_use]
     pub const fn get_teams(&self) -> &FxHashMap<String, Team> {
         &self.teams
@@ -217,15 +382,9 @@ impl Scoreboard {
         self.teams.get(name)
     }
 
-    pub fn get_team_mut(&mut self, name: &str) -> Option<&mut Team> {
-        self.teams.get_mut(name)
-    }
-
     #[must_use]
     pub fn get_entity_team(&self, entity_name: &str) -> Option<&Team> {
-        self.teams
-            .values()
-            .find(|team| team.players.iter().any(|p| p == entity_name))
+        self.teams.get(self.team_by_member.get(entity_name)?)
     }
 
     pub fn add_objective(
@@ -240,52 +399,163 @@ impl Scoreboard {
             );
             return;
         }
-
-        let je_update = CUpdateObjectives::new(
-            objective.name.clone(),
-            Mode::Add,
-            objective.display_name.clone(),
-            objective.render_type,
-            objective.number_format.clone(),
-        );
-
-        target.send_je(&je_update);
+        if !objective.criterion.is_known() {
+            warn!(
+                "Tried to create an objective with an unknown statistic criterion: {}",
+                &objective.name
+            );
+            return;
+        }
 
         let name = objective.name.clone();
-        self.objectives.insert(name.clone(), objective);
-        for (slot, assigned) in &self.display_slots {
-            if *assigned == name {
-                target.send_je(&CDisplayObjective::new(*slot, name.clone()));
-            }
+        if self.is_java_visible(&name) {
+            self.send_java_objective(
+                &objective,
+                |packet| target.send_je(packet),
+                |packet| target.send_je(packet),
+                |packet| target.send_je(packet),
+            );
         }
+        self.insert_objective(objective);
         self.refresh_bedrock_objective(target, &name);
     }
 
     pub fn update_objective(
         &mut self,
         target: &impl ScoreboardTarget,
-        objective: ScoreboardObjective,
+        mut objective: ScoreboardObjective,
     ) {
-        if !self.objectives.contains_key(&objective.name) {
+        let Some(existing) = self.objectives.get(&objective.name) else {
             warn!(
                 "Tried to update an objective which does not exist: {}",
                 &objective.name
             );
             return;
+        };
+        if !objective.criterion.is_known() {
+            warn!(
+                "Tried to update an objective to an unknown statistic criterion: {}",
+                &objective.name
+            );
+            return;
         }
-
-        let je_update = CUpdateObjectives::new(
-            objective.name.clone(),
-            Mode::Update,
-            objective.display_name.clone(),
-            objective.render_type,
-            objective.number_format.clone(),
-        );
+        objective.identity.clone_from(&existing.identity);
 
         let name = objective.name.clone();
-        target.send_je(&je_update);
-        self.objectives.insert(name.clone(), objective);
+        if self.is_java_visible(&name) {
+            target.send_je(&objective.java_packet(Mode::Update));
+        }
+        self.insert_objective(objective);
         self.refresh_bedrock_objective(target, &name);
+    }
+
+    fn insert_objective(&mut self, objective: ScoreboardObjective) {
+        let name = objective.name.clone();
+        let criterion = objective.criterion;
+        if let Some(previous) = self.objectives.insert(name.clone(), objective) {
+            self.remove_criterion_index(&previous);
+        }
+        self.objectives_by_criterion
+            .entry(criterion)
+            .or_default()
+            .insert(name);
+        self.refresh_objective_signal();
+    }
+
+    fn remove_criterion_index(&mut self, objective: &ScoreboardObjective) {
+        if let std::collections::hash_map::Entry::Occupied(mut entry) =
+            self.objectives_by_criterion.entry(objective.criterion)
+        {
+            entry.get_mut().remove(&objective.name);
+            if entry.get().is_empty() {
+                entry.remove();
+            }
+        }
+    }
+
+    pub(crate) fn set_criterion_score(
+        &mut self,
+        target: &impl ScoreboardTarget,
+        holder: &dyn EntityBase,
+        criterion: ObjectiveCriterion,
+        value: i32,
+    ) {
+        self.update_criterion_scores(target, holder, criterion, |_| value);
+    }
+
+    pub(crate) fn add_criterion_score(
+        &mut self,
+        target: &impl ScoreboardTarget,
+        holder: &dyn EntityBase,
+        criterion: ObjectiveCriterion,
+        amount: i32,
+    ) {
+        self.update_criterion_scores(target, holder, criterion, |value| {
+            value.wrapping_add(amount)
+        });
+    }
+
+    pub(crate) fn award_kill_criteria(
+        &mut self,
+        target: &impl ScoreboardTarget,
+        killer: &Player,
+        victim: &dyn EntityBase,
+    ) {
+        self.add_criterion_score(target, killer, ObjectiveCriterion::TotalKillCount, 1);
+        if victim.get_player().is_some() {
+            self.add_criterion_score(target, killer, ObjectiveCriterion::PlayerKillCount, 1);
+        }
+        if let Some(color) = self
+            .get_entity_team(&victim.get_scoreboard_name())
+            .and_then(|team| team.color)
+        {
+            self.add_criterion_score(target, killer, ObjectiveCriterion::TeamKill(color), 1);
+        }
+        if let Some(color) = self
+            .get_entity_team(&killer.get_scoreboard_name())
+            .and_then(|team| team.color)
+        {
+            self.add_criterion_score(target, victim, ObjectiveCriterion::KilledByTeam(color), 1);
+        }
+    }
+
+    fn update_criterion_scores(
+        &mut self,
+        target: &impl ScoreboardTarget,
+        holder: &dyn EntityBase,
+        criterion: ObjectiveCriterion,
+        update: impl Fn(i32) -> i32,
+    ) {
+        let Some(objectives) = self.objectives_by_criterion.get(&criterion).cloned() else {
+            return;
+        };
+        let holder_name = holder.get_scoreboard_name();
+        let display_name = objectives
+            .iter()
+            .any(|name| self.objectives[name].display_auto_update)
+            .then(|| holder.get_display_name_with_team(self.get_entity_team(&holder_name)));
+        for name in objectives {
+            let existing = self.get_score(&holder_name, &name);
+            let value = update(existing.map_or(0, |score| score.value.0));
+            let auto_display = display_name
+                .as_ref()
+                .filter(|_| self.objectives[&name].display_auto_update);
+            if existing.is_some_and(|score| {
+                score.value.0 == value
+                    && auto_display
+                        .is_none_or(|display| score.display_name.as_ref() == Some(display))
+            }) {
+                continue;
+            }
+            self.set_score_value_with_display(
+                target,
+                holder_name.clone(),
+                name,
+                value,
+                auto_display,
+                false,
+            );
+        }
     }
 
     fn refresh_bedrock_objective(&self, target: &impl ScoreboardTarget, name: &str) {
@@ -313,12 +583,44 @@ impl Scoreboard {
         objective_name: Option<&str>,
     ) {
         let name = objective_name.unwrap_or_default();
+        let was_tracked = self.has_display_slot(name);
         let previous = if let Some(name) = objective_name {
             self.display_slots.insert(slot, name.to_owned())
         } else {
             self.display_slots.remove(&slot)
         };
-        if objective_name.is_none() || self.objectives.contains_key(name) {
+        if self.track_displayed_objectives {
+            let next = self.objectives.get(name);
+            let display = || {
+                CDisplayObjective::new(
+                    slot,
+                    next.map_or(String::new(), |objective| objective.name.clone()),
+                )
+            };
+            if let Some(old) = previous
+                .as_deref()
+                .and_then(|name| self.objectives.get(name))
+                && Some(old.name.as_str()) != next.map(|objective| objective.name.as_str())
+            {
+                if self.has_display_slot(&old.name) {
+                    target.send_je(&display());
+                } else {
+                    target.send_je(&old.java_packet(Mode::Remove));
+                }
+            }
+            if let Some(objective) = next {
+                if was_tracked {
+                    target.send_je(&display());
+                } else {
+                    self.send_java_objective(
+                        objective,
+                        |packet| target.send_je(packet),
+                        |packet| target.send_je(packet),
+                        |packet| target.send_je(packet),
+                    );
+                }
+            }
+        } else if objective_name.is_none() || self.objectives.contains_key(name) {
             target.send_je(&CDisplayObjective::new(slot, name.to_owned()));
         } else if previous
             .as_ref()
@@ -398,27 +700,46 @@ impl Scoreboard {
             return;
         }
 
-        let je_packet = CUpdateObjectives::new(
-            name.to_string(),
-            Mode::Remove,
-            TextComponent::empty(),
-            RenderType::Integer,
-            None,
-        );
-
-        target.send_je(&je_packet);
+        if let Some(objective) = self.objectives.get(name)
+            && self.is_java_visible(name)
+        {
+            if self.track_displayed_objectives {
+                let slots = DISPLAY_SLOTS
+                    .iter()
+                    .filter(|&&(_, slot)| self.get_display_objective(slot) == Some(name));
+                let mut slots = slots.peekable();
+                while let Some(&(_, slot)) = slots.next() {
+                    if slots.peek().is_some() {
+                        target.send_je(&CDisplayObjective::new(slot, String::new()));
+                    }
+                }
+            }
+            target.send_je(&objective.java_packet(Mode::Remove));
+        }
         if self.is_displayed_on_bedrock(name) {
             target.send_bedrock(&BRemoveObjective {
                 objective_name: name.to_owned(),
             });
         }
 
-        self.objectives.remove(name);
+        if let Some(objective) = self.objectives.remove(name) {
+            self.remove_criterion_index(&objective);
+            self.refresh_objective_signal();
+        }
         self.scores.remove(name);
         self.display_slots.retain(|_, obj| obj != name);
     }
 
     pub fn update_score(&mut self, target: &impl ScoreboardTarget, score: ScoreboardScore) {
+        self.write_score(target, score, false);
+    }
+
+    pub(crate) fn write_score(
+        &mut self,
+        target: &impl ScoreboardTarget,
+        score: ScoreboardScore,
+        force_sync: bool,
+    ) {
         if !self.objectives.contains_key(&score.objective_name) {
             warn!(
                 "Tried to place a score into an objective which does not exist: {}",
@@ -427,24 +748,21 @@ impl Scoreboard {
             return;
         }
 
-        let je_packet = CUpdateScore::new(
-            score.entity_name.clone(),
-            score.objective_name.clone(),
-            score.value,
-            score.display_name.clone(),
-            score.number_format.clone(),
-        );
-
+        let changed = self
+            .get_score(&score.entity_name, &score.objective_name)
+            .is_none_or(|previous| {
+                previous.value != score.value
+                    || previous.display_name != score.display_name
+                    || previous.number_format != score.number_format
+            });
+        if (changed || force_sync) && self.is_java_visible(&score.objective_name) {
+            target.send_je(&score.java_packet());
+        }
         if self.is_displayed_on_bedrock(&score.objective_name) {
-            target.send_editioned(&je_packet, &bedrock_score_update(&score));
-        } else {
-            target.send_je(&je_packet);
+            target.send_bedrock(&bedrock_score_update(&score));
         }
 
-        self.scores
-            .entry(score.objective_name.clone())
-            .or_default()
-            .insert(score.entity_name.clone(), score);
+        self.insert_score(score);
     }
 
     pub fn set_score_value(
@@ -454,18 +772,48 @@ impl Scoreboard {
         objective_name: impl Into<String>,
         value: i32,
     ) {
-        let entity_s = entity_name.into();
-        let obj_s = objective_name.into();
-        let existing = self.get_score(&entity_s, &obj_s).cloned();
+        self.set_score_value_with_display(target, entity_name, objective_name, value, None, false);
+    }
+
+    pub(crate) fn set_score_value_with_display(
+        &mut self,
+        target: &impl ScoreboardTarget,
+        entity_name: impl Into<String>,
+        objective_name: impl Into<String>,
+        value: i32,
+        display_name: Option<&TextComponent>,
+        force_sync: bool,
+    ) {
+        let entity_name = entity_name.into();
+        let objective_name = objective_name.into();
+        let existing = self.get_score(&entity_name, &objective_name);
+        let display_name = self.score_display_name(&entity_name, &objective_name, display_name);
         let score = ScoreboardScore {
-            entity_name: entity_s,
-            objective_name: obj_s,
+            entity_name,
+            objective_name,
             value: VarInt(value),
-            display_name: existing.as_ref().and_then(|s| s.display_name.clone()),
-            number_format: existing.as_ref().and_then(|s| s.number_format.clone()),
-            locked: existing.as_ref().is_none_or(|s| s.locked),
+            display_name,
+            number_format: existing.and_then(|s| s.number_format.clone()),
+            locked: existing.is_none_or(|s| s.locked),
         };
-        self.update_score(target, score);
+        self.write_score(target, score, force_sync);
+    }
+
+    pub(crate) fn score_display_name(
+        &self,
+        entity_name: &str,
+        objective_name: &str,
+        display_name: Option<&TextComponent>,
+    ) -> Option<TextComponent> {
+        let auto_update = self
+            .get_objective(objective_name)
+            .is_some_and(|objective| objective.display_auto_update);
+        if auto_update { display_name } else { None }
+            .or_else(|| {
+                self.get_score(entity_name, objective_name)
+                    .and_then(|score| score.display_name.as_ref())
+            })
+            .cloned()
     }
 
     pub fn add_score(
@@ -489,18 +837,36 @@ impl Scoreboard {
         entity_name: &str,
         objective_name: &str,
     ) {
-        let je_packet = CResetScore::new(entity_name.to_string(), Some(objective_name.to_string()));
-
-        target.send_je(&je_packet);
+        let removed = self
+            .scores
+            .get_mut(objective_name)
+            .and_then(|scores| scores.remove(entity_name))
+            .is_some();
+        let holder_removed = !self
+            .scores
+            .values()
+            .any(|scores| scores.contains_key(entity_name))
+            && self.tracked_holders.remove(entity_name);
+        if !self.track_displayed_objectives {
+            target.send_je(&CResetScore::new(
+                entity_name.to_owned(),
+                Some(objective_name.to_owned()),
+            ));
+        } else if holder_removed {
+            if self.has_displayed_objective() {
+                target.send_je(&CResetScore::new(entity_name.to_owned(), None));
+            }
+        } else if removed && self.has_display_slot(objective_name) {
+            target.send_je(&CResetScore::new(
+                entity_name.to_owned(),
+                Some(objective_name.to_owned()),
+            ));
+        }
         if self.is_displayed_on_bedrock(objective_name) {
             target.send_bedrock(&BSetScore {
                 action: VarInt(1),
                 entries: vec![bedrock_score_entry(entity_name, objective_name, 0)],
             });
-        }
-
-        if let Some(objective_scores) = self.scores.get_mut(objective_name) {
-            objective_scores.remove(entity_name);
         }
     }
 
@@ -514,7 +880,10 @@ impl Scoreboard {
             }
         }
 
-        target.send_je(&je_packet);
+        let holder_removed = self.tracked_holders.remove(entity_name);
+        if !self.track_displayed_objectives || (holder_removed && self.has_displayed_objective()) {
+            target.send_je(&je_packet);
+        }
         if !be_entries.is_empty() {
             target.send_bedrock(&BSetScore {
                 action: VarInt(1),
@@ -524,6 +893,19 @@ impl Scoreboard {
 
         for obj_scores in self.scores.values_mut() {
             obj_scores.remove(entity_name);
+        }
+    }
+
+    /// Vanilla `Scoreboard.entityRemoved`: forgets the scores and team of a removed entity.
+    pub fn entity_removed(&mut self, target: &impl ScoreboardTarget, entity_name: &str) {
+        if self.tracked_holders.contains(entity_name) {
+            self.reset_scores_for_entity(target, entity_name);
+        }
+        if let Some(team) = self
+            .get_entity_team(entity_name)
+            .map(|team| team.name.clone())
+        {
+            self.remove_player_from_team(target, &team, entity_name);
         }
     }
 
@@ -538,7 +920,7 @@ impl Scoreboard {
             options: team.options,
             nametag_visibility: team.nametag_visibility.to_str(),
             collision_rule: team.collision_rule.to_str(),
-            color: team.color as i32,
+            color: team.color.map_or(-1, |color| color as i32),
             player_prefix: &team.player_prefix,
             player_suffix: &team.player_suffix,
         };
@@ -550,6 +932,25 @@ impl Scoreboard {
             players: team.players.clone().into(),
         });
 
+        self.insert_team(team);
+    }
+
+    fn insert_team(&mut self, team: Team) {
+        if let Some(previous) = self.teams.get(&team.name) {
+            for player in &previous.players {
+                self.team_by_member.remove(player);
+            }
+        }
+        for player in &team.players {
+            // A member can only be on one team, so it leaves the one it was on.
+            if let Some(previous) = self
+                .team_by_member
+                .insert(player.clone(), team.name.clone())
+                && let Some(previous) = self.teams.get_mut(&previous)
+            {
+                previous.players.retain(|member| member != player);
+            }
+        }
         self.teams.insert(team.name.clone(), team);
     }
 
@@ -557,18 +958,19 @@ impl Scoreboard {
         self.add_team(target, team);
     }
 
-    pub fn update_team(&mut self, target: &impl ScoreboardTarget, team: Team) {
-        if !self.teams.contains_key(&team.name) {
+    /// Updates team settings. Membership changes go through the player add/remove methods.
+    pub fn update_team(&mut self, target: &impl ScoreboardTarget, mut team: Team) {
+        let Some(existing) = self.teams.get_mut(&team.name) else {
             warn!("Tried to update Team which does not exist, {}", team.name);
             return;
-        }
+        };
 
         let parameters = TeamParameters {
             display_name: &team.display_name,
             options: team.options,
             nametag_visibility: team.nametag_visibility.to_str(),
             collision_rule: team.collision_rule.to_str(),
-            color: team.color as i32,
+            color: team.color.map_or(-1, |color| color as i32),
             player_prefix: &team.player_prefix,
             player_suffix: &team.player_suffix,
         };
@@ -580,7 +982,8 @@ impl Scoreboard {
             players: Box::new([]),
         });
 
-        self.teams.insert(team.name.clone(), team);
+        team.players = std::mem::take(&mut existing.players);
+        *existing = team;
     }
 
     pub fn remove_team(&mut self, target: &impl ScoreboardTarget, name: &str) {
@@ -596,7 +999,11 @@ impl Scoreboard {
             players: Box::new([]),
         });
 
-        self.teams.remove(name);
+        if let Some(team) = self.teams.remove(name) {
+            for player in &team.players {
+                self.team_by_member.remove(player);
+            }
+        }
     }
 
     pub fn add_player_to_team(
@@ -619,13 +1026,16 @@ impl Scoreboard {
         }
 
         if let Some(team) = self.teams.get_mut(team_name) {
-            team.players.push(player.clone());
-            target.send_je(&CSetPlayerTeam {
+            let packet = CSetPlayerTeam {
                 team_name: team_name.to_string(),
                 method: TeamMethod::AddPlayers,
                 parameters: None,
-                players: vec![player].into(),
-            });
+                players: vec![player.clone()].into(),
+            };
+            self.team_by_member
+                .insert(player.clone(), team_name.to_string());
+            team.players.push(player);
+            target.send_je(&packet);
         }
     }
 
@@ -655,6 +1065,7 @@ impl Scoreboard {
         });
 
         team.players.retain(|p| p != player);
+        self.team_by_member.remove(player);
     }
 
     pub fn clear_team_players(&mut self, target: &impl ScoreboardTarget, team_name: &str) {
@@ -675,14 +1086,21 @@ impl Scoreboard {
             team_name: team_name.to_string(),
             method: TeamMethod::RemovePlayers,
             parameters: None,
-            players: players_to_remove.into(),
+            players: players_to_remove.clone().into(),
         });
 
         team.players.clear();
+        for player in &players_to_remove {
+            self.team_by_member.remove(player);
+        }
     }
 
     pub(crate) fn remove_from_java_player(&self, player: &Player) {
-        for name in self.objectives.keys() {
+        for name in self
+            .objectives
+            .keys()
+            .filter(|name| self.is_java_visible(name))
+        {
             player.try_send_client_packet(&CUpdateObjectives::new(
                 name.clone(),
                 Mode::Remove,
@@ -722,30 +1140,34 @@ impl Scoreboard {
             return;
         }
 
-        for objective in self.objectives.values() {
-            player.try_send_client_packet(&CUpdateObjectives::new(
-                objective.name.clone(),
-                Mode::Add,
-                objective.display_name.clone(),
-                objective.render_type,
-                objective.number_format.clone(),
-            ));
-        }
-        for (slot, objective_name) in &self.display_slots {
-            if self.objectives.contains_key(objective_name) {
-                player
-                    .try_send_client_packet(&CDisplayObjective::new(*slot, objective_name.clone()));
-            }
-        }
-        for objective_scores in self.scores.values() {
-            for score in objective_scores.values() {
-                player.try_send_client_packet(&CUpdateScore::new(
-                    score.entity_name.clone(),
-                    score.objective_name.clone(),
-                    score.value,
-                    score.display_name.clone(),
-                    score.number_format.clone(),
+        if !self.track_displayed_objectives {
+            for objective in self.objectives.values() {
+                player.try_send_client_packet(&CUpdateObjectives::new(
+                    objective.name.clone(),
+                    Mode::Add,
+                    objective.display_name.clone(),
+                    objective.render_type,
+                    objective.number_format.clone(),
                 ));
+            }
+            for (slot, objective_name) in &self.display_slots {
+                if self.objectives.contains_key(objective_name) {
+                    player.try_send_client_packet(&CDisplayObjective::new(
+                        *slot,
+                        objective_name.clone(),
+                    ));
+                }
+            }
+            for objective_scores in self.scores.values() {
+                for score in objective_scores.values() {
+                    player.try_send_client_packet(&CUpdateScore::new(
+                        score.entity_name.clone(),
+                        score.objective_name.clone(),
+                        score.value,
+                        score.display_name.clone(),
+                        score.number_format.clone(),
+                    ));
+                }
             }
         }
 
@@ -755,7 +1177,7 @@ impl Scoreboard {
                 options: team.options,
                 nametag_visibility: team.nametag_visibility.to_str(),
                 collision_rule: team.collision_rule.to_str(),
-                color: team.color as i32,
+                color: team.color.map_or(-1, |color| color as i32),
                 player_prefix: &team.player_prefix,
                 player_suffix: &team.player_suffix,
             };
@@ -766,6 +1188,23 @@ impl Scoreboard {
                 players: team.players.clone().into(),
             };
             player.try_send_client_packet(&je_packet);
+        }
+
+        if self.track_displayed_objectives {
+            let mut sent = FxHashSet::default();
+            for &(_, slot) in DISPLAY_SLOTS {
+                if let Some(name) = self.get_display_objective(slot)
+                    && let Some(objective) = self.objectives.get(name)
+                    && sent.insert(name)
+                {
+                    self.send_java_objective(
+                        objective,
+                        |packet| player.try_send_client_packet(packet),
+                        |packet| player.try_send_client_packet(packet),
+                        |packet| player.try_send_client_packet(packet),
+                    );
+                }
+            }
         }
     }
 
@@ -787,25 +1226,54 @@ pub struct ScoreboardObjective {
     pub display_name: TextComponent,
     pub render_type: RenderType,
     pub number_format: Option<NumberFormat>,
-    pub criterion: String,
+    pub criterion: ObjectiveCriterion,
+    pub display_auto_update: bool,
+    identity: std::sync::Arc<()>,
 }
 
 impl ScoreboardObjective {
+    fn java_packet(&self, mode: Mode) -> CUpdateObjectives {
+        CUpdateObjectives::new(
+            self.name.clone(),
+            mode,
+            self.display_name.clone(),
+            self.render_type,
+            self.number_format.clone(),
+        )
+    }
+
     #[must_use]
     pub fn new(
         name: impl Into<String>,
         display_name: TextComponent,
         render_type: RenderType,
         number_format: Option<NumberFormat>,
-        criterion: impl Into<String>,
+        criterion: ObjectiveCriterion,
     ) -> Self {
         Self {
             name: name.into(),
             display_name,
             render_type,
             number_format,
-            criterion: criterion.into(),
+            criterion,
+            display_auto_update: false,
+            identity: std::sync::Arc::new(()),
         }
+    }
+
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.identity, &other.identity)
+    }
+
+    pub(crate) fn formatted_display_name(&self) -> TextComponent {
+        TextComponent::translate(
+            pumpkin_data::translation::java::CHAT_SQUARE_BRACKETS,
+            [self.display_name.clone().hover_event(
+                pumpkin_util::text::hover::HoverEvent::show_text(TextComponent::text(
+                    self.name.clone(),
+                )),
+            )],
+        )
     }
 }
 
@@ -820,6 +1288,16 @@ pub struct ScoreboardScore {
 }
 
 impl ScoreboardScore {
+    fn java_packet(&self) -> CUpdateScore {
+        CUpdateScore::new(
+            self.entity_name.clone(),
+            self.objective_name.clone(),
+            self.value,
+            self.display_name.clone(),
+            self.number_format.clone(),
+        )
+    }
+
     #[must_use]
     pub fn new(
         entity_name: impl Into<String>,
@@ -848,6 +1326,19 @@ pub enum NameTagVisibility {
 }
 
 impl NameTagVisibility {
+    pub(crate) fn from_name(name: &str) -> Self {
+        match name {
+            "never" => Self::Never,
+            "hideForOtherTeams" => Self::HideForOtherTeams,
+            "hideForOwnTeam" => Self::HideForOwnTeam,
+            _ => Self::Always,
+        }
+    }
+
+    pub(crate) fn display_name(self) -> TextComponent {
+        TextComponent::translate(format!("team.visibility.{}", self.to_str()), [])
+    }
+
     #[must_use]
     pub const fn to_str(&self) -> &'static str {
         match self {
@@ -868,6 +1359,10 @@ pub enum CollisionRule {
 }
 
 impl CollisionRule {
+    pub(crate) fn display_name(self) -> TextComponent {
+        TextComponent::translate(format!("team.collision.{}", self.to_str()), [])
+    }
+
     #[must_use]
     pub const fn to_str(&self) -> &'static str {
         match self {
@@ -886,13 +1381,43 @@ pub struct Team {
     pub options: i8,
     pub nametag_visibility: NameTagVisibility,
     pub collision_rule: CollisionRule,
-    pub color: NamedColor,
+    pub color: Option<NamedColor>,
+    pub death_message_visibility: NameTagVisibility,
     pub player_prefix: TextComponent,
     pub player_suffix: TextComponent,
     pub players: Vec<String>,
 }
 
 impl Team {
+    pub(crate) fn format_member_name(team: Option<&Self>, name: TextComponent) -> TextComponent {
+        let Some(team) = team else {
+            return name;
+        };
+        let formatted = TextComponent::empty()
+            .add_child(team.player_prefix.clone())
+            .add_child(name)
+            .add_child(team.player_suffix.clone());
+        match team.color {
+            Some(color) => formatted.color_named(color),
+            None => formatted,
+        }
+    }
+
+    pub(crate) fn formatted_display_name(&self) -> TextComponent {
+        let name = self
+            .display_name
+            .clone()
+            .insertion(self.name.clone())
+            .hover_event(HoverEvent::show_text(TextComponent::text(
+                self.name.clone(),
+            )))
+            .wrap_in_square_brackets();
+        match self.color {
+            Some(color) => name.color_named(color),
+            None => name,
+        }
+    }
+
     pub(crate) const ALLOW_FRIENDLY_FIRE: i8 = 0x01;
     pub(crate) const SEE_FRIENDLY_INVISIBLES: i8 = 0x02;
 
@@ -1376,9 +1901,9 @@ impl ScoreboardBuilder {
             display_name,
             RenderType::Integer,
             None,
-            "dummy",
+            ObjectiveCriterion::Dummy,
         );
-        self.scoreboard.objectives.insert(obj.name.clone(), obj);
+        self.scoreboard.insert_objective(obj);
         self
     }
 
@@ -1389,8 +1914,14 @@ impl ScoreboardBuilder {
         display_name: TextComponent,
         render_type: RenderType,
     ) -> Self {
-        let obj = ScoreboardObjective::new(name.into(), display_name, render_type, None, "dummy");
-        self.scoreboard.objectives.insert(obj.name.clone(), obj);
+        let obj = ScoreboardObjective::new(
+            name.into(),
+            display_name,
+            render_type,
+            None,
+            ObjectiveCriterion::Dummy,
+        );
+        self.scoreboard.insert_objective(obj);
         self
     }
 
@@ -1415,19 +1946,14 @@ impl ScoreboardBuilder {
     ) -> Self {
         let entity_s = entity_name.into();
         let obj_s = objective_name.into();
-        let score =
-            ScoreboardScore::new(entity_s.clone(), obj_s.clone(), VarInt(value), None, None);
-        self.scoreboard
-            .scores
-            .entry(entity_s)
-            .or_default()
-            .insert(obj_s, score);
+        let score = ScoreboardScore::new(entity_s, obj_s, VarInt(value), None, None);
+        self.scoreboard.insert_score(score);
         self
     }
 
     #[must_use]
     pub fn team(mut self, team: Team) -> Self {
-        self.scoreboard.teams.insert(team.name.clone(), team);
+        self.scoreboard.insert_team(team);
         self
     }
 
@@ -1499,7 +2025,55 @@ impl BedrockScoreboardBuilder {
 mod tests {
     use std::error::Error;
 
+    use pumpkin_data::statistic::StatisticCategory;
+
     use super::*;
+
+    #[test]
+    fn a_member_belongs_to_the_last_team_it_was_added_with() {
+        let team = |name: &str| Team {
+            name: name.into(),
+            display_name: TextComponent::text(""),
+            options: 0,
+            nametag_visibility: NameTagVisibility::Always,
+            collision_rule: CollisionRule::Always,
+            death_message_visibility: NameTagVisibility::Always,
+            color: None,
+            player_prefix: TextComponent::text(""),
+            player_suffix: TextComponent::text(""),
+            players: vec!["Alice".into()],
+        };
+        let mut board = ScoreboardBuilder::new().team(team("red")).build();
+        assert_eq!(board.get_entity_team("Alice").unwrap().name, "red");
+        board.add_team(&NoTarget, team("blue"));
+        assert!(board.get_team("red").unwrap().players.is_empty());
+        board.remove_team(&NoTarget, "red");
+        let mut settings = team("blue");
+        settings.players = vec!["Bob".into()];
+        settings.color = Some(NamedColor::Blue);
+        board.update_team(&NoTarget, settings);
+        let blue = board.get_entity_team("Alice").unwrap();
+        assert_eq!(blue.color, Some(NamedColor::Blue));
+        assert_eq!(blue.players, ["Alice"]);
+        assert!(board.get_entity_team("Bob").is_none());
+    }
+
+    #[test]
+    fn unknown_statistic_criteria_are_not_registered() {
+        let criterion = ObjectiveCriterion::Statistic(StatisticCategory::Custom, -1);
+        let mut board = Scoreboard::new();
+        board.add_objective(
+            &NoTarget,
+            ScoreboardObjective::new(
+                "bad",
+                TextComponent::text("bad"),
+                RenderType::Integer,
+                None,
+                criterion,
+            ),
+        );
+        assert!(board.get_objective("bad").is_none());
+    }
 
     #[test]
     fn bedrock_scoreboard_replay_fits_nethernet_without_compression() -> Result<(), Box<dyn Error>>

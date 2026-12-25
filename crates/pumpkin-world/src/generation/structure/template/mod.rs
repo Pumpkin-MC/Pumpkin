@@ -342,6 +342,7 @@ pub(crate) fn get_block_entity_id(block_name: &str) -> Option<&'static str> {
         "bed" => Some("minecraft:bed"),
         "suspicious_sand" | "suspicious_gravel" => Some("minecraft:brushable_block"),
         "decorated_pot" => Some("minecraft:decorated_pot"),
+        "potent_sulfur" => Some("minecraft:potent_sulfur"),
         "spawner" => Some("minecraft:mob_spawner"),
         "trial_spawner" => Some("minecraft:trial_spawner"),
         "vault" => Some("minecraft:vault"),

@@ -1,6 +1,6 @@
 use std::{any::Any, sync::Arc};
 
-use pumpkin_data::data_component_impl::LockImpl;
+use pumpkin_data::data_component_impl::{ContainerImpl, LockImpl};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{Block, block_properties::BLOCK_ENTITY_TYPES};
 use pumpkin_nbt::compound::NbtCompound;
@@ -79,6 +79,9 @@ pub trait BlockEntity: Any + Send + Sync {
         false
     }
     fn tick(&self, _world: &Arc<World>) {}
+    fn requires_serial_tick(&self) -> bool {
+        self.game_event_listener().is_some()
+    }
     fn game_event_listener(&self) -> Option<&dyn crate::world::game_event::GameEventListener> {
         None
     }
@@ -139,6 +142,16 @@ pub trait BlockEntity: Any + Send + Sync {
 
     fn get_inventory(self: Arc<Self>) -> Option<Arc<dyn Inventory>> {
         None
+    }
+
+    /// Vanilla `Container.stillValidBlockEntity`.
+    fn still_valid_for(&self, player: &crate::entity::player::Player) -> bool {
+        let position = self.get_position();
+        player
+            .world()
+            .get_live_block_entity(&position)
+            .is_some_and(|current| std::ptr::addr_eq(current.as_ref(), self))
+            && player.can_interact_with_block_at(&position, 4.0)
     }
 
     /// Vanilla `Container`: the inventory hoppers, droppers and crafters move items through.
@@ -473,17 +486,20 @@ pub fn apply_container_items_to_slice(stack: &ItemStack, items: &mut [ItemStack]
 }
 
 pub fn collect_container_items_from_slice(items: &[ItemStack], stack: &mut ItemStack) {
-    let contents: Vec<(u8, ItemStack)> = items
+    let contents = container_contents(items);
+    if !contents.items.is_empty() {
+        stack.set_data_component(contents);
+    }
+}
+
+fn container_contents(items: &[ItemStack]) -> ContainerImpl {
+    let items = items
         .iter()
         .enumerate()
         .filter(|(_, item)| !item.is_empty())
         .map(|(slot, item)| (slot as u8, item.clone()))
         .collect();
-    if !contents.is_empty() {
-        stack.set_data_component(pumpkin_data::data_component_impl::ContainerImpl {
-            items: contents,
-        });
-    }
+    ContainerImpl { items }
 }
 
 #[must_use]

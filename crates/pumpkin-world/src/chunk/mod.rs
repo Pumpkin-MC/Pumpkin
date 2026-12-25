@@ -1216,7 +1216,7 @@ pub enum ChunkParsingError {
 #[derive(Error, Debug)]
 pub enum ChunkSerializingError {
     #[error("Error serializing chunk: {0}")]
-    ErrorSerializingChunk(pumpkin_nbt::Error),
+    ErrorSerializingChunk(#[from] pumpkin_nbt::Error),
     #[error("The name of biome raw ID {0} is too long for Pump")]
     BiomeNameTooLong(u8),
 }

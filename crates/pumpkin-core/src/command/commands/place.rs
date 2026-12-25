@@ -635,6 +635,11 @@ impl CommandExecutor for PlaceFeatureExecutor {
         }
 
         placer.finalize();
+        for tick in chunk.block_ticks {
+            context
+                .world()
+                .schedule_block_tick(tick.value, tick.position, 0, tick.priority);
+        }
         context
             .world()
             .queue_block_updates(&placer.changed_positions);

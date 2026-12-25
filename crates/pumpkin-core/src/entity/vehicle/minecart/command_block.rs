@@ -24,10 +24,14 @@ struct SuccessCounter {
 }
 
 impl ReturnValueCallable for SuccessCounter {
-    fn call(&self, value: ReturnValue) {
+    fn call(
+        &self,
+        value: ReturnValue,
+    ) -> Result<(), pumpkin_command::errors::command_syntax_error::CommandSyntaxError> {
         if value.success_value() {
             self.count.fetch_add(1, Ordering::Relaxed);
         }
+        Ok(())
     }
 }
 

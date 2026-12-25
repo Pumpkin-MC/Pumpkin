@@ -484,6 +484,7 @@ impl GatewayExit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestServer;
     use pumpkin_nbt::tag::NbtTag;
 
     #[test]
@@ -585,8 +586,7 @@ mod tests {
     #[tokio::test]
     async fn gateway_attention_flash_expires_after_forty_ticks()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let mut tag = NbtCompound::new();
         tag.put_long("Age", 2399);
