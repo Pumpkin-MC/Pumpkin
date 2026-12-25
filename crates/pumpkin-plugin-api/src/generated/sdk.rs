@@ -377,6 +377,12 @@ macro_rules! sdk_exports {
     (boss_bar) => {
         sdk_exports!(types boss_bar);
     };
+    (types chat) => {
+        pub use $crate::host::chat:: {};
+    };
+    (chat) => {
+        sdk_exports!(types chat); pub use $crate::host::chat:: { send_to_audience };
+    };
     (types datapack) => {
         pub use $crate::host::datapack:: { DatapackInfo, EnablePosition, DatapackManager
         };
@@ -501,7 +507,8 @@ macro_rules! sdk_exports {
         PlayerRecipeDiscoverEvent, PlayerRegisterChannelEvent,
         PlayerResourcePackStatusEvent, PlayerSpawnLocationEvent,
         PlayerUnregisterChannelEvent, RaidFinishEvent, RaidSpawnWaveEvent, RaidStopEvent,
-        RaidTriggerEvent, LightningStrikeEvent, EventType, Event };
+        RaidTriggerEvent, LightningStrikeEvent, PlayerChatRenderEvent,
+        PlayerChatViewerEvent, EventType, Event };
     };
     (event) => {
         sdk_exports!(types event);

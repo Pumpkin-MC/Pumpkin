@@ -1476,27 +1476,8 @@ impl Player {
     }
 
     /// Makes the player send a chat message, or executes a command if it begins with '/'.
-    #[api(blocking)]
-    pub fn chat(&self, ctx: &HostContext<'_>, message: &str) -> HostResult<()> {
-        let server = ctx.require_server()?;
-        if let Some(command) = message.strip_prefix('/') {
-            let dispatcher = server.command_dispatcher.load();
-            let source = self.0.get_command_source(server);
-            dispatcher.handle_command(&source, command);
-        } else {
-            let decorated = TextComponent::chat_decorated(
-                &server.advanced_config.chat.format,
-                &self.0.gameprofile.name,
-                message,
-            );
-            server.broadcast_message(
-                &decorated,
-                &TextComponent::text(self.0.gameprofile.name.clone()),
-                0,
-                None,
-            );
-        }
-        Ok(())
+    pub async fn chat(&self, ctx: &HostContext<'_>, message: &str) -> HostResult<()> {
+        ctx.require_server()?.chat_as_player(&self.0, message).await
     }
 
     /// Adds custom chat completions to this player's client.

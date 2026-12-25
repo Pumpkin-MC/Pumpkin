@@ -1,3 +1,5 @@
+mod dispatch;
+pub(crate) use dispatch::{ChatSource, validate_text};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -209,10 +211,7 @@ impl PlayerChatMessage {
 
     #[must_use]
     pub fn with_unsigned_content(mut self, content: TextComponent) -> Self {
-        let is_same = match &*content.0.content {
-            pumpkin_util::text::TextContent::Text { text } => text == &self.signed_body.content,
-            _ => false,
-        };
+        let is_same = content == TextComponent::text(self.signed_body.content.clone());
         self.unsigned_content = if is_same { None } else { Some(content) };
         self
     }
@@ -419,5 +418,44 @@ impl OutgoingChatMessage {
                 }
             }
         }
+    }
+}
+
+impl PlayerChatMessage {
+    fn signed(
+        sender: &Player,
+        chat_message: &pumpkin_protocol::java::server::play::SChatMessage<'_>,
+    ) -> Self {
+        let messages_sent = {
+            let mut session = sender
+                .chat_session
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let index = session.messages_sent;
+            session.messages_sent += 1;
+            index
+        };
+        let sender_last_seen = {
+            let cache = sender
+                .signature_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.last_seen.as_ref().to_vec()
+        };
+
+        let link = SignedMessageLink::new(messages_sent, sender.gameprofile.id, Uuid::nil());
+        let signed_body = SignedMessageBody::new(
+            chat_message.message.to_string(),
+            chat_message.timestamp,
+            chat_message.salt,
+            sender_last_seen,
+        );
+        Self::new(
+            link,
+            chat_message.signature.map(std::convert::Into::into),
+            signed_body,
+            None,
+            FilterMask::PassThrough,
+        )
     }
 }

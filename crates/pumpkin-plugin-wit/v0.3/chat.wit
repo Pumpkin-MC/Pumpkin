@@ -1,0 +1,11 @@
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
+@since(version = 0.3.0)
+interface chat {
+    use player.{player};
+    use text.{text-component};
+
+    /// Sends a system message once per selected online session.
+    /// Omit players to select everyone. An empty list selects nobody.
+    /// The permission filter applies to players only. Console output is opt-in.
+    send-to-audience: async func(message: text-component, players: option<list<player>>, permission: option<string>, console: bool);
+}

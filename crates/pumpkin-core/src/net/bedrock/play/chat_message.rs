@@ -9,43 +9,15 @@ impl BedrockClient {
         packet: SText<'_>,
     ) {
         player.update_last_action_time();
-        if player.check_chat_spam(server, crate::entity::player::SpamType::Chat) {
-            return;
-        }
-        let gameprofile = &player.gameprofile;
-
-        send_cancellable! {{
-            server;
-            PlayerChatEvent::new(player.clone(), packet.message.into_owned(), vec![], None);
-
-            'after: {
-                info!("<chat> {}: {}", gameprofile.name, event.message);
-
-                let config = &server.advanced_config;
-
-                let message = match seasonal_events::modify_chat_message(&event.message, config) {
-                    Some(m) => m,
-                    None => event.message.clone(),
-                };
-
-                let decorated_message = TextComponent::chat_decorated(
-                    &config.chat.format,
-                    &gameprofile.name,
-                    &message,
-                );
-
-                // TODO: Implement secure signing for Bedrock chat.
-                let je_packet = CSystemChatMessage::new(&decorated_message, false);
-                let be_packet = SText::chat_with_xuid(
-                    message,
-                    gameprofile.name.clone(),
-                    String::new(),
+        server
+            .send_player_chat(
+                player,
+                &packet.message,
+                crate::net::chat::ChatSource::Bedrock(
                     packet.filtered_message.map(std::borrow::Cow::into_owned),
-                );
-
-                server.broadcast_editioned(&je_packet, &be_packet);
-            }
-        }}
+                ),
+            )
+            .await;
     }
 }
 
@@ -73,8 +45,129 @@ mod tests {
                 SignedMessageLink,
             },
         },
+        plugin::{
+            BoxFuture, EventPriority, EventRwHandler,
+            player::{
+                AsyncPlayerChatEvent, PlayerChatEvent, PlayerChatRenderEvent, PlayerChatViewerEvent,
+            },
+        },
         server::Server,
     };
+
+    struct Moderate;
+
+    impl EventRwHandler<PlayerChatEvent> for Moderate {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut PlayerChatEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                assert_eq!(event.recipients.len(), 2);
+                assert!(
+                    server
+                        .chat_as_player(&event.player, "recursive")
+                        .await
+                        .is_err()
+                );
+                match event.message.as_str() {
+                    "private" => {
+                        event.recipients.retain(|p| !Arc::ptr_eq(p, &event.player));
+                        event.recipients.extend_from_within(..);
+                        event.message = "moderated".into();
+                    }
+                    "silent" => event.recipients.clear(),
+                    "cancel" => event.cancelled = true,
+                    _ => {}
+                }
+            })
+        }
+    }
+
+    impl EventRwHandler<AsyncPlayerChatEvent> for Moderate {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut AsyncPlayerChatEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.message == "moderated" {
+                    event.message = "edited".into();
+                }
+            })
+        }
+    }
+
+    impl EventRwHandler<PlayerChatRenderEvent> for Moderate {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerChatRenderEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.original_message == TextComponent::text("private") {
+                    assert_eq!(event.display_name, TextComponent::text("Alias"));
+                    assert_eq!(event.message, TextComponent::text("edited"));
+                    event.rendered = TextComponent::text("shared");
+                }
+            })
+        }
+    }
+
+    impl EventRwHandler<PlayerChatViewerEvent> for Moderate {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerChatViewerEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                assert_eq!(event.viewer.gameprofile.name, "Recipient");
+                assert_eq!(event.rendered, TextComponent::text("shared"));
+                event.rendered = TextComponent::text("personal");
+            })
+        }
+    }
+
+    async fn check_plugin_chat(
+        server: &Arc<Server>,
+        sender: &Arc<Player>,
+        sender_client: &super::BedrockClient,
+        recipient: &super::BedrockClient,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        test_packets(sender_client).await;
+        let manager = &server.plugin_manager;
+        manager.register_blocking::<PlayerChatEvent, _>(
+            Arc::new(Moderate),
+            EventPriority::Normal,
+            None,
+        );
+        manager.register_blocking::<AsyncPlayerChatEvent, _>(
+            Arc::new(Moderate),
+            EventPriority::Normal,
+            None,
+        );
+        manager.register_blocking::<PlayerChatRenderEvent, _>(
+            Arc::new(Moderate),
+            EventPriority::Normal,
+            None,
+        );
+        manager.register_blocking::<PlayerChatViewerEvent, _>(
+            Arc::new(Moderate),
+            EventPriority::Normal,
+            None,
+        );
+        sender.set_display_name(Some(TextComponent::text("Alias")));
+        for text in ["silent", "cancel", "private"] {
+            server.chat_as_player(sender, text).await?;
+        }
+        assert!(test_packets(sender_client).await.is_empty());
+        let packets = test_packets(recipient).await;
+        assert_eq!(packets.len(), 1);
+        let mut payload = packets[0].as_ref();
+        assert_eq!(VarUInt::read(&mut payload)?.0 as i32, SText::PACKET_ID);
+        assert_eq!(SText::read(&mut payload)?.message, "personal");
+        Ok(())
+    }
 
     #[tokio::test]
     async fn bedrock_chat_spans_dimensions_with_chat_reports_enabled()
@@ -142,6 +235,8 @@ mod tests {
         assert_eq!(received.message, message);
         assert_eq!(received.source_name, "Sender");
         assert!(received.xuid.is_empty());
+
+        check_plugin_chat(&server, sender, sender_client, recipient).await?;
 
         let tracked_before = viewer
             .signature_cache
