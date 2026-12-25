@@ -4,7 +4,7 @@ use pumpkin_protocol::java::client::play::CKeepAlive;
 use std::time::{Duration, Instant};
 
 impl JavaClient {
-    /// Sends a keep-alive every `keep_alive_time` seconds until the client times out.
+    /// Sends a keep-alive every `keep_alive_time` seconds and returns once the client has timed out.
     pub(in crate::net::java) async fn send_keep_alives(&self, keep_alive_time: u64) {
         let mut keep_alive_interval =
             tokio::time::interval(Duration::from_secs(keep_alive_time.max(1)));
@@ -30,11 +30,6 @@ impl JavaClient {
                 || (self.last_packet_time.load().elapsed() > timeout_duration);
 
             if has_timed_out {
-                self.kick(pumpkin_macros::translate_cross!(
-                    translation::java::DISCONNECT_TIMEOUT,
-                    translation::bedrock::DISCONNECT_TIMEOUT
-                ))
-                .await;
                 return;
             }
 
@@ -100,9 +95,37 @@ impl JavaClient {
 mod tests {
     use super::*;
     use crate::entity::ai::test_support::{java_sound_recipient, server_with};
-    use pumpkin_data::{dimension::Dimension, packet::clientbound::play::KEEP_ALIVE};
+    use crate::plugin::{
+        BoxFuture, EventRwHandler, api::events::EventPriority, server::packet::PacketSentEvent,
+    };
+    use pumpkin_data::{
+        dimension::Dimension,
+        packet::clientbound::play::{DISCONNECT, KEEP_ALIVE},
+    };
     use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
-    use tokio::{io::AsyncWriteExt, time::timeout};
+    use tokio::{io::AsyncWriteExt, sync::Notify, time::timeout};
+
+    /// Holds the writer at the disconnect packet.
+    #[derive(Default)]
+    struct StallDisconnect {
+        entered: Notify,
+        resume: Notify,
+    }
+
+    impl EventRwHandler<PacketSentEvent> for StallDisconnect {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == DISCONNECT.0 {
+                    self.entered.notify_one();
+                    self.resume.notified().await;
+                }
+            })
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn keep_alive_does_not_drop_a_partly_read_packet()
@@ -146,6 +169,50 @@ mod tests {
 
         player.client.java().ok_or("Expected Java client")?.close();
         timeout(deadline, reader).await??;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_timed_out_client_gets_no_more_packets_in() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = server_with(&folder, |config| {
+            config.networking.java.keep_alive_time = 1;
+        })
+        .await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, mut peer) = java_sound_recipient(&server, &world, "TimedOut")?;
+        let handler = Arc::new(StallDisconnect::default());
+        server
+            .plugin_manager
+            .register_blocking(handler.clone(), EventPriority::Normal, None);
+
+        // The first keep-alive tick finds the client silent for too long.
+        let client = player.client.java().ok_or("Expected Java client")?;
+        client.last_packet_time.store(
+            Instant::now()
+                .checked_sub(Duration::from_secs(60))
+                .ok_or("Expected an earlier instant")?,
+        );
+        let reader = tokio::spawn({
+            let (player, server) = (player.clone(), server.clone());
+            async move {
+                let client = player.client.java().unwrap();
+                client.progress_player_packets(&player, &server).await;
+            }
+        });
+
+        let deadline = Duration::from_secs(5);
+        timeout(deadline, handler.entered.notified()).await?;
+        peer.write_all(&[2, 1, 10]).await?;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!client.close_token.is_cancelled());
+        assert!(player.inbound_packets.is_empty());
+
+        handler.resume.notify_one();
+        timeout(deadline, reader).await??;
+        assert!(client.close_token.is_cancelled());
         server.shutdown().await;
         Ok(())
     }

@@ -8,6 +8,7 @@ use std::{io::Write, sync::Arc};
 use bytes::Bytes;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
+use pumpkin_data::translation;
 use pumpkin_protocol::java::server::play::{
     SAttack, SBlockEntityTagQuery, SBundleItemSelected, SChangeDifficulty, SChangeGameMode,
     SChatAck, SChatCommand, SChatCommandSigned, SChatMessage, SChunkBatch, SClickSlot,
@@ -342,10 +343,19 @@ impl JavaClient {
 
         // Separate loops: a keep-alive tick must not cancel a partly read packet.
         let keep_alive_time = server.advanced_config.networking.java.keep_alive_time;
-        tokio::select! {
-            () = self.read_packets(&mut network_reader, player, server) => {}
-            () = self.send_keep_alives(keep_alive_time) => {}
-            () = self.close_token.cancelled() => {}
+        let timed_out = tokio::select! {
+            () = self.read_packets(&mut network_reader, player, server) => false,
+            () = self.send_keep_alives(keep_alive_time) => true,
+            () = self.close_token.cancelled() => false,
+        };
+        // Reading has stopped by now, like vanilla's `setReadOnly` in `disconnect`. The kick can
+        // wait seconds for a stalled writer.
+        if timed_out {
+            self.kick(pumpkin_macros::translate_cross!(
+                translation::java::DISCONNECT_TIMEOUT,
+                translation::bedrock::DISCONNECT_TIMEOUT
+            ))
+            .await;
         }
     }
 
