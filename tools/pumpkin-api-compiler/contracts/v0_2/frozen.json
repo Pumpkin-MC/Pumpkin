@@ -1,0 +1,2733 @@
+{
+  "sha256": "49288ff6f988ca7696b625455d1430826a37a60dfbcb8ad37bede7d3b7a2b9aa",
+  "events": {
+    "area-effect-cloud-apply": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "arrow-body-count-change": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "new-amount",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "async-player-chat": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "message",
+        "format",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "async-player-pre-login": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "kick-message",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "async-structure-generate": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "async-structure-spawn": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "bat-toggle-sleep": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "bedrock-connection-packet-received": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "packet-id",
+        "raw-payload",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "bedrock-connection-packet-sent": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "packet-id",
+        "raw-payload",
+        "extra-packets",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "bedrock-form-response": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "player",
+        "form-id",
+        "response-data"
+      ],
+      "defaults": {}
+    },
+    "bell-resonate": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "bell-ring": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-break": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "player",
+        "block",
+        "block-pos",
+        "exp",
+        "should-drop",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-brush": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-burn": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "igniting-block",
+        "block",
+        "block-pos",
+        "target-world",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-can-build": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "block-to-build",
+        "buildable",
+        "player",
+        "block",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-cook": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-damage": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "block-pos",
+        "insta-break",
+        "cancelled"
+      ],
+      "defaults": {
+        "block": "Block::AIR"
+      }
+    },
+    "block-damage-abort": {
+      "cancellable": false,
+      "replace": false,
+      "writable": [],
+      "defaults": {}
+    },
+    "block-destroy": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "block",
+        "block-pos",
+        "should-drop",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-dispense": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "block-pos",
+        "item-name",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-dispense-armor": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-dispense-loot": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-drop-item": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-exp": {
+      "cancellable": false,
+      "replace": false,
+      "writable": [
+        "exp"
+      ],
+      "defaults": {}
+    },
+    "block-explode": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "block-pos",
+        "yield-rate",
+        "affected-blocks",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-fade": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "target-world",
+        "block-pos",
+        "cancelled"
+      ],
+      "defaults": {
+        "block": "Block::ICE"
+      }
+    },
+    "block-fertilize": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-form": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "target-world",
+        "block-pos",
+        "cancelled"
+      ],
+      "defaults": {
+        "block": "Block::SNOW"
+      }
+    },
+    "block-from-to": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "target-world",
+        "from-pos",
+        "to-pos",
+        "cancelled"
+      ],
+      "defaults": {
+        "block": "Block::WATER"
+      }
+    },
+    "block-grow": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "old-block",
+        "old-state-id",
+        "new-block",
+        "new-state-id",
+        "block-pos",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-ignite": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "block-pos",
+        "cancelled"
+      ],
+      "defaults": {
+        "igniting_block": "Block::FIRE",
+        "player": "None"
+      }
+    },
+    "block-multi-place": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-physics": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "block-pos",
+        "changed-pos",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-piston-extend": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "block-pos",
+        "direction",
+        "blocks",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-piston-retract": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "block-pos",
+        "direction",
+        "blocks",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-place": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "block-placed",
+        "block-placed-against",
+        "block-pos",
+        "can-build",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-receive-game": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-redstone": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "state-id",
+        "block-pos",
+        "old-current",
+        "new-current",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-shear-entity": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "block-spread": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "new-state-id",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "brew": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "block-pos",
+        "fuel-level",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "brewing-stand-fuel": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "block-pos",
+        "fuel-power",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "brewing-start": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "brewing-time",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "campfire-start": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cooking-time",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "cauldron-level-change": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "new-level",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "chunk-load": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "chunk-x",
+        "chunk-z",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "chunk-populate": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "chunk-save": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "chunk-x",
+        "chunk-z",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "chunk-send": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "chunk-x",
+        "chunk-z",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "chunk-unload": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "craft-item": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "recipe-id",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "crafter-craft": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "creature-spawn": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "creeper-power": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "dialog-clear": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "dialog-click-action": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "id",
+        "payload",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "dialog-show": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "dialog",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "enchant-item": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "item",
+        "option",
+        "cost",
+        "enchantments-to-add",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "ender-dragon-change-phase": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "new-phase",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entities-load": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entities-unload": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-air-change": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "amount",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-block-form": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "new-state-id",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-break-door": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-breed": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "father-id",
+        "mother-id",
+        "child-id",
+        "experience",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-change-block": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "new-block",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-combust": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "duration-secs",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-combust-by-block": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "duration",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-combust-by-entity": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "duration",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-damage": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "entity-id",
+        "damage",
+        "damage-type",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-damage-by-block": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "damage",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-damage-by-entity": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "damage",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-death": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "dropped-exp"
+      ],
+      "defaults": {}
+    },
+    "entity-dismount": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "dismounted-id",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-drop-item": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-dye": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "player",
+        "cancelled"
+      ],
+      "defaults": {
+        "color": "DyeColor::White"
+      }
+    },
+    "entity-enter-block": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-enter-love-mode": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "human-entity-id",
+        "ticks-in-love",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-exhaustion": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "exhaustion",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-explode": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "entity-id",
+        "position",
+        "yield-rate",
+        "affected-blocks",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-interact": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-knockback": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "knockback",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-knockback-by-entity": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "force",
+        "x",
+        "y",
+        "z",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-mount": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "mounted-id",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-pickup-item": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "item-name",
+        "count",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-place": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-portal": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "portal-pos",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-portal-enter": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-portal-exit": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "to-pos",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-pose-change": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "pose",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-potion-effect": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "duration",
+        "amplifier",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-regain-health": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "amount",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-remove": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cause",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-resurrect": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-shoot-bow": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "weapon-name",
+        "force",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-spawn": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "entity-type",
+        "position",
+        "target-world",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-spell-cast": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "spell",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-tame": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "owner",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-target": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "target-id",
+        "reason",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-target-block": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-target-living-entity": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "target-id",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-teleport": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "from-position",
+        "to-position",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-toggle-glide": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "is-gliding",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-toggle-sit": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "sitting",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-toggle-swim": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "is-swimming",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-transform": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "entity-id",
+        "new-entity-id",
+        "transform-reason",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "entity-unleash": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "reason",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "exp-bottle": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "experience",
+        "show-effect",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "explosion-prime": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "radius",
+        "fire",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "firework-explode": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "fluid-level-change": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "new-state-id",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "food-level-change": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "food-level",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "furnace-burn": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "block-pos",
+        "fuel-item",
+        "burn-time",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "furnace-extract": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "player",
+        "block-pos",
+        "item-id",
+        "item-amount",
+        "exp-gained"
+      ],
+      "defaults": {}
+    },
+    "furnace-smelt": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "block-pos",
+        "source-item",
+        "result-item",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "furnace-start-smelt": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "block-pos",
+        "source-item",
+        "cooking-time",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "generic-game": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "hanging-break": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "hanging-break-by-entity": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "hanging-place": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "hopper-inventory-search": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "block-pos",
+        "search-pos",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "horse-jump": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "power",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "inventory-block-start": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "block-pos",
+        "target-world"
+      ],
+      "defaults": {}
+    },
+    "inventory-click": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "window-type",
+        "click-type",
+        "slot",
+        "raw-slot",
+        "hotbar-button",
+        "cancelled"
+      ],
+      "defaults": {
+        "clicked_item": "None",
+        "cursor": "None"
+      }
+    },
+    "inventory-close": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "player",
+        "window-type"
+      ],
+      "defaults": {}
+    },
+    "inventory-creative": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "slot",
+        "item-id",
+        "item-count",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "inventory-drag": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "inventory-interact": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "inventory-move-item": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "source-pos",
+        "target-pos",
+        "item-id",
+        "item-amount",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "inventory-open": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "player",
+        "block-pos",
+        "window-type",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "inventory-pickup-item": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "block-pos",
+        "item-entity-id",
+        "item-id",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "item-despawn": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "item-merge": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "item-spawn": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "java-connection-packet-received": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "packet-id",
+        "raw-payload",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "java-connection-packet-sent": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "packet-id",
+        "raw-payload",
+        "extra-packets",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "leaves-decay": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "lightning-strike": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "lingering-potion-splash": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "loot-generate": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "map-initialize": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "map-id"
+      ],
+      "defaults": {}
+    },
+    "moisture-change": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "new-moisture",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "note-play": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "block-pos",
+        "instrument",
+        "note",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "packet-received": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "packet-id",
+        "raw-payload",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "packet-sent": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "packet-id",
+        "raw-payload",
+        "extra-packets",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "pig-zap": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "pig-zombie-anger": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "new-anger",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "piglin-barter": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-advancement-done": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-animation": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-armor-stand-manipulate": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-bed-enter": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "bed-pos",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-bed-leave": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "player",
+        "bed-pos"
+      ],
+      "defaults": {}
+    },
+    "player-bucket-empty": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "player",
+        "block-pos",
+        "bucket",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-bucket-entity": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-bucket-fill": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "player",
+        "block-pos",
+        "bucket",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-change-world": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "previous-world",
+        "new-world",
+        "position",
+        "yaw",
+        "pitch",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-changed-main-hand": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "player",
+        "main-hand"
+      ],
+      "defaults": {}
+    },
+    "player-changed-world": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-channel": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-chat": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "message",
+        "recipients",
+        "signature",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-command-preprocess": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "command",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-command-send": {
+      "cancellable": false,
+      "replace": false,
+      "writable": [
+        "commands"
+      ],
+      "defaults": {}
+    },
+    "player-custom-payload": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "player",
+        "channel",
+        "data"
+      ],
+      "defaults": {}
+    },
+    "player-death": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "death-message",
+        "dropped-exp",
+        "keep-inventory",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-drop-item": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "item-name",
+        "count",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-edit-book": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "pages",
+        "title",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-egg-throw": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "egg-uuid",
+        "hatching",
+        "num-hatches",
+        "hatching-type",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-elytra-boost": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-exp-change": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "player",
+        "amount"
+      ],
+      "defaults": {}
+    },
+    "player-exp-cooldown-change": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "new-cooldown",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-fish": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "caught-uuid",
+        "caught-type",
+        "hook-uuid",
+        "state",
+        "hand",
+        "exp-to-drop",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-gamemode-change": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "previous-gamemode",
+        "new-gamemode",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-harvest-block": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-hide-entity": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-input": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "input",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-interact": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "action",
+        "clicked-pos",
+        "clicked-face",
+        "hand",
+        "block",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-interact-at-entity": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-interact-entity": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "entity-id",
+        "action",
+        "sneaking",
+        "cancelled"
+      ],
+      "defaults": {
+        "target_position": "None"
+      }
+    },
+    "player-interact-unknown-entity": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "entity-id",
+        "action",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-item-break": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "player",
+        "item-name"
+      ],
+      "defaults": {}
+    },
+    "player-item-consume": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "item-name",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-item-damage": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "item-name",
+        "damage",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-item-held": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "previous-slot",
+        "new-slot",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-item-mend": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "repair-amount",
+        "exp-consumed",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-join": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "join-message",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-kick": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "reason",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-leash-entity": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-leave": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "leave-message",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-level-change": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "player",
+        "old-level",
+        "new-level"
+      ],
+      "defaults": {}
+    },
+    "player-links-send": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "links",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-locale-change": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-login": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "kick-message",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-move": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "from-position",
+        "to-position",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-name-entity": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "name",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-open-sign": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-permission-check": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "player",
+        "permission",
+        "permission-result"
+      ],
+      "defaults": {}
+    },
+    "player-pickup-arrow": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-portal": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "to-pos",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-pre-login": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "kick-message",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-recipe-book-click": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "recipe-id",
+        "make-all",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-recipe-book-settings-change": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "book-type",
+        "is-open",
+        "is-filtering",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-recipe-discover": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "recipe-id",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-register-channel": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "channel",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-resource-pack-status": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "status",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-respawn": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "player",
+        "previous-world",
+        "respawned-world",
+        "position",
+        "yaw",
+        "pitch",
+        "alive"
+      ],
+      "defaults": {}
+    },
+    "player-riptide": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-shear-entity": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-show-entity": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-spawn-change": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "new-spawn",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-spawn-location": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "spawn-pos",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-statistic-increment": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "amount",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-swap-hands": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-take-lectern-book": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-teleport": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "from-position",
+        "to-position",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-toggle-flight": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "is-flying",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-toggle-sneak": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "is-sneaking",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-toggle-sprint": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "is-sprinting",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-transfer": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "host",
+        "port",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-unleash-entity": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-unregister-channel": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "channel",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "player-velocity": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "velocity",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "plugin-disable": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "plugin-name",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "plugin-enable": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "plugin-name",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "portal-create": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "potion-splash": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "prepare-anvil": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "player",
+        "rename-text",
+        "repair-cost"
+      ],
+      "defaults": {}
+    },
+    "prepare-grindstone": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "player",
+        "result-item"
+      ],
+      "defaults": {}
+    },
+    "prepare-inventory-result": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "player",
+        "result-item"
+      ],
+      "defaults": {}
+    },
+    "prepare-item-craft": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "recipe-id",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "prepare-item-enchant": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "item",
+        "offers",
+        "bookshelf-count",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "prepare-smithing": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "player",
+        "result-item"
+      ],
+      "defaults": {}
+    },
+    "projectile-hit": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "projectile-launch": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "raid-finish": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "raid-spawn-wave": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "raid-stop": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "reason",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "raid-trigger": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "sculk-bloom": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "charge",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "server-broadcast": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "message",
+        "sender",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "server-command": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "command",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "server-list-ping": {
+      "cancellable": false,
+      "replace": false,
+      "writable": [
+        "motd",
+        "max-players",
+        "num-players",
+        "favicon"
+      ],
+      "defaults": {}
+    },
+    "server-load": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "load-type"
+      ],
+      "defaults": {}
+    },
+    "server-tick-end": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "tick",
+        "duration-nanos"
+      ],
+      "defaults": {}
+    },
+    "server-tick-start": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "tick"
+      ],
+      "defaults": {}
+    },
+    "service-register": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "service-name",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "service-unregister": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "service-name",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "sheep-dye-wool": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "dye-color",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "sheep-regrow-wool": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "sign-change": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "player",
+        "block-pos",
+        "lines",
+        "is-front-text",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "slime-split": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "count",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "smith-item": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "recipe-id",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "spawn-change": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "previous-position",
+        "previous-yaw",
+        "previous-pitch",
+        "new-position",
+        "new-yaw",
+        "new-pitch"
+      ],
+      "defaults": {}
+    },
+    "spawner-spawn": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "sponge-absorb": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "block-pos",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "strider-temperature-change": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "is-shivering",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "structure-grow": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "tab-complete": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "buffer",
+        "completions",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "thunder-change": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "to-thunder-state",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "time-skip": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "tnt-prime": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "block-pos",
+        "prime-reason",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "trade-select": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "player",
+        "slot-index",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "trial-spawner-spawn": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "vault-display-item": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "vehicle-block-collision": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "block-pos",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "vehicle-collision": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "vehicle-create": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "vehicle-damage": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "damage",
+        "attacker-id",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "vehicle-destroy": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "attacker-id",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "vehicle-enter": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "vehicle-entity-collision": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "vehicle-exit": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "vehicle-move": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "from-position",
+        "to-position",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "vehicle-update": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "villager-acquire-trade": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "recipe-index",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "villager-career-change": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "profession",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "villager-replenish-trade": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "restock-quantity",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "villager-reputation-change": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "reputation-change",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "warden-anger-change": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "new-anger",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "weather-change": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "to-weather-state",
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "world-init": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "target-world"
+      ],
+      "defaults": {}
+    },
+    "world-load": {
+      "cancellable": false,
+      "replace": true,
+      "writable": [
+        "target-world"
+      ],
+      "defaults": {}
+    },
+    "world-save": {
+      "cancellable": true,
+      "replace": false,
+      "writable": [
+        "cancelled"
+      ],
+      "defaults": {}
+    },
+    "world-unload": {
+      "cancellable": true,
+      "replace": true,
+      "writable": [
+        "target-world",
+        "cancelled"
+      ],
+      "defaults": {}
+    }
+  }
+}
