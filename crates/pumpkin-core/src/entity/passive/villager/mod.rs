@@ -666,14 +666,20 @@ impl VillagerEntity {
                         replaced_costs = Some((items.0, items.2));
                         output = items.1;
                     }
-                    DynamicTradeModifier::EnchantWithLevels { min, max } => {
+                    DynamicTradeModifier::EnchantWithLevels {
+                        min,
+                        max,
+                        include_additional_cost_component,
+                    } => {
                         let Some((enchanted, cost)) =
                             enchant_trade_item(&mut rng, trade.gives.item, *min, *max)
                         else {
                             continue;
                         };
                         output = enchanted;
-                        additional_cost = cost;
+                        if *include_additional_cost_component && cost > 0 {
+                            additional_cost = cost;
+                        }
                     }
                     DynamicTradeModifier::ExplorationMap { destination } => {
                         let Some(map) = self.create_explorer_map(destination, &output) else {
@@ -2207,6 +2213,17 @@ mod tests {
         assert!(fletcher.trades.iter().any(|trade| {
             trade.modifier == VillagerTradeModifier::RandomPotion
                 && trade.wants_b.is_some_and(|cost| cost.item == &Item::ARROW)
+        }));
+
+        let weaponsmith = VillagerProfession::Weaponsmith.trade_set(1).unwrap();
+        assert!(weaponsmith.trades.iter().any(|trade| {
+            matches!(
+                trade.modifier,
+                VillagerTradeModifier::EnchantWithLevels {
+                    include_additional_cost_component: true,
+                    ..
+                }
+            )
         }));
     }
 

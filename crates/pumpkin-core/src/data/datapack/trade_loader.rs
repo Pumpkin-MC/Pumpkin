@@ -18,8 +18,14 @@ use super::number_provider::{ContextFloatProvider, ContextIntProvider, number_to
 pub enum DynamicTradeModifier {
     None,
     EnchantRandomly,
-    EnchantWithLevels { min: i32, max: i32 },
-    ExplorationMap { destination: String },
+    EnchantWithLevels {
+        min: i32,
+        max: i32,
+        include_additional_cost_component: bool,
+    },
+    ExplorationMap {
+        destination: String,
+    },
     RandomDyes,
     RandomPotion,
     SuspiciousStew(Vec<(String, i32)>),
@@ -88,9 +94,15 @@ impl From<&VillagerTrade> for DynamicVillagerTrade {
             modifier: match t.modifier {
                 VillagerTradeModifier::None => DynamicTradeModifier::None,
                 VillagerTradeModifier::EnchantRandomly => DynamicTradeModifier::EnchantRandomly,
-                VillagerTradeModifier::EnchantWithLevels { min, max } => {
-                    DynamicTradeModifier::EnchantWithLevels { min, max }
-                }
+                VillagerTradeModifier::EnchantWithLevels {
+                    min,
+                    max,
+                    include_additional_cost_component,
+                } => DynamicTradeModifier::EnchantWithLevels {
+                    min,
+                    max,
+                    include_additional_cost_component,
+                },
                 VillagerTradeModifier::ExplorationMap { destination } => {
                     DynamicTradeModifier::ExplorationMap {
                         destination: destination.to_string(),
@@ -306,7 +318,15 @@ pub fn parse_trade_modifier(modifiers: &[Value]) -> DynamicTradeModifier {
                     let max = levels.get("max").and_then(Value::as_f64).unwrap_or(19.0) as i32;
                     (min, max)
                 });
-                return DynamicTradeModifier::EnchantWithLevels { min, max };
+                let include_additional_cost_component = modifier
+                    .get("include_additional_cost_component")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                return DynamicTradeModifier::EnchantWithLevels {
+                    min,
+                    max,
+                    include_additional_cost_component,
+                };
             }
             "minecraft:exploration_map" => {
                 if let Some(dest) = modifier.get("destination").and_then(Value::as_str) {
@@ -989,12 +1009,41 @@ mod tests {
         let trade = reg.resolve_trade_definition("test:trade").unwrap();
         assert_eq!(
             trade.modifier,
-            DynamicTradeModifier::EnchantWithLevels { min: 10, max: 25 }
+            DynamicTradeModifier::EnchantWithLevels {
+                min: 10,
+                max: 25,
+                include_additional_cost_component: false
+            }
         );
         assert_eq!(
             trade.allowed_types,
             vec![VillagerType::Desert, VillagerType::Taiga]
         );
+    }
+
+    #[test]
+    fn enchant_with_levels_keeps_the_additional_cost_flag() {
+        let cases = [
+            (
+                r#"{"type":"minecraft:enchant_with_levels","levels":{"min":1,"max":2},"include_additional_cost_component":true}"#,
+                true,
+            ),
+            (
+                r#"{"type":"minecraft:enchant_with_levels","levels":{"min":1,"max":2}}"#,
+                false,
+            ),
+        ];
+        for (json, include_additional_cost_component) in cases {
+            let modifier: Value = serde_json::from_str(json).unwrap();
+            assert_eq!(
+                parse_trade_modifier(&[modifier]),
+                DynamicTradeModifier::EnchantWithLevels {
+                    min: 1,
+                    max: 2,
+                    include_additional_cost_component,
+                }
+            );
+        }
     }
 
     #[test]
