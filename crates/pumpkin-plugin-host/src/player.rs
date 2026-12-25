@@ -2742,6 +2742,17 @@ impl Player {
         self.0.can_see(&other.0.gameprofile.id)
     }
 
+    /// Whether `target` is in this player's world and close enough for the server to show it to them.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn is_in_tracking_range(&self, target: &Entity) -> bool {
+        self.0
+            .world()
+            .entity_tracker
+            .get_tracked_entity(target.get_entity().entity_id)
+            .is_some_and(|tracked| tracked.is_in_view_of(&self.0))
+    }
+
     /// Sets the tab list ping / latency indicator in milliseconds.
     pub fn set_tab_list_ping(&self, latency_ms: i32) {
         self.0.set_tab_list_ping(latency_ms);

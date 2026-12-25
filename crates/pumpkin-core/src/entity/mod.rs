@@ -2039,6 +2039,8 @@ pub struct Entity {
     pub last_sent_pos: AtomicCell<Vector3<f64>>,
     /// Cache for the last sent head yaw byte
     pub last_sent_head_yaw: AtomicU8,
+    /// Tracking range in blocks a plugin set in place of the entity type's.
+    tracking_range_override: AtomicCell<Option<u32>>,
     /// Velocity last put on the wire. Vanilla `ServerEntity.lastSentMovement`.
     pub last_sent_velocity: AtomicCell<Vector3<f64>>,
     /// Persistent custom data container for plugins
@@ -2233,6 +2235,29 @@ impl Entity {
         self.world.load().get_entity_by_id(parent)
     }
 
+    /// The tracking range in blocks, before passengers and the players' view distance change it.
+    #[must_use]
+    pub fn tracking_range(&self) -> u32 {
+        self.tracking_range_override
+            .load()
+            .unwrap_or(self.entity_type.client_tracking_range * 16)
+    }
+
+    /// Sets [`Self::tracking_range`], or gives the type's back with `None`. Viewers change on the
+    /// next tick, also those of the vehicles this entity stretches the range of.
+    pub fn set_tracking_range(&self, blocks: Option<u32>) {
+        self.tracking_range_override.store(blocks);
+        let world = self.world.load();
+        world.entity_tracker.refresh_viewers(self.entity_id);
+        let mut vehicle = self.get_vehicle();
+        while let Some(entity) = vehicle {
+            world
+                .entity_tracker
+                .refresh_viewers(entity.get_entity().entity_id);
+            vehicle = entity.get_entity().get_vehicle();
+        }
+    }
+
     pub fn reserve_ids(count: i32) -> i32 {
         CURRENT_ID.fetch_add(count, Relaxed)
     }
@@ -2382,6 +2407,7 @@ impl Entity {
             last_sent_pitch: AtomicU8::new(0),
             last_sent_head_yaw: AtomicU8::new(0),
             last_sent_pos: AtomicCell::new(position),
+            tracking_range_override: AtomicCell::new(None),
             last_sent_velocity: AtomicCell::new(Vector3::default()),
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
         }
@@ -5883,6 +5909,9 @@ impl Entity {
         let new_base = new_entity.get_entity();
         new_base.apply_teleport_transform(position, yaw, pitch);
         new_base.last_pos.store(position);
+        new_base
+            .tracking_range_override
+            .store(self.tracking_range_override.load());
         match new_entity.get_mob() {
             Some(mob) => mob.mob_init_data_tracker(),
             None => new_entity.init_data_tracker(),

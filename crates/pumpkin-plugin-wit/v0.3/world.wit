@@ -534,6 +534,16 @@ interface %world {
         /// Entities that aren't living have no body rotation and return their yaw.
         /// The server does not track it for players, so it is not meaningful for them.
         get-body-yaw: func() -> f32;
+        /// How far in blocks players are shown this entity, before their view distance limits it.
+        /// This is the entity's own range. A passenger with a larger one is not counted here, but
+        /// makes this entity show from that far too.
+        @since(version = 0.3.0)
+        get-tracking-range: func() -> u32;
+        /// Sets that range in blocks, or gives the entity type's own range back with `none`.
+        /// Players see the change on the next tick. It lasts until the entity unloads. Types
+        /// that are never shown to players stay hidden.
+        @since(version = 0.3.0)
+        set-tracking-range: func(blocks: option<u32>);
         teleport: async func(pos: position, world-ref: %world);
         teleport-with-rotation: async func(pos: position, yaw: f32, pitch: f32, world-ref: %world);
         set-velocity: func(velocity: position);

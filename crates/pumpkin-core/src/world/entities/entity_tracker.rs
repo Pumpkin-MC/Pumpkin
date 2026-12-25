@@ -269,7 +269,6 @@ struct TrackingViewer {
 pub struct TrackedEntity {
     pub entity: Arc<dyn EntityBase>,
     pub entity_id: i32,
-    pub tracking_range: u32,
     pub update_interval: u32,
     pub track_deltas: bool,
     seen_by: RwLock<FxHashMap<Uuid, Arc<TrackingViewer>>>,
@@ -289,12 +288,7 @@ pub struct TrackedEntity {
 
 impl TrackedEntity {
     #[must_use]
-    pub fn new(
-        entity: Arc<dyn EntityBase>,
-        range: u32,
-        update_interval: u32,
-        track_deltas: bool,
-    ) -> Self {
+    pub fn new(entity: Arc<dyn EntityBase>, update_interval: u32, track_deltas: bool) -> Self {
         let base = entity.get_entity();
         let entity_id = base.entity_id;
         let pos = entity.tracking_position();
@@ -315,7 +309,6 @@ impl TrackedEntity {
         Self {
             entity,
             entity_id,
-            tracking_range: range,
             update_interval,
             track_deltas,
             seen_by: RwLock::default(),
@@ -693,18 +686,58 @@ impl TrackedEntity {
         }
     }
 
+    /// Vanilla `TrackedEntity.getEffectiveRange`, in blocks.
     #[must_use]
     pub fn get_effective_range(&self) -> u32 {
-        let mut effective_range = self.tracking_range;
+        let mut effective_range = self.entity.get_entity().tracking_range();
         let mut passengers = Vec::new();
         Self::collect_indirect_passengers(&self.entity, &mut passengers);
         for passenger in passengers {
-            let passenger_range = passenger.get_entity().entity_type.client_tracking_range;
+            let passenger_range = passenger.get_entity().tracking_range();
             if passenger_range > effective_range {
                 effective_range = passenger_range;
             }
         }
         effective_range
+    }
+
+    fn is_in_range(
+        player_pos: Vector3<f64>,
+        player_vd: i32,
+        entity_pos: Vector3<f64>,
+        effective_range: u32,
+    ) -> bool {
+        let dx = player_pos.x - entity_pos.x;
+        let dz = player_pos.z - entity_pos.z;
+        let visible_range = f64::from(effective_range.min(player_vd as u32 * 16));
+        dx.mul_add(dx, dz * dz) <= visible_range * visible_range
+    }
+
+    /// Whether the entity is shown to `player`, who must be in its world.
+    #[must_use]
+    pub fn is_in_view_of(&self, player: &Player) -> bool {
+        let player_entity = player.get_entity();
+        if player_entity.entity_id == self.entity_id {
+            return false;
+        }
+        let entity = self.entity.get_entity();
+        let entity_chunk = entity.chunk_pos.load();
+        player
+            .watched_section
+            .load()
+            .is_within_distance(entity_chunk.x, entity_chunk.y)
+            && Self::is_in_range(
+                player_entity.pos.load(),
+                get_view_distance(player).get() as i32,
+                entity.pos.load(),
+                self.get_effective_range(),
+            )
+            && self.broadcast_to_player(player)
+            && player
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_chunk_ready(&entity_chunk)
     }
 
     fn broadcast_to_player(&self, player: &Player) -> bool {
@@ -752,14 +785,9 @@ impl TrackedEntity {
         effective_range: u32,
         chunk_changed: bool,
     ) {
-        let dx = player_pos.x - entity_pos.x;
-        let dz = player_pos.z - entity_pos.z;
-        let dist_sq = dx.mul_add(dx, dz * dz);
-
-        let visible_range_blocks = f64::from((effective_range as i32).min(player_vd) * 16);
-        let range_sq = visible_range_blocks * visible_range_blocks;
-
-        if dist_sq <= range_sq && self.broadcast_to_player(player) {
+        if Self::is_in_range(player_pos, player_vd, entity_pos, effective_range)
+            && self.broadcast_to_player(player)
+        {
             if !chunk_changed
                 && self
                     .seen_by
@@ -2004,8 +2032,7 @@ impl EntityTracker {
 
     pub fn add_entity(&self, entity: &Arc<dyn EntityBase>, world: &World) {
         let entity_type = entity.get_entity().entity_type;
-        let range = entity_type.client_tracking_range;
-        if range == 0 {
+        if entity_type.client_tracking_range == 0 {
             return;
         }
         let update_interval = entity_type.update_interval;
@@ -2014,7 +2041,6 @@ impl EntityTracker {
 
         let tracked = Arc::new(TrackedEntity::new(
             entity.clone(),
-            range,
             update_interval,
             track_deltas,
         ));
@@ -2091,6 +2117,13 @@ impl EntityTracker {
         }
     }
 
+    /// Checks on the next tick who sees the entity, as if it had moved.
+    pub fn refresh_viewers(&self, entity_id: i32) {
+        if let Some(tracked) = self.entity_map.get(&entity_id) {
+            tracked.pos_dirty.store(true, Ordering::Release);
+        }
+    }
+
     pub fn update_entity_position(&self, entity: &dyn EntityBase, world: &World) {
         if let Some(tracked) = self.get_tracked_entity(entity.get_entity().entity_id) {
             let new_pos = chunk_section_from_pos(&entity.get_entity().block_pos.load());
@@ -2126,7 +2159,7 @@ impl EntityTracker {
                 let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
                 let old_pos = tracked.last_section_pos.load();
                 let section_changed = old_pos != new_pos;
-                let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
+                let sub_section_moved = tracked.pos_dirty.swap(false, Ordering::Acquire);
                 if !section_changed && !sub_section_moved {
                     None
                 } else {
@@ -2263,7 +2296,7 @@ mod tests {
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (target, _peer) = java_sound_recipient(&server, &world, "ListedPlayer")?;
         target.tab_list_listed.store(false, Relaxed);
-        let tracked = TrackedEntity::new(target.clone(), 64, 1, true);
+        let tracked = TrackedEntity::new(target.clone(), 1, true);
         let (player, _viewer_peer) = java_sound_recipient(&server, &world, "ListViewer")?;
         let viewer = tracked.insert_viewer(&player).ok_or("Missing viewer")?;
         let uuid = target.gameprofile.id;
