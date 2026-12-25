@@ -13,6 +13,7 @@ pub enum PlayerAnimationType {
 /// An event that occurs when a player performs an animation.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PlayerAnimationEvent {
     /// The player performing the animation.
     pub player: Arc<Player>,

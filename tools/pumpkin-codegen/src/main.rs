@@ -139,9 +139,59 @@ type BuilderFn = fn() -> TokenStream;
 
 /// Entry point for the code generator. Runs all registered builder functions in parallel
 /// and writes their output to [`OUT_DIR`].
-pub fn main() {
+pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     std::env::set_current_dir(manifest_dir).expect("Failed to set current dir to manifest dir");
+
+    let filters: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(mode) = filters
+        .iter()
+        .find(|f| matches!(f.as_str(), "event-coverage" | "event-coverage-check"))
+    {
+        if filters.len() != 1 {
+            return Err("event coverage must run on its own".into());
+        }
+        let check = mode == "event-coverage-check";
+        let report = pumpkin_api_compiler::coverage::report(check)?;
+        if !check {
+            writeln!(std::io::stdout().lock(), "{report}")?;
+        }
+        return Ok(());
+    }
+    if filters.first().is_some_and(|f| f == "api") {
+        return pumpkin_api_compiler::versions::run(&filters[1..]);
+    }
+    let contract = &pumpkin_api_compiler::CURRENT;
+    let resolved_ir = format!("event-ir-v{}", contract.version);
+    if let Some(mode) = filters.iter().find(|f| {
+        matches!(
+            f.as_str(),
+            "event-ir" | "event-wit" | "event-wit-check" | "event-wit-sync"
+        ) || f.starts_with("event-ir-v")
+    }) {
+        if filters.len() != 1 {
+            return Err(format!("{mode} cannot be combined with other outputs").into());
+        }
+        if mode.starts_with("event-ir-v") && mode != &resolved_ir {
+            return Err(format!("unsupported event contract {mode}, use {resolved_ir}").into());
+        }
+        if matches!(mode.as_str(), "event-wit-check" | "event-wit-sync") {
+            return contract.sync_events(mode == "event-wit-check");
+        }
+        let events = pumpkin_api_compiler::events::collect()?;
+        let mut out = std::io::stdout().lock();
+        if mode == "event-wit" {
+            out.write_all(contract.render(&events)?.as_bytes())?;
+            return Ok(());
+        }
+        if mode == &resolved_ir {
+            serde_json::to_writer_pretty(&mut out, &contract.resolve(&events)?)?;
+        } else {
+            serde_json::to_writer_pretty(&mut out, &events)?;
+        }
+        writeln!(out)?;
+        return Ok(());
+    }
 
     let mc_data_dir = std::path::Path::new("../../assets/datapack/data/minecraft");
     if !mc_data_dir.is_dir() {
@@ -271,16 +321,20 @@ pub fn main() {
         ),
     ];
 
+    if filters.is_empty() {
+        assert_all_files_have_generators(&build_functions);
+    }
+
     // If any arguments are given, treat them as file-stem filters.
     // e.g. `cargo run -- chest_loot` only regenerates chest_loot.rs.
-    let filters: Vec<String> = std::env::args().skip(1).collect();
-    if filters.iter().any(|f| f == "wit") {
-        wit::v0_2::main();
-        return;
+    if filters.is_empty() || filters.iter().any(|f| f == "wit") {
+        pumpkin_api_compiler::versions::ensure_development()?;
+        wit::current::main()?;
+        if !filters.is_empty() {
+            return Ok(());
+        }
     }
     let build_functions: Vec<_> = if filters.is_empty() {
-        assert_all_files_have_generators(&build_functions);
-        wit::v0_2::main();
         build_functions
     } else {
         build_functions
@@ -304,7 +358,8 @@ pub fn main() {
 
         write_generated_file(&format!("{header}{formatted}"), file);
     });
-    println!("Done")
+    println!("Done");
+    Ok(())
 }
 
 /// Panics if [`OUT_DIR`] contains a Rust file that no generator writes.

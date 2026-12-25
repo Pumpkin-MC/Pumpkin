@@ -21,7 +21,7 @@ use crate::entity::item::ItemEntity;
 use crate::entity::player::Player;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::world::World;
-use crate::world::loot::{LootContextParameters, generate_archaeology_loot};
+use crate::world::loot::{LootContextParameters, generate_loot_with_optional_seed};
 
 const REQUIRED_BRUSHES_TO_BREAK: u8 = 10;
 const BRUSH_RESET_TICKS: i64 = 40;
@@ -135,7 +135,7 @@ impl BrushableBlockBlockEntity {
             luck: player.living_entity.get_attribute_value(&Attributes::LUCK) as f32,
             ..Default::default()
         };
-        let items = generate_archaeology_loot(world, key, &table, seed, &params);
+        let items = generate_loot_with_optional_seed(world, key, &table, seed, &params, false);
         if items.len() > 1 {
             tracing::warn!("Expected at most one item from {key}, got {}", items.len());
         }
