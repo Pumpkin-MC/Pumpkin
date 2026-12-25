@@ -17,10 +17,9 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::RandomImpl;
 use serde_json::Value;
 
+use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable};
 use crate::entity::predicate::execution;
 use pumpkin_data::advancement_condition::{ContextEntity, ContextLocation, ContextPlayer};
-
-use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable};
 
 pub(super) fn matches_entity(
     target: LootEntityTarget,

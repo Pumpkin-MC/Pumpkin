@@ -231,6 +231,14 @@ pub(super) fn generate(
     seed: i64,
     params: &LootContextParameters<'_>,
 ) -> Vec<ItemStack> {
+    generate_with_random(table, &mut Xoroshiro::from_seed(seed as u64), params)
+}
+
+pub(super) fn generate_with_random(
+    table: Table<'_>,
+    rng: &mut impl RandomImpl,
+    params: &LootContextParameters<'_>,
+) -> Vec<ItemStack> {
     let snapshot = params
         .world
         .and_then(|world| world.server.upgrade())
@@ -252,7 +260,7 @@ pub(super) fn generate(
         .is_some_and(|tool| tool.item == &Item::SHEARS);
     let mut generator = Generator {
         params,
-        rng: Xoroshiro::from_seed(seed as u64),
+        rng,
         visited: HashSet::new(),
         has_silk_touch,
         has_shears,
@@ -280,9 +288,9 @@ pub(super) fn generate(
     result
 }
 
-struct Generator<'a, 'b> {
+struct Generator<'a, 'b, R> {
     params: &'a LootContextParameters<'b>,
-    rng: Xoroshiro,
+    rng: &'a mut R,
     visited: HashSet<*const ()>,
     has_silk_touch: bool,
     has_shears: bool,
@@ -297,7 +305,7 @@ fn chain<'a>(functions: Functions<'a>, outer: &[Functions<'a>]) -> Vec<Functions
     chain
 }
 
-impl Generator<'_, '_> {
+impl<R: RandomImpl> Generator<'_, '_, R> {
     fn test(&mut self, condition: Condition<'_>) -> bool {
         match condition {
             Condition::Static(condition) => check_condition(
@@ -305,14 +313,14 @@ impl Generator<'_, '_> {
                 self.has_silk_touch,
                 self.has_shears,
                 self.params,
-                &mut self.rng,
+                self.rng,
             ),
             Condition::Dynamic(condition) => check_dynamic_condition(
                 condition,
                 self.has_silk_touch,
                 self.has_shears,
                 self.params,
-                &mut self.rng,
+                self.rng,
             ),
         }
     }
@@ -606,7 +614,7 @@ impl Generator<'_, '_> {
                             formula,
                             enchantment
                                 .map_or(0, |name| super::tool_enchantment_level(self.params, name)),
-                            &mut self.rng,
+                            self.rng,
                         );
                     }
                     LootFunctionKind::EnchantedCountIncrease { count, limit } => {

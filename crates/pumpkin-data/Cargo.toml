@@ -137,7 +137,7 @@ particle = []
 statistic = []
 sound = []
 recipes = []
-data_component = []
+data_component = ["packet"]
 attributes = []
 tracked_data = []
 meta_data_type = []
@@ -182,6 +182,7 @@ block = []
 potion_brewing = []
 
 [dependencies]
+serde_json = { workspace = true }
 phf = { workspace = true, features = ["macros"] }
 pumpkin-util.workspace = true
 pumpkin-nbt.workspace = true
@@ -189,7 +190,6 @@ serde = {workspace = true, features = ["rc"]}
 crc32c.workspace = true
 rand.workspace = true
 tracing.workspace = true
-serde_json.workspace = true
 
 [build-dependencies]
 reqwest = { workspace = true, features = ["blocking", "json"] }

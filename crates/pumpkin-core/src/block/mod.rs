@@ -121,7 +121,14 @@ pub trait BlockBehaviour: Send + Sync {
         false
     }
 
-    /// onBlockAdded in source code
+    /// Vanilla `BlockBehaviour.onPlace` also runs when only properties change.
+    fn on_state_placed(&self, args: PlacedArgs<'_>) {
+        if args.old_state_id.to_block() != args.block {
+            self.placed(args);
+        }
+    }
+
+    /// Called when a different block replaces the previous one.
     fn placed(&self, _args: PlacedArgs<'_>) {}
 
     fn player_placed(&self, _args: PlayerPlacedArgs<'_>) {}
@@ -590,10 +597,21 @@ pub(crate) fn finish_loot(
     }
     // A drop listener can replace the block entity at this position.
     let block_entity = world.get_block_entity(pos);
+    finish_loot_with_entity(world, block, pos, tool, items, block_entity.as_deref())
+}
+
+pub(crate) fn finish_loot_with_entity(
+    world: &Arc<World>,
+    block: &Block,
+    pos: &BlockPos,
+    tool: Option<&ItemStack>,
+    items: Vec<ItemStack>,
+    block_entity: Option<&dyn entities::BlockEntity>,
+) -> Vec<ItemStack> {
     let mut items = fire_block_drop_event(world, pos, items);
     if let Some(block_entity) = block_entity {
         for stack in &mut items {
-            if Block::from_item_id(stack.item.id) == Some(block) {
+            if block_entity.is_loot_item(block, stack) {
                 block_entity.collect_loot_components(stack, tool);
             }
         }
@@ -646,6 +664,11 @@ pub(crate) fn drop_rolled_loot(
         world.drop_stack(pos, stack);
     }
 
+    if experience && block == &Block::SPAWNER {
+        blocks::spawner::SpawnerBlock::spawn_after_break(world, pos);
+        return;
+    }
+
     let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
         pumpkin_data::Enchantment::from_name("silk_touch")
             .is_some_and(|e| tool.get_enchantment_level(e) > 0)
@@ -657,19 +680,21 @@ pub(crate) fn drop_rolled_loot(
     {
         let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
         let amount = experience.experience.get(&mut random);
-        if amount > 0 {
-            let mut event = crate::plugin::block::block_exp::BlockExpEvent {
-                block_pos: *pos,
-                world: world.clone(),
-                exp: amount,
-            };
-            if let Some(server) = world.server.upgrade() {
-                event = server.plugin_manager.fire_blocking(&server, event);
-            }
-            if event.exp > 0 {
-                ExperienceOrbEntity::spawn(world, pos.to_f64(), event.exp as u32);
-            }
-        }
+        pop_experience(world, pos, pos.to_f64(), amount);
+    }
+}
+
+fn pop_experience(world: &Arc<World>, pos: &BlockPos, origin: Vector3<f64>, amount: i32) {
+    if amount <= 0 {
+        return;
+    }
+    let mut event =
+        crate::plugin::block::block_exp::BlockExpEvent::new(*pos, world.clone(), amount);
+    if let Some(server) = world.server.upgrade() {
+        event = server.plugin_manager.fire_blocking(&server, event);
+    }
+    if event.exp > 0 {
+        ExperienceOrbEntity::spawn(world, origin, event.exp as u32);
     }
 }
 
@@ -754,22 +779,18 @@ pub fn calculate_comparator_output(inventory: &dyn pumpkin_inventory::Inventory)
         return 0;
     }
     let mut fill_sum = 0.0;
-    let mut non_empty_count = 0;
     for i in 0..size {
         let stack = inventory.get_stack(i);
         if !stack.is_empty() {
-            let max_stack = stack.get_max_stack_size() as f32;
-            let count = stack.item_count as f32;
-            fill_sum += count / max_stack;
-            non_empty_count += 1;
+            let max_stack = stack
+                .get_max_stack_size()
+                .min(inventory.get_max_count_per_stack());
+            fill_sum += f32::from(stack.item_count) / f32::from(max_stack);
         }
     }
-    if non_empty_count == 0 {
-        return 0;
-    }
-    let percentage = fill_sum / (size as f32);
-    let output = 1.0 + percentage * 14.0;
-    output.floor() as u8
+    // Mth.lerpDiscrete floors before adding the non-empty bonus.
+    let percentage = fill_sum / size as f32;
+    ((percentage * 14.0).floor() as u8).saturating_add(u8::from(percentage > 0.0))
 }
 
 pub fn push_entities_up(

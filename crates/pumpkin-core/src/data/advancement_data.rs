@@ -81,7 +81,7 @@ impl AdvancementManager {
         }
         let players: Vec<_> = players
             .iter()
-            .filter(|player| player.client.should_persist_player_data())
+            .filter(|player| player.client.can_save_player_data())
             .cloned()
             .collect();
         if players.is_empty() {

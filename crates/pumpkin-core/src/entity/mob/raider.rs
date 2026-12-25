@@ -7,8 +7,8 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::banner_pattern::BannerPattern;
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{
-    BannerPatternLayer, BannerPatternsImpl, EquipmentSlot, ItemNameImpl, Rarity, RarityImpl,
-    TooltipDisplayImpl,
+    BannerPatternHolder, BannerPatternLayer, BannerPatternsImpl, EquipmentSlot, ItemNameImpl,
+    Rarity, RarityImpl, TooltipDisplayImpl,
 };
 use pumpkin_data::dye_color::DyeColor;
 use pumpkin_data::entity::EntityType;
@@ -61,35 +61,35 @@ pub fn create_ominous_banner() -> ItemStack {
     stack.set_data_component(BannerPatternsImpl {
         layers: vec![
             BannerPatternLayer {
-                pattern: BannerPattern::Rhombus.asset_id().to_string(),
+                pattern: BannerPatternHolder::Reference(BannerPattern::Rhombus),
                 color: DyeColor::Cyan,
             },
             BannerPatternLayer {
-                pattern: BannerPattern::StripeBottom.asset_id().to_string(),
+                pattern: BannerPatternHolder::Reference(BannerPattern::StripeBottom),
                 color: DyeColor::LightGray,
             },
             BannerPatternLayer {
-                pattern: BannerPattern::StripeCenter.asset_id().to_string(),
+                pattern: BannerPatternHolder::Reference(BannerPattern::StripeCenter),
                 color: DyeColor::Gray,
             },
             BannerPatternLayer {
-                pattern: BannerPattern::Border.asset_id().to_string(),
+                pattern: BannerPatternHolder::Reference(BannerPattern::Border),
                 color: DyeColor::LightGray,
             },
             BannerPatternLayer {
-                pattern: BannerPattern::StripeMiddle.asset_id().to_string(),
+                pattern: BannerPatternHolder::Reference(BannerPattern::StripeMiddle),
                 color: DyeColor::Black,
             },
             BannerPatternLayer {
-                pattern: BannerPattern::HalfHorizontal.asset_id().to_string(),
+                pattern: BannerPatternHolder::Reference(BannerPattern::HalfHorizontal),
                 color: DyeColor::LightGray,
             },
             BannerPatternLayer {
-                pattern: BannerPattern::Circle.asset_id().to_string(),
+                pattern: BannerPatternHolder::Reference(BannerPattern::Circle),
                 color: DyeColor::LightGray,
             },
             BannerPatternLayer {
-                pattern: BannerPattern::Border.asset_id().to_string(),
+                pattern: BannerPatternHolder::Reference(BannerPattern::Border),
                 color: DyeColor::Black,
             },
         ],

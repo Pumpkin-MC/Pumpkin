@@ -314,6 +314,8 @@ impl HostContainerBlockEntity for PluginHostState {
         if removed.is_empty() {
             Ok(None)
         } else {
+            // Shelves do not mark themselves here, like vanilla `removeItemNoUpdate`.
+            inventory.mark_dirty();
             Ok(Some(self.add(Arc::new(tokio::sync::Mutex::new(removed)))?))
         }
     }
@@ -321,6 +323,7 @@ impl HostContainerBlockEntity for PluginHostState {
     fn clear(&mut self, res: Resource<ContainerBlockEntity>) -> wasmtime::Result<()> {
         let inventory = self.get(&res)?.inventory.clone();
         inventory.clear();
+        inventory.mark_dirty();
         Ok(())
     }
 
@@ -840,10 +843,8 @@ impl HostBannerBlockEntity for PluginHostState {
     ) -> wasmtime::Result<Option<String>> {
         Ok(self
             .get(&res)?
-            .custom_name
-            .try_lock()
-            .ok()
-            .and_then(|g| g.clone()))
+            .get_custom_name()
+            .map(pumpkin_util::text::TextComponent::get_text))
     }
 
     fn drop(&mut self, rep: Resource<BannerBlockEntity>) -> wasmtime::Result<()> {
@@ -996,7 +997,7 @@ impl HostChiseledBookshelfBlockEntity for PluginHostState {
         &mut self,
         res: Resource<ChiseledBookshelfBlockEntity>,
     ) -> wasmtime::Result<i8> {
-        Ok(self.get(&res)?.last_interacted_slot.load(Ordering::Relaxed))
+        Ok(self.get(&res)?.last_interacted_slot.load(Ordering::Relaxed) as i8)
     }
 
     fn drop(&mut self, rep: Resource<ChiseledBookshelfBlockEntity>) -> wasmtime::Result<()> {
@@ -1308,12 +1309,7 @@ impl HostSkullBlockEntity for PluginHostState {
         &mut self,
         res: Resource<SkullBlockEntity>,
     ) -> wasmtime::Result<Option<String>> {
-        Ok(self
-            .get(&res)?
-            .note_block_sound
-            .try_lock()
-            .ok()
-            .and_then(|g| g.clone()))
+        Ok(self.get(&res)?.note_block_sound())
     }
 
     fn drop(&mut self, rep: Resource<SkullBlockEntity>) -> wasmtime::Result<()> {

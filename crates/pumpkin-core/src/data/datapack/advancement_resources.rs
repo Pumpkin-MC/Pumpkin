@@ -460,10 +460,15 @@ fn decode_resource_bodies(
         let resource = stack.last().ok_or("Empty resource stack")?;
         let text = read_resource(path, resource, &mut total_bytes)?;
         if registry == "minecraft:function" {
-            functions.insert(
-                id.to_string(),
-                super::function_loader::parse_function_content(&text),
-            );
+            match super::function_loader::parse_function_content(&text) {
+                Ok(commands) => {
+                    functions.insert(id.to_string(), commands);
+                }
+                Err(error) => {
+                    functions.remove(&id.to_string());
+                    tracing::warn!("Skipping function {id} from {}: {error}", resource.pack);
+                }
+            }
             snapshot
                 .pack_counts
                 .entry(resource.pack.clone())

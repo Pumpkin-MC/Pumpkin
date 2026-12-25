@@ -457,7 +457,10 @@ mod tests {
     async fn killed_entity_criteria_match_distance_location_and_equipment()
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::{
-            data_component_impl::{BannerPatternLayer, BannerPatternsImpl, ItemNameImpl},
+            banner_pattern::BannerPattern,
+            data_component_impl::{
+                BannerPatternHolder, BannerPatternLayer, BannerPatternsImpl, ItemNameImpl,
+            },
             dye_color::DyeColor,
             entity::EntityType,
             item::Item,
@@ -546,18 +549,18 @@ mod tests {
         let mut banner = ItemStack::new(1, &Item::WHITE_BANNER);
         banner.set_data_component(BannerPatternsImpl {
             layers: vec![
-                ("minecraft:rhombus", DyeColor::Cyan),
-                ("minecraft:stripe_bottom", DyeColor::LightGray),
-                ("minecraft:stripe_center", DyeColor::Gray),
-                ("minecraft:border", DyeColor::LightGray),
-                ("minecraft:stripe_middle", DyeColor::Black),
-                ("minecraft:half_horizontal", DyeColor::LightGray),
-                ("minecraft:circle", DyeColor::LightGray),
-                ("minecraft:border", DyeColor::Black),
+                (BannerPattern::Rhombus, DyeColor::Cyan),
+                (BannerPattern::StripeBottom, DyeColor::LightGray),
+                (BannerPattern::StripeCenter, DyeColor::Gray),
+                (BannerPattern::Border, DyeColor::LightGray),
+                (BannerPattern::StripeMiddle, DyeColor::Black),
+                (BannerPattern::HalfHorizontal, DyeColor::LightGray),
+                (BannerPattern::Circle, DyeColor::LightGray),
+                (BannerPattern::Border, DyeColor::Black),
             ]
             .into_iter()
             .map(|(pattern, color)| BannerPatternLayer {
-                pattern: pattern.to_owned(),
+                pattern: BannerPatternHolder::Reference(pattern),
                 color,
             })
             .collect(),

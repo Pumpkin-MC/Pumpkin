@@ -94,6 +94,9 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
         Ok(())
     }
 
+    /// Reads the next packet.
+    ///
+    /// Not cancel safe: dropping the future inside a packet loses the bytes already read.
     #[expect(clippy::too_many_lines)]
     pub async fn get_raw_packet(&mut self) -> Result<RawPacket, PacketDecodeError> {
         let reader = self

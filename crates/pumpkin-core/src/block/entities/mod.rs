@@ -1,6 +1,6 @@
 use std::{any::Any, sync::Arc};
 
-use pumpkin_data::data_component_impl::LockImpl;
+use pumpkin_data::data_component_impl::{ContainerImpl, LockImpl};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{Block, block_properties::BLOCK_ENTITY_TYPES};
 use pumpkin_nbt::compound::NbtCompound;
@@ -60,6 +60,7 @@ pub mod sculk_sensor;
 pub mod sculk_shrieker;
 pub mod shelf;
 pub mod skull;
+pub(crate) mod spawn_data;
 pub mod structure_block;
 pub mod test_block;
 pub mod test_instance_block;
@@ -78,6 +79,9 @@ pub trait BlockEntity: Any + Send + Sync {
         false
     }
     fn tick(&self, _world: &Arc<World>) {}
+    fn requires_serial_tick(&self) -> bool {
+        self.game_event_listener().is_some()
+    }
     fn game_event_listener(&self) -> Option<&dyn crate::world::game_event::GameEventListener> {
         None
     }
@@ -147,6 +151,16 @@ pub trait BlockEntity: Any + Send + Sync {
         None
     }
 
+    /// Vanilla `Container.stillValidBlockEntity`.
+    fn still_valid_for(&self, player: &crate::entity::player::Player) -> bool {
+        let position = self.get_position();
+        player
+            .world()
+            .get_live_block_entity(&position)
+            .is_some_and(|current| std::ptr::addr_eq(current.as_ref(), self))
+            && player.can_interact_with_block_at(&position, 4.0)
+    }
+
     /// Vanilla `Container`: the inventory hoppers, droppers and crafters move items through.
     ///
     /// Hoppers on parallel threads write through `Inventory::update_stack`, so the returned
@@ -158,10 +172,17 @@ pub trait BlockEntity: Any + Send + Sync {
     /// Copies the block entity's state on the item stack dropped for it.
     fn collect_item_components(&self, _stack: &mut ItemStack) {}
 
+    fn is_loot_item(&self, block: &Block, stack: &ItemStack) -> bool {
+        Block::from_item_id(stack.item.id) == Some(block)
+    }
+
     /// Copies components onto a loot-table block drop, with the mining tool when available.
     fn collect_loot_components(&self, stack: &mut ItemStack, _tool: Option<&ItemStack>) {
         self.collect_item_components(stack);
     }
+
+    /// Components included even when picking without block entity data.
+    fn collect_clone_item_components(&self, _stack: &mut ItemStack) {}
 
     /// Copies all implicit components onto a Creative Ctrl+Pick Block item stack (`BlockEntity.collectComponents`).
     fn collect_pick_item_components(&self, stack: &mut ItemStack) {
@@ -472,17 +493,20 @@ pub fn apply_container_items_to_slice(stack: &ItemStack, items: &mut [ItemStack]
 }
 
 pub fn collect_container_items_from_slice(items: &[ItemStack], stack: &mut ItemStack) {
-    let contents: Vec<(u8, ItemStack)> = items
+    let contents = container_contents(items);
+    if !contents.items.is_empty() {
+        stack.set_data_component(contents);
+    }
+}
+
+fn container_contents(items: &[ItemStack]) -> ContainerImpl {
+    let items = items
         .iter()
         .enumerate()
         .filter(|(_, item)| !item.is_empty())
         .map(|(slot, item)| (slot as u8, item.clone()))
         .collect();
-    if !contents.is_empty() {
-        stack.set_data_component(pumpkin_data::data_component_impl::ContainerImpl {
-            items: contents,
-        });
-    }
+    ContainerImpl { items }
 }
 
 #[must_use]
@@ -902,6 +926,8 @@ mod test {
             "calibrated_sculk_sensor",
             "sculk_shrieker",
             "shulker_box",
+            "sign",
+            "hanging_sign",
             "piston",
         ];
         let pos = BlockPos::new(0, 64, 0);
