@@ -5,6 +5,7 @@
 //! and transmitted over the `NetherNet` transport layer.
 
 pub mod enum_as_str;
+pub mod item_components;
 pub mod network_item;
 pub mod packet_decoder;
 pub mod packet_encoder;

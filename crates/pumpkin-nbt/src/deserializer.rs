@@ -592,6 +592,86 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperBedrock<D> {
     }
 }
 
+/// Reads fixed-width little-endian NBT, which Bedrock uses for the user data of items.
+pub struct NbtReadHelperLittleEndian<D> {
+    reader: D,
+}
+
+impl<D> NbtReadHelperLittleEndian<D> {
+    /// Creates a little-endian reader over `reader`.
+    pub const fn new(reader: D) -> Self {
+        Self { reader }
+    }
+}
+
+impl<'a, D: NbtDataSource<'a>> NbtReadHelperLittleEndian<D> {
+    fn get_string_len(&mut self) -> Result<u16> {
+        let mut buf = [0u8; 2];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(u16::from_le_bytes(buf))
+    }
+}
+
+impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperLittleEndian<D> {
+    type Reader = D;
+
+    fn reader(&mut self) -> &mut D {
+        &mut self.reader
+    }
+
+    fn skip_string(&mut self) -> Result<()> {
+        let len = i64::from(self.get_string_len()?);
+        self.skip_bytes(len)
+    }
+
+    fn get_u8(&mut self) -> Result<u8> {
+        self.reader.read_u8()
+    }
+
+    fn get_i8(&mut self) -> Result<i8> {
+        Ok(self.reader.read_u8()? as i8)
+    }
+
+    fn get_i16(&mut self) -> Result<i16> {
+        let mut buf = [0u8; 2];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(i16::from_le_bytes(buf))
+    }
+
+    fn get_i32(&mut self) -> Result<i32> {
+        let mut buf = [0u8; 4];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(i32::from_le_bytes(buf))
+    }
+
+    fn get_i64(&mut self) -> Result<i64> {
+        let mut buf = [0u8; 8];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(i64::from_le_bytes(buf))
+    }
+
+    fn get_f32(&mut self) -> Result<f32> {
+        let mut buf = [0u8; 4];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(f32::from_le_bytes(buf))
+    }
+
+    fn get_f64(&mut self) -> Result<f64> {
+        let mut buf = [0u8; 8];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(f64::from_le_bytes(buf))
+    }
+
+    fn get_string(&mut self) -> Result<Cow<'a, str>> {
+        let len = usize::from(self.get_string_len()?);
+        self.reader.read_string(len)
+    }
+
+    fn get_byte_array(&mut self, len: usize) -> Result<Cow<'a, [i8]>> {
+        self.reader.read_byte_array(len)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;

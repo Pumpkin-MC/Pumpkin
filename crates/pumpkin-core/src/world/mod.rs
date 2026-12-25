@@ -13,6 +13,7 @@ use pumpkin_data::item::{BedrockItem, BedrockItemVersion};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::poi_type::PoiType;
 use pumpkin_protocol::bedrock::{
+    item_components::creative_nbt,
     network_item::NetworkItemDescriptor,
     packets::{
         bidi::BBlockActorData,
@@ -2869,7 +2870,7 @@ impl World {
                         stack_size: 1,
                         aux_value: VarUInt(e.item_aux_value),
                         block_runtime_id: VarInt(0),
-                        nbt_data: pumpkin_nbt::Nbt::default(),
+                        nbt_data: creative_nbt(e).into(),
                         place_on_blocks: Vec::new(),
                         destroy_blocks: Vec::new(),
                         shield_blocking_tick: 0,

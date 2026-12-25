@@ -10,7 +10,11 @@ use pumpkin_inventory::{
     smithing_table_screen_handler::SmithingTableScreenHandler,
     stonecutter_screen_handler::StonecutterScreenHandler,
 };
-use pumpkin_protocol::bedrock::types::{ItemStackRequestAction, ItemStackRequestSlotInfo};
+use pumpkin_protocol::bedrock::item_components::{creative_stack, item_custom_name, item_damage};
+use pumpkin_protocol::bedrock::types::{
+    ItemStackRequestAction, ItemStackRequestSlotInfo, ItemStackResponseContainerInfo,
+    ItemStackResponseSlotInfo,
+};
 
 fn can_insert_stack(handler: &dyn ScreenHandler, index: usize, stack: &ItemStack) -> bool {
     let slot = &handler.get_behaviour().slots[index];
@@ -67,10 +71,7 @@ impl BedrockClient {
         packet: pumpkin_protocol::bedrock::packets::server::item_stack_request::SItemStackRequest,
     ) {
         use pumpkin_protocol::bedrock::{
-            packets::client::item_stack_response::CItemStackResponse,
-            types::{
-                ItemStackResponseContainerInfo, ItemStackResponseInfo, ItemStackResponseSlotInfo,
-            },
+            packets::client::item_stack_response::CItemStackResponse, types::ItemStackResponseInfo,
         };
 
         let (responses, inventory_updated) = {
@@ -123,20 +124,13 @@ impl BedrockClient {
                             let index = (creative_item_id.0.saturating_sub(1)) as usize;
                             if index < pumpkin_data::bedrock_creative::CREATIVE_ENTRIES.len() {
                                 let entry = pumpkin_data::bedrock_creative::CREATIVE_ENTRIES[index];
-                                if let Some(mapping) =
-                                    pumpkin_data::item::JavaToBedrockItemMapping::from_bedrock(
-                                        entry.item_id,
-                                        entry.item_aux_value,
-                                    )
-                                {
+                                if let Some(mut stack) = creative_stack(&entry) {
                                     // Bedrock `repetitions` represents how many stacks to create; use the item's max stack size
-                                    let max_stack =
-                                        ItemStack::static_new_java(1, mapping.java_item)
-                                            .get_max_stack_size();
-                                    let count = ((max_stack as u16) * (repetitions as u16))
-                                        .min(u8::MAX as u16)
+                                    stack.item_count = (u16::from(stack.get_max_stack_size())
+                                        * u16::from(repetitions))
+                                    .min(u8::MAX.into())
                                         as u8;
-                                    created_item = Some(ItemStack::new(count, mapping.java_item));
+                                    created_item = Some(stack);
                                 } else {
                                     tracing::warn!(
                                         "Failed to map bedrock item id {} and data {} to Java item",
@@ -821,35 +815,11 @@ impl BedrockClient {
                     );
                 }
 
-                let mut container_infos = Vec::new();
-                if result == 0 {
-                    for update in updates {
-                        let container_info = container_infos.iter_mut().find(
-                            |info: &&mut ItemStackResponseContainerInfo| {
-                                info.full_container_name == update.container_name
-                            },
-                        );
-
-                        let slot_info = ItemStackResponseSlotInfo {
-                            requested_slot: update.slot_id,
-                            slot: update.slot_id,
-                            amount: update.count,
-                            item_stack_net_id: update.stack_id,
-                            custom_name: String::new(),
-                            filtered_custom_name: None,
-                            durability_correction: VarInt(0),
-                        };
-
-                        if let Some(info) = container_info {
-                            info.slots.push(slot_info);
-                        } else {
-                            container_infos.push(ItemStackResponseContainerInfo {
-                                full_container_name: update.container_name,
-                                slots: vec![slot_info],
-                            });
-                        }
-                    }
-                }
+                let container_infos = if result == 0 {
+                    container_infos(updates)
+                } else {
+                    Vec::new()
+                };
 
                 responses.push(ItemStackResponseInfo {
                     result,
@@ -1224,6 +1194,36 @@ pub(crate) struct SlotUpdate {
     pub(crate) slot_id: u8,
     pub(crate) count: u8,
     pub(crate) stack_id: VarInt,
+    custom_name: String,
+    damage: i32,
+}
+
+/// Groups the changed slots by their container for the response.
+pub(crate) fn container_infos(updates: Vec<SlotUpdate>) -> Vec<ItemStackResponseContainerInfo> {
+    let mut infos: Vec<ItemStackResponseContainerInfo> = Vec::new();
+    for update in updates {
+        let slot = ItemStackResponseSlotInfo {
+            requested_slot: update.slot_id,
+            slot: update.slot_id,
+            amount: update.count,
+            item_stack_net_id: update.stack_id,
+            custom_name: update.custom_name,
+            filtered_custom_name: None,
+            durability_correction: VarInt(update.damage.clamp(0, i16::MAX.into())),
+        };
+        if let Some(info) = infos
+            .iter_mut()
+            .find(|info| info.full_container_name == update.container_name)
+        {
+            info.slots.push(slot);
+        } else {
+            infos.push(ItemStackResponseContainerInfo {
+                full_container_name: update.container_name,
+                slots: vec![slot],
+            });
+        }
+    }
+    infos
 }
 
 pub(crate) fn record_update(
@@ -1238,19 +1238,21 @@ pub(crate) fn record_update(
     } else {
         VarInt(stack.uid.get())
     };
+    let update = SlotUpdate {
+        container_name,
+        slot_id,
+        count,
+        stack_id,
+        custom_name: item_custom_name(stack).unwrap_or_default(),
+        damage: item_damage(stack),
+    };
     if let Some(existing) = updates
         .iter_mut()
-        .find(|u| u.container_name == container_name && u.slot_id == slot_id)
+        .find(|u| u.container_name == update.container_name && u.slot_id == slot_id)
     {
-        existing.count = count;
-        existing.stack_id = stack_id;
+        *existing = update;
     } else {
-        updates.push(SlotUpdate {
-            container_name,
-            slot_id,
-            count,
-            stack_id,
-        });
+        updates.push(update);
     }
 }
 

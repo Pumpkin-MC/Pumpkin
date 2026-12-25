@@ -1,6 +1,5 @@
 use crate::bedrock_java_recipe::JavaRecipes;
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, HashMap},
     fs,
     io::{Cursor, Error, ErrorKind, Read, Write},
@@ -9,10 +8,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use flate2::read::GzDecoder;
 use proc_macro2::{Literal, TokenStream};
-use pumpkin_nbt::{
-    Nbt,
-    deserializer::{NbtDataSource, NbtReadHelper},
-};
+use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperLittleEndian};
 use quote::quote;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -106,89 +102,9 @@ impl PacketWrite for UuidLe {
     }
 }
 
-/// Standard fixed-width Little-Endian NBT reader for Bedrock's `userDataBuf`
-/// and `block_state_b64` blobs.
-struct LeNbtReadHelper<D> {
-    reader: D,
-}
-
-impl<D> LeNbtReadHelper<D> {
-    const fn new(reader: D) -> Self {
-        Self { reader }
-    }
-}
-
-impl<'a, D: NbtDataSource<'a>> LeNbtReadHelper<D> {
-    fn get_string_len(&mut self) -> pumpkin_nbt::deserializer::Result<u16> {
-        let mut buf = [0u8; 2];
-        self.reader.read_bytes(&mut buf)?;
-        Ok(u16::from_le_bytes(buf))
-    }
-}
-
-impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for LeNbtReadHelper<D> {
-    type Reader = D;
-
-    fn reader(&mut self) -> &mut D {
-        &mut self.reader
-    }
-
-    fn skip_string(&mut self) -> pumpkin_nbt::deserializer::Result<()> {
-        let len = i64::from(self.get_string_len()?);
-        self.skip_bytes(len)
-    }
-
-    fn get_u8(&mut self) -> pumpkin_nbt::deserializer::Result<u8> {
-        self.reader.read_u8()
-    }
-
-    fn get_i8(&mut self) -> pumpkin_nbt::deserializer::Result<i8> {
-        Ok(self.reader.read_u8()? as i8)
-    }
-
-    fn get_i16(&mut self) -> pumpkin_nbt::deserializer::Result<i16> {
-        let mut buf = [0u8; 2];
-        self.reader.read_bytes(&mut buf)?;
-        Ok(i16::from_le_bytes(buf))
-    }
-
-    fn get_i32(&mut self) -> pumpkin_nbt::deserializer::Result<i32> {
-        let mut buf = [0u8; 4];
-        self.reader.read_bytes(&mut buf)?;
-        Ok(i32::from_le_bytes(buf))
-    }
-
-    fn get_i64(&mut self) -> pumpkin_nbt::deserializer::Result<i64> {
-        let mut buf = [0u8; 8];
-        self.reader.read_bytes(&mut buf)?;
-        Ok(i64::from_le_bytes(buf))
-    }
-
-    fn get_f32(&mut self) -> pumpkin_nbt::deserializer::Result<f32> {
-        let mut buf = [0u8; 4];
-        self.reader.read_bytes(&mut buf)?;
-        Ok(f32::from_le_bytes(buf))
-    }
-
-    fn get_f64(&mut self) -> pumpkin_nbt::deserializer::Result<f64> {
-        let mut buf = [0u8; 8];
-        self.reader.read_bytes(&mut buf)?;
-        Ok(f64::from_le_bytes(buf))
-    }
-
-    fn get_string(&mut self) -> pumpkin_nbt::deserializer::Result<Cow<'a, str>> {
-        let len = usize::from(self.get_string_len()?);
-        self.reader.read_string(len)
-    }
-
-    fn get_byte_array(&mut self, len: usize) -> pumpkin_nbt::deserializer::Result<Cow<'a, [i8]>> {
-        self.reader.read_byte_array(len)
-    }
-}
-
-fn parse_le_nbt(bytes: &[u8]) -> Nbt {
+pub fn parse_le_nbt(bytes: &[u8]) -> Nbt {
     let mut cursor = Cursor::new(bytes);
-    let mut helper = LeNbtReadHelper::new(&mut cursor);
+    let mut helper = NbtReadHelperLittleEndian::new(&mut cursor);
     let nbt = Nbt::read(&mut helper).expect("Invalid Little-Endian NBT blob");
     assert_eq!(
         cursor.position() as usize,

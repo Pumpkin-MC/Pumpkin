@@ -1,6 +1,9 @@
+use crate::bedrock_recipe::parse_le_nbt;
 use std::{collections::HashMap, fs, io::Cursor};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use proc_macro2::TokenStream;
+use pumpkin_nbt::tag::NbtTag;
 use quote::quote;
 use serde::Deserialize;
 use serde_repr::Deserialize_repr;
@@ -48,6 +51,27 @@ struct CreativeItemJson {
     group_id: u32,
     #[serde(default)]
     damage: u32,
+    #[serde(rename = "nbt_b64")]
+    nbt: Option<String>,
+}
+
+/// The Bedrock id and level of the enchantment in an enchanted book.
+fn book_enchantment(nbt: &str) -> (u8, u8) {
+    let nbt = STANDARD
+        .decode(nbt)
+        .expect("Failed to decode the NBT of an enchanted book");
+    let nbt = parse_le_nbt(&nbt);
+    let list = nbt
+        .get_list("ench")
+        .expect("Enchanted book without enchantments");
+    let [NbtTag::Compound(enchantment)] = list else {
+        panic!("Expected one enchantment in {list:?}");
+    };
+    let get = |key| {
+        let value = enchantment.get_short(key).expect("Incomplete enchantment");
+        u8::try_from(value).expect("Enchantment value out of range")
+    };
+    (get("id"), get("lvl"))
 }
 
 pub fn build() -> TokenStream {
@@ -95,11 +119,20 @@ pub fn build() -> TokenStream {
             let item_id = bedrock_items_map.get(&item.id).copied()?;
             let item_aux_value = item.damage;
             let group_index = item.group_id;
+            // TODO: Also use the NBT of the banners, firework rockets and firework stars.
+            let enchantment = match item.nbt {
+                Some(nbt) if item.id == "minecraft:enchanted_book" => {
+                    let (id, level) = book_enchantment(&nbt);
+                    quote! { Some((#id, #level)) }
+                }
+                _ => quote! { None },
+            };
             Some(quote! {
                 CreativeEntry {
                     item_id: #item_id,
                     item_aux_value: #item_aux_value,
                     group_index: #group_index,
+                    enchantment: #enchantment,
                 }
             })
         });
@@ -167,6 +200,7 @@ pub fn build() -> TokenStream {
                                 item_id: #id,
                                 item_aux_value: #item_aux_value,
                                 group_index: #group_index,
+                                enchantment: None,
                             }
                         });
                     }
@@ -195,6 +229,8 @@ fn creative_tokens(group_tokens: Vec<TokenStream>, entry_tokens: Vec<TokenStream
             pub item_id: i16,
             pub item_aux_value: u32,
             pub group_index: u32,
+            /// The Bedrock id and level of the enchantment in an enchanted book.
+            pub enchantment: Option<(u8, u8)>,
         }
 
         pub const CREATIVE_GROUPS: &[CreativeGroup; #groups_len] = &[
