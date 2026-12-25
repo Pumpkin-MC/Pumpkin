@@ -408,7 +408,11 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
         if let PacketGroup::Start(batch) = &packet.group {
             batch.started.store(true, Ordering::Relaxed);
         }
-        ready.push_back(packet);
+        if packet.check_guard() {
+            ready.push_back(packet);
+        } else {
+            packet.discard(ctx);
+        }
     } else {
         packet.discard(ctx);
     }
@@ -712,7 +716,6 @@ async fn write_queued_frames<W: AsyncWrite + Unpin + Send + 'static>(
 ) -> Option<TCPNetworkEncoder<W>> {
     let mut ready = VecDeque::with_capacity(packets.len());
     for mut packet in packets {
-        drop_rejected(&mut ready, ctx);
         if let Some(transform) = packet.transform.take() {
             // The writer resolves batch packets in order, even across flush barriers.
             if !packet.group.prepare(&mut packet.data) {
@@ -736,19 +739,7 @@ async fn write_queued_frames<W: AsyncWrite + Unpin + Send + 'static>(
             ready.push_back(packet);
         }
     }
-    drop_rejected(&mut ready, ctx);
     write_ready_frames(writer, &mut ready, state, ctx).await
-}
-
-fn drop_rejected(ready: &mut VecDeque<FramePacket>, ctx: &WriterCtx) {
-    ready.retain_mut(|packet| {
-        if packet.check_guard() {
-            true
-        } else {
-            packet.discard_in_place(ctx);
-            false
-        }
-    });
 }
 
 async fn write_ready_frames<W: AsyncWrite + Unpin + Send + 'static>(
@@ -1413,6 +1404,55 @@ mod tests {
             assert_eq!(*writes.lock().unwrap(), expected);
             assert_eq!(pending.load(Ordering::SeqCst), 0);
         }
+    }
+
+    #[tokio::test]
+    async fn transformed_guard_rejection_is_counted_before_batch_end() {
+        use pumpkin_data::packet::clientbound::play::CHUNK_BATCH_FINISHED;
+
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let batch = Arc::new(ChunkBatch::new(true));
+        let end = serialize_packet(&CChunkBatchEnd::new(1), &CURRENT_MC_VERSION).unwrap();
+        let pending = Arc::new(AtomicUsize::new(1 + end.len()));
+        let checks = Arc::new(AtomicUsize::new(0));
+        let guard_checks = checks.clone();
+        let end_id = CHUNK_BATCH_FINISHED.0 as u8;
+
+        tx.send(
+            packet(1)
+                .with_transform(Some(transform(Some(&[1]), &[])))
+                .with_group(PacketGroup::Chunk(Some(batch.clone()), None))
+                .with_guard(Some(PacketGuard::shared(
+                    Arc::new(move || {
+                        guard_checks.fetch_add(1, Ordering::Relaxed);
+                        false
+                    }),
+                    None,
+                ))),
+        )
+        .unwrap();
+        tx.send(OutgoingPacket::normal(end).with_group(PacketGroup::End(batch, 1)))
+            .unwrap();
+        drop(tx);
+
+        run_outgoing_packet_writer(
+            rx,
+            TCPNetworkEncoder::new(RecordingWriter {
+                writes: writes.clone(),
+                flushes: Arc::new(AtomicUsize::new(0)),
+            }),
+            CancellationToken::new(),
+            Arc::new(AtomicBool::new(false)),
+            pending.clone(),
+            0,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+
+        assert_eq!(*writes.lock().unwrap(), vec![2, end_id, 0]);
+        assert_eq!(pending.load(Ordering::SeqCst), 0);
+        assert_eq!(checks.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
