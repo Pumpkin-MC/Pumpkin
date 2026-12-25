@@ -725,9 +725,53 @@ pub enum SpamType {
 /// Center chunk and levels of the view and simulation tickets a player holds.
 pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Option<i8>);
 
+// The attachment can change before its replacement reserves a position.
+// Keep undelivered angles through nested mount and dismount callbacks.
+pub(super) struct LegacyAttachmentChange<P: std::ops::Deref<Target = Player>>(P);
+
+impl<P: std::ops::Deref<Target = Player>> LegacyAttachmentChange<P> {
+    pub(super) fn begin(player: P) -> Option<Self> {
+        player.needs_legacy_rotation().then(|| {
+            player
+                .legacy_attachment_changes
+                .fetch_add(1, Ordering::AcqRel);
+            Self(player)
+        })
+    }
+}
+
+impl<P: std::ops::Deref<Target = Player>> Drop for LegacyAttachmentChange<P> {
+    fn drop(&mut self) {
+        let player = &self.0;
+        let awaiting = player
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if player
+            .legacy_attachment_changes
+            .fetch_sub(1, Ordering::AcqRel)
+            == 1
+            && awaiting.is_none()
+            && player.riding_teleport.load() == RidingTeleport::Retired
+        {
+            player.clear_legacy_look();
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RidingTeleport {
+    Ordinary,
+    PlacingExit,
+    PlacingArrival { turned: bool },
+    Provisional,
+    Retired,
+    Accepted(u64),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TeleportKind {
-    Arrival,
+    Arrival { generation: i32, revision: u64 },
     LegacyRotation,
     Login,
     Correction,
@@ -735,8 +779,33 @@ enum TeleportKind {
     Passenger,
 }
 
+#[derive(Clone, Copy)]
+enum TeleportObservers {
+    Passenger,
+    Independent(Vector3<f64>),
+    Correction(Vector3<f64>),
+}
+
+struct TeleportClaim<'a> {
+    owner: &'a AtomicI32,
+    generation: i32,
+    wire_id: i32,
+    revision: u64,
+    detaching: bool,
+}
+
+struct CommittedTeleport {
+    yaw: Option<f32>,
+    pitch: Option<f32>,
+    publish_arrival_look: bool,
+    packet_id: i32,
+    generation: i32,
+    position: Vector3<f64>,
+}
+
 /// Ownership of a portal entrant or detached passenger until the dimension changes.
 pub(crate) struct VehicleTransfer {
+    pub(super) handoff: Option<LegacyAttachmentChange<Arc<Player>>>,
     destination_vehicle: Option<i32>,
     source: Arc<World>,
     revision: u64,
@@ -746,10 +815,11 @@ pub(crate) struct VehicleTransfer {
 impl VehicleTransfer {
     pub(crate) fn capture(player: &Player, source: &Arc<World>, revision: u64) -> Self {
         Self {
+            handoff: None,
             destination_vehicle: None,
             source: source.clone(),
             revision,
-            teleport_id: player.teleport_id_count.load(Ordering::Acquire),
+            teleport_id: player.position_teleport_id.load(Ordering::Acquire),
         }
     }
 }
@@ -895,6 +965,8 @@ pub struct Player {
     bedrock_mount_input: AtomicCell<(u64, Option<MountInput>)>,
     /// A counter for teleport IDs used to track pending teleports.
     pub teleport_id_count: AtomicI32,
+    /// Counts destinations independently of look-only legacy packets.
+    pub(super) position_teleport_id: AtomicI32,
     /// The `tick_counter` value when the last teleport was issued.
     pub teleport_issued_tick: AtomicI32,
     /// Set while a dimension change awaits its teleport confirmation.
@@ -902,8 +974,12 @@ pub struct Player {
     pub is_changing_dimension: AtomicBool,
     /// The pending teleport information, including the teleport ID and target location.
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
-    /// Java 26.3 riding teleport whose acknowledgement also carries the rider's look.
-    pub(crate) riding_look_confirmation: AtomicCell<Option<VarInt>>,
+    /// State of the current Java teleport ID, protected by `awaiting_teleport`.
+    pub(crate) riding_teleport: AtomicCell<RidingTeleport>,
+    // Protected by awaiting_teleport. Writer acceptance, not a client
+    // acknowledgement, ends the need to carry a legacy turn forward.
+    pending_legacy_look: AtomicCell<(Option<f32>, Option<f32>)>,
+    legacy_attachment_changes: AtomicU32,
     /// The coordinates of the chunk section the player is currently watching.
     pub watched_section: AtomicCell<Cylindrical>,
     /// The last time the player performed an action (for idle timeout).
@@ -1232,7 +1308,9 @@ impl Player {
             gameprofile,
             client,
             awaiting_teleport: Mutex::new(None),
-            riding_look_confirmation: AtomicCell::new(None),
+            riding_teleport: AtomicCell::new(RidingTeleport::Ordinary),
+            pending_legacy_look: AtomicCell::default(),
+            legacy_attachment_changes: AtomicU32::new(0),
             breath_manager: BreathManager::default(),
             // TODO: Load this from previous instance
             hunger_manager: HungerManager::default(),
@@ -1252,6 +1330,7 @@ impl Player {
             carried_item: Mutex::new(None),
             experience_pick_up_delay: Mutex::new(0),
             teleport_id_count: AtomicI32::new(0),
+            position_teleport_id: AtomicI32::new(0),
             teleport_issued_tick: AtomicI32::new(0),
             is_changing_dimension: AtomicBool::new(false),
             mining: AtomicBool::new(false),
@@ -2018,6 +2097,10 @@ impl Player {
             .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.cancel_vehicle_restore_locked();
+    }
+
+    fn cancel_vehicle_restore_locked(&self) {
         if !self.disconnecting.load(Ordering::Acquire) {
             self.clear_pending_vehicle();
         }
@@ -2106,6 +2189,39 @@ impl Player {
             world.finish_removal(node.as_ref(), RemovalReason::UnloadedWithPlayer);
         }
         true
+    }
+
+    fn write_respawn_point(&self, nbt: &mut NbtCompound) {
+        if let Some(respawn) = self
+            .respawn_point
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            nbt.put_int("SpawnX", respawn.position.0.x);
+            nbt.put_int("SpawnY", respawn.position.0.y);
+            nbt.put_int("SpawnZ", respawn.position.0.z);
+            nbt.put_string(
+                "SpawnDimension",
+                respawn.dimension.minecraft_name.to_owned(),
+            );
+            nbt.put_bool("SpawnForced", respawn.force);
+
+            let mut respawn_compound = NbtCompound::new();
+            respawn_compound.put_string("dimension", respawn.dimension.minecraft_name.to_string());
+            respawn_compound.put(
+                "pos",
+                NbtTag::IntArray(vec![
+                    respawn.position.0.x,
+                    respawn.position.0.y,
+                    respawn.position.0.z,
+                ]),
+            );
+            respawn_compound.put_float("angle", respawn.yaw);
+            respawn_compound.put_float("pitch", respawn.pitch);
+            respawn_compound.put_bool("forced", respawn.force);
+            nbt.put_compound("respawn", respawn_compound);
+        }
     }
 
     fn write_vehicle(&self, nbt: &mut NbtCompound) {
@@ -2256,6 +2372,90 @@ impl Player {
         // attempt only if disconnect did not interrupt it or replace its UUID.
         if !self.leaving_world() {
             let _ = self.saved_vehicle.compare_exchange(claimed, None);
+        }
+    }
+
+    fn owns_exit(&self, world: &World, generation: i32, revision: u64) -> bool {
+        let entity = self.get_entity();
+        self.teleport_id_count.load(Ordering::Acquire) == generation
+            && std::ptr::eq(world, entity.world.load().as_ref())
+            && !entity.is_removed()
+            && entity.riding_revision() == revision
+    }
+
+    pub(crate) fn sync_detached_exit(&self, world: &World, generation: i32, revision: u64) {
+        if !self.get_entity().has_vehicle() && self.owns_exit(world, generation, revision) {
+            self.sync_vehicle_exit(self.get_entity().pos.load());
+        }
+    }
+
+    /// Bedrock observers can remount or teleport the rider during translation.
+    /// Run them unlocked and revalidate the detached position through enqueue.
+    pub(crate) fn finish_vehicle_exit(
+        &self,
+        world: &World,
+        generation: i32,
+        revision: u64,
+        before: Vector3<f64>,
+    ) {
+        let entity = self.get_entity();
+        let Some(tracked) = world.entity_tracker.get_tracked_entity(entity.entity_id) else {
+            return;
+        };
+        for (viewer, session) in tracked.bedrock_viewer_sessions() {
+            let Some(client) = viewer.client.bedrock() else {
+                continue;
+            };
+            let send = |mode| {
+                use pumpkin_protocol::{packet::Packet, serial::PacketRead};
+                // A listener may turn the rider while translating the exit.
+                // Rebuild once; a rotation alone does not carry the exit.
+                for _ in 0..2 {
+                    if entity.has_vehicle() || !self.owns_exit(world, generation, revision) {
+                        break;
+                    }
+                    let packet =
+                        self.bedrock_move_packet(mode, entity.on_ground.load(Ordering::Relaxed), 0);
+                    let Ok(data) = client.serialize_packet(&packet) else {
+                        break;
+                    };
+                    let mut changed = false;
+                    client.try_enqueue_packet_data_if(
+                        data,
+                        CBedrockMovePlayer::PACKET_ID,
+                        |mut payload| {
+                            VarULong::read(&mut payload)
+                                .is_ok_and(|id| id.0 == packet.player_runtime_id.0)
+                        },
+                        || {
+                            let awaiting = self
+                                .awaiting_teleport
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let vehicle = entity
+                                .vehicle
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if vehicle.is_some() || !self.owns_exit(world, generation, revision) {
+                                return None;
+                            }
+                            let pairing = tracked.lock_pairing_session(session)?;
+                            changed = self.bedrock_pos().to_f32_lossy() != packet.position
+                                || entity.yaw.load() != packet.yaw
+                                || entity.pitch.load() != packet.pitch
+                                || entity.head_yaw.load() != packet.head_yaw;
+                            (!changed).then_some((awaiting, vehicle, pairing))
+                        },
+                    );
+                    if !changed {
+                        break;
+                    }
+                }
+            };
+            if (entity.pos.load() - before).length_squared() >= 64.0 {
+                send(CBedrockMovePlayer::MODE_TELEPORT);
+            }
+            send(CBedrockMovePlayer::MODE_NORMAL);
         }
     }
 
@@ -3054,11 +3254,12 @@ impl Player {
     ) -> DamageResult {
         let original_item = stack.item;
         let result = self.apply_item_damage(stack, amount, allow_break);
-        self.notify_committed_item_damage(original_item, result);
+        self.trigger_durability_change(original_item, result);
+        self.notify_item_break(original_item, result);
         result
     }
 
-    pub(crate) fn apply_item_damage(
+    fn apply_item_damage(
         &self,
         stack: &mut ItemStack,
         amount: i32,
@@ -3103,7 +3304,7 @@ impl Player {
         }
     }
 
-    pub(crate) fn notify_committed_item_damage(&self, original_item: &Item, result: DamageResult) {
+    fn trigger_durability_change(&self, original_item: &Item, result: DamageResult) {
         if result != DamageResult::Untouched {
             let vehicle_type = self
                 .living_entity
@@ -3117,6 +3318,9 @@ impl Player {
                 },
             );
         }
+    }
+
+    fn notify_item_break(&self, original_item: &Item, result: DamageResult) {
         if result == DamageResult::Broken {
             let world = self.world();
             let Some((server, player)) = world
@@ -3166,15 +3370,24 @@ impl Player {
                 pumpkin_data::data_component_impl::IdOr::Value(_) => None,
             });
         let result = self.apply_item_damage(&mut stack, amount, true);
+        if result == DamageResult::Untouched {
+            return false;
+        }
+        let current = self.inventory.get_slot(slot_index);
+        if current.uid != expected.uid || !current.are_equal(expected) {
+            return false;
+        }
+        // Vanilla triggers the criterion before applying damage. Either plugin
+        // callback can replace the physical stack before the guarded write.
+        self.trigger_durability_change(original_item, result);
         let broken_slot = (result == DamageResult::Broken).then(|| stack.clone());
-        if result == DamageResult::Untouched
-            || !self
-                .inventory
-                .replace_slot_if_same(slot_index, expected, stack)
+        if !self
+            .inventory
+            .replace_slot_if_same(slot_index, expected, stack)
         {
             return false;
         }
-        self.notify_committed_item_damage(original_item, result);
+        self.notify_item_break(original_item, result);
         if let Some(broken_slot) = broken_slot {
             self.increment_stat(
                 statistics::StatisticCategory::Broken,
@@ -3712,16 +3925,24 @@ impl Player {
     /// Sends observers the absolute position, so their following relative moves start from it.
     fn sync_position_to_trackers(&self) {
         let entity = self.get_entity();
+        self.sync_position_to_trackers_at(
+            entity.pos.load(),
+            entity.on_ground.load(Ordering::SeqCst),
+        );
+    }
+
+    fn sync_position_to_trackers_at(&self, position: Vector3<f64>, on_ground: bool) {
+        let entity = self.get_entity();
         self.world().send_to_tracking_players(
             entity,
             &CEntityPositionSync::new(
                 entity.entity_id.into(),
-                entity.pos.load(),
+                position,
                 Vector3::default(),
                 entity.yaw.load(),
                 entity.pitch.load(),
                 entity.head_yaw.load(),
-                entity.on_ground.load(Ordering::SeqCst),
+                on_ground,
             ),
         );
     }
@@ -6340,20 +6561,22 @@ impl Player {
         ));
     }
 
-    /// Rotate without starting a teleport or changing the passenger links.
+    pub(super) fn needs_legacy_rotation(&self) -> bool {
+        self.client
+            .java()
+            .is_some_and(|client| client.version.load() < JavaMinecraftVersion::V_1_21_2)
+    }
+
+    /// Rotate without changing the passenger links.
     pub(crate) fn force_set_rotation(&self, yaw: f32, pitch: f32) {
         use pumpkin_protocol::java::client::play::CPlayerRotation;
         let entity = self.get_entity();
-        if self
-            .client
-            .java()
-            .is_some_and(|client| client.version.load() < JavaMinecraftVersion::V_1_21_2)
-        {
+        if self.needs_legacy_rotation() {
             // Only the legacy rider needs a position correction. Observers
             // receive the same body and head rotation as on current versions.
             let position = entity.pos.load();
             let world = self.world();
-            let Some((id, position)) = self.commit_requested_teleport(
+            let Some(committed) = self.commit_requested_teleport(
                 position,
                 Some(yaw),
                 Some(pitch),
@@ -6362,8 +6585,8 @@ impl Player {
             ) else {
                 return;
             };
-            if self.teleport_id_count.load(Ordering::Acquire) != id
-                || entity.pos.load() != position
+            if self.teleport_id_count.load(Ordering::Acquire) != committed.packet_id
+                || entity.pos.load() != committed.position
                 || !Arc::ptr_eq(&world, &self.world())
             {
                 return;
@@ -6398,10 +6621,10 @@ impl Player {
         kind: TeleportKind,
         cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
-        let (teleport_id, position) =
-            self.commit_requested_teleport(position, yaw, pitch, kind, Some(cause))?;
+        let committed = self.commit_requested_teleport(position, yaw, pitch, kind, Some(cause))?;
         let entity = self.get_entity();
-        if self.teleport_id_count.load(Ordering::Acquire) != teleport_id
+        let position = committed.position;
+        if self.position_teleport_id.load(Ordering::Acquire) != committed.generation
             || entity.pos.load() != position
             || !Arc::ptr_eq(world, &entity.world.load())
         {
@@ -6410,6 +6633,11 @@ impl Player {
         if cause == TeleportCause::EndGateway {
             world.place_portal_ticket(BlockPos::floored_v(position));
         }
+        Some(entity.pos.load())
+    }
+
+    fn broadcast_teleport(&self, position: Vector3<f64>) {
+        let entity = self.get_entity();
         let (yaw, pitch) = (entity.yaw.load(), entity.pitch.load());
         let chunk_pos = entity.chunk_pos.load();
         entity.world.load().broadcast_to_chunk_except(
@@ -6425,7 +6653,6 @@ impl Player {
                 entity.on_ground.load(Ordering::SeqCst),
             ),
         );
-        Some(entity.pos.load())
     }
 
     /// Moves the player to another world with an unknown teleport cause. A `None`
@@ -6679,10 +6906,10 @@ impl Player {
             ..
         } = transition;
         let current_world = self.living_entity.entity.world.load_full();
-        // `PlayerChangeWorldEvent` needs both angles; an omitted one shows the current
-        // rotation and stays relative unless a plugin changes it.
+        // Compare plugin changes against the look the arrival would deliver,
+        // including any forced turn still waiting for the legacy writer.
         let entity = &self.living_entity.entity;
-        let (current_yaw, current_pitch) = (entity.yaw.load(), entity.pitch.load());
+        let (current_yaw, current_pitch) = self.position_look();
         let (requested_yaw, requested_pitch) = (yaw, pitch);
         let yaw = yaw.unwrap_or(current_yaw);
         let pitch = pitch.unwrap_or(current_pitch);
@@ -6694,11 +6921,11 @@ impl Player {
         // A veto must leave pairing free to restore a saved source-world ride.
         // Reserve the world-change event separately from the actual detach.
         let source_generation = mount.as_ref().map_or_else(
-            || self.teleport_id_count.load(Ordering::Acquire),
+            || self.position_teleport_id.load(Ordering::Acquire),
             |origin| origin.teleport_id,
         );
         let current = |source_generation| {
-            self.teleport_id_count.load(Ordering::Acquire) == source_generation
+            self.position_teleport_id.load(Ordering::Acquire) == source_generation
                 && !self.disconnecting.load(Ordering::Acquire)
                 && Arc::ptr_eq(&self.world(), &current_world)
                 && mount.as_ref().is_none_or(|origin| {
@@ -6756,10 +6983,6 @@ impl Player {
                     return false;
                 }
                 let source_generation = self.wake_for_teleport(source_generation);
-                // An axis a plugin cleared stays relative to the view after waking.
-                let (event_yaw, event_pitch) = (yaw, pitch);
-                let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
-                let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
 
                 // Exclude boarding on either side until the destination owns the player.
                 let transfer = {
@@ -6770,6 +6993,7 @@ impl Player {
                     super::RidingGuard(&entity.transferring_riders)
                 };
                 let rider = self.get_entity();
+                let _handoff = self.begin_legacy_attachment_change();
                 if let Some(vehicle) = rider.get_vehicle() {
                     // A transferring carrier already detached its passengers.
                     // A newer ride supersedes that pending transfer.
@@ -6802,7 +7026,11 @@ impl Player {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     *awaiting = None;
-                    self.next_teleport_id()
+                    let id = self.next_teleport_id();
+                    if self.needs_legacy_rotation() {
+                        self.riding_teleport.store(RidingTeleport::PlacingArrival { turned: false });
+                    }
+                    id
                 };
                 // Clients without teleport confirmation would never clear it.
                 if self.confirms_teleports() {
@@ -6837,8 +7065,6 @@ impl Player {
                 });
                 new_world.update_sleeping_player_list();
                 let arrival_revision = mount.as_ref().map_or_else(|| rider.riding_revision(), |origin| origin.revision);
-                let owns_arrival = || self.teleport_id_count.load(Ordering::Acquire) == arrival_generation
-                    && rider.riding_revision() == arrival_revision;
                 drop(transfer);
                 drop(registration);
                 if self.disconnecting.load(Ordering::Acquire) {
@@ -6923,10 +7149,18 @@ impl Player {
                 if !at_destination() {
                     return false;
                 }
-                if owns_arrival() {
-                    rider.set_pos(position);
-                    rider.set_rotation(yaw, pitch);
-                    rider.last_pos.store(position);
+                {
+                    let _pending = self.awaiting_teleport.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let _vehicle = rider.vehicle.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if self.teleport_id_count.load(Ordering::Acquire) == arrival_generation
+                        && rider.riding_revision() == arrival_revision
+                    {
+                        rider.set_pos(position);
+                        if self.riding_teleport.load() != (RidingTeleport::PlacingArrival { turned: true }) {
+                            rider.set_rotation(yaw.unwrap_or_else(|| rider.yaw.load()), pitch.unwrap_or_else(|| rider.pitch.load()));
+                        }
+                        rider.last_pos.store(position);
+                    }
                 }
 
                 // Registered after positioning, so spawns carry the new position.
@@ -6945,9 +7179,9 @@ impl Player {
                     return false;
                 }
 
-                if at_destination() && owns_arrival() {
+                if at_destination() {
                     let teleport = player.commit_requested_teleport(
-                        position, event_yaw, event_pitch, TeleportKind::Arrival, Some(cause),
+                        position, yaw, pitch, TeleportKind::Arrival { generation: arrival_generation, revision: arrival_revision }, Some(cause),
                     );
                     if teleport.is_some() && cause == TeleportCause::EndPortal && current_world.dimension != Dimension::THE_END {
                         if let Some(client) = player.client.java() {
@@ -6957,11 +7191,15 @@ impl Player {
                         }
                         new_world.place_portal_ticket(BlockPos::floored_v(position));
                     }
-                    if let (Some(origin), Some((id, _))) = (mount.as_ref(), teleport)
+                    if let (Some(origin), Some(committed)) = (mount.as_ref(), teleport)
                         && let Some(vehicle_id) = origin.destination_vehicle
                     {
-                        new_world.queue_pending_mount(vehicle_id, &player, id, origin.revision);
+                        new_world.queue_pending_mount(vehicle_id, &player, committed.generation, origin.revision);
                     }
+                }
+
+                if rider.riding_revision() != arrival_revision && at_destination() {
+                    self.recover_mounted_arrival(&new_world, arrival_generation, arrival_revision);
                 }
 
                 let changed_world_event = crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
@@ -6992,15 +7230,166 @@ impl Player {
         }
     }
 
+    // A dimension packet listener can change the seat before the arrival
+    // teleport is reserved. Never replace a newer teleport from that listener.
+    fn recover_mounted_arrival(&self, world: &Arc<World>, generation: i32, revision: u64) {
+        let mut awaiting = self
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.teleport_id_count.load(Ordering::Acquire) != generation
+            || awaiting.is_some()
+            || !self.is_changing_dimension.load(Ordering::Relaxed)
+            || !Arc::ptr_eq(&self.world(), world)
+            || self.leaving_world()
+        {
+            return;
+        }
+        let id = VarInt(generation);
+        *awaiting = Some((id, self.get_entity().pos.load()));
+        if let Some(client) = self.client.bedrock() {
+            client.retry_arrival(id, revision);
+        } else {
+            self.riding_teleport.store(RidingTeleport::Retired);
+            self.mark_teleport_issued();
+        }
+    }
+
     pub fn next_teleport_id(&self) -> i32 {
-        self.teleport_issued_tick
-            .store(self.tick_counter.load(Ordering::Relaxed), Ordering::Relaxed);
+        let _ =
+            self.position_teleport_id
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+                    Some(Self::next_id(old))
+                });
+        self.allocate_teleport_id()
+    }
+
+    fn allocate_teleport_id(&self) -> i32 {
+        self.riding_teleport.store(RidingTeleport::Ordinary);
+        self.mark_teleport_issued();
         let next = Self::next_id;
         match self
             .teleport_id_count
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |id| Some(next(id)))
         {
             Ok(previous) | Err(previous) => next(previous),
+        }
+    }
+
+    fn mark_teleport_issued(&self) {
+        self.teleport_issued_tick
+            .store(self.tick_counter.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
+    pub(super) fn next_riding_teleport_id(&self) -> i32 {
+        let id = self.next_teleport_id();
+        if self.client.java().is_some() {
+            self.riding_teleport.store(RidingTeleport::Provisional);
+        }
+        id
+    }
+
+    pub(super) fn begin_legacy_attachment_change(&self) -> Option<LegacyAttachmentChange<&Self>> {
+        LegacyAttachmentChange::begin(self)
+    }
+
+    pub(crate) fn clear_legacy_look(&self) {
+        self.pending_legacy_look.store((None, None));
+    }
+
+    // A client look can arrive between reservation and writer acceptance.
+    // Restore only the axes that were waiting for delivery.
+    pub(crate) fn apply_legacy_look(&self) -> bool {
+        if self.pending_legacy_look.load() == (None, None) {
+            return false;
+        }
+        let entity = self.get_entity();
+        let (yaw, pitch) = self.position_look();
+        if entity.yaw.load() == yaw && entity.pitch.load() == pitch && entity.head_yaw.load() == yaw
+        {
+            return false;
+        }
+        entity.set_rotation(yaw, pitch);
+        true
+    }
+
+    pub(crate) fn publish_accepted_look(&self, id: VarInt) {
+        if self.teleport_id_count.load(Ordering::Acquire) == id.0 {
+            self.publish_forced_rotation();
+        }
+    }
+
+    // Client look packets can update the live rotation while an earlier
+    // forced angle is still waiting for translation.
+    pub(super) fn position_look(&self) -> (f32, f32) {
+        let entity = self.get_entity();
+        let (yaw, pitch) = self.pending_legacy_look.load();
+        (
+            yaw.unwrap_or_else(|| entity.yaw.load()),
+            pitch.unwrap_or_else(|| entity.pitch.load()),
+        )
+    }
+
+    // Called with the reservation locked after the writer accepts or rejects the position.
+    pub(crate) fn finish_riding_teleport(
+        &self,
+        awaiting: &mut Option<(VarInt, Vector3<f64>)>,
+        id: VarInt,
+        destination: Option<(Vector3<f64>, u64)>,
+    ) {
+        if awaiting.as_ref().is_none_or(|(pending, _)| *pending != id) {
+            return;
+        }
+        let Some(client) = self.client.java() else {
+            *awaiting = None;
+            return;
+        };
+        let version = client.version.load();
+        self.mark_teleport_issued();
+        if let Some((position, revision)) = destination {
+            self.clear_legacy_look();
+            *awaiting = (version >= JavaMinecraftVersion::V_1_9).then_some((id, position));
+            self.riding_teleport
+                .store(RidingTeleport::Accepted(revision));
+        } else {
+            self.retire_riding_teleport(awaiting, id, false);
+        }
+    }
+
+    pub(crate) fn reject_riding_position(
+        &self,
+        awaiting: &mut Option<(VarInt, Vector3<f64>)>,
+        id: VarInt,
+        revision: u64,
+    ) {
+        if awaiting.as_ref().is_none_or(|(pending, _)| *pending != id) {
+            return;
+        }
+        let handoff = self.get_entity().riding_revision() != revision
+            && self.legacy_attachment_changes.load(Ordering::Acquire) != 0;
+        if handoff {
+            self.mark_teleport_issued();
+            self.retire_riding_teleport(awaiting, id, true);
+        } else {
+            self.finish_riding_teleport(awaiting, id, None);
+        }
+    }
+
+    pub(crate) fn retire_riding_teleport(
+        &self,
+        awaiting: &mut Option<(VarInt, Vector3<f64>)>,
+        id: VarInt,
+        handoff: bool,
+    ) {
+        // Keep the generation stable for racing teleports. A dimension change still
+        // needs a fresh confirmation before the player can take damage again.
+        self.riding_teleport.store(RidingTeleport::Retired);
+        *awaiting = self
+            .is_changing_dimension
+            .load(Ordering::Relaxed)
+            .then(|| (id, self.get_entity().pos.load()));
+        if awaiting.is_none() && !handoff {
+            self.clear_legacy_look();
         }
     }
 
@@ -7013,6 +7402,14 @@ impl Player {
             .awaiting_teleport
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.start_teleport_locked(&mut awaiting, position)
+    }
+
+    fn start_teleport_locked(
+        &self,
+        awaiting: &mut Option<(VarInt, Vector3<f64>)>,
+        position: Vector3<f64>,
+    ) -> i32 {
         let id = self.next_teleport_id();
         *awaiting = self.confirms_teleports().then_some((id.into(), position));
         id
@@ -7037,17 +7434,20 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let rider = self.get_entity();
-        let _vehicle = rider
+        let vehicle = rider
             .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.teleport_id_count.load(Ordering::Acquire) != expected
+        if self.position_teleport_id.load(Ordering::Acquire) != expected
             || rider.riding_revision() != revision
         {
             return None;
         }
         // The riding writer needs the pending target during translation, even on legacy Java.
-        let id = self.next_teleport_id();
+        let id = self.next_riding_teleport_id();
+        if self.client.java().is_some() && vehicle.is_none() {
+            self.riding_teleport.store(RidingTeleport::PlacingExit);
+        }
         *awaiting = Some((id.into(), position));
         Some(id)
     }
@@ -7060,7 +7460,7 @@ impl Player {
         if self.enqueue_teleport_packet(packet)
             && self.teleport_id_count.load(Ordering::Relaxed) != packet.teleport_id.0
         {
-            self.resend_pending_teleport();
+            self.resend_pending_teleport(false);
         }
     }
 
@@ -7077,6 +7477,9 @@ impl Player {
         if self.teleport_id_count.load(Ordering::Relaxed) != teleport_id {
             return false;
         }
+        if self.needs_legacy_rotation() && self.pending_legacy_look.load() != (None, None) {
+            return client.try_send_legacy_position(data, self, packet.teleport_id);
+        }
         let player = client.player.load_full();
         client.try_enqueue_packet_data_if(data, move || {
             player.as_ref().as_ref().is_none_or(|player| {
@@ -7087,37 +7490,87 @@ impl Player {
 
     /// Sends the pending teleport again with a new id, after every position packet
     /// already queued.
-    fn resend_pending_teleport(&self) {
-        if !matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
+    fn resend_pending_teleport(&self, mut require_timeout: bool) {
+        let Some(client) = self.client.java() else {
             return;
-        }
+        };
         loop {
-            let (id, position) = {
+            let (id, position, retry_riding, yaw, pitch) = {
                 let mut awaiting = self
                     .awaiting_teleport
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some((previous, position)) = *awaiting else {
+                let Some((pending_id, mut position)) = *awaiting else {
                     return;
                 };
-                let id = self.next_teleport_id();
-                if self.riding_look_confirmation.load() == Some(previous) {
-                    self.riding_look_confirmation.store(Some(id.into()));
+                let state = self.riding_teleport.load();
+                if matches!(
+                    state,
+                    RidingTeleport::Provisional | RidingTeleport::PlacingExit
+                ) || (require_timeout && !self.teleport_timed_out())
+                {
+                    return;
                 }
+                require_timeout = false;
+                // A seat can move between reservation and dispatch. Keep the writer's
+                // baseline separate from any previously accepted plugin destination.
+                let retry_riding = if state == RidingTeleport::Ordinary {
+                    None
+                } else {
+                    let entity = self.get_entity();
+                    let revision = entity.riding_revision();
+                    let before = entity.pos.load();
+                    if state != RidingTeleport::Accepted(revision) {
+                        // A dismount listener can relocate the player without issuing
+                        // a new teleport. Never send the previous attachment's seat.
+                        if !self.is_changing_dimension.load(Ordering::Relaxed) {
+                            self.finish_riding_teleport(&mut awaiting, pending_id, None);
+                            return;
+                        }
+                        position = before;
+                    }
+                    Some((revision, before))
+                };
+                let (yaw, pitch) = self.position_look();
+                if self.needs_legacy_rotation() {
+                    self.pending_legacy_look.store((Some(yaw), Some(pitch)));
+                }
+                let id = if retry_riding.is_some() {
+                    self.next_riding_teleport_id()
+                } else {
+                    self.next_teleport_id()
+                };
                 *awaiting = Some((id.into(), position));
-                (id, position)
+                (id, position, retry_riding, yaw, pitch)
             };
             // Enqueueing fires `PacketSentEvent`, whose handlers may teleport this player
             // and lock `awaiting_teleport` again; then this resend is dropped.
-            let entity = self.get_entity();
-            let queued = self.enqueue_teleport_packet(&CPlayerPosition::new(
+            let packet = CPlayerPosition::new(
                 id.into(),
                 position,
                 Vector3::new(0.0, 0.0, 0.0),
-                entity.yaw.load(),
-                entity.pitch.load(),
+                yaw,
+                pitch,
                 Vec::new(),
-            ));
+            );
+            if let Some((revision, before)) = retry_riding {
+                // Cancellation can repeat. Publish only the destination the writer accepted.
+                let mut pending = super::PendingTeleport {
+                    passenger: self,
+                    id: id.into(),
+                    revision,
+                    queued: false,
+                };
+                pending.queued = client.try_send_riding_position(
+                    &packet,
+                    self,
+                    before,
+                    revision,
+                    crate::net::java::RidingPosition::Retry,
+                );
+                return;
+            }
+            let queued = self.enqueue_teleport_packet(&packet);
             // A teleport started right after the check may have gone out before this
             // resend, so the client would end at the stale position. Resend the newest
             // one after it.
@@ -7127,15 +7580,18 @@ impl Player {
         }
     }
 
+    fn teleport_timed_out(&self) -> bool {
+        self.tick_counter
+            .load(Ordering::Relaxed)
+            .wrapping_sub(self.teleport_issued_tick.load(Ordering::Relaxed))
+            > 20
+    }
+
     /// Whether a teleport is still unconfirmed. Resends it with a new id once
     /// it has been pending for more than 20 ticks.
     pub fn is_awaiting_teleport(&self) -> bool {
-        if matches!(self.client.as_ref(), ClientPlatform::Java(_))
-            && self.tick_counter.load(Ordering::Relaxed)
-                - self.teleport_issued_tick.load(Ordering::Relaxed)
-                > 20
-        {
-            self.resend_pending_teleport();
+        if matches!(self.client.as_ref(), ClientPlatform::Java(_)) && self.teleport_timed_out() {
+            self.resend_pending_teleport(true);
         }
         self.awaiting_teleport
             .lock()
@@ -7227,11 +7683,28 @@ impl Player {
         pitch: Option<f32>,
         kind: TeleportKind,
         cause: Option<TeleportCause>,
-    ) -> Option<(i32, Vector3<f64>)> {
+    ) -> Option<CommittedTeleport> {
         let entity = self.get_entity();
         let world = self.world();
-        let generation = self.teleport_id_count.load(Ordering::Acquire);
-        let revision = entity.riding_revision();
+        let arrival = matches!(kind, TeleportKind::Arrival { .. });
+        // Look-only legacy packets supersede other turns, but cannot take
+        // ownership of a teleport from a command or passenger transfer.
+        let wire_id = self.teleport_id_count.load(Ordering::Acquire);
+        let owner = if matches!(
+            kind,
+            TeleportKind::Independent | TeleportKind::Passenger | TeleportKind::Correction
+        ) {
+            &self.position_teleport_id
+        } else {
+            &self.teleport_id_count
+        };
+        let (generation, revision) = match kind {
+            TeleportKind::Arrival {
+                generation,
+                revision,
+            } => (generation, revision),
+            _ => (owner.load(Ordering::Acquire), entity.riding_revision()),
+        };
         let ride = cause
             .filter(|_| matches!(kind, TeleportKind::Passenger | TeleportKind::Independent))
             .map(|cause| entity.teleport_ride_guard(cause));
@@ -7245,13 +7718,14 @@ impl Player {
         {
             return None;
         }
-        let (position, yaw, pitch) = match cause.filter(|_| kind != TeleportKind::Arrival) {
+        let requested_position = position;
+        let (position, yaw, pitch) = match cause.filter(|_| !arrival) {
             Some(cause) => self.fire_teleport_event(position, yaw, pitch, cause)?,
             None => (position, yaw, pitch),
         };
         if !current()
             || !Arc::ptr_eq(&world, &self.world())
-            || self.teleport_id_count.load(Ordering::Acquire) != generation
+            || owner.load(Ordering::Acquire) != generation
         {
             return None;
         }
@@ -7264,51 +7738,222 @@ impl Player {
         } else {
             generation
         };
-        if self.teleport_id_count.load(Ordering::Acquire) != generation {
+        // An approved dismount in a non-portal callback can leave the player
+        // on foot. Carry that attachment state through reservation and dispatch.
+        let mut revision = entity.riding_revision();
+        if owner.load(Ordering::Acquire) != generation || !current() {
             return None;
         }
         let detach = entity.get_vehicle().filter(|vehicle| {
             kind == TeleportKind::Independent
-                || (kind != TeleportKind::Passenger
+                || (!arrival
+                    && kind != TeleportKind::Passenger
                     && self.client.bedrock().is_some()
                     && vehicle.get_entity().entity_type.boat.is_some())
         });
-        if let Some(vehicle) = detach
-            && (!vehicle
-                .get_entity()
-                .remove_passenger_before_teleport(entity.entity_id)
-                || entity.has_vehicle()
-                || entity.riding_revision() != revision.wrapping_add(1)
-                || !Arc::ptr_eq(&world, &self.world()))
-        {
-            return None;
+        // A replacement teleport may run from the exit writer after detach.
+        // It owns the observer update even if the rider is already on foot.
+        let before = entity.pos.load();
+        let _handoff = detach
+            .as_ref()
+            .and_then(|_| self.begin_legacy_attachment_change());
+        if let Some(vehicle) = &detach {
+            vehicle.get_entity().remove_passenger_internal(
+                entity.entity_id,
+                super::PassengerRemoval::Teleport,
+                Some(revision),
+            );
+            revision = revision.wrapping_add(1);
+            if !Arc::ptr_eq(&world, &self.world()) {
+                return None;
+            }
         }
 
+        let claim = TeleportClaim {
+            owner,
+            generation,
+            wire_id,
+            revision,
+            detaching: detach.is_some(),
+        };
+        let look_only = kind == TeleportKind::LegacyRotation && position == requested_position;
+        let committed =
+            self.reserve_requested_teleport(&claim, position, yaw, pitch, kind, look_only)?;
+        self.send_requested_teleport(&world, &committed, kind, cause, revision, before);
+        Some(committed)
+    }
+
+    // Called under the teleport and attachment locks, after the last listener.
+    fn teleport_angles(
+        &self,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        state: RidingTeleport,
+        arrival: bool,
+        turned_during_exit: bool,
+    ) -> (Option<f32>, Option<f32>) {
+        let entity = self.get_entity();
+        // Several successive replacements can all precede writer acceptance.
+        let (pending_yaw, pending_pitch) = self.pending_legacy_look.load();
+        let carry_both = turned_during_exit
+            || matches!(state, RidingTeleport::PlacingArrival { .. })
+            || self
+                .client
+                .java()
+                .is_some_and(|client| client.version.load() < JavaMinecraftVersion::V_1_8);
+        // A legacy forced turn during respawn has no separate packet. It
+        // follows the destination look and must travel on the arrival itself.
+        let (yaw, pitch) = if arrival && state == (RidingTeleport::PlacingArrival { turned: true })
+        {
+            (pending_yaw, pending_pitch)
+        } else if self.needs_legacy_rotation() {
+            (
+                yaw.or(pending_yaw)
+                    .or_else(|| carry_both.then(|| entity.yaw.load())),
+                pitch
+                    .or(pending_pitch)
+                    .or_else(|| carry_both.then(|| entity.pitch.load())),
+            )
+        } else {
+            (yaw, pitch)
+        };
+        if self.needs_legacy_rotation() && (yaw.is_some() || pitch.is_some()) {
+            self.pending_legacy_look.store((yaw, pitch));
+        }
+        (yaw, pitch)
+    }
+
+    fn reserve_requested_teleport(
+        &self,
+        claim: &TeleportClaim<'_>,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        kind: TeleportKind,
+        look_only: bool,
+    ) -> Option<CommittedTeleport> {
+        let TeleportClaim {
+            owner,
+            generation,
+            wire_id,
+            revision,
+            detaching,
+        } = *claim;
+        let entity = self.get_entity();
+        let arrival = matches!(kind, TeleportKind::Arrival { .. });
         let mut awaiting = self
             .awaiting_teleport
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.teleport_id_count.load(Ordering::Acquire) != generation {
+        if owner.load(Ordering::Acquire) != generation {
             return None;
         }
-        let teleport_id = self.next_teleport_id();
-        if !matches!(kind, TeleportKind::Login | TeleportKind::LegacyRotation) {
-            self.cancel_vehicle_restore();
+        let turned_during_exit = self.teleport_id_count.load(Ordering::Acquire) != wire_id;
+        let legacy_rotation = kind == TeleportKind::LegacyRotation;
+        let vehicle = entity
+            .vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if entity.riding_revision() != revision || (detaching && vehicle.is_some()) {
+            return None;
         }
-        if kind != TeleportKind::LegacyRotation {
+        // A legacy turn is a teleport. It can replace an unpublished exit
+        // or move the rider again through a teleport listener.
+        let detached_rotation = legacy_rotation && vehicle.is_none();
+        let position = if look_only {
+            entity.pos.load()
+        } else {
+            position
+        };
+        let state = self.riding_teleport.load();
+        let (yaw, pitch) = self.teleport_angles(yaw, pitch, state, arrival, turned_during_exit);
+        let teleport_id = if look_only {
+            // A turn during placement belongs on the upcoming position packet.
+            let placing_arrival = matches!(state, RidingTeleport::PlacingArrival { .. });
+            if placing_arrival || (detached_rotation && state == RidingTeleport::PlacingExit) {
+                if placing_arrival {
+                    self.riding_teleport
+                        .store(RidingTeleport::PlacingArrival { turned: true });
+                }
+                entity.set_rotation(
+                    yaw.unwrap_or_else(|| entity.yaw.load()),
+                    pitch.unwrap_or_else(|| entity.pitch.load()),
+                );
+                return None;
+            }
+            let id = self.allocate_teleport_id();
+            self.riding_teleport.store(RidingTeleport::Provisional);
+            id
+        } else if legacy_rotation {
+            self.next_riding_teleport_id()
+        } else {
+            self.next_teleport_id()
+        };
+        if !arrival && !matches!(kind, TeleportKind::Login | TeleportKind::LegacyRotation) {
+            self.cancel_vehicle_restore_locked();
+        }
+        if !legacy_rotation {
             self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
-            entity.cancel_gateway();
         }
         entity.set_pos(position);
-        entity.set_rotation(
-            yaw.unwrap_or_else(|| entity.yaw.load()),
-            pitch.unwrap_or_else(|| entity.pitch.load()),
-        );
+        let final_yaw = yaw.unwrap_or_else(|| entity.yaw.load());
+        let final_pitch = pitch.unwrap_or_else(|| entity.pitch.load());
+        // Pairing precedes the arrival packet. A turn in between can either
+        // be folded into it or be overwritten by an explicit destination look.
+        let publish_arrival_look = arrival
+            && (state == (RidingTeleport::PlacingArrival { turned: true })
+                || final_yaw != entity.yaw.load()
+                || final_pitch != entity.pitch.load()
+                || final_yaw != entity.head_yaw.load());
+        entity.set_rotation(final_yaw, final_pitch);
         // A legacy rotation uses the seat writer, which also reserves the ID
         // during translation for pre-1.9 clients and retires it on delivery.
-        let reserve = kind == TeleportKind::LegacyRotation || self.confirms_teleports();
+        let reserve = legacy_rotation || self.confirms_teleports();
+        let generation = self.position_teleport_id.load(Ordering::Acquire);
         *awaiting = reserve.then_some((teleport_id.into(), position));
+        drop(vehicle);
+        if detached_rotation {
+            self.sync_vehicle_exit(position);
+        }
+        if matches!(kind, TeleportKind::Independent | TeleportKind::Passenger)
+            && self.client.bedrock().is_none()
+        {
+            self.broadcast_teleport(position);
+        }
+        // tick_portal checks the vehicle while holding the portal manager.
+        if !legacy_rotation {
+            entity.cancel_gateway();
+        }
         drop(awaiting);
+        Some(CommittedTeleport {
+            packet_id: teleport_id,
+            generation,
+            position,
+            yaw,
+            pitch,
+            publish_arrival_look,
+        })
+    }
+
+    fn send_requested_teleport(
+        &self,
+        world: &Arc<World>,
+        committed: &CommittedTeleport,
+        kind: TeleportKind,
+        cause: Option<TeleportCause>,
+        revision: u64,
+        before: Vector3<f64>,
+    ) {
+        let entity = self.get_entity();
+        let legacy_rotation = kind == TeleportKind::LegacyRotation;
+        let CommittedTeleport {
+            packet_id: teleport_id,
+            position,
+            yaw,
+            pitch,
+            publish_arrival_look,
+            ..
+        } = *committed;
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
                 let keep_delta = cause == Some(TeleportCause::EndGateway)
@@ -7320,12 +7965,38 @@ impl Player {
                     position,
                     yaw,
                     pitch,
-                    kind,
+                    legacy_rotation.then_some(revision),
                     keep_delta,
                 );
+                if kind == TeleportKind::Independent {
+                    if world.entity_tracker.unlink_pending(entity.entity_id)
+                        && let Some(rider) = (**client.player.load()).clone()
+                        && std::ptr::eq(rider.as_ref(), self)
+                    {
+                        let source = world.clone();
+                        world
+                            .entity_tracker
+                            .after_unlink(entity.entity_id, move || {
+                                rider.finish_vehicle_exit(&source, teleport_id, revision, before);
+                            });
+                    } else {
+                        self.finish_vehicle_exit(world, teleport_id, revision, before);
+                    }
+                }
             }
             ClientPlatform::Bedrock(client) => {
-                self.send_requested_bedrock_teleport(client, teleport_id, position);
+                self.send_requested_bedrock_teleport(
+                    client,
+                    teleport_id,
+                    position,
+                    revision,
+                    match kind {
+                        TeleportKind::Independent => TeleportObservers::Independent(before),
+                        TeleportKind::Passenger => TeleportObservers::Passenger,
+                        _ => TeleportObservers::Correction(position),
+                    },
+                    false,
+                );
             }
             ClientPlatform::SimulatedPlayer(_) => {
                 *self
@@ -7334,7 +8005,9 @@ impl Player {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             }
         }
-        Some((teleport_id, position))
+        if publish_arrival_look && self.teleport_id_count.load(Ordering::Acquire) == teleport_id {
+            self.publish_forced_rotation();
+        }
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -7345,7 +8018,7 @@ impl Player {
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
-        kind: TeleportKind,
+        rotation_revision: Option<u64>,
         keep_delta: bool,
     ) {
         client.reset_flying_ticks();
@@ -7366,9 +8039,10 @@ impl Player {
             .flatten()
             .collect(),
         );
-        if kind == TeleportKind::LegacyRotation {
+        if let Some(revision) = rotation_revision {
             let mut pending = super::PendingTeleport {
                 passenger: self,
+                revision,
                 id: packet.teleport_id,
                 queued: false,
             };
@@ -7376,6 +8050,7 @@ impl Player {
                 &packet,
                 self,
                 position,
+                pending.revision,
                 crate::net::java::RidingPosition::Seat,
             );
         } else {
@@ -7388,36 +8063,57 @@ impl Player {
         client: &Arc<crate::net::bedrock::BedrockClient>,
         teleport_id: i32,
         position: Vector3<f64>,
+        revision: u64,
+        observers: TeleportObservers,
+        pending_turn: bool,
     ) {
         // A riding flag observer can teleport the rider after detach but
         // before the old vehicle's unlink has reached the client.
         let entity = self.get_entity();
         let world = self.world();
-        if !world.entity_tracker.unlink_pending(entity.entity_id) {
-            self.send_pending_bedrock_teleport(
+        let source = world.clone();
+        let dispatch = move |player: &Self,
+                             client: &crate::net::bedrock::BedrockClient,
+                             deferred: bool,
+                             queued: &mut bool| {
+            let entity = player.get_entity();
+            let active = || {
+                !deferred
+                    || (**client.player.load())
+                        .as_ref()
+                        .is_some_and(|active| std::ptr::eq(active.as_ref(), player))
+            };
+            player.dispatch_bedrock_teleport(
                 client,
                 teleport_id.into(),
-                entity.riding_revision(),
+                revision,
+                position,
+                observers,
+                queued,
+                pending_turn,
+                || active() && Arc::ptr_eq(&source, &entity.world.load()),
             );
-            return;
-        }
-        let revision = entity.riding_revision();
-        let Some(player) = (**client.player.load())
-            .as_ref()
-            .filter(|player| std::ptr::eq(player.as_ref(), self))
-            .cloned()
-        else {
-            self.send_pending_bedrock_teleport(
-                client,
-                teleport_id.into(),
-                entity.riding_revision(),
-            );
+        };
+        let deferred = world
+            .entity_tracker
+            .unlink_pending(entity.entity_id)
+            .then(|| (**client.player.load()).clone())
+            .flatten()
+            .filter(|player| std::ptr::eq(player.as_ref(), self));
+        let Some(player) = deferred else {
+            let mut pending = super::PendingTeleport {
+                passenger: self,
+                revision,
+                id: teleport_id.into(),
+                queued: false,
+            };
+            dispatch(self, client, false, &mut pending.queued);
             return;
         };
-        let source = world.clone();
         let client = client.clone();
         let pending = super::PendingTeleport {
             passenger: player.clone(),
+            revision,
             id: teleport_id.into(),
             queued: false,
         };
@@ -7425,21 +8121,7 @@ impl Player {
             .entity_tracker
             .after_unlink(entity.entity_id, move || {
                 let mut pending = pending;
-                let current = || {
-                    let entity = player.get_entity();
-                    !entity.is_removed()
-                        && entity.riding_revision() == revision
-                        && Arc::ptr_eq(&source, &entity.world.load())
-                        && player.teleport_id_count.load(Ordering::Acquire) == teleport_id
-                        && entity.pos.load() == position
-                        && (**client.player.load())
-                            .as_ref()
-                            .is_some_and(|active| Arc::ptr_eq(active, &player))
-                };
-                if current() {
-                    pending.queued =
-                        client.try_send_teleport_position(&player, pending.id, revision, current);
-                }
+                dispatch(&player, &client, true, &mut pending.queued);
             });
     }
 
@@ -7469,6 +8151,7 @@ impl Player {
     ) {
         let mut pending = super::PendingTeleport {
             passenger: self,
+            revision,
             id,
             // Cancelling a retry cannot revoke the already transmitted target.
             queued: client.sent_teleport_revision(id) == Some(revision),
@@ -7476,13 +8159,81 @@ impl Player {
         let entity = self.get_entity();
         let position = entity.pos.load();
         let world = self.world();
-        pending.queued |= client.try_send_teleport_position(self, id, revision, || {
+        self.dispatch_bedrock_teleport(
+            client,
+            id,
+            revision,
+            position,
+            TeleportObservers::Correction(position),
+            &mut pending.queued,
+            false,
+            || Arc::ptr_eq(&world, &entity.world.load()),
+        );
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn dispatch_bedrock_teleport(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        id: VarInt,
+        revision: u64,
+        position: Vector3<f64>,
+        observers: TeleportObservers,
+        queued: &mut bool,
+        pending_turn: bool,
+        same_session: impl Fn() -> bool,
+    ) {
+        let entity = self.get_entity();
+        let owns = || {
             !entity.is_removed()
                 && entity.riding_revision() == revision
-                && entity.pos.load() == position
-                && Arc::ptr_eq(&world, &entity.world.load())
                 && self.teleport_id_count.load(Ordering::Acquire) == id.0
-        });
+                && same_session()
+        };
+        let current = || owns() && entity.pos.load() == position;
+        // Same-world teleports broadcast to the destination chunk. Corrections
+        // and retries only update trackers when their baseline has changed.
+        let observer_position = match observers {
+            TeleportObservers::Correction(previous) => Some(previous),
+            TeleportObservers::Independent(_) | TeleportObservers::Passenger => None,
+        };
+        let publish_java = || {
+            let live = entity.pos.load();
+            if observer_position.is_none() && live == position {
+                self.broadcast_teleport(position);
+            } else if live != position || observer_position != Some(live) {
+                self.sync_position_to_trackers();
+            }
+        };
+        let sent = current()
+            && client.try_send_teleport_position(self, id, revision, publish_java, current);
+        *queued |= sent;
+        if !sent {
+            // Translation may have relocated the player without a new teleport.
+            let _awaiting = self
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if owns() {
+                publish_java();
+            }
+        }
+        let update_bedrock = if entity.pos.load() == position {
+            observer_position.is_some_and(|old| old != position)
+        } else {
+            !sent
+        };
+        if let TeleportObservers::Independent(before) = observers {
+            if owns() {
+                self.finish_vehicle_exit(&self.world(), id.0, revision, before);
+            }
+        } else if update_bedrock && owns() {
+            self.finish_absolute_move(observer_position.unwrap_or(position), false);
+        } else if pending_turn && same_session() && !entity.is_removed() {
+            // Translation can replace the correction even after unlink deferred
+            // it. Send only the live look, outside the waiter and vehicle locks.
+            self.finish_absolute_move(entity.pos.load(), false);
+        }
     }
 
     /// Teleports the Bedrock client to the current position.
@@ -11398,36 +12149,7 @@ impl EntityBase for Player {
             self.world().dimension.minecraft_name.to_string(),
         );
 
-        if let Some(respawn) = self
-            .respawn_point
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            nbt.put_int("SpawnX", respawn.position.0.x);
-            nbt.put_int("SpawnY", respawn.position.0.y);
-            nbt.put_int("SpawnZ", respawn.position.0.z);
-            nbt.put_string(
-                "SpawnDimension",
-                respawn.dimension.minecraft_name.to_owned(),
-            );
-            nbt.put_bool("SpawnForced", respawn.force);
-
-            let mut respawn_compound = NbtCompound::new();
-            respawn_compound.put_string("dimension", respawn.dimension.minecraft_name.to_string());
-            respawn_compound.put(
-                "pos",
-                NbtTag::IntArray(vec![
-                    respawn.position.0.x,
-                    respawn.position.0.y,
-                    respawn.position.0.z,
-                ]),
-            );
-            respawn_compound.put_float("angle", respawn.yaw);
-            respawn_compound.put_float("pitch", respawn.pitch);
-            respawn_compound.put_bool("forced", respawn.force);
-            nbt.put_compound("respawn", respawn_compound);
-        }
+        self.write_respawn_point(nbt);
 
         if let Some((dimension, pos)) = self
             .last_death_location

@@ -2771,7 +2771,7 @@ async fn boat_vehicle_visits_an_accepted_bent_path_in_the_first_effect_pass() ->
     let mut registry = default_registry();
     Arc::get_mut(&mut registry)
         .ok_or("New registry is already shared")?
-        .register(ObserveEndpoint(samples.clone()));
+        .register_override(ObserveEndpoint(samples.clone()));
     let world = Arc::new(World::load(
         base_world.level.clone(),
         base_world.level_info.clone(),
@@ -12103,38 +12103,67 @@ impl DeparturePath {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_vehicle_arrival_retries_a_cancelled_first_teleport() -> TestResult {
-    use super::vehicle_tests::{bedrock_exit_position, bedrock_input_at};
+    check_bedrock_arrival(ArrivalAction::Cancel).await?;
+    check_bedrock_arrival(ArrivalAction::RelocateExit).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_vehicle_arrival_keeps_a_mount_from_change_dimension() -> TestResult {
+    check_bedrock_arrival(ArrivalAction::Mount).await
+}
+
+enum ArrivalAction {
+    Cancel,
+    RelocateExit,
+    Mount,
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Compare the same dimension transfer and input sequence for each listener action"
+)]
+async fn check_bedrock_arrival(action: ArrivalAction) -> TestResult {
+    use super::vehicle_tests::{bedrock_exit_position, bedrock_input_at, on_next_bedrock_teleport};
     use pumpkin_data::dimension::Dimension;
     use pumpkin_protocol::{bedrock::client::move_player::CMovePlayer, packet::Packet};
 
-    struct CancelFirst(AtomicBool);
-    impl EventRwHandler<PacketSentEvent> for CancelFirst {
+    struct MountOnChange(Arc<dyn EntityBase>);
+    impl EventRwHandler<PacketSentEvent> for MountOnChange {
         fn handle<'a>(
             &'a self,
             _: &'a Arc<Server>,
             event: &'a mut PacketSentEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if event.packet_id == CMovePlayer::PACKET_ID
-                    && bedrock_exit_position(&event.payload, event.player.entity_id())
-                        .is_ok_and(|pos| pos.is_some())
-                    && !self.0.swap(true, Ordering::Relaxed)
+                if event.packet_id == pumpkin_protocol::bedrock::client::CChangeDimension::PACKET_ID
                 {
-                    event.cancelled = true;
+                    assert!(
+                        self.0
+                            .get_entity()
+                            .add_passenger_forced(self.0.clone(), event.player.clone())
+                    );
                 }
             })
         }
     }
-
     let directory = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&directory).await?;
     let nether = server.create_world("nether".to_owned(), Dimension::THE_NETHER);
     let (player, mut packets) = bedrock_rider(&server, &world, "Rider").await?;
     let client = player.client.bedrock().ok_or("Missing Bedrock client")?;
-    let listener = Arc::new(CancelFirst(AtomicBool::new(false)));
-    server
-        .plugin_manager
-        .register_blocking::<PacketSentEvent, _>(listener.clone(), EventPriority::Normal, None);
+    let mount = if matches!(action, ArrivalAction::Mount) {
+        let pig = PigEntity::new(Entity::new(nether.clone(), CENTER, &EntityType::PIG));
+        assert!(nether.spawn_entity(pig.clone()));
+        server.plugin_manager.register_blocking(
+            Arc::new(MountOnChange(pig.clone())),
+            EventPriority::Normal,
+            None,
+        );
+        Some(pig)
+    } else {
+        on_next_bedrock_teleport(&server, |event| event.cancelled = true);
+        None
+    };
     player
         .transfer_with_vehicle(
             nether.clone(),
@@ -12151,22 +12180,52 @@ async fn bedrock_vehicle_arrival_retries_a_cancelled_first_teleport() -> TestRes
         )
         .ok_or("Missing source session")?
         .await;
-    assert!(listener.0.load(Ordering::Relaxed));
-    assert!(player.is_awaiting_teleport());
+    if let Some(pig) = &mount {
+        assert_mounted(pig.get_entity(), player.get_entity());
+    }
+    assert!(player.is_changing_dimension.load(Ordering::Relaxed));
+    if matches!(action, ArrivalAction::RelocateExit) {
+        let pig = PigEntity::new(Entity::new(nether.clone(), CENTER, &EntityType::PIG));
+        assert!(nether.spawn_entity(pig.clone()));
+        pig.get_entity()
+            .add_passenger_silently(pig.clone(), player.clone());
+        assert_mounted(pig.get_entity(), player.get_entity());
+        let relocated = CENTER.add_raw(2.0, 0.0, 0.0);
+        on_next_bedrock_teleport(&server, move |event| {
+            event.player.get_entity().set_pos(relocated);
+        });
+        pig.get_entity().remove_passenger(player.entity_id());
+        assert!(!player.is_passenger());
+        assert_eq!(player.get_entity().pos.load(), relocated);
+        assert!(
+            player.is_awaiting_teleport(),
+            "lost dimension retry after relocation"
+        );
+    }
     let target = player.bedrock_pos().to_f32_lossy();
     let input = |tick, position| {
         let mut packet = bedrock_input_at(position);
         packet.tick.0 = tick;
         packet
             .input_data
-            .set(InputData::HandledTeleport as usize, true);
+            .set(InputData::HandledTeleport as usize, mount.is_none());
         client.handle_player_auth_input(&player, packet, &server);
     };
-    // Even an acknowledgement at the last transmitted position must not
-    // complete an arrival that has never been sent.
-    for tick in 1..=20 {
-        input(tick, client.teleport_sent_pos.load());
-        assert!(player.is_changing_dimension.load(Ordering::Relaxed));
+    if let Some(pig) = &mount {
+        for tick in 1..=20 {
+            input(tick, target);
+            assert!(!player.is_changing_dimension.load(Ordering::Relaxed));
+            assert!(player.has_client_loaded());
+            assert!(!player.is_awaiting_teleport());
+        }
+        assert_mounted(pig.get_entity(), player.get_entity());
+    } else {
+        // Even an acknowledgement at the last transmitted position must not
+        // complete an arrival that has never been sent.
+        for tick in 1..=20 {
+            input(tick, client.teleport_sent_pos.load());
+            assert!(player.is_changing_dimension.load(Ordering::Relaxed));
+        }
     }
     let mut teleports = Vec::new();
     while let Ok(packet) = packets.try_recv() {
@@ -12177,8 +12236,12 @@ async fn bedrock_vehicle_arrival_retries_a_cancelled_first_teleport() -> TestRes
             teleports.push(position);
         }
     }
-    assert_eq!(teleports, [target]);
-    input(21, target);
+    if mount.is_some() {
+        assert!(teleports.is_empty());
+    } else {
+        assert_eq!(teleports, [target]);
+        input(21, target);
+    }
     assert!(!player.is_awaiting_teleport());
     assert!(!player.is_changing_dimension.load(Ordering::Relaxed));
     assert!(player.has_client_loaded());

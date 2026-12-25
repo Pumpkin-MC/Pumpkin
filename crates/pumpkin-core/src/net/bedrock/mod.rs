@@ -1341,6 +1341,13 @@ impl BedrockClient {
         }
     }
 
+    // Called under the player's teleport lock. No position was sent for this ID.
+    pub(crate) fn retry_arrival(&self, id: VarInt, revision: u64) {
+        self.teleport_unconfirmed_inputs.store(0, Ordering::Relaxed);
+        self.teleport_delivery
+            .store(Some((id, TeleportDelivery::RetryArrival(revision))));
+    }
+
     /// Keep the waiter for a queued teleport or a current dimension arrival awaiting
     /// its first delivery. Only the former can be acknowledged by the client.
     pub(crate) fn try_send_teleport_position(
@@ -1348,6 +1355,7 @@ impl BedrockClient {
         player: &Player,
         id: VarInt,
         revision: u64,
+        publish_java: impl FnOnce(),
         still_current: impl FnOnce() -> bool,
     ) -> bool {
         if self.is_closed() || player.living_entity.entity.riding_revision() != revision {
@@ -1375,6 +1383,14 @@ impl BedrockClient {
         let (primary, extras) = self.translate_outgoing(data, true);
         let awaiting = player
             .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Translation can remount the player. Keep the attachment stable from
+        // the final revision check through enqueue and delivery publication.
+        let vehicle = player
+            .living_entity
+            .entity
+            .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let owns_teleport = *awaiting == pending && still_current();
@@ -1413,10 +1429,14 @@ impl BedrockClient {
         {
             // A cancelled first MovePlayer must not leave the player waiting for
             // an acknowledgement with no destination to retry.
-            self.teleport_unconfirmed_inputs.store(0, Ordering::Relaxed);
-            self.teleport_delivery
-                .store(Some((id, TeleportDelivery::RetryArrival(revision))));
-            return true;
+            self.retry_arrival(id, revision);
+            sent = true;
+        }
+        // Publish before a push or acknowledgement can acquire the waiter.
+        // Bedrock observer callbacks must run outside both locks.
+        drop(vehicle);
+        if sent {
+            publish_java();
         }
         sent
     }

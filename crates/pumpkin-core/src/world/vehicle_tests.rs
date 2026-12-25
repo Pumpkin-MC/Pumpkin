@@ -431,7 +431,7 @@ async fn vehicle_exit_preserves_an_attachment_recreated_by_a_listener() -> TestR
 }
 
 struct RelocateRider {
-    rider: Arc<PigEntity>,
+    rider: Arc<dyn EntityBase>,
     destination: Vector3<f64>,
     ran: AtomicBool,
 }
@@ -540,6 +540,65 @@ async fn vehicle_exit_preserves_a_relocation_from_the_exit_listener() -> TestRes
             .get_entity()
             .has_passenger(rider.get_entity().entity_id)
     );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relocated_java_dismount_retires_the_unconfirmed_seat() -> TestResult {
+    use pumpkin_protocol::java::server::play::SConfirmTeleport;
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    for timeout in [false, true] {
+        let (rider, _peer) = java_rider(&server, &world, "jeb_")?;
+        let client = rider.client.java().ok_or("Missing Java client")?;
+        client.player.store(Arc::new(Some(rider.clone())));
+        let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+        assert!(pig.get_entity().add_passenger(pig.clone(), rider.clone()));
+        java_writer_fence(client).await?;
+        let pending = || {
+            *rider
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        let (teleport_id, position) = pending().ok_or("missing seat")?;
+        let destination = CENTER.add_raw(3.0, 0.0, 0.0);
+        assert_ne!(position, destination);
+        server
+            .plugin_manager
+            .register_blocking::<EntityDismountEvent, _>(
+                Arc::new(RelocateRider {
+                    rider: rider.clone(),
+                    destination,
+                    ran: AtomicBool::new(false),
+                }),
+                EventPriority::Normal,
+                None,
+            );
+        pig.get_entity().remove_passenger(rider.entity_id());
+        assert!(!rider.is_passenger());
+        assert_eq!(rider.get_entity().pos.load(), destination);
+        if timeout {
+            rider.tick_counter.fetch_add(21, Ordering::Relaxed);
+            assert!(!rider.is_awaiting_teleport());
+        }
+        client.handle_confirm_teleport(
+            &rider,
+            &SConfirmTeleport {
+                teleport_id,
+                position,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        );
+        assert_eq!(rider.get_entity().pos.load(), destination);
+        assert!(pending().is_none());
+        assert!(!client.is_closed());
+        client.close();
+        client.player.store(Arc::new(None));
+    }
     world.level.shutdown().await;
     Ok(())
 }
@@ -1551,6 +1610,10 @@ enum ExitPacketAction {
     Relocate(Vector3<f64>),
     Obstruct,
     Cancel,
+    ProbeCancellation {
+        relocate: bool,
+        recorded: AtomicCell<Option<pumpkin_protocol::VarInt>>,
+    },
     Replace,
     ReplaceJavaRelativeX,
 }
@@ -1740,6 +1803,10 @@ struct ObserveExitPacket {
 }
 
 impl EventRwHandler<crate::plugin::server::packet::PacketSentEvent> for ObserveExitPacket {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the mutually exclusive packet listener actions in one match"
+    )]
     fn handle<'a>(
         &'a self,
         _server: &'a Arc<Server>,
@@ -1782,6 +1849,48 @@ impl EventRwHandler<crate::plugin::server::packet::PacketSentEvent> for ObserveE
                         }
                     }
                     ExitPacketAction::Cancel => event.cancelled = true,
+                    ExitPacketAction::ProbeCancellation {
+                        relocate,
+                        ref recorded,
+                    } => {
+                        use pumpkin_protocol::java::server::play::SConfirmTeleport;
+                        event.cancelled = true;
+                        let rider = &event.player;
+                        let pending = || {
+                            *rider
+                                .awaiting_teleport
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                        };
+                        let Some((teleport_id, position)) = pending() else {
+                            return;
+                        };
+                        if event.payload.as_ref().get_var_int().ok() != Some(teleport_id) {
+                            return;
+                        }
+                        // Let the retry deadline expire while the listener still owns the packet.
+                        rider.tick_counter.fetch_add(21, Ordering::Relaxed);
+                        if !rider.is_awaiting_teleport() {
+                            return;
+                        }
+                        if let Some(client) = rider.client.java() {
+                            client.handle_confirm_teleport(
+                                rider,
+                                &SConfirmTeleport {
+                                    teleport_id,
+                                    position,
+                                    yaw: 0.0,
+                                    pitch: 0.0,
+                                },
+                            );
+                        }
+                        if pending() == Some((teleport_id, position)) {
+                            recorded.store(Some(teleport_id));
+                        }
+                        if relocate {
+                            rider.get_entity().set_pos(CENTER.add_raw(2.0, 0.0, 0.0));
+                        }
+                    }
                     ExitPacketAction::Replace | ExitPacketAction::ReplaceJavaRelativeX => {
                         event.cancelled = true;
                         if let Some(client) = event.player.client.bedrock() {
@@ -1834,12 +1943,58 @@ impl EventRwHandler<crate::plugin::server::packet::PacketSentEvent> for ObserveE
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_java_pig_exit_allows_movement_without_a_teleport_ack() -> TestResult {
-    use pumpkin_protocol::java::{
-        client::play::{CKeepAlive, CPlayerPosition},
-        packet_decoder::TCPNetworkDecoder,
-        server::play::SPlayerPosition,
-    };
+    check_cancelled_ride(CancelledRide::Exit).await
+}
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_java_pig_exit_retries_dimension_arrival() -> TestResult {
+    check_cancelled_ride(CancelledRide::DimensionExit).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_java_pig_seat_retries_dimension_arrival() -> TestResult {
+    check_cancelled_ride(CancelledRide::DimensionSeat).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_java_pig_resend_releases_movement() -> TestResult {
+    check_cancelled_ride(CancelledRide::Resend).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_java_pig_resend_retries_dimension_arrival() -> TestResult {
+    check_cancelled_ride(CancelledRide::DimensionResend).await
+}
+
+#[derive(Clone, Copy, Debug)]
+enum CancelledRide {
+    Exit,
+    Resend,
+    DimensionResend,
+    DimensionExit,
+    DimensionSeat,
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Follow a single rider and packet stream from reservation through the retry acknowledgement"
+)]
+async fn check_cancelled_ride(case: CancelledRide) -> TestResult {
+    use pumpkin_protocol::{
+        ServerPacket,
+        java::{
+            client::play::{CKeepAlive, CPlayerPosition},
+            packet_decoder::TCPNetworkDecoder,
+            server::play::{SConfirmTeleport, SPlayerPosition},
+        },
+    };
+    let seat = matches!(case, CancelledRide::DimensionSeat);
+    let changing = seat
+        || matches!(
+            case,
+            CancelledRide::DimensionExit | CancelledRide::DimensionResend
+        );
+    let resend = matches!(case, CancelledRide::Resend | CancelledRide::DimensionResend);
     let directory = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&directory).await?;
     world
@@ -1851,52 +2006,356 @@ async fn cancelled_java_pig_exit_allows_movement_without_a_teleport_ack() -> Tes
     client.player.store(Arc::new(Some(rider.clone())));
     let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
     assert!(world.spawn_entity(pig.clone()));
-    pig.get_entity()
-        .add_passenger_silently(pig.clone(), rider.clone());
-    crate::entity::position_rider(pig.as_ref(), rider.as_ref());
-    assert_mounted(pig.get_entity(), rider.get_entity());
+    if !seat {
+        pig.get_entity()
+            .add_passenger_silently(pig.clone(), rider.clone());
+        crate::entity::position_rider(pig.as_ref(), rider.as_ref());
+        assert_mounted(pig.get_entity(), rider.get_entity());
+    }
+    rider
+        .is_changing_dimension
+        .store(changing, Ordering::Relaxed);
+    if changing {
+        rider.start_teleport(CENTER);
+    }
     let listener = Arc::new(ObserveExitPacket {
         player: rider.gameprofile.id,
         packet_id: CPlayerPosition::to_id(CURRENT_MC_VERSION),
-        action: ExitPacketAction::Cancel,
-        ran: AtomicBool::new(false),
+        action: ExitPacketAction::ProbeCancellation {
+            relocate: matches!(case, CancelledRide::DimensionExit),
+            recorded: AtomicCell::new(None),
+        },
+        ran: AtomicBool::new(resend),
     });
     server
         .plugin_manager
         .register_blocking::<PacketSentEvent, _>(listener.clone(), EventPriority::Normal, None);
 
-    pig.get_entity().remove_passenger(rider.entity_id());
+    if seat {
+        assert!(pig.get_entity().add_passenger(pig.clone(), rider.clone()));
+    } else {
+        let exited = pig.get_entity().remove_passenger(rider.entity_id());
+        if !matches!(case, CancelledRide::DimensionExit) {
+            assert!(exited);
+        }
+    }
     java_writer_fence(client).await?;
-    assert!(listener.ran.load(Ordering::Relaxed));
-    assert!(!rider.is_passenger());
-    assert!(
-        rider
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    if resend {
+        assert!(client.try_send_packet(&CKeepAlive::new(72)));
+        let packets = outbound_packets_before_marker(&mut decoder, listener.packet_id).await?;
+        assert_eq!(packets.len(), 1);
+        listener.ran.store(false, Ordering::Relaxed);
+        rider.tick_counter.fetch_add(21, Ordering::Relaxed);
+        client.handle_position(
+            &rider,
+            &server,
+            &SPlayerPosition {
+                position: CENTER,
+                collision: 0,
+            },
+        );
+        java_writer_fence(client).await?;
+    }
+    assert_eq!(rider.is_passenger(), seat);
+    let ExitPacketAction::ProbeCancellation { ref recorded, .. } = listener.action else {
+        return Err("unexpected action".into());
+    };
+    let teleport_id = recorded
+        .load()
+        .ok_or("provisional reservation was missing, retried or confirmed")?;
+    let pending = || {
+        *rider
             .awaiting_teleport
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .is_none()
+    };
+    let current = rider.get_entity().pos.load();
+    if matches!(case, CancelledRide::DimensionExit) {
+        assert_eq!(current, CENTER.add_raw(2.0, 0.0, 0.0));
+    }
+    client.handle_confirm_teleport(
+        &rider,
+        &SConfirmTeleport {
+            teleport_id,
+            position: CENTER,
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+    );
+    assert!(!client.is_closed(), "late confirmation closed {case:?}");
+    assert_eq!(rider.get_entity().pos.load(), current);
+    assert_eq!(
+        pending(),
+        changing.then_some((teleport_id, current)),
+        "{case:?}"
+    );
+    assert_eq!(
+        rider.is_changing_dimension.load(Ordering::Relaxed),
+        changing
     );
     assert!(client.try_send_packet(&CKeepAlive::new(73)));
-    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
     assert!(
         outbound_packets_before_marker(&mut decoder, listener.packet_id)
             .await?
             .is_empty()
     );
 
-    let position = rider.get_entity().pos.load().add_raw(0.25, 0.0, 0.0);
-    client.handle_position(
-        &rider,
-        &server,
-        &SPlayerPosition {
-            position,
-            collision: 0,
-        },
-    );
-    assert_eq!(rider.get_entity().pos.load(), position);
+    let position = current.add_raw(0.25, 0.0, 0.0);
+    let move_player = || {
+        client.handle_position(
+            &rider,
+            &server,
+            &SPlayerPosition {
+                position,
+                collision: 0,
+            },
+        );
+    };
+    if changing {
+        let current = current.add_raw(0.5, 0.0, 0.0);
+        rider.get_entity().set_pos(current);
+        rider.tick_counter.fetch_add(20, Ordering::Relaxed);
+        move_player();
+        assert_eq!(pending().map(|(id, _)| id), Some(teleport_id));
+        if seat {
+            listener.ran.store(false, Ordering::Relaxed);
+        }
+        rider.tick_counter.fetch_add(1, Ordering::Relaxed);
+        move_player();
+        let mut current = current;
+        if seat {
+            java_writer_fence(client).await?;
+            assert!(listener.ran.load(Ordering::Relaxed));
+            current = current.add_raw(0.5, 0.0, 0.0);
+            rider.get_entity().set_pos(current);
+            // Move the seat while the writer is processing the successful retry.
+            server.plugin_manager.register_blocking(
+                Arc::new(ObserveExitPacket {
+                    player: rider.gameprofile.id,
+                    packet_id: listener.packet_id,
+                    action: ExitPacketAction::Relocate(current.add_raw(0.25, 0.0, 0.0)),
+                    ran: AtomicBool::new(false),
+                }),
+                EventPriority::Normal,
+                None,
+            );
+            rider.tick_counter.fetch_add(21, Ordering::Relaxed);
+            move_player();
+        }
+        assert!(client.try_send_packet(&CKeepAlive::new(74)));
+        let packets = outbound_packets_before_marker(&mut decoder, listener.packet_id).await?;
+        let [packet] = packets.as_slice() else {
+            return Err("expected one dimension retry".into());
+        };
+        let retry = CPlayerPosition::read(&mut packet.payload.as_ref(), &CURRENT_MC_VERSION)?;
+        assert_ne!(retry.teleport_id, teleport_id);
+        assert_eq!(retry.position, current);
+        let live = rider.get_entity().pos.load();
+        if seat {
+            assert_eq!(live, current.add_raw(0.25, 0.0, 0.0));
+        }
+        client.handle_confirm_teleport(
+            &rider,
+            &SConfirmTeleport {
+                teleport_id: retry.teleport_id,
+                position: current,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        );
+        assert!(!rider.is_changing_dimension.load(Ordering::Relaxed));
+        assert_eq!(rider.get_entity().pos.load(), live);
+        assert!(pending().is_none());
+    } else {
+        move_player();
+        assert_eq!(rider.get_entity().pos.load(), position);
+    }
     assert!(!client.is_closed());
     client.close();
     client.player.store(Arc::new(None));
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Follow the respawn listener and seat acknowledgement on the same connection"
+)]
+async fn java_vehicle_arrival_preserves_a_seat_from_respawn() -> TestResult {
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_protocol::java::{
+        client::play::{CKeepAlive, CPlayerPosition, CRespawn},
+        packet_decoder::TCPNetworkDecoder,
+        server::play::SConfirmTeleport,
+    };
+
+    struct Board(Arc<dyn EntityBase>, bool, AtomicCell<Option<Vector3<f64>>>);
+    impl EventRwHandler<PacketSentEvent> for Board {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == CRespawn::to_id(CURRENT_MC_VERSION) {
+                    self.0
+                        .get_entity()
+                        .add_passenger_silently(self.0.clone(), event.player.clone());
+                    crate::entity::position_rider(self.0.as_ref(), event.player.as_ref());
+                    self.2.store(Some(event.player.get_entity().pos.load()));
+                    if self.1 {
+                        event.player.start_teleport(CENTER);
+                    }
+                }
+            })
+        }
+    }
+    for newer in [false, true] {
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let nether = server.create_world("nether".to_owned(), Dimension::THE_NETHER);
+        activate_origin_chunk(&nether);
+        let (rider, peer) = java_rider(&server, &world, "Rider")?;
+        let client = rider.client.java().ok_or("Missing Java client")?;
+        client.set_player(rider.clone());
+        let pig = PigEntity::new(Entity::new(nether.clone(), CENTER, &EntityType::PIG));
+        assert!(nether.spawn_entity(pig.clone()));
+        let board = Arc::new(Board(pig.clone(), newer, AtomicCell::new(None)));
+        server
+            .plugin_manager
+            .register_blocking(board.clone(), EventPriority::Normal, None);
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let ((), positions) = tokio::join!(
+            async {
+                rider
+                    .teleport_world(nether.clone(), CENTER, None, None)
+                    .await;
+                assert!(client.try_send_packet(&CKeepAlive::new(80)));
+            },
+            outbound_packets_before_marker(
+                &mut decoder,
+                CPlayerPosition::to_id(CURRENT_MC_VERSION)
+            )
+        );
+        assert!(positions?.is_empty());
+        let seat = board.2.load().ok_or("missing seat position")?;
+        assert_ne!(seat, CENTER);
+        assert_eq!(rider.get_entity().pos.load(), seat);
+        assert_mounted(pig.get_entity(), rider.get_entity());
+        assert!(rider.is_changing_dimension.load(Ordering::Relaxed));
+        let pending = || {
+            *rider
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        let (id, position) = pending().ok_or("lost Java dimension arrival")?;
+        if newer {
+            assert_eq!(position, CENTER);
+        } else {
+            assert_eq!(position, rider.get_entity().pos.load());
+            rider.tick_counter.fetch_add(21, Ordering::Relaxed);
+            rider.set_client_loaded(true);
+            client.handle_position(
+                &rider,
+                &server,
+                &pumpkin_protocol::java::server::play::SPlayerPosition {
+                    position,
+                    collision: 0,
+                },
+            );
+            assert_ne!(pending().map(|pair| pair.0), Some(id));
+            assert!(client.try_send_packet(&CKeepAlive::new(81)));
+            let packets = outbound_packets_before_marker(
+                &mut decoder,
+                CPlayerPosition::to_id(CURRENT_MC_VERSION),
+            )
+            .await?;
+            assert_eq!(packets.len(), 1);
+        }
+        let (teleport_id, position) = pending().ok_or("missing confirmation")?;
+        client.handle_confirm_teleport(
+            &rider,
+            &SConfirmTeleport {
+                teleport_id,
+                position,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        );
+        assert!(pending().is_none());
+        assert!(!rider.is_changing_dimension.load(Ordering::Relaxed));
+        assert_mounted(pig.get_entity(), rider.get_entity());
+        client.close();
+        client.player.store(Arc::new(None));
+        nether.level.shutdown().await;
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn strider_advancement_can_replace_the_stick_before_damage() -> TestResult {
+    use crate::{
+        entity::passive::strider::StriderEntity,
+        plugin::api::events::player::player_advancement_done::PlayerAdvancementDoneEvent,
+    };
+    use pumpkin_data::{
+        advancement::Advancement, data_component_impl::EquipmentSlot, item::Item,
+        item_stack::ItemStack,
+    };
+
+    fn listen_for_strider_advancement(player: &Arc<crate::entity::player::Player>) {
+        let mut progress = player
+            .advancements
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        progress.set_player(player);
+        progress
+            .progress
+            .get_mut_or_start_progress(Advancement::NETHER_RIDE_STRIDER);
+        progress.register_listeners(Advancement::NETHER_RIDE_STRIDER);
+    }
+
+    struct ReplaceStick;
+    impl EventRwHandler<PlayerAdvancementDoneEvent> for ReplaceStick {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerAdvancementDoneEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.advancement_id == Advancement::NETHER_RIDE_STRIDER.id.to_string() {
+                    let inventory = event.player.inventory();
+                    assert_eq!(inventory.get_slot(0).get_damage(), 0);
+                    inventory.set_slot(0, ItemStack::new(1, &Item::WARPED_FUNGUS_ON_A_STICK));
+                }
+            })
+        }
+    }
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let (player, _peer) = java_rider(&server, &world, "Rider")?;
+    let strider = StriderEntity::new(Entity::new(world.clone(), CENTER, &EntityType::STRIDER));
+    assert!(world.spawn_entity(strider.clone()));
+    strider
+        .get_entity()
+        .add_passenger_silently(strider.clone(), player.clone());
+    assert_mounted(strider.get_entity(), player.get_entity());
+    listen_for_strider_advancement(&player);
+    server
+        .plugin_manager
+        .register_blocking(Arc::new(ReplaceStick), EventPriority::Normal, None);
+    let stick = ItemStack::new(1, &Item::WARPED_FUNGUS_ON_A_STICK);
+    let original = stick.uid;
+    player.inventory().set_slot(0, stick);
+    assert!(!player.damage_item_in_slot(&EquipmentSlot::MAIN_HAND, 1));
+    let replacement = player.inventory().get_slot(0);
+    assert_ne!(replacement.uid, original);
+    assert_eq!(replacement.get_damage(), 0);
     world.level.shutdown().await;
     Ok(())
 }
@@ -3350,8 +3809,18 @@ async fn java_vehicle_movement_respects_the_world_border() -> TestResult {
         .worldborder
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .set_diameter(&world, 16.0, None);
-    queue_vehicle_position(&rider, start.add_raw(2.45, 0.0, 0.0), 60.0)?;
+        .set_diameter(&world, 16.0, Some(2));
+    // Halfway through the shrink the wall is still at x=12. The same
+    // movement crosses the final wall at x=8 on the following tick.
+    world.tick(&server);
+    let crossing = start.add_raw(2.45, 0.0, 0.0);
+    queue_vehicle_position(&rider, crossing, 60.0)?;
+    World::process_player_packets(&world.players.load());
+    assert_eq!(boat.get_entity().pos.load(), crossing);
+
+    world.tick(&server);
+    boat.get_entity().set_pos(start);
+    queue_vehicle_position(&rider, crossing, 60.0)?;
     World::process_player_packets(&world.players.load());
     assert_eq!(boat.get_entity().pos.load(), start);
     world.level.shutdown().await;
@@ -3571,7 +4040,7 @@ pub(super) fn bedrock_links(
         .collect())
 }
 
-fn read_bedrock_link(mut data: &[u8]) -> TestResult<(i64, i64, u8)> {
+pub(super) fn read_bedrock_link(mut data: &[u8]) -> TestResult<(i64, i64, u8)> {
     use pumpkin_protocol::{codec::var_long::VarLong, serial::PacketRead};
 
     Ok((
@@ -4298,18 +4767,23 @@ fn check_bedrock_remount_packets(
 }
 
 pub(super) fn bedrock_exit_position(
-    mut payload: &[u8],
+    payload: &[u8],
     rider_id: i32,
 ) -> TestResult<Option<Vector3<f32>>> {
-    use pumpkin_protocol::{
-        bedrock::client::move_player::CMovePlayer, codec::var_ulong::VarULong, serial::PacketRead,
-    };
-    assert_eq!(VarULong::read(&mut payload)?.0, rider_id as u64);
+    use pumpkin_protocol::bedrock::client::move_player::CMovePlayer;
+    let (id, position, mode) = read_bedrock_move(payload)?;
+    assert_eq!(id, rider_id as u64);
+    Ok((mode == CMovePlayer::MODE_TELEPORT).then_some(position))
+}
+
+pub(super) fn read_bedrock_move(mut payload: &[u8]) -> TestResult<(u64, Vector3<f32>, u8)> {
+    use pumpkin_protocol::{codec::var_ulong::VarULong, serial::PacketRead};
+    let id = VarULong::read(&mut payload)?.0;
     let position = Vector3::<f32>::read(&mut payload)?;
     for _ in 0..3 {
         f32::read(&mut payload)?;
     }
-    Ok((u8::read(&mut payload)? == CMovePlayer::MODE_TELEPORT).then_some(position))
+    Ok((id, position, u8::read(&mut payload)?))
 }
 
 fn bedrock_exit_positions(
@@ -4460,7 +4934,7 @@ async fn bedrock_vehicle_exit_tracks_the_observed_position(replace: bool) -> Tes
     Ok(())
 }
 
-fn bedrock_teleport_input(
+pub(super) fn bedrock_teleport_input(
     position: Vector3<f32>,
 ) -> pumpkin_protocol::bedrock::server::player_auth_input::SPlayerAuthInput {
     use pumpkin_protocol::bedrock::server::player_auth_input::InputData;
@@ -4504,7 +4978,7 @@ pub(super) fn bedrock_input_at(
     }
 }
 
-fn on_next_bedrock_teleport(
+pub(super) fn on_next_bedrock_teleport(
     server: &Server,
     action: impl FnOnce(&mut PacketSentEvent) + Send + 'static,
 ) {
@@ -4519,8 +4993,9 @@ fn on_next_bedrock_teleport(
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
                 if event.packet_id == CMovePlayer::PACKET_ID
-                    && bedrock_exit_position(&event.payload, event.player.entity_id())
-                        .is_ok_and(|position| position.is_some())
+                    && read_bedrock_move(&event.payload).is_ok_and(|(id, _, mode)| {
+                        id == event.player.entity_id() as u64 && mode == CMovePlayer::MODE_TELEPORT
+                    })
                 {
                     let action = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
                     if let Some(action) = action {
@@ -4540,8 +5015,174 @@ fn on_next_bedrock_teleport(
         );
 }
 
+fn forward_step() -> crate::entity::player::ClientMove {
+    crate::entity::player::ClientMove {
+        position: Some(CENTER.add_raw(0.25, 0.0, 0.0)),
+        yaw: None,
+        pitch: None,
+        head_yaw: None,
+        on_ground: true,
+        horizontal_collision: false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_move_corrects_both_editions_to_the_listener_position() -> TestResult {
+    use crate::plugin::player::player_move::PlayerMoveEvent;
+    use pumpkin_protocol::{
+        ServerPacket,
+        java::{
+            client::play::{CKeepAlive, CPlayerPosition},
+            packet_decoder::TCPNetworkDecoder,
+        },
+    };
+
+    struct Relocate(Vector3<f64>);
+    impl EventRwHandler<PlayerMoveEvent> for Relocate {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerMoveEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                event.player.get_entity().set_pos(self.0);
+                event.cancelled = true;
+            })
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (java, peer) = java_rider(&server, &world, "Java")?;
+    let (bedrock, mut packets) = bedrock_rider(&server, &world, "Bedrock").await?;
+    let destination = CENTER.add_raw(2.0, 0.0, 0.0);
+    server.plugin_manager.register_blocking(
+        Arc::new(Relocate(destination)),
+        EventPriority::Normal,
+        None,
+    );
+    for rider in [&java, &bedrock] {
+        rider.get_entity().set_pos(CENTER);
+        let id = rider.teleport_id_count.load(Ordering::Acquire);
+        rider.apply_client_move(&server, forward_step());
+        assert_eq!(rider.get_entity().pos.load(), destination);
+        assert_eq!(
+            *rider
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            Some(((id + 1).into(), destination))
+        );
+    }
+    let client = java.client.java().ok_or("missing Java client")?;
+    assert!(client.try_send_packet(&CKeepAlive::new(83)));
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let positions =
+        outbound_packets_before_marker(&mut decoder, CPlayerPosition::to_id(CURRENT_MC_VERSION))
+            .await?;
+    let [packet] = positions.as_slice() else {
+        return Err("expected one correction".into());
+    };
+    assert_eq!(
+        CPlayerPosition::read(&mut packet.payload.as_ref(), &CURRENT_MC_VERSION)?.position,
+        destination
+    );
+    assert_eq!(
+        bedrock_exit_positions(&mut packets, bedrock.entity_id())?,
+        [bedrock.bedrock_pos().to_f32_lossy()]
+    );
+    let client = bedrock.client.bedrock().ok_or("missing Bedrock client")?;
+    client.clear_player();
+    client.close().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boarding_in_a_move_listener_supersedes_the_move_and_its_correction() -> TestResult {
+    use crate::plugin::player::player_move::PlayerMoveEvent;
+    use pumpkin_protocol::{
+        bedrock::client::{CSetActorLink, move_player::CMovePlayer},
+        packet::Packet,
+    };
+
+    struct Board(bool, AtomicCell<Option<(i32, Vector3<f64>)>>);
+    impl EventRwHandler<PlayerMoveEvent> for Board {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerMoveEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let rider = &event.player;
+                let boat = spawn_switch_boat(&rider.world(), 1.0);
+                assert!(
+                    boat.get_entity()
+                        .add_passenger_forced(boat.clone(), rider.clone())
+                );
+                self.1.store(Some((
+                    rider.teleport_id_count.load(Ordering::Acquire),
+                    rider.get_entity().pos.load(),
+                )));
+                event.cancelled = self.0;
+            })
+        }
+    }
+
+    for cancel in [true, false] {
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (java, _peer) = java_rider(&server, &world, "Java")?;
+        let (bedrock, mut packets) = bedrock_rider(&server, &world, "Bedrock").await?;
+        mark_origin_chunk_sent(&bedrock);
+        let board = Arc::new(Board(cancel, AtomicCell::new(None)));
+        server
+            .plugin_manager
+            .register_blocking(board.clone(), EventPriority::Normal, None);
+        for rider in [&java, &bedrock] {
+            rider.get_entity().set_pos(CENTER);
+            rider.apply_client_move(&server, forward_step());
+            let (id, seat) = board.1.take().ok_or("missing move listener mount")?;
+            assert!(rider.is_passenger());
+            assert_ne!(Some(seat), forward_step().position);
+            assert_eq!(rider.get_entity().pos.load(), seat);
+            assert_eq!(rider.teleport_id_count.load(Ordering::Acquire), id);
+            assert_eq!(rider.is_awaiting_teleport(), rider.client.java().is_some());
+        }
+        let mut linked = false;
+        while let Ok(packet) = packets.try_recv() {
+            let Some((id, data)) = crate::net::bedrock::split_raw_packet(&packet.data) else {
+                continue;
+            };
+            if i32::from(id) == CSetActorLink::PACKET_ID {
+                linked |= read_bedrock_link(&data)?.1 == i64::from(bedrock.entity_id());
+            } else if i32::from(id) == CMovePlayer::PACKET_ID {
+                assert!(bedrock_exit_position(&data, bedrock.entity_id())?.is_none());
+            }
+        }
+        assert!(linked);
+        let client = bedrock.client.bedrock().ok_or("missing Bedrock client")?;
+        let mut input = bedrock_input_at(CENTER.to_f32_lossy());
+        input.tick.0 = 1;
+        input.pitch = 17.0;
+        client.handle_player_auth_input(&bedrock, input, &server);
+        assert_eq!(
+            bedrock.get_entity().pitch.load().to_bits(),
+            17.0f32.to_bits()
+        );
+        client.clear_player();
+        client.close().await;
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_vehicle_immediate_teleport_yields_to_mount_from_packet_observer() -> TestResult {
+    check_mount_from_teleport_observer(false).await?;
+    check_mount_from_teleport_observer(true).await
+}
+
+async fn check_mount_from_teleport_observer(changing: bool) -> TestResult {
     use pumpkin_protocol::{
         bedrock::client::{CSetActorLink, move_player::CMovePlayer},
         packet::Packet,
@@ -4563,8 +5204,24 @@ async fn bedrock_vehicle_immediate_teleport_yields_to_mount_from_packet_observer
         );
     });
 
+    if changing {
+        rider.is_changing_dimension.store(true, Ordering::Relaxed);
+        rider.set_client_loaded(false);
+    }
     rider.request_teleport(CENTER.add_raw(2.0, 0.0, 0.0), 0.0, 0.0);
     assert_mounted(boat.get_entity(), rider.get_entity());
+    if changing {
+        assert!(rider.is_awaiting_teleport());
+        for tick in 1..=20 {
+            let mut input = bedrock_input_at(CENTER.to_f32_lossy());
+            input.tick.0 = tick;
+            client.handle_player_auth_input(&rider, input, &server);
+            assert!(rider.has_client_loaded());
+            assert!(!rider.is_changing_dimension.load(Ordering::Relaxed));
+            assert!(!rider.is_awaiting_teleport());
+        }
+        assert_mounted(boat.get_entity(), rider.get_entity());
+    }
     let mut links = Vec::new();
     while let Ok(packet) = packets.try_recv() {
         let Some((id, data)) = crate::net::bedrock::split_raw_packet(&packet.data) else {

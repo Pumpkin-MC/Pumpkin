@@ -2006,6 +2006,12 @@ impl World {
         let packet_elapsed = t_packets.elapsed();
         // Vanilla `ServerLevel.tick` is handling the tick from its start through `runBlockEvents`.
         self.handling_tick.store(true, Ordering::Relaxed);
+        if server.tick_rate_manager.runs_normally() {
+            self.worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tick();
+        }
         self.update_active_chunks();
         self.tick_environment();
         {

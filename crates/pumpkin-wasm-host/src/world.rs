@@ -2785,7 +2785,10 @@ impl pumpkin::plugin::world::HostWorldBorder for PluginHostState {
 
     fn get_diameter(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<f64> {
         let border_res = self.get(&border)?;
-        Ok(border_res.worldborder.lock_ignore_poison().new_diameter)
+        Ok(border_res
+            .worldborder
+            .lock_ignore_poison()
+            .current_diameter())
     }
 
     fn get_size(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<f64> {

@@ -85,6 +85,39 @@ pub(crate) enum RidingPosition {
     Seat,
     BoatExit,
     Exit,
+    Retry,
+}
+
+type VehicleGuard<'a> = std::sync::MutexGuard<'a, Option<std::sync::Weak<dyn EntityBase>>>;
+
+impl RidingPosition {
+    const fn is_exit(self) -> bool {
+        matches!(self, Self::BoatExit | Self::Exit)
+    }
+
+    fn lock_current(
+        self,
+        player: &Player,
+        revision: u64,
+        before: Vector3<f64>,
+        original: Vector3<f64>,
+    ) -> Option<VehicleGuard<'_>> {
+        let entity = player.get_entity();
+        let vehicle = entity
+            .vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = !entity.is_removed()
+            && entity.riding_revision() == revision
+            && match self {
+                Self::Seat => true,
+                // A plugin destination can differ from the server position.
+                // Seat ticks may advance while the writer processes the retry.
+                Self::Retry => entity.pos.load() == before || vehicle.is_some(),
+                Self::BoatExit | Self::Exit => entity.pos.load() == original,
+            };
+        current.then_some(vehicle)
+    }
 }
 
 /// What [`JavaClient::try_enqueue_packet_data_tracked`] did with a packet.
@@ -1257,6 +1290,62 @@ impl JavaClient {
             .is_ok_and(|data| self.try_enqueue_packet_data(data))
     }
 
+    /// A legacy turn can travel on an ordinary replacement teleport. Keep
+    /// its look pending if translation cancels the position or only sends extras.
+    pub(crate) fn try_send_legacy_position(
+        &self,
+        data: Bytes,
+        player: &Player,
+        id: VarInt,
+    ) -> bool {
+        let Some(transform) = self.outgoing_transform(true) else {
+            let pending = player
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if player.teleport_id_count.load(Ordering::Acquire) != id.0
+                || !self.try_enqueue_with_projection(data, None, |_| {})
+            {
+                return false;
+            }
+            let changed = player.apply_legacy_look();
+            player.clear_legacy_look();
+            drop(pending);
+            if changed {
+                player.publish_accepted_look(id);
+            }
+            return true;
+        };
+        let Some(rider) = self.player.load_full().as_ref().clone() else {
+            return false;
+        };
+        let version = self.version.load();
+        self.try_enqueue_with_projection(data, Some(transform), move |frames| {
+            let current = rider.teleport_id_count.load(Ordering::Acquire) == id.0;
+            let position =
+                Self::project_position(frames, version, id, rider.get_entity().pos.load(), current);
+            frames.on_reserved = Some(Box::new(move |count| {
+                let accepted = position.filter(|(index, _)| *index < count);
+                let pending = rider
+                    .awaiting_teleport
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if rider.teleport_id_count.load(Ordering::Acquire) != id.0 {
+                    return accepted.map(|(index, _)| index);
+                }
+                let changed = accepted.is_some() && rider.apply_legacy_look();
+                if accepted.is_some() || version < JavaMinecraftVersion::V_1_9 {
+                    rider.clear_legacy_look();
+                }
+                drop(pending);
+                if changed {
+                    rider.publish_accepted_look(id);
+                }
+                None
+            }));
+        })
+    }
+
     /// The rider writer owns translated destinations. Commit only a position
     /// that survived the plugin and the writer's pending-byte limit.
     pub(crate) fn try_send_riding_position(
@@ -1264,38 +1353,43 @@ impl JavaClient {
         packet: &CPlayerPosition,
         player: &Player,
         before: Vector3<f64>,
+        revision: u64,
         placement: RidingPosition,
     ) -> bool {
         let id = packet.teleport_id;
         let original = packet.position;
+        let exit_world = player.world();
         let version = self.version.load();
         let Ok(data) = self.serialize_packet(packet) else {
             return false;
-        };
-        let revision = player.get_entity().riding_revision();
-        let still_current = move |player: &Player| {
-            let entity = player.get_entity();
-            !entity.is_removed()
-                && entity.riding_revision() == revision
-                && (placement == RidingPosition::Seat || entity.pos.load() == original)
         };
         let Some(transform) = self.outgoing_transform(true) else {
             let mut awaiting = player
                 .awaiting_teleport
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if *awaiting != Some((id, original)) || !still_current(player) {
+            if *awaiting != Some((id, original)) {
                 return false;
             }
-            if placement == RidingPosition::BoatExit {
-                player.sync_vehicle_exit(original);
-            }
-            if version >= JavaMinecraftVersion::V_26_3 {
-                player.riding_look_confirmation.store(Some(id));
-            }
+            let Some(vehicle) = placement.lock_current(player, revision, before, original) else {
+                if placement == RidingPosition::Retry {
+                    player.sync_detached_exit(&exit_world, id.0, revision);
+                }
+                return false;
+            };
             let sent = self.try_enqueue_with_projection(data, None, |_| {});
-            if !sent || version < JavaMinecraftVersion::V_1_9 {
-                *awaiting = None;
+            let changed = sent && player.apply_legacy_look();
+            if sent {
+                player.finish_riding_teleport(&mut awaiting, id, Some((original, revision)));
+            }
+            drop(vehicle);
+            if sent && placement.is_exit() {
+                player.sync_vehicle_exit(original);
+                drop(awaiting);
+                player.finish_vehicle_exit(&exit_world, id.0, revision, before);
+            } else if changed {
+                drop(awaiting);
+                player.publish_accepted_look(id);
             }
             return sent;
         };
@@ -1303,61 +1397,93 @@ impl JavaClient {
             return false;
         };
         self.try_enqueue_with_projection(data, Some(transform), move |frames| {
-            let current = still_current(&rider)
-                && *rider
-                    .awaiting_teleport
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    == Some((id, original));
-            let mut destination = None;
-            let mut kept = 0;
-            let mut keep = |data: &Bytes, primary| {
-                let Ok(position) = Self::read_riding_destination(data, version, id, before) else {
-                    return false;
-                };
-                if (primary || position.is_some()) && (!current || destination.is_some()) {
-                    return false;
-                }
-                if let Some(position) = position {
-                    destination = Some((kept, position));
-                }
-                kept += 1;
-                true
-            };
-            if !frames.packet.as_ref().is_some_and(|data| keep(data, true)) {
-                frames.packet = None;
-            }
-            frames.extras.retain(|data| keep(data, false));
+            let pending = *rider
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                == Some((id, original));
+            let current = pending
+                && placement
+                    .lock_current(&rider, revision, before, original)
+                    .is_some();
+            let destination = Self::project_position(frames, version, id, before, current);
             frames.on_reserved = Some(Box::new(move |count| {
+                let accepted = destination.filter(|(index, _)| *index < count);
+                let reject = accepted.map(|(index, _)| index);
                 let mut awaiting = rider
                     .awaiting_teleport
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if *awaiting != Some((id, original)) {
-                    return;
+                    return reject;
                 }
                 let entity = rider.get_entity();
-                if !still_current(&rider) {
-                    *awaiting = None;
-                    return;
-                }
-                let accepted = destination
-                    .filter(|(index, _)| *index < count)
-                    .map(|(_, pos)| pos);
+                let Some(vehicle) = placement.lock_current(&rider, revision, before, original)
+                else {
+                    rider.reject_riding_position(&mut awaiting, id, revision);
+                    if placement != RidingPosition::Seat {
+                        rider.sync_detached_exit(&exit_world, id.0, revision);
+                        drop(awaiting);
+                        rider.finish_vehicle_exit(&exit_world, id.0, revision, before);
+                    }
+                    return reject;
+                };
+                let accepted = accepted.map(|(_, pos)| pos);
                 let confirms = version >= JavaMinecraftVersion::V_1_9;
                 let position = accepted.unwrap_or(original);
-                if placement == RidingPosition::BoatExit
-                    || (placement != RidingPosition::Seat && !confirms && position != original)
-                {
+                let commit = placement == RidingPosition::BoatExit
+                    || (placement != RidingPosition::Seat && !confirms && position != original);
+                if commit {
                     entity.set_pos(position);
-                    rider.sync_vehicle_exit(position);
                 }
-                *awaiting = accepted.filter(|_| confirms).map(|pos| (id, pos));
-                if awaiting.is_some() && version >= JavaMinecraftVersion::V_26_3 {
-                    rider.riding_look_confirmation.store(Some(id));
+                let changed = accepted.is_some() && rider.apply_legacy_look();
+                rider.finish_riding_teleport(
+                    &mut awaiting,
+                    id,
+                    accepted.map(|pos| (pos, revision)),
+                );
+                drop(vehicle);
+                if placement.is_exit() || commit {
+                    // A confirming non-boat rider applies a rewritten target on acknowledgement.
+                    rider.sync_vehicle_exit(entity.pos.load());
+                    drop(awaiting);
+                    rider.finish_vehicle_exit(&exit_world, id.0, revision, before);
+                } else if changed {
+                    drop(awaiting);
+                    rider.publish_accepted_look(id);
                 }
+                None
             }));
         })
+    }
+
+    fn project_position(
+        frames: &mut Transformed,
+        version: JavaMinecraftVersion,
+        id: VarInt,
+        before: Vector3<f64>,
+        current: bool,
+    ) -> Option<(usize, Vector3<f64>)> {
+        let mut destination = None;
+        let mut kept = 0;
+        let mut keep = |data: &Bytes, primary| {
+            let Ok(position) = Self::read_riding_destination(data, version, id, before) else {
+                return false;
+            };
+            if (primary || position.is_some()) && (!current || destination.is_some()) {
+                return false;
+            }
+            if let Some(position) = position {
+                destination = Some((kept, position));
+            }
+            kept += 1;
+            true
+        };
+        if !frames.packet.as_ref().is_some_and(|data| keep(data, true)) {
+            frames.packet = None;
+        }
+        frames.extras.retain(|data| keep(data, false));
+        destination
     }
 
     fn read_riding_destination(

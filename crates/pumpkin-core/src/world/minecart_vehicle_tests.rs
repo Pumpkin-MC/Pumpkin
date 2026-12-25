@@ -1391,7 +1391,7 @@ async fn classic_minecart_resets_the_shulker_face_before_mount_rejection() -> Te
 struct VetoAndChangeTeam {
     world: Arc<World>,
     first: i32,
-    team: super::scoreboard::Team,
+    cart: String,
 }
 
 impl EventRwHandler<EntityMountEvent> for VetoAndChangeTeam {
@@ -1407,7 +1407,7 @@ impl EventRwHandler<EntityMountEvent> for VetoAndChangeTeam {
                     .scoreboard
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .update_team(&self.world, self.team.clone());
+                    .remove_player_from_team(&self.world, "pickup", &self.cart);
             }
         })
     }
@@ -1459,7 +1459,7 @@ async fn experimental_minecart_reads_the_new_team_before_trying_another_passenge
         .scoreboard
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .add_team(&world, team.clone());
+        .add_team(&world, team);
     assert!(!crate::entity::living::is_allowed_by_team_rules(
         cart.get_team().as_ref(),
         second.get_team().as_ref()
@@ -1470,10 +1470,7 @@ async fn experimental_minecart_reads_the_new_team_before_trying_another_passenge
             Arc::new(VetoAndChangeTeam {
                 world: world.clone(),
                 first: first.get_entity().entity_id,
-                team: Team {
-                    players: vec![first.get_scoreboard_name()],
-                    ..team
-                },
+                cart: cart.get_scoreboard_name(),
             }),
             EventPriority::Normal,
             None,

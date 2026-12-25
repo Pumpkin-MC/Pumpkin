@@ -50,16 +50,18 @@ impl JavaClient {
         let Some(slot_index) = original_slot else {
             return Ok(());
         };
-        let mut item = inventory.get_slot(slot_index);
-        let before = item.clone();
-        let item_id = item.item.id;
+        let initial = inventory.get_slot(slot_index);
+        let item_id = initial.item.id;
         let is_boat = server.item_registry.uses_boat_placement(item_id);
         let minecart = server.item_registry.minecart_item(item_id);
         let is_vehicle = !was_spectator && (is_boat || minecart.is_some());
-        let is_firework = server
-            .item_registry
-            .get_pumpkin_item(item_id)
-            .is_some_and(|item| item.as_any().is::<FireworkRocketItem>());
+        let firework = |item_id| {
+            server
+                .item_registry
+                .get_pumpkin_item(item_id)
+                .is_some_and(|item| item.as_any().is::<FireworkRocketItem>())
+        };
+        let is_firework = firework(item_id);
         if is_vehicle
             && ![cursor_pos.x, cursor_pos.y, cursor_pos.z]
                 .into_iter()
@@ -105,29 +107,6 @@ impl JavaClient {
             return Ok(());
         }
 
-        let source_is_current = || {
-            let current = inventory.get_slot(slot_index);
-            Arc::ptr_eq(&world, &player.world())
-                && player.gamemode.load() == mode
-                && inventory.equipment_slot_index(&equipment_slot) == original_slot
-                && current.uid == before.uid
-                && current.are_equal(&before)
-        };
-        let record_use = !is_vehicle
-            && !is_firework
-            && !was_spectator
-            && !before.is_empty()
-            && server
-                .item_registry
-                .should_record_use_on(before.item, || block);
-        let defer_item_stat = record_use && should_defer_use_on_stat(block);
-        if record_use && !defer_item_stat {
-            crate::item::record_item_use(player, before.item);
-            if !source_is_current() || world.get_block(&position) != block {
-                return Ok(());
-            }
-        }
-
         let event = PlayerInteractEvent::new(
             player,
             InteractAction::RightClickBlock,
@@ -163,18 +142,67 @@ impl JavaClient {
             return Ok(());
         }
 
-        if !source_is_current() || world.get_block(&position) != block {
+        // Ordinary clicks follow the hand and block after plugin callbacks.
+        // Vehicle and firework eligibility belongs to the original interaction.
+        let refresh = || {
+            if !Arc::ptr_eq(&world, &player.world()) || player.gamemode.load() != mode {
+                return None;
+            }
+            let slot = inventory.equipment_slot_index(&equipment_slot)?;
+            let stack = inventory.get_slot(slot);
+            let target = world.get_block(&position);
+            if is_vehicle || is_firework {
+                if slot != slot_index
+                    || stack.uid != initial.uid
+                    || !stack.are_equal(&initial)
+                    || target != block
+                {
+                    return None;
+                }
+            } else if server.item_registry.uses_boat_placement(stack.item.id)
+                || server.item_registry.minecart_item(stack.item.id).is_some()
+                || firework(stack.item.id)
+            {
+                return None;
+            }
+            Some((slot, stack, target))
+        };
+        let Some((mut slot_index, mut before, mut block)) = refresh() else {
             if is_vehicle {
                 self.correct_block_use(player, &world, &position, face);
             }
             return Ok(());
-        }
+        };
 
         if is_vehicle && !crate::net::vehicle_block_use_is_eligible(player, &world, &position) {
             self.correct_block_use(player, &world, &position, face);
             return Ok(());
         }
 
+        let record_use = !is_vehicle
+            && !is_firework
+            && !before.is_empty()
+            && server
+                .item_registry
+                .should_record_use_on(before.item, || block);
+        let defer_item_stat = record_use && should_defer_use_on_stat(block);
+        if record_use && !defer_item_stat {
+            crate::item::record_item_use(player, before.item);
+            let Some(refreshed) = refresh() else {
+                return Ok(());
+            };
+            (slot_index, before, block) = refreshed;
+        }
+        let original_slot = Some(slot_index);
+        let mut item = before.clone();
+        let source_is_current = || {
+            let current = inventory.get_slot(slot_index);
+            Arc::ptr_eq(&world, &player.world())
+                && player.gamemode.load() == mode
+                && inventory.equipment_slot_index(&equipment_slot) == original_slot
+                && current.uid == before.uid
+                && current.are_equal(&before)
+        };
         let secondary_use = player.get_entity().is_sneaking()
             && (!inventory.held_item().is_empty() || !inventory.off_hand_item().is_empty());
         if !secondary_use {
@@ -832,7 +860,15 @@ mod interaction_tests {
             _: &'a Arc<Server>,
             event: &'a mut PlayerInteractEvent,
         ) -> BoxFuture<'a, ()> {
-            Box::pin(async move { event.cancelled = self.0.load(Ordering::Relaxed) })
+            Box::pin(async move {
+                event.cancelled = self.0.load(Ordering::Relaxed);
+                if !event.cancelled {
+                    event
+                        .player
+                        .inventory()
+                        .set_stack(0, ItemStack::new(3, &Item::DIRT));
+                }
+            })
         }
     }
 
@@ -1117,6 +1153,10 @@ mod interaction_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Check the cancelled click, inventory and both block corrections on the same stream"
+    )]
     async fn cancelled_placement_resends_clicked_and_neighbour_block()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
@@ -1192,6 +1232,15 @@ mod interaction_tests {
 
             client.handle_use_item_on(&player, &packet, &server)?;
 
+            if marker == 1 {
+                assert_eq!(
+                    player.get_stat(
+                        pumpkin_data::statistic::StatisticCategory::Used,
+                        i32::from(Item::STONE.id)
+                    ),
+                    0
+                );
+            }
             assert!(client.try_send_packet(&CKeepAlive::new(marker + 10)));
             let resent: Vec<BlockPos> = test_support::read_java_packets_through_marker(
                 &mut decoder,
@@ -1221,6 +1270,8 @@ mod interaction_tests {
             }
             cancel.store(false, Ordering::Relaxed);
         }
+        // Both non-cancelled interactions used the listener's replacement stack.
+        assert_eq!(player.inventory().get_stack(0).item.id, Item::DIRT.id);
         assert_eq!(cancel_place.1.load(Ordering::Relaxed), 2);
         assert_eq!(world.get_block(&neighbour), &Block::AIR);
         server.shutdown().await;

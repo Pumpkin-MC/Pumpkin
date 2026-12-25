@@ -6017,13 +6017,7 @@ impl LivingEntity {
                 },
             );
 
-            if let Some(cooldown) = item.get_use_cooldown() {
-                let group = cooldown
-                    .cooldown_group
-                    .clone()
-                    .unwrap_or_else(|| item.item.registry_key.to_string());
-                player.start_cooldown(group, (cooldown.seconds * 20.0) as i32);
-            }
+            player.apply_use_cooldown(item);
         }
 
         self.clear_active_hand_if(revision);

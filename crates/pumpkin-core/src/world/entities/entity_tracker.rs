@@ -58,9 +58,25 @@ use crate::world::chunker::get_view_distance;
 /// Vanilla `ServerEntity.sendChanges`: framed maps are synced every 10 tracker ticks.
 const ITEM_FRAME_MAP_UPDATE_INTERVAL: u32 = 10;
 
-/// Vanilla `VecDeltaCodec.encode`: Java `Math.round` on the 1/4096
-fn encode_pos(value: f64) -> i64 {
-    (value * 4096.0 + 0.5).floor() as i64
+/// Vanilla `VecDeltaCodec`: round endpoints separately so consecutive steps
+/// share the same encoded coordinate. An oversized delta requires a full sync.
+pub(crate) fn packed_delta(base: Vector3<f64>, pos: Vector3<f64>) -> Option<Vector3<i16>> {
+    fn encode(value: f64) -> i64 {
+        const TRUNCATION_STEPS: f64 = 4096.0;
+        let scaled = value * TRUNCATION_STEPS;
+        // Java Math.round resolves negative ties toward positive infinity.
+        if scaled.fract() == -0.5 {
+            scaled.ceil() as i64
+        } else {
+            scaled.round() as i64
+        }
+    }
+    let axis = |from, to| i16::try_from(encode(to).checked_sub(encode(from))?).ok();
+    Some(Vector3::new(
+        axis(base.x, pos.x)?,
+        axis(base.y, pos.y)?,
+        axis(base.z, pos.z)?,
+    ))
 }
 
 /// Vanilla `ServerEntity.sendChanges` packet choice.
@@ -834,14 +850,7 @@ impl TrackedEntity {
         let base = update.entity.last_sent_pos.load();
         let send_pos = (pos - base).length_squared() >= f64::from(7.629_394_5e-6f32)
             || tick.is_multiple_of(60);
-        let delta = match (
-            i16::try_from(encode_pos(pos.x) - encode_pos(base.x)),
-            i16::try_from(encode_pos(pos.y) - encode_pos(base.y)),
-            i16::try_from(encode_pos(pos.z) - encode_pos(base.z)),
-        ) {
-            (Ok(x), Ok(y), Ok(z)) => Some(Vector3::new(x, y, z)),
-            _ => None,
-        };
+        let delta = packed_delta(base, pos);
         let is_arrow = [
             &EntityType::ARROW,
             &EntityType::SPECTRAL_ARROW,
@@ -4505,6 +4514,24 @@ mod tests {
     };
     use std::time::Duration;
     use tokio::io::BufReader;
+
+    #[test]
+    fn relative_steps_share_rounded_endpoints_and_respect_packet_limits() {
+        let point = |x: f64| Vector3::new(x, -x, 0.0);
+        assert_eq!(
+            packed_delta(point(0.0), point(0.1)),
+            Some(Vector3::new(410, -410, 0))
+        );
+        assert_eq!(
+            packed_delta(point(0.1), point(0.2)),
+            Some(Vector3::new(409, -409, 0))
+        );
+        assert_eq!(
+            packed_delta(point(0.0), point(0.5 / 4096.0)),
+            Some(Vector3::new(1, 0, 0))
+        );
+        assert_eq!(packed_delta(point(0.0), point(7.999_99)), None);
+    }
 
     // The writer emits event extras before processing a replacement pairing.
     // The handler may enqueue that pairing behind the first marker.

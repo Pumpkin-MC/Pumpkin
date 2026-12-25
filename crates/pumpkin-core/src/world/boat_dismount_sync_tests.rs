@@ -33,7 +33,10 @@ use tokio::io::DuplexStream;
 
 use super::{
     World,
-    vehicle_tests::{java_rider, vehicle_world},
+    vehicle_tests::{
+        BedrockQueue, bedrock_rider, java_rider, read_bedrock_link, read_bedrock_move,
+        vehicle_world, watch_vehicle_chunk,
+    },
 };
 use crate::{
     entity::{
@@ -144,6 +147,117 @@ async fn read_dismount_packets(
     .await?
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Compare the observer baseline and next step for both listener outcomes"
+)]
+async fn move_listener_relocation_keeps_the_next_observer_step_relative_to_the_final_position()
+-> TestResult {
+    use crate::{entity::player::ClientMove, plugin::player::player_move::PlayerMoveEvent};
+    struct RelocateOnce(AtomicBool, bool);
+    impl EventRwHandler<PlayerMoveEvent> for RelocateOnce {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerMoveEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if !self.0.swap(true, Relaxed) {
+                    event
+                        .player
+                        .get_entity()
+                        .set_pos(event.from.add_raw(2.0, 0.0, 0.0));
+                    event.cancelled = self.1;
+                }
+            })
+        }
+    }
+    for (cancel, bedrock) in [(true, false), (false, false), (true, true)] {
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (rider, _peer, _packets) = if bedrock {
+            let (player, packets) =
+                super::vehicle_tests::bedrock_rider(&server, &world, "Walker").await?;
+            super::vehicle_tests::on_next_bedrock_teleport(&server, |event| {
+                event.player.apply_pushed_move(
+                    crate::entity::MoverType::Shulker,
+                    Vector3::new(-2.0, 0.0, 0.0),
+                );
+            });
+            (player, None, Some(packets))
+        } else {
+            let (player, peer) = java_rider(&server, &world, "Walker")?;
+            (player, Some(peer), None)
+        };
+        let (observer, peer) = java_rider(&server, &world, "Observer")?;
+        track_rider(&world, &rider, &observer)?;
+        server.plugin_manager.register_blocking(
+            Arc::new(RelocateOnce(AtomicBool::new(false), cancel)),
+            EventPriority::Normal,
+            None,
+        );
+        let step = |position| {
+            rider.apply_client_move(
+                &server,
+                ClientMove {
+                    position: Some(position),
+                    yaw: None,
+                    pitch: None,
+                    head_yaw: None,
+                    on_ground: false,
+                    horizontal_collision: false,
+                },
+            )
+        };
+        let start = rider.get_entity().pos.load();
+        let end = start.add_raw(
+            if bedrock {
+                0.0
+            } else if cancel {
+                2.0
+            } else {
+                0.25
+            },
+            0.0,
+            0.0,
+        );
+        step(start.add_raw(0.25, 0.0, 0.0));
+        assert_eq!(rider.get_entity().pos.load(), end);
+        if cancel && let Some(client) = rider.client.java() {
+            client.handle_confirm_teleport(
+                &rider,
+                &SConfirmTeleport {
+                    teleport_id: rider.teleport_id_count.load(Relaxed).into(),
+                    position: end,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+            );
+        }
+        assert!(!rider.is_awaiting_teleport());
+        step(end.add_raw(0.125, 0.0, 0.0));
+        let mut decoder = TCPNetworkDecoder::new(peer);
+        let packets =
+            read_dismount_packets(&observer, &mut decoder, &rider, rider.get_entity()).await?;
+        let mut expected = vec![DismountPacket::RiderSpawn(start)];
+        if bedrock {
+            expected.push(DismountPacket::RiderStep(-8192));
+        }
+        expected.extend([
+            DismountPacket::ObserverPosition(end),
+            DismountPacket::RiderStep(512),
+        ]);
+        assert_eq!(packets, expected);
+        if let Some(client) = rider.client.bedrock() {
+            client.clear_player();
+            client.close().await;
+        }
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
 struct SupersedeExit {
     reposition: bool,
     rider_id: i32,
@@ -222,6 +336,9 @@ fn mount_raft(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExitScenario {
     Normal,
+    Pig,
+    CancelledPig,
+    ClosedRider,
     Superseded,
     Repositioned,
     ReplacedPacket,
@@ -303,6 +420,22 @@ fn mount_exit_vehicle(
     observer: &Arc<Player>,
     scenario: ExitScenario,
 ) -> TestResult<Arc<dyn EntityBase>> {
+    if matches!(scenario, ExitScenario::Pig | ExitScenario::CancelledPig) {
+        track_rider(world, rider, observer)?;
+        let pig = crate::entity::passive::pig::PigEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(6.5, 65.0, 6.5),
+            &EntityType::PIG,
+        ));
+        assert!(world.spawn_entity(pig.clone()));
+        assert!(
+            pig.get_entity()
+                .add_passenger_forced(pig.clone(), rider.clone())
+        );
+        pig.get_entity().set_pos(Vector3::new(10.5, 65.0, 6.5));
+        crate::entity::position_rider(pig.as_ref(), rider.as_ref());
+        return Ok(pig);
+    }
     if scenario != ExitScenario::LegacyMinecartReplacement {
         return Ok(mount_raft(world, rider, observer)?);
     }
@@ -321,6 +454,38 @@ fn mount_exit_vehicle(
     Ok(cart)
 }
 
+fn check_bedrock_observer(packets: &mut BedrockQueue, hull: &Entity, rider: &Player) -> TestResult {
+    use pumpkin_protocol::{
+        bedrock::client::{CSetActorLink, move_player::CMovePlayer},
+        packet::Packet,
+    };
+
+    let mut updates = Vec::new();
+    while let Ok(packet) = packets.try_recv() {
+        let Some((id, payload)) = crate::net::bedrock::split_raw_packet(&packet.data) else {
+            continue;
+        };
+        if i32::from(id) == CSetActorLink::PACKET_ID {
+            assert_eq!(
+                read_bedrock_link(&payload)?,
+                (i64::from(hull.entity_id), i64::from(rider.entity_id()), 0)
+            );
+            updates.push(None);
+        } else if i32::from(id) == CMovePlayer::PACKET_ID {
+            let (id, position, mode) = read_bedrock_move(&payload)?;
+            assert_eq!(id, rider.entity_id() as u64);
+            assert_eq!(mode, CMovePlayer::MODE_NORMAL);
+            updates.push(Some(position));
+        }
+    }
+    assert_eq!(updates, [None, Some(rider.bedrock_pos().to_f32_lossy())]);
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep the shared dismount sequence and its rider and observer assertions together"
+)]
 async fn player_dismount(scenario: ExitScenario) -> TestResult {
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;
@@ -333,7 +498,10 @@ async fn player_dismount(scenario: ExitScenario) -> TestResult {
             .ok_or("Expected Java client")?
             .set_player(player.clone());
     }
+    let (watcher, mut packets) = bedrock_rider(&server, &world, "Watcher").await?;
+    watch_vehicle_chunk(&watcher)?;
     let vehicle = mount_exit_vehicle(&world, &rider, &observer, scenario)?;
+    while packets.try_recv().is_ok() {}
     let hull = vehicle.get_entity();
     let legacy = scenario.is_legacy();
     let mut rider_decoder = TCPNetworkDecoder::new(rider_peer);
@@ -369,11 +537,16 @@ async fn player_dismount(scenario: ExitScenario) -> TestResult {
             EventPriority::Normal,
             None,
         );
-    } else if scenario != ExitScenario::Normal {
+    } else if scenario == ExitScenario::ClosedRider {
+        rider.client.java().ok_or("Expected Java client")?.close();
+    } else if !matches!(scenario, ExitScenario::Normal | ExitScenario::Pig) {
         server.plugin_manager.register_blocking(
             Arc::new(OverrideExitPosition {
                 rider_id: rider.entity_id(),
-                replace: scenario != ExitScenario::CancelledPacket,
+                replace: !matches!(
+                    scenario,
+                    ExitScenario::CancelledPacket | ExitScenario::CancelledPig
+                ),
                 reject_delivery: scenario == ExitScenario::RejectedReplacement,
                 late_viewer: late_viewer.as_ref().map(|(player, _)| player.clone()),
                 destination: destination.clone(),
@@ -391,8 +564,15 @@ async fn player_dismount(scenario: ExitScenario) -> TestResult {
         } else {
             1
         };
-    let position =
-        check_rider_exit(scenario, &rider, &mut rider_decoder, hull, expected_id).await?;
+    let position = check_rider_exit(
+        scenario,
+        &rider,
+        &mut rider_decoder,
+        hull,
+        expected_id,
+        &mut packets,
+    )
+    .await?;
     assert_eq!(rider.teleport_id_count.load(Relaxed), expected_id);
     assert_eq!(ran.load(Relaxed), superseded);
     if legacy || scenario == ExitScenario::ReplacedPacket {
@@ -401,13 +581,17 @@ async fn player_dismount(scenario: ExitScenario) -> TestResult {
         assert_eq!(destination.get(), Some(&position.add_raw(1.0, 0.0, 0.0)));
     }
 
-    let mut observer_packets = vec![DismountPacket::Unlink];
     if scenario == ExitScenario::Repositioned {
         assert_eq!(position, Vector3::new(8.5, 68.0, 7.5));
-    } else {
-        observer_packets.push(DismountPacket::ObserverPosition(position));
     }
-    if scenario == ExitScenario::Normal {
+    let mut observer_packets = vec![
+        DismountPacket::Unlink,
+        DismountPacket::ObserverPosition(position),
+    ];
+    if matches!(
+        scenario,
+        ExitScenario::Normal | ExitScenario::Pig | ExitScenario::Superseded
+    ) {
         observer_packets.push(DismountPacket::RiderLook(64, 32));
     }
     assert_eq!(
@@ -415,18 +599,24 @@ async fn player_dismount(scenario: ExitScenario) -> TestResult {
         observer_packets
     );
     check_late_viewer(late_viewer, &rider, hull, position).await?;
-    if scenario == ExitScenario::CancelledPacket {
-        check_movement_after_cancelled_exit(&world, &rider, position)?;
+    if matches!(
+        scenario,
+        ExitScenario::CancelledPacket
+            | ExitScenario::Pig
+            | ExitScenario::CancelledPig
+            | ExitScenario::Repositioned
+    ) {
+        check_movement_after_exit(&world, &rider, position)?;
+        assert_eq!(
+            read_dismount_packets(&observer, &mut observer_decoder, &rider, hull).await?,
+            [DismountPacket::RiderStep(1024)]
+        );
     }
     world.level.shutdown().await;
     Ok(())
 }
 
-fn check_movement_after_cancelled_exit(
-    world: &World,
-    rider: &Player,
-    position: Vector3<f64>,
-) -> TestResult {
+fn check_movement_after_exit(world: &World, rider: &Player, position: Vector3<f64>) -> TestResult {
     use pumpkin_protocol::{
         RawPacket, java::server::play::SPlayerPosition, packet::MultiVersionJavaPacket,
     };
@@ -471,13 +661,17 @@ async fn check_rider_exit(
     decoder: &mut TCPNetworkDecoder<DuplexStream>,
     hull: &Entity,
     expected_id: i32,
+    packets: &mut BedrockQueue,
 ) -> TestResult<Vector3<f64>> {
     let legacy = scenario.is_legacy();
-    let rejected = scenario == ExitScenario::RejectedReplacement;
+    let rejected = matches!(
+        scenario,
+        ExitScenario::ClosedRider | ExitScenario::RejectedReplacement
+    );
     let sent = !rejected
         && !matches!(
             scenario,
-            ExitScenario::CancelledPacket | ExitScenario::Repositioned
+            ExitScenario::CancelledPacket | ExitScenario::CancelledPig | ExitScenario::Repositioned
         );
     let client = rider.client.java().ok_or("Expected Java client")?;
     let mut actual = Vec::new();
@@ -492,6 +686,7 @@ async fn check_rider_exit(
             actual.extend(read_dismount_packets(rider, decoder, rider, hull).await?);
         }
     }
+    check_bedrock_observer(packets, hull, rider)?;
     let position = rider.get_entity().pos.load();
     let mut rider_packets = vec![DismountPacket::Unlink];
     if sent {
@@ -511,7 +706,10 @@ async fn check_rider_exit(
             .unwrap_or_else(std::sync::PoisonError::into_inner),
         (sent && !legacy).then_some((expected_id.into(), position)),
     );
-    if matches!(scenario, ExitScenario::Normal | ExitScenario::Superseded) {
+    if matches!(
+        scenario,
+        ExitScenario::Normal | ExitScenario::Pig | ExitScenario::Superseded
+    ) {
         client.handle_confirm_teleport(
             rider,
             &SConfirmTeleport {
@@ -536,6 +734,9 @@ async fn check_rider_exit(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dismount_sends_the_committed_position_to_java_observers() -> TestResult {
+    player_dismount(ExitScenario::ClosedRider).await?;
+    player_dismount(ExitScenario::Pig).await?;
+    player_dismount(ExitScenario::CancelledPig).await?;
     player_dismount(ExitScenario::Normal).await
 }
 
@@ -549,7 +750,7 @@ async fn a_direct_position_change_in_the_writer_supersedes_the_exit() -> TestRes
     player_dismount(ExitScenario::Repositioned).await
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn observers_receive_the_replacement_dismount_position_the_rider_will_confirm() -> TestResult
 {
     player_dismount(ExitScenario::ReplacedPacket).await
@@ -605,12 +806,16 @@ impl EventRwHandler<PacketSentEvent> for DismountDuringPairingSpawn {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Check spawn and reentrant dismount order on one packet stream"
+)]
 async fn dismount_from_a_spawn_listener_follows_the_spawn_on_the_wire() -> TestResult {
     use crate::entity::player::{ClientMove, ClientMoveOutcome};
 
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;
-    let (rider, _rider_peer) = java_rider(&server, &world, "Rider")?;
+    let (rider, rider_peer) = java_rider(&server, &world, "Rider")?;
     let (observer, _observer_peer) = java_rider(&server, &world, "Observer")?;
     let raft = mount_raft(&world, &rider, &observer)?;
     let (late, peer) = java_rider(&server, &world, "PairingObserver")?;
@@ -638,20 +843,58 @@ async fn dismount_from_a_spawn_listener_follows_the_spawn_on_the_wire() -> TestR
     let exit = rider.get_entity().pos.load();
     assert_ne!(before, exit);
     let client = rider.client.java().ok_or("Expected Java client")?;
+    let original_id = rider.teleport_id_count.load(Relaxed);
+    let mut rider_decoder = TCPNetworkDecoder::new(rider_peer);
+    read_dismount_packets(&rider, &mut rider_decoder, &rider, raft.get_entity()).await?;
+    let rewritten = exit.add_raw(1.0, 0.0, 0.0);
+    for retry in [false, true] {
+        if retry {
+            client.set_player(rider.clone());
+            server.plugin_manager.register_blocking(
+                Arc::new(OverrideExitPosition {
+                    rider_id: rider.entity_id(),
+                    replace: true,
+                    reject_delivery: false,
+                    late_viewer: None,
+                    destination: Arc::default(),
+                }),
+                EventPriority::Normal,
+                None,
+            );
+            rider.tick_counter.fetch_add(21, Relaxed);
+            assert!(rider.is_awaiting_teleport());
+            assert_ne!(rider.teleport_id_count.load(Relaxed), original_id);
+            assert_eq!(
+                read_dismount_packets(&rider, &mut rider_decoder, &rider, raft.get_entity())
+                    .await?,
+                [DismountPacket::RiderPosition(original_id + 1, rewritten)]
+            );
+        }
+        rider.apply_pushed_move(
+            crate::entity::MoverType::Shulker,
+            Vector3::new(0.25, 0.0, 0.0),
+        );
+        assert_eq!(
+            rider.get_entity().pos.load(),
+            exit,
+            "push before confirmation"
+        );
+    }
     client.handle_confirm_teleport(
         &rider,
         &SConfirmTeleport {
             teleport_id: rider.teleport_id_count.load(Relaxed).into(),
-            position: exit,
+            position: rewritten,
             yaw: 0.0,
             pitch: 0.0,
         },
     );
+    assert_eq!(rider.get_entity().pos.load(), rewritten);
     assert_eq!(
         rider.apply_client_move(
             &server,
             ClientMove {
-                position: Some(exit.add_raw(0.125, 0.0, 0.0)),
+                position: Some(rewritten.add_raw(0.125, 0.0, 0.0)),
                 yaw: None,
                 pitch: None,
                 head_yaw: None,
@@ -669,6 +912,7 @@ async fn dismount_from_a_spawn_listener_follows_the_spawn_on_the_wire() -> TestR
         [
             DismountPacket::RiderSpawn(before),
             DismountPacket::ObserverPosition(exit),
+            DismountPacket::ObserverPosition(rewritten),
             DismountPacket::RiderStep(512),
         ],
     );
@@ -677,10 +921,47 @@ async fn dismount_from_a_spawn_listener_follows_the_spawn_on_the_wire() -> TestR
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mounted_command_updates_bedrock_observers_before_input() -> TestResult {
+    use crate::plugin::api::events::player::player_teleport::TeleportCause;
+    for bedrock in [false, true] {
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (watcher, mut packets) = bedrock_rider(&server, &world, "Watcher").await?;
+        watch_vehicle_chunk(&watcher)?;
+        let (rider, _peer) = if bedrock {
+            let (rider, queue) = bedrock_rider(&server, &world, "Rider").await?;
+            (rider, (Some(queue), None))
+        } else {
+            let (rider, peer) = java_rider(&server, &world, "Rider")?;
+            (rider, (None, Some(peer)))
+        };
+        let raft = mount_raft(&world, &rider, &watcher)?;
+        while packets.try_recv().is_ok() {}
+        let target = rider.get_entity().pos.load().add_raw(2.0, 0.0, 0.0);
+        assert_eq!(
+            rider.teleport_with_cause(target, None, None, world.clone(), TeleportCause::Command),
+            Some(target)
+        );
+        check_bedrock_observer(&mut packets, raft.get_entity(), &rider)?;
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn java_observers_receive_a_bedrock_riders_exit_after_unlink() -> TestResult {
+    check_bedrock_exit(None, false).await?;
+    let relocation = Some(Vector3::new(9.5, 66.0, 7.5));
+    check_bedrock_exit(relocation, false).await?;
+    check_bedrock_exit(relocation, true).await
+}
+
+async fn check_bedrock_exit(relocation: Option<Vector3<f64>>, command: bool) -> TestResult {
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;
-    let (rider, _packets) = super::vehicle_tests::bedrock_rider(&server, &world, "Rider").await?;
+    let (rider, _packets) = bedrock_rider(&server, &world, "Rider").await?;
+    let (watcher, mut packets) = bedrock_rider(&server, &world, "Watcher").await?;
+    watch_vehicle_chunk(&watcher)?;
     let (observer, peer) = java_rider(&server, &world, "Observer")?;
     observer
         .client
@@ -692,7 +973,30 @@ async fn java_observers_receive_a_bedrock_riders_exit_after_unlink() -> TestResu
     let mut decoder = TCPNetworkDecoder::new(peer);
     read_dismount_packets(&observer, &mut decoder, &rider, hull).await?;
     let before = rider.get_entity().pos.load();
-    hull.remove_passenger(rider.entity_id());
+    while packets.try_recv().is_ok() {}
+    if let Some(destination) = relocation {
+        super::vehicle_tests::on_next_bedrock_teleport(&server, move |event| {
+            event.player.get_entity().set_pos(destination);
+        });
+    }
+    if command {
+        use crate::plugin::api::events::player::player_teleport::TeleportCause;
+        assert!(
+            rider
+                .teleport_with_cause(
+                    before.add_raw(2.0, 0.0, 0.0),
+                    None,
+                    None,
+                    world.clone(),
+                    TeleportCause::Command,
+                )
+                .is_none()
+        );
+    } else {
+        hull.remove_passenger(rider.entity_id());
+    }
+    assert!(!rider.is_passenger());
+    check_bedrock_observer(&mut packets, hull, &rider)?;
     let exit = rider.get_entity().pos.load();
     assert_ne!(before, exit);
     assert_eq!(
@@ -702,6 +1006,43 @@ async fn java_observers_receive_a_bedrock_riders_exit_after_unlink() -> TestResu
             DismountPacket::ObserverPosition(exit)
         ]
     );
+    let client = rider.client.bedrock().ok_or("Expected Bedrock client")?;
+    if let Some(destination) = relocation {
+        assert_eq!(exit, destination);
+    } else {
+        // A retry listener moves the rider, but the first send can still be confirmed.
+        let sent = rider.bedrock_pos().to_f32_lossy();
+        let moved = exit.add_raw(1.0, 0.0, 0.0);
+        super::vehicle_tests::on_next_bedrock_teleport(&server, move |event| {
+            event.player.get_entity().set_pos(moved);
+        });
+        for tick in 1..=20 {
+            let mut input = super::vehicle_tests::bedrock_input_at(sent);
+            input.tick.0 = tick;
+            client.handle_player_auth_input(&rider, input, &server);
+        }
+        assert!(rider.is_awaiting_teleport());
+        assert_eq!(
+            read_dismount_packets(&observer, &mut decoder, &rider, hull).await?,
+            [DismountPacket::ObserverPosition(moved)]
+        );
+        let mut ack = super::vehicle_tests::bedrock_teleport_input(sent);
+        ack.tick.0 = 21;
+        client.handle_player_auth_input(&rider, ack, &server);
+        assert_eq!(rider.get_entity().pos.load(), moved);
+    }
+    assert!(!rider.is_awaiting_teleport());
+    let mut step = super::vehicle_tests::bedrock_input_at(
+        rider.bedrock_pos().add_raw(0.25, 0.0, 0.0).to_f32_lossy(),
+    );
+    step.tick.0 = 22;
+    client.handle_player_auth_input(&rider, step, &server);
+    assert_eq!(
+        read_dismount_packets(&observer, &mut decoder, &rider, hull).await?,
+        [DismountPacket::RiderStep(1024)]
+    );
+    client.clear_player();
+    client.close().await;
     world.level.shutdown().await;
     Ok(())
 }
