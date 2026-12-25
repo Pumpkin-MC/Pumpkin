@@ -1,4 +1,11 @@
 {
+    "commands.antixray.status": "Anti-Xray [%s] · %s · Način rada %s · Y < %s\nPolumjer ažuriranja %s · Skrivanje lavom %s · Izuzeće uz dozvolu %s",
+    "commands.antixray.on": "uključeno",
+    "commands.antixray.off": "isključeno",
+    "commands.antixray.updated": "Postavke ažurirane za ovu sesiju",
+    "commands.antixray.hidden_blocks": "Skriveni blokovi [%s]",
+    "commands.antixray.replacement_blocks": "Blokovi za zamjenu [%s]",
+    "commands.antixray.no_targets": "Nema prikladnih blokova za skrivanje",
     "commands.pumpkin.version": "Pumpkin %s\n",
     "commands.pumpkin.description": "Omogućuje svima pokretanje brzih \ni učinkovitih Minecraft servera.\n",
     "commands.pumpkin.minecraft_version": "(Minecraft %s, Protokol %s)\n",

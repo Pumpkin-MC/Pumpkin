@@ -1,4 +1,11 @@
 {
+    "commands.antixray.status": "Anti-Xray [%s] · %s · Chế độ %s · Y < %s\nBán kính cập nhật %s · Che bằng dung nham %s · Bỏ qua khi có quyền %s",
+    "commands.antixray.on": "bật",
+    "commands.antixray.off": "tắt",
+    "commands.antixray.updated": "Đã cập nhật cho phiên này",
+    "commands.antixray.hidden_blocks": "Khối cần ẩn [%s]",
+    "commands.antixray.replacement_blocks": "Khối cần thay thế [%s]",
+    "commands.antixray.no_targets": "Không có khối phù hợp để ẩn",
     "commands.pumpkin.version": "Pumpkin %s\n",
     "commands.pumpkin.description": "Giúp bất cứ ai có thể host một server Minecraft nhanh và mượt.\n",
     "commands.pumpkin.minecraft_version": "(Minecraft %1$s, Giao thức %2$s)\n",

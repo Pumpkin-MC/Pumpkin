@@ -450,6 +450,99 @@ async fn wind_burst_block_toggles_draw_from_the_world_random()
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anti_xray_boundary_change_invalidates_masked_neighbor_cache()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use crate::net::chunk_sender::{ChunkSender, PreparedBatch, PreparedChunk};
+    use crate::net::java::chunk_data::anti_xray::{AntiXraySettings, LoadedChunks};
+    use pumpkin_config::world::AntiXrayConfig;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::version::JavaMinecraftVersion;
+    use pumpkin_world::chunk::{ChunkData, palette::BlockPalette};
+    use pumpkin_world::world::BlockFlags;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let settings = AntiXraySettings::new(
+        AntiXrayConfig {
+            enabled: true,
+            update_radius: 0,
+            hidden_blocks: vec!["diamond_ore".into()],
+            ..Default::default()
+        },
+        &Dimension::OVERWORLD,
+    );
+    let rules = settings.rules.clone().ok_or("missing Anti-Xray rules")?;
+    world.anti_xray.store(Arc::new(settings));
+
+    let pos = Vector2::new(0, 0);
+    let neighbor_pos = Vector2::new(1, 0);
+    let chunk = ChunkData::empty_sync(pos.x, pos.y);
+    let neighbor = ChunkData::empty_sync(neighbor_pos.x, neighbor_pos.y);
+    let section = (-chunk.section.min_y) as usize / BlockPalette::SIZE;
+    chunk
+        .section
+        .block_sections
+        .write()
+        .map_err(|_| "chunk sections")?[section] =
+        BlockPalette::Homogeneous(Block::STONE.default_state.id);
+    neighbor
+        .section
+        .block_sections
+        .write()
+        .map_err(|_| "neighbor sections")?[section] =
+        BlockPalette::Homogeneous(Block::STONE.default_state.id);
+    chunk
+        .section
+        .set_block_absolute_y(15, 4, 8, Block::DIAMOND_ORE.default_state.id);
+    neighbor
+        .section
+        .set_block_absolute_y(0, 4, 8, Block::AIR.default_state.id);
+
+    world.level.loaded_chunks.insert(pos, chunk.clone());
+    world
+        .level
+        .loaded_chunks
+        .insert(neighbor_pos, neighbor.clone());
+    let loaded = Arc::new(LoadedChunks::default());
+    loaded.insert(pos, chunk.clone());
+    loaded.insert(neighbor_pos, neighbor);
+    let batch = PreparedBatch {
+        chunks: vec![PreparedChunk {
+            position: pos,
+            chunk,
+        }],
+        loaded_chunks: loaded,
+        biome_zoom_seed: 0,
+        has_skylight: true,
+        epoch_snapshot: 0,
+        target_version: JavaMinecraftVersion::V_1_20_2,
+    };
+    let encode = || {
+        ChunkSender::encode_batch_for(&batch, &world.encoded_chunk_cache, Some(&rules))
+            .pop()
+            .map(|chunk| chunk.payload)
+            .ok_or("masked chunk was not encoded")
+    };
+
+    let exposed = encode()?;
+    world.set_block_state(
+        &BlockPos::new(16, 4, 8),
+        Block::STONE.default_state.id,
+        BlockFlags::empty(),
+    );
+    let cached = encode()?;
+    rules.encoded_chunks.clear();
+    let fresh = encode()?;
+    assert_ne!(exposed, fresh);
+    assert_eq!(cached, fresh);
+
+    server.shutdown().await;
+    Ok(())
+}
+
 fn force_test_chunk(world: &super::World) {
     let chunk = Vector2::new(0, 0);
     world.level.loaded_chunks.insert(
@@ -3572,6 +3665,98 @@ async fn generated_shape_removal_respects_cancellation_and_retries_replacements(
             .child_tags
             .contains_key(ProtoChunk::POST_PROCESSING)
     );
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anti_xray_only_sends_spawner_events_to_viewers_who_can_see_the_block()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        entity::{EntityBase, ai::test_support},
+        net::java::chunk_data::anti_xray::{AntiXraySettings, BYPASS_PERMISSION},
+    };
+    use pumpkin_config::world::AntiXrayConfig;
+    use pumpkin_data::{dimension::Dimension, packet::CURRENT_MC_VERSION, world::WorldEvent};
+    use pumpkin_protocol::{
+        MultiVersionJavaPacket,
+        java::{
+            client::play::{CBlockEvent, CKeepAlive, CWorldEvent},
+            packet_decoder::TCPNetworkDecoder,
+        },
+    };
+    use pumpkin_world::{
+        chunk::{ChunkData, palette::BlockPalette},
+        cylindrical_chunk_iterator::Cylindrical,
+        world::BlockFlags,
+    };
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    world.anti_xray.store(Arc::new(AntiXraySettings::new(
+        AntiXrayConfig {
+            enabled: true,
+            use_permission: true,
+            hidden_blocks: vec!["spawner".into()],
+            ..Default::default()
+        },
+        &Dimension::OVERWORLD,
+    )));
+    let pos = BlockPos::new(8, 4, 8);
+    let chunk = ChunkData::empty_sync(0, 0);
+    let section = (pos.0.y - chunk.section.min_y) as usize / BlockPalette::SIZE;
+    chunk.section.block_sections.write().map_err(|_| "blocks")?[section] =
+        BlockPalette::Homogeneous(Block::STONE.default_state.id);
+    let spawner = Block::SPAWNER.default_state.id;
+    world
+        .level
+        .loaded_chunks
+        .insert(pos.chunk_position(), chunk.clone());
+    *world.active_chunks.write().map_err(|_| "active chunks")? =
+        Arc::new(std::iter::once(pos.chunk_position()).collect());
+    let (viewer, peer) = test_support::java_sound_recipient(&server, &world, "SpawnerWatch")?;
+    viewer.get_entity().set_pos(pos.to_centered_f64());
+    viewer
+        .watched_section
+        .store(Cylindrical::new(pos.chunk_position(), 2u8.try_into()?));
+    let client = viewer.client.java().ok_or("Missing Java client")?;
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+
+    for (marker, bypass, exposed) in [(1, false, false), (2, true, false), (3, false, true)] {
+        server
+            .permission_manager
+            .set_permission(viewer.gameprofile.id, BYPASS_PERMISSION, bypass);
+        if exposed {
+            chunk
+                .section
+                .set_block_absolute_y(8, 5, 8, Block::AIR.default_state.id);
+        }
+        chunk.section.set_block_absolute_y(8, 4, 8, spawner);
+        world.add_synced_block_event(pos, &Block::SPAWNER, 1, 0);
+        world.flush_synced_block_events();
+        world.sync_world_event(WorldEvent::ParticlesMobblockSpawn, pos, 0);
+        assert!(world.break_block_naturally(&pos, None, true, BlockFlags::SKIP_DROPS));
+        let data = i32::from(spawner.as_u16());
+        world.sync_world_event(WorldEvent::ParticlesDestroyBlock, pos, data);
+        world.sync_world_event(WorldEvent::ParticlesAndSoundDestroyBlock, pos, data);
+        // A spawner minecart uses the same event without a spawner block at the position.
+        world.sync_world_event(WorldEvent::ParticlesMobblockSpawn, pos, 0);
+        assert!(client.try_send_packet(&CKeepAlive::new(marker)));
+        let packets = test_support::read_java_packets_through_marker(
+            &mut decoder,
+            CURRENT_MC_VERSION,
+            marker,
+        )
+        .await?;
+        let count = |id| packets.iter().filter(|packet| packet.id == id).count();
+        let visible = usize::from(bypass || exposed);
+        assert_eq!(count(CBlockEvent::to_id(CURRENT_MC_VERSION)), visible);
+        assert_eq!(
+            count(CWorldEvent::to_id(CURRENT_MC_VERSION)),
+            1 + 4 * visible
+        );
+    }
     server.shutdown().await;
     Ok(())
 }

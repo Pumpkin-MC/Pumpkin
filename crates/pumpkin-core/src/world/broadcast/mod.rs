@@ -3,6 +3,7 @@
 mod chat;
 mod entity;
 
+use crate::net::java::chunk_data::anti_xray::AntiXraySettings;
 use crate::world::World;
 use crate::{
     entity::{EntityBase, player::Player},
@@ -236,6 +237,29 @@ impl World {
             None
         });
         Self::broadcast_bedrock_grouped(packet, recipients);
+    }
+
+    pub(in crate::world) fn broadcast_to_chunk_bypass(
+        &self,
+        settings: &AntiXraySettings,
+        chunk_pos: Vector2<i32>,
+        packet: &impl ClientPacket,
+        still_valid: impl Fn() -> bool,
+    ) {
+        if !settings.config.use_permission {
+            return;
+        }
+        let players = self.players.load();
+        let recipients = players.iter().filter_map(|player| {
+            let client = player.client.java()?;
+            (player
+                .watched_section
+                .load()
+                .is_within_distance(chunk_pos.x, chunk_pos.y)
+                && self.anti_xray_bypass(settings, client))
+            .then_some(client)
+        });
+        Self::broadcast_java_clients(packet, recipients.take_while(|_| still_valid()));
     }
 
     pub fn broadcast_to_chunk_editioned<J: ClientPacket, B: BClientPacket>(

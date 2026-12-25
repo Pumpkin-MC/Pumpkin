@@ -10,8 +10,6 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::world::WorldEvent;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::bedrock::client::CUpdateBlock;
-use pumpkin_protocol::java::client::play::CBlockUpdate;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::resource_location::ToResourceLocation;
 use pumpkin_world::generation::structure::template::{BlockStateResolver, PaletteEntry};
@@ -157,6 +155,8 @@ impl FallingEntity {
                 merged.child_tags.insert(key.clone(), value.clone());
             }
         }
+        // Registration can call a permission listener that serializes this falling entity.
+        drop(block_data);
         if let Some(reloaded) = block_entity_from_nbt(&merged) {
             world.add_block_entity(reloaded);
         }
@@ -305,13 +305,9 @@ impl EntityBase for FallingEntity {
                     } else {
                         self.apply_block_data(&world, landing_pos);
                         self.on_land(&world, Block::from_state_id(state_id), landing_pos);
-                        // block updates to watchers before the despawn, else a invisible block gap until the tick flush.
+                        // Send the landing before despawn so the client sees no gap until the tick flush.
                         let placed = world.get_block_state_id(&landing_pos);
-                        world.send_to_tracking_players_editioned(
-                            entity,
-                            &CBlockUpdate::new(landing_pos, i32::from(placed.as_u16()).into()),
-                            &CUpdateBlock::new(landing_pos, BlockState::to_be_network_id(placed)),
-                        );
+                        world.send_falling_block_update(entity, landing_pos, placed);
                     }
                 } else {
                     self.drop_as_item(true);

@@ -1,10 +1,12 @@
 //! World events and block destroy stages sent to players (vanilla `levelEvent` / `globalLevelEvent`).
 
 use crate::entity::{EntityBase, player::Player};
+use crate::net::java::chunk_data::anti_xray::AntiXraySettings;
 use crate::world::World;
-use pumpkin_data::world::WorldEvent;
+use pumpkin_data::{Block, BlockStateId, world::WorldEvent};
 use pumpkin_protocol::java::client::play::{CSetBlockDestroyStage, CWorldEvent};
 use pumpkin_util::math::position::BlockPos;
+use std::sync::Arc;
 
 /// How far a world event reaches, in blocks.
 const WORLD_EVENT_RANGE: f64 = 64.0;
@@ -14,6 +16,38 @@ const GLOBAL_EVENT_DISTANCE: f64 = 32.0;
 impl World {
     pub fn sync_world_event(&self, world_event: WorldEvent, position: BlockPos, data: i32) {
         self.sync_world_event_from(None, world_event, position, data);
+    }
+
+    pub(in crate::world) fn hidden_world_event(
+        &self,
+        event: WorldEvent,
+        position: BlockPos,
+        data: i32,
+    ) -> Option<Arc<AntiXraySettings>> {
+        let id = match event {
+            WorldEvent::ParticlesMobblockSpawn => Block::SPAWNER.default_state.id,
+            WorldEvent::ParticlesDestroyBlock | WorldEvent::ParticlesAndSoundDestroyBlock => {
+                BlockStateId::new(u16::try_from(data).ok()?)?
+            }
+            WorldEvent::ParticlesTrialSpawnerDetectPlayer
+            | WorldEvent::ParticlesTrialSpawnerDetectPlayerOminous => {
+                Block::TRIAL_SPAWNER.default_state.id
+            }
+            _ => return None,
+        };
+        let settings = self.anti_xray.load();
+        let rules = settings.rules.as_ref()?;
+        if !rules.protects(position, id) {
+            return None;
+        }
+        // Break effects carry the previous state. Only spawner effects need to distinguish
+        // the live block from a minecart using the same event.
+        if let Some((current, faces)) = self.exposed_faces(rules, position, false)
+            && (faces.open != 0 || (event == WorldEvent::ParticlesMobblockSpawn && current != id))
+        {
+            return None;
+        }
+        Some(arc_swap::Guard::into_inner(settings))
     }
 
     /// Like [`Self::sync_world_event`], but skips `source`, whose client already played it.
@@ -27,12 +61,27 @@ impl World {
         let packet = CWorldEvent::new(world_event as i32, position, data, false);
         let origin = position.0.to_f64();
         let players = self.players.load();
+        if players.is_empty() {
+            return;
+        }
         let recipients = players.iter().filter(|p| {
             source.is_none_or(|source| source.entity_id() != p.entity_id())
                 && p.get_entity().pos.load().squared_distance_to_vec(&origin)
                     < WORLD_EVENT_RANGE * WORLD_EVENT_RANGE
         });
-        Self::broadcast_java_players(&packet, recipients);
+        let Some(settings) = self.hidden_world_event(world_event, position, data) else {
+            Self::broadcast_java_players(&packet, recipients);
+            return;
+        };
+        if settings.config.use_permission {
+            Self::broadcast_java_clients(
+                &packet,
+                recipients.filter_map(|player| {
+                    let client = player.client.java()?;
+                    self.anti_xray_bypass(&settings, client).then_some(client)
+                }),
+            );
+        }
     }
 
     /// Sends a world event every player hears when `global_sound_events` is on, and a

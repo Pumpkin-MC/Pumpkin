@@ -155,7 +155,9 @@ impl GaussianGenerator for Xoroshiro {
 ///
 /// # Returns
 /// The mixed value.
-const fn mix_stafford_13(z: u64) -> u64 {
+#[inline]
+#[must_use]
+pub const fn mix_stafford_13(z: u64) -> u64 {
     let z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
     let z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
     z ^ (z >> 31)

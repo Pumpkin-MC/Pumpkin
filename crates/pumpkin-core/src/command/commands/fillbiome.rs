@@ -8,7 +8,8 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
-use crate::net::java::chunk_data::{CChunkData, section_biomes};
+use crate::net::ClientPlatform;
+use crate::world::World;
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::math::vector2::Vector2;
@@ -31,6 +32,10 @@ struct FillBiomeExecutor {
 }
 
 impl CommandExecutor for FillBiomeExecutor {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "command parsing and per-chunk biome updates"
+    )]
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let from_pos = BlockPosArgumentType::get_block_pos(context, "from")?;
         let to_pos = BlockPosArgumentType::get_block_pos(context, "to")?;
@@ -116,14 +121,19 @@ impl CommandExecutor for FillBiomeExecutor {
                         modified = true;
                     }
                 }
-                (local_count, modified.then(|| chunk.clone()))
+                if modified {
+                    chunk.bump_content_revision();
+                }
+                (local_count, modified)
             });
 
-            if let Some((count, Some(chunk))) = result {
+            if let Some((count, true)) = result {
                 changed_count += count;
-                let biomes = section_biomes(&chunk, &world.level);
-                let packet = CChunkData::new(&chunk, &biomes, world.dimension.has_skylight);
-                world.broadcast_to_chunk_except(chunk_pos, &[], &packet);
+                world.encoded_chunk_cache.invalidate(chunk_pos);
+                if let Some(rules) = &world.anti_xray.load().rules {
+                    rules.encoded_chunks.invalidate(chunk_pos);
+                }
+                resend_chunk(&world, chunk_pos);
             }
         }
 
@@ -143,6 +153,30 @@ impl CommandExecutor for FillBiomeExecutor {
         context.source.send_feedback(msg, true);
 
         Ok(changed_count)
+    }
+}
+
+fn resend_chunk(world: &World, pos: Vector2<i32>) {
+    let players = world.players.load_full();
+    for player in players.iter() {
+        if !matches!(player.client.as_ref(), ClientPlatform::Java(_)) {
+            continue;
+        }
+        if !player
+            .watched_section
+            .load()
+            .is_within_distance(pos.x, pos.y)
+        {
+            continue;
+        }
+        let mut sender = player
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if std::ptr::eq(player.world().as_ref(), world) {
+            // The normal batch path rechecks permission views, block revisions and edges.
+            sender.enqueue_chunk(pos);
+        }
     }
 }
 

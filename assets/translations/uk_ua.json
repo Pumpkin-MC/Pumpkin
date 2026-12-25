@@ -1,4 +1,11 @@
 {
+    "commands.antixray.status": "Anti-Xray [%s] · %s · Режим %s · Y < %s\nРадіус оновлення %s · Маскування лавою %s · Обхід за дозволом %s",
+    "commands.antixray.on": "увімк.",
+    "commands.antixray.off": "вимк.",
+    "commands.antixray.updated": "Налаштування змінено для поточного сеансу",
+    "commands.antixray.hidden_blocks": "Приховані блоки [%s]",
+    "commands.antixray.replacement_blocks": "Блоки для заміни [%s]",
+    "commands.antixray.no_targets": "Немає відповідних блоків для приховування",
     "commands.pumpkin.version": "Pumpkin %s\n",
     "commands.pumpkin.description": "Допомагаємо кожному запускати швидкі \nта ефективні сервери в Minecraft.\n",
     "commands.pumpkin.minecraft_version": "(Minecraft %s, Протокол %s)\n",

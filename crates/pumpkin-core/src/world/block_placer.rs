@@ -68,7 +68,9 @@ impl BlockPlacer for WorldBlockPlacer<'_> {
 
     fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState) {
         let block_pos = BlockPos::new(pos.x, pos.y, pos.z);
-        Level::set_block_state(&self.world.level, &block_pos, state.id);
+        let old = Level::set_block_state(&self.world.level, &block_pos, state.id);
+        self.world
+            .update_anti_xray_neighbors(block_pos, old, state.id);
         self.changed_positions.push((block_pos, state.id));
     }
 

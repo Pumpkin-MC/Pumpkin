@@ -7,6 +7,7 @@ use pumpkin_util::{
 use tracing::{info, warn};
 
 mod advancement;
+mod antixray;
 mod attribute;
 mod ban;
 mod banip;
@@ -143,6 +144,7 @@ pub fn default_dispatcher(
     tag::register(&mut dispatcher, registry);
     tick::register(&mut dispatcher, registry);
     advancement::register(&mut dispatcher, registry);
+    antixray::register(&mut dispatcher, registry);
     data::register(&mut dispatcher, registry);
     stopwatch::register(&mut dispatcher, registry);
     trigger::register(&mut dispatcher, registry);
@@ -303,6 +305,11 @@ fn resolve_permission_node(
 }
 
 fn register_permissions(registry: &PermissionRegistry) {
+    registry.register_permission_or_panic(Permission::new(
+        crate::net::java::chunk_data::anti_xray::BYPASS_PERMISSION,
+        "Allows a player to bypass Anti-Xray when permission checks are enabled",
+        PermissionDefault::Op(PermissionLvl::One),
+    ));
     // Register our entity selector permission as well.
     registry
         .register_permission(Permission::new(

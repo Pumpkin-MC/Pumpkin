@@ -1234,6 +1234,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
                 chunk
                     .section
                     .set_relative_biome(rel_x, rel_y, rel_z, internal_biome.id);
+                chunk.bump_content_revision();
                 chunk.mark_dirty(true);
             }
         }
@@ -2628,6 +2629,7 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
             chunk_data
                 .section
                 .set_relative_biome(rel_x, rel_y, rel_z, internal_biome.id);
+            chunk_data.bump_content_revision();
             chunk_data.mark_dirty(true);
         }
         Ok(())

@@ -12,8 +12,13 @@ impl JavaClient {
             return;
         }
 
+        let world = player.world();
         let mut compound = NbtCompound::new();
-        if let Some(block_entity) = player.world().get_block_entity(&packet.location) {
+        if world.can_inspect_block(self, packet.location)
+            && Arc::ptr_eq(&world, &player.get_entity().world.load())
+            && let Some(block_entity) = world.get_block_entity(&packet.location)
+            && world.can_send_block_entity(packet.location, block_entity.as_ref())
+        {
             block_entity.write_nbt(&mut compound);
         }
 

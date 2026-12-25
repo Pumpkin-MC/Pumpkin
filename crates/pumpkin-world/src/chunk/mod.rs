@@ -171,6 +171,8 @@ pub struct ChunkData {
     pub fluid_ticks: ChunkTickScheduler<&'static Fluid>,
     /// Incremented under the pending block entities lock when new live snapshots are installed.
     pub block_entity_snapshot_revision: AtomicU64,
+    /// Incremented whenever blocks, biomes or the serialized block entity snapshot change.
+    pub content_revision: AtomicU64,
     pub pending_block_entities: std::sync::Mutex<FxHashMap<BlockPos, NbtCompound>>,
     pub light_engine: std::sync::Mutex<ChunkLight>,
     pub light_populated: AtomicBool,
@@ -889,6 +891,7 @@ impl ChunkData {
             block_ticks: ChunkTickScheduler::default(),
             fluid_ticks: ChunkTickScheduler::default(),
             block_entity_snapshot_revision: AtomicU64::new(0),
+            content_revision: AtomicU64::new(0),
             pending_block_entities: std::sync::Mutex::new(FxHashMap::default()),
             light_engine: std::sync::Mutex::new(ChunkLight::default()),
             light_populated: std::sync::atomic::AtomicBool::new(false),
@@ -947,6 +950,7 @@ impl ChunkData {
         if old != block_state_id {
             let state = BlockState::from_id(block_state_id);
             self.update_heightmap(relative_x, relative_y, relative_z, state);
+            self.content_revision.fetch_add(1, Ordering::Release);
         }
         Some(old)
     }
@@ -1034,6 +1038,7 @@ impl ChunkData {
 
         if modified {
             self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.content_revision.fetch_add(1, Ordering::Release);
         }
 
         drop(sections);
@@ -1106,6 +1111,7 @@ impl ChunkData {
         self.update_heightmap(relative_x, relative_y, relative_z, state);
         self.section
             .set_relative_block(relative_x, relative_y, relative_z, block_state_id);
+        self.content_revision.fetch_add(1, Ordering::Release);
     }
 
     /// Sets the given block in the chunk, returning the old block
@@ -1123,6 +1129,20 @@ impl ChunkData {
     ) {
         self.section
             .set_relative_block(relative_x, relative_y, relative_z, block_state_id);
+        self.content_revision.fetch_add(1, Ordering::Release);
+    }
+
+    /// Returns the identity of everything a chunk packet currently serializes.
+    #[must_use]
+    pub fn packet_revision(&self) -> (u64, u64) {
+        (
+            self.content_revision.load(Ordering::Acquire),
+            self.block_entity_snapshot_revision.load(Ordering::Acquire),
+        )
+    }
+
+    pub fn bump_content_revision(&self) {
+        self.content_revision.fetch_add(1, Ordering::Release);
     }
 
     /// Rebuilds every heightmap from the blocks.

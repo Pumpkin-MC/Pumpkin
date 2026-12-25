@@ -279,6 +279,7 @@ impl Chunk {
         heightmaps
     }
 
+    #[expect(clippy::too_many_lines)]
     pub fn upgrade_to_level_chunk(
         &mut self,
         dimension: &Dimension,
@@ -296,6 +297,7 @@ impl Chunk {
                 block_ticks: ChunkTickScheduler::default(),
                 fluid_ticks: ChunkTickScheduler::default(),
                 block_entity_snapshot_revision: AtomicU64::new(0),
+                content_revision: AtomicU64::new(0),
                 pending_block_entities: Mutex::default(),
                 light_engine: Mutex::new(ChunkLight::default()),
                 light_populated: AtomicBool::new(false),
@@ -386,6 +388,7 @@ impl Chunk {
             block_ticks: ChunkTickScheduler::from_iter(proto_chunk.block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(proto_chunk.fluid_ticks),
             block_entity_snapshot_revision: AtomicU64::new(0),
+            content_revision: AtomicU64::new(0),
             pending_block_entities: Mutex::new(pending_block_entities),
             status: proto_chunk.stage.into(),
             blending_data: proto_chunk.blending_data,

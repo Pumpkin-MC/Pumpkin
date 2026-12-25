@@ -381,7 +381,7 @@ impl ClientPlatform {
             Self::Java(java) => java
                 .serialize_packet(java_packet)
                 .map_or(Enqueued::Dropped, |data| {
-                    java.try_enqueue_packet_data_tracked(data, None)
+                    java.try_enqueue_packet_data_tracked(data, None, None)
                 }),
             Self::Bedrock(bedrock) => {
                 if bedrock

@@ -4,13 +4,15 @@ use crate::entity::{Entity, player::Player};
 use crate::world::World;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityStatus;
-use pumpkin_protocol::java::client::play::{CRemoveMobEffect, CUpdateMobEffect};
+use pumpkin_data::{BlockState, BlockStateId};
+use pumpkin_protocol::java::client::play::{CBlockUpdate, CRemoveMobEffect, CUpdateMobEffect};
 use pumpkin_protocol::{
     BClientPacket, ClientPacket,
     bedrock::server::actor_event::{ActorEventID, SActorEvent},
     codec::{var_int::VarInt, var_ulong::VarULong},
     java::client::play::{CDamageEvent, CEntityStatus},
 };
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
 impl World {
@@ -145,6 +147,64 @@ impl World {
         if let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) {
             tracked.send_to_tracking_players_editioned(je_packet, be_packet, self);
         }
+    }
+
+    pub(crate) fn send_falling_block_update(
+        &self,
+        entity: &Entity,
+        pos: BlockPos,
+        id: BlockStateId,
+    ) {
+        let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) else {
+            return;
+        };
+        let settings = self.anti_xray.load();
+        if settings.rules.is_some() && !tracked.has_viewers() {
+            return;
+        }
+        let bedrock = pumpkin_protocol::bedrock::client::CUpdateBlock::new(
+            pos,
+            BlockState::to_be_network_id(id),
+        );
+        let java = |state: BlockStateId| CBlockUpdate::new(pos, i32::from(state.as_u16()).into());
+        let Some(rules) = settings
+            .rules
+            .as_ref()
+            .filter(|rules| self.hides_block(rules, pos, id))
+        else {
+            tracked.send_to_tracking_players_editioned(&java(id), &bedrock, self);
+            return;
+        };
+        let cover = java(rules.cover(pos));
+        if !settings.config.use_permission {
+            tracked.send_to_tracking_players_editioned(&cover, &bedrock, self);
+            return;
+        }
+
+        // Permission hooks may change tracking. Never call them inside the tracker's viewer lock.
+        let players = self.players.load();
+        let mut protected = Vec::new();
+        let bypass = players.iter().filter_map(|player| {
+            let client = player.client.java()?;
+            if !tracked.is_seen_by(&player.gameprofile.id) {
+                return None;
+            }
+            if self.anti_xray_bypass(&settings, client) {
+                return Some(client);
+            }
+            protected.push(player);
+            None
+        });
+        Self::broadcast_java_clients(&java(id), bypass);
+        if settings.same_rules(&self.anti_xray.load()) {
+            Self::broadcast_java_players(
+                &cover,
+                protected
+                    .into_iter()
+                    .filter(|player| std::ptr::eq(player.world().as_ref(), self)),
+            );
+        }
+        tracked.send_to_tracking_players_bedrock(&bedrock, self);
     }
 
     pub fn send_to_tracking_players_and_self<P: ClientPacket + Sync>(

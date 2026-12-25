@@ -1,3 +1,4 @@
+pub(crate) mod anti_xray;
 pub mod level_chunk;
 pub mod light;
 pub mod util;
