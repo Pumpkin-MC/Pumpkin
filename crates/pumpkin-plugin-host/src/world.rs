@@ -408,6 +408,19 @@ impl EntityHandle {
         self.0.get_entity().velocity.load().into()
     }
 
+    /// Moves the entity by `delta` the way its own movement does, stopping at blocks.
+    /// Entities without physics, such as displays, pass through blocks.
+    /// Players are moved by their client, so this does nothing for them.
+    /// A delta that is not finite is ignored.
+    /// The move runs beside the world tick, so blocks are checked from the position it started at.
+    #[api(blocking, since = "0.3.0")]
+    pub fn move_by(&self, delta: Position) {
+        let motion = Vector3::from(delta);
+        if motion.is_finite() {
+            self.0.move_entity(&*self.0, motion);
+        }
+    }
+
     #[must_use]
     pub fn get_pose(&self) -> EntityPose {
         self.0.get_entity().pose.load().into()
