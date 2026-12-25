@@ -1,24 +1,8 @@
 use crate::{codec::var_uint::VarUInt, serial::PacketRead};
 
 #[derive(Debug, PacketRead)]
-#[repr(u32)]
-#[serial(varint)]
-pub enum StackRequestItemDescriptor {
-    Empty {
-        descriptor_type: u8,
-    } = 0,
-    ItemName {
-        descriptor_type: u8,
-        #[serial(min_length = 1)]
-        full_name: String,
-        #[serial(varint)]
-        aux_value: i32,
-    } = 1,
-}
-
-#[derive(Debug, PacketRead)]
 pub struct StackRequestItem {
-    pub descriptor: StackRequestItemDescriptor,
+    pub descriptor: ItemDescriptorData,
     pub count: u16,
     pub block_runtime_id: VarUInt,
     #[serial(max_items = 1_048_576)]

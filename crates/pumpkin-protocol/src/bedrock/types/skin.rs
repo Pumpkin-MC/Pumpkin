@@ -214,10 +214,11 @@ mod tests {
         skin.write(&mut bytes)?;
         assert!(Skin::skip(&mut &bytes[..bytes.len() - 1]).is_none());
         let next = Uuid::from_u128(42);
+        let start = bytes.len();
         next.write(&mut bytes)?;
         let mut data = bytes.as_slice();
         assert!(Skin::skip(&mut data).is_some());
-        assert_eq!(data, next.as_bytes());
+        assert_eq!(data, &bytes[start..]);
         Ok(())
     }
 

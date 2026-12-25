@@ -8,5 +8,6 @@ pub struct MissingBlobData {
     /// 64-bit hash identifier of the blob.
     pub blob_id: u64,
     /// Raw serialized byte payload of the chunk blob.
+    #[serial(max_length = u32::MAX)]
     pub blob_data: Bytes,
 }

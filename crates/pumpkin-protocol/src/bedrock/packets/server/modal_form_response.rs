@@ -12,6 +12,7 @@ pub struct SModalFormResponse<'a> {
     /// Form ID corresponding to the request sent by the server.
     pub form_id: VarUInt,
     /// JSON encoded form response data (inputs, selected buttons), or None if cancelled.
+    #[serial(max_length = 1_048_576)]
     pub json_response: Option<Cow<'a, str>>,
 
     // TODO: enum ModalFormCancelReason

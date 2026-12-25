@@ -10,6 +10,7 @@ pub struct CSetTitle {
     /// Operation type to perform (show text, adjust timing, clear, or reset).
     pub title_type: TitleType,
     /// Content string or raw JSON component displayed on screen.
+    #[serial(max_length = u32::MAX)]
     pub title_text: String,
     /// Duration in ticks for the title to fade in.
     pub fade_in_time: VarInt,
@@ -22,6 +23,7 @@ pub struct CSetTitle {
     /// Platform-specific online identifier.
     pub platform_online_id: String,
     /// Sanitized version of the title message with profanity removed.
+    #[serial(max_length = u32::MAX)]
     pub filtered_title_message: String,
 }
 

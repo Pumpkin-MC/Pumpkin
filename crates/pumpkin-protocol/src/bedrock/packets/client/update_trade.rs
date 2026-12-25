@@ -25,6 +25,7 @@ pub struct CUpdateTrade {
     /// Unique entity identifier of the last player to interact with this merchant.
     pub last_trading_player: VarLong,
     /// Visible title displayed at the top of the trading interface.
+    #[serial(max_length = u32::MAX)]
     pub display_name: String,
     /// Whether to display the modern villager trading UI.
     pub use_new_trade_screen: bool,

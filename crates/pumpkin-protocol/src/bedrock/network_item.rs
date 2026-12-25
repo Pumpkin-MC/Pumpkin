@@ -357,7 +357,11 @@ impl From<&ItemStack> for NetworkItemStackDescriptor {
                 Self::default(),
                 |mapping| {
                     // Empty NBT followed by empty can-place and can-destroy lists.
-                    let extra_data = vec![0; 10];
+                    let mut extra_data = vec![0; 10];
+                    if mapping.bedrock_item.id == BedrockItem::SHIELD.id {
+                        // Shield blocking tick.
+                        extra_data.extend([0; 8]);
+                    }
 
                     Self {
                         id: mapping.bedrock_item.id,
@@ -508,7 +512,7 @@ fn write_user_data_strings<W: Write>(writer: &mut W, values: &[String]) -> Resul
         let bytes = value.as_bytes();
         let len = u16::try_from(bytes.len())
             .map_err(|_| Error::new(std::io::ErrorKind::InvalidInput, "item string too long"))?;
-        writer.write_all(&len.to_be_bytes())?;
+        writer.write_all(&len.to_le_bytes())?;
         writer.write_all(bytes)?;
     }
     Ok(())
@@ -526,7 +530,7 @@ fn read_user_data_strings<R: Read>(reader: &mut R) -> Result<Vec<String>, Error>
     for _ in 0..len {
         let mut length = [0; 2];
         reader.read_exact(&mut length)?;
-        let str_len = usize::from(u16::from_be_bytes(length));
+        let str_len = usize::from(u16::from_le_bytes(length));
         if str_len > 32767 {
             return Err(Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -579,6 +583,7 @@ fn read_user_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pumpkin_data::item::Item;
     use pumpkin_nbt::compound::NbtCompound;
 
     #[test]
@@ -598,6 +603,30 @@ mod tests {
 
         let decoded = NetworkItemDescriptor::read(&mut encoded.as_slice()).unwrap();
         assert_eq!(decoded.nbt_data.get_int("Damage"), Some(5));
+    }
+
+    #[test]
+    fn shields_carry_their_blocking_tick() {
+        let stack = ItemStack::new(1, &Item::SHIELD);
+        let mut encoded = Vec::new();
+        NetworkItemStackDescriptor::from(&stack)
+            .write(&mut encoded)
+            .unwrap();
+        let mut data = encoded.as_slice();
+        NetworkItemDescriptor::read(&mut data).unwrap();
+        assert!(data.is_empty());
+    }
+
+    #[test]
+    fn can_place_names_have_little_endian_lengths() {
+        let names = ["minecraft:stone".to_string()];
+        let mut encoded = Vec::new();
+        write_user_data_strings(&mut encoded, &names).unwrap();
+        assert_eq!(encoded[..6], [1, 0, 0, 0, 15, 0]);
+        assert_eq!(
+            read_user_data_strings(&mut encoded.as_slice()).unwrap(),
+            names
+        );
     }
 
     #[test]

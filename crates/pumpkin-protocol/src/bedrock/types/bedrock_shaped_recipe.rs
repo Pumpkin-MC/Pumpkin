@@ -1,7 +1,7 @@
 use crate::{
     bedrock::{
         network_item::NetworkItemDescriptor,
-        types::{ItemDescriptorCount, RecipeUnlockRequirement, bedrock_recipe::write_bedrock_uuid},
+        types::{ItemDescriptorCount, RecipeUnlockRequirement},
     },
     codec::{var_int::VarInt, var_uint::VarUInt},
     serial::PacketWrite,
@@ -17,7 +17,6 @@ pub struct BedrockShapedRecipe {
     pub input: Vec<ItemDescriptorCount>,
     #[serial(write_with = NetworkItemDescriptor::write_item_instance)]
     pub output: Vec<NetworkItemDescriptor>,
-    #[serial(write_with = write_bedrock_uuid)]
     pub uuid: Uuid,
     pub block: String,
     pub priority: VarInt,

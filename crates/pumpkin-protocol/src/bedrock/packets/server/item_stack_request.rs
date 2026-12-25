@@ -21,8 +21,8 @@ mod tests {
         bedrock::{
             network_item::{ContainerName, FullContainerName},
             types::{
-                ItemStackRequestAction, ItemStackRequestSlotInfo, StackRequestItem,
-                StackRequestItemDescriptor,
+                ItemDescriptorData, ItemStackRequestAction, ItemStackRequestSlotInfo,
+                StackRequestItem,
             },
         },
         codec::{var_int::VarInt, var_uint::VarUInt},
@@ -60,7 +60,7 @@ mod tests {
         encoded.extend_from_slice(&[0xaa, 0xbb]);
 
         let item = StackRequestItem::read(&mut encoded.as_slice()).unwrap();
-        let StackRequestItemDescriptor::ItemName {
+        let ItemDescriptorData::ItemName {
             full_name,
             aux_value,
             ..
@@ -76,11 +76,17 @@ mod tests {
     }
 
     #[test]
-    fn craft_result_item_rejects_non_default_descriptors() {
+    fn craft_result_item_accepts_tag_descriptors() {
         let mut encoded = Vec::new();
-        VarUInt(2).write(&mut encoded).unwrap();
-        2u8.write(&mut encoded).unwrap();
-        assert!(StackRequestItem::read(&mut encoded.as_slice()).is_err());
+        VarUInt(3).write(&mut encoded).unwrap();
+        3u8.write(&mut encoded).unwrap();
+        "minecraft:planks".write(&mut encoded).unwrap();
+        1u16.write(&mut encoded).unwrap();
+        VarUInt(0).write(&mut encoded).unwrap();
+        VarUInt(0).write(&mut encoded).unwrap();
+        let mut data = encoded.as_slice();
+        StackRequestItem::read(&mut data).unwrap();
+        assert!(data.is_empty());
     }
 
     #[test]

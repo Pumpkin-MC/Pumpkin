@@ -12,5 +12,6 @@ pub struct CModalFormRequest {
     /// Unique identifier assigned by the server to distinguish responses when the form is submitted.
     pub form_id: VarUInt,
     /// JSON-encoded definition describing the layout, controls, and contents of the form window.
+    #[serial(max_length = u32::MAX)]
     pub form_ui_json: String,
 }
