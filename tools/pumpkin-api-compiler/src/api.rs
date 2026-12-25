@@ -34,6 +34,7 @@ fn valid_identifier(name: &str) -> bool {
 #[derive(Default)]
 struct Attr {
     structural: bool,
+    generate_from: bool,
     constants: Option<String>,
     renames: BTreeMap<String, String>,
     mapped: bool,
@@ -131,6 +132,7 @@ fn resolve_attr(
                                         | "import"
                                         | "mapped"
                                         | "structural"
+                                        | "generate_from"
                                         | "constants"
                                         | "guest_allocation_error"
                                         | "mirror"
@@ -225,10 +227,17 @@ fn resolve_attr(
                         opts.gate.deprecated = Some(version);
                     }
                 }
+                "generate_from" => opts.generate_from = true,
                 "mapped" => opts.mapped = true,
                 "flags" => opts.flags = true,
                 "mirror" => {
-                    meta.value()?.parse::<syn::LitStr>()?.parse::<syn::Path>()?;
+                    let input = meta.value()?;
+                    syn::Path::parse_mod_style(input).map_err(|_| {
+                        meta.error("mirror expects a Rust path, such as mirror = module::Enum")
+                    })?;
+                    if input.peek(syn::Token![<]) {
+                        return Err(meta.error("mirror expects a Rust path without generic arguments"));
+                    }
                     opts.mirror = true;
                 }
                 "skip" => opts.skip = true,
@@ -268,28 +277,31 @@ fn resolve_attr(
         {
             return Err("conflicting resource method options".into());
         }
-        if opts.structural
-            && seen.len() != 1
-            && (opts.import.is_none() || opts.name.is_none() || seen.len() != 3)
-        {
-            return Err("structural requires a standalone alias or named WIT import".into());
-        }
-        if opts.constants.is_some() && (seen.len() != 2 || opts.import.is_none()) {
-            return Err("constants requires an enum import".into());
-        }
-        if opts.alias.is_some() {
-            if opts.import.is_none()
-                || opts.name.is_none()
-                || seen.len() != 3 + usize::from(opts.mapped)
+        if opts.import.is_some() {
+            // The source name is independent of the import's conversion mode.
+            seen.remove("import");
+            seen.remove("name");
+            if opts.alias.is_some() {
+                seen.remove("alias");
+                if seen.iter().any(|key| key != "mapped") {
+                    return Err("alias only supports import, name and mapped".into());
+                }
+            } else if seen.len() > 1
+                || seen.iter().any(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "structural" | "constants" | "generate_from" | "mapped"
+                    )
+                })
             {
-                return Err("alias requires import and name, optionally with mapped".into());
+                return Err("conflicting API import options".into());
             }
             return Ok(Some(opts));
         }
-        let mapping = opts.structural
-            || opts.constants.is_some()
-            || seen.len() == 2 && opts.import.is_some() && (opts.mapped || opts.name.is_some());
-        if ((opts.skip || opts.mapped || opts.import.is_some()) && seen.len() != 1 && !mapping)
+        if opts.generate_from || opts.constants.is_some() || opts.alias.is_some() {
+            return Err("generate_from, constants and alias require an import".into());
+        }
+        if ((opts.skip || opts.mapped || opts.structural) && seen.len() != 1)
             || (opts.constructor && (opts.static_method || opts.name.is_some()))
         {
             return Err("conflicting API options".into());
@@ -415,6 +427,7 @@ pub struct Definition {
 
 #[derive(Debug, Serialize)]
 pub struct EnumImport {
+    pub name: String,
     pub owner: String,
     /// A constant namespace only defines guest-to-host conversion. Values need not be unique.
     pub constants: Option<(String, bool)>,
@@ -427,10 +440,13 @@ pub struct Handle {
     pub ty: Type,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum Declaration {
     Resource,
-    Enum,
+    Converted {
+        rust: String,
+        target: Option<String>,
+    },
     Value,
 }
 
@@ -471,11 +487,26 @@ fn index_declarations(
                     "use #[api(resource)] on a retained handle alias or resource impl".into(),
                 );
             }
+            Item::Type(t) if opts.structural => {
+                let Type::Named { path, .. } = names.lower(&t.ty)? else {
+                    return Err(format!("{}: expected a concrete Rust type", t.ident));
+                };
+                (
+                    t.ident.to_string().to_kebab_case(),
+                    Declaration::Converted {
+                        rust: names.path(&syn::Path::from(t.ident.clone()))?,
+                        target: Some(path),
+                    },
+                )
+            }
             Item::Type(t) => (t.ident.to_string().to_kebab_case(), Declaration::Value),
             Item::Struct(s) => (s.ident.to_string().to_kebab_case(), Declaration::Value),
             Item::Enum(e) => {
                 let kind = if e.variants.iter().all(|v| v.fields.is_empty()) {
-                    Declaration::Enum
+                    Declaration::Converted {
+                        rust: names.path(&syn::Path::from(e.ident.clone()))?,
+                        target: None,
+                    }
                 } else {
                     Declaration::Value
                 };
@@ -484,8 +515,9 @@ fn index_declarations(
             _ => continue,
         };
         let owner = opts.owner.as_deref().unwrap_or(interface);
+        let resource = kind == Declaration::Resource;
         if let Some(previous) = declarations.insert((owner.into(), name.clone()), kind)
-            && (previous == Declaration::Resource || kind == Declaration::Resource)
+            && (previous == Declaration::Resource || resource)
         {
             return Err(format!(
                 "{owner}.{name}: duplicate resource or conflicting value declaration"
@@ -512,12 +544,20 @@ fn resource_name(item: &syn::ItemImpl, opts: &Attr) -> Result<String, String> {
 }
 
 #[derive(Debug, Serialize)]
+struct ValueImport {
+    owner: String,
+    name: String,
+    mapped: bool,
+}
+
+#[derive(Debug, Serialize)]
 pub struct Interface {
     pub structural: Vec<(String, Definition)>,
     pub owned_types: Vec<(String, Definition)>,
     pub external_wit: bool,
     pub aliases: Vec<Field>,
-    pub mapped_imports: BTreeSet<(String, String)>,
+    /// Rust alias path to its source interface, WIT type and conversion mode.
+    value_imports: BTreeMap<String, ValueImport>,
     /// WIT resource name to Rust wrapper constructor, resolved through type aliases.
     pub mapped_resources: BTreeMap<String, String>,
     pub imported_enums: BTreeMap<String, EnumImport>,
@@ -676,6 +716,7 @@ fn collect_modules(root: &Path) -> Result<Vec<Interface>, String> {
         module_interfaces.insert(name.clone(), iface);
         parsed.push((name, items, local));
     }
+    let mut enum_bindings = BTreeSet::new();
     for (name, items, local) in parsed {
         let interface = analyze(
             &name,
@@ -684,10 +725,11 @@ fn collect_modules(root: &Path) -> Result<Vec<Interface>, String> {
             local,
             Some(&module_interfaces),
             &declarations,
+            &mut enum_bindings,
         )
         .map_err(|e| format!("{name}: {e}"))?;
         if !interface.has_local_wit()
-            && interface.import_targets.is_empty()
+            && interface.value_imports.is_empty()
             && interface.handles.is_empty()
             && interface.operations.is_empty()
             && interface.owned_types.is_empty()
@@ -702,10 +744,26 @@ fn collect_modules(root: &Path) -> Result<Vec<Interface>, String> {
         .iter()
         .flat_map(|api| api.imports.iter().cloned())
         .collect::<BTreeSet<_>>();
+    let mut reexported = BTreeSet::new();
     for (provider, ty) in requested {
+        // Several Rust modules may contribute to one emitted interface.
+        if !interfaces
+            .iter()
+            .any(|api| api.name == provider && api.has_local_wit())
+        {
+            continue;
+        }
         for api in interfaces.iter_mut().filter(|api| api.name == provider) {
-            if let Some(import) = api.imported_enums.get(&ty) {
+            let Some(import) = api.value_imports.get(&format!("{}::{ty}", api.module)) else {
+                continue;
+            };
+            // A Rust-only alias must not rename a provider's existing WIT signatures.
+            if !import.mapped
+                && import.name == ty
+                && !api.owned_types.iter().any(|(_, def)| def.name == ty)
+            {
                 api.imports.insert((import.owner.clone(), ty.clone()));
+                reexported.insert((provider.clone(), ty.clone()));
             }
         }
     }
@@ -764,17 +822,11 @@ fn collect_modules(root: &Path) -> Result<Vec<Interface>, String> {
             }
         }
     }
-    let mut enum_bindings = BTreeSet::new();
     for interface in &interfaces {
-        for (ty, import) in &interface.imported_enums {
-            let source = &import.owner;
-            if !enum_bindings.insert((source, ty)) {
-                return Err(format!(
-                    "duplicate enum mapping for {source}.{ty}, reuse the existing alias"
-                ));
+        for target @ (source, ty) in &interface.imports {
+            if reexported.contains(target) {
+                continue;
             }
-        }
-        for (source, ty) in &interface.imports {
             let exported = interfaces.iter().any(|other| {
                 other
                     .owned_types
@@ -782,7 +834,6 @@ fn collect_modules(root: &Path) -> Result<Vec<Interface>, String> {
                     .any(|(owner, d)| owner == source && d.name == *ty)
                     || (other.name == *source
                         && (other.aliases.iter().any(|a| a.name == *ty)
-                            || other.imported_enums.contains_key(ty)
                             || other.structural.iter().any(|(owner, d)| {
                                 d.name == *ty
                                     && other.imports.contains(&(owner.clone(), ty.clone()))
@@ -796,10 +847,10 @@ fn collect_modules(root: &Path) -> Result<Vec<Interface>, String> {
                             })))
             });
             if !exported
-                && interface.imported_enums.get(ty).map(|i| &i.owner) != Some(source)
                 && !interface
-                    .mapped_imports
-                    .contains(&(source.clone(), ty.clone()))
+                    .value_imports
+                    .values()
+                    .any(|import| &import.owner == source && &import.name == ty)
             {
                 return Err(format!(
                     "{}: {source} does not export API value {ty}",
@@ -855,7 +906,15 @@ pub(crate) fn discover_with_resources(
     let interface = parse_api_interface(&file.items)?.unwrap_or_else(|| name.to_kebab_case());
     let names = Names::new(&format!("pumpkin_plugin_host::{name}"), &file.items);
     index_declarations(&mut declarations, &interface, &file.items, &names, None)?;
-    analyze(name, &file.items, None, names, None, &declarations)
+    analyze(
+        name,
+        &file.items,
+        None,
+        names,
+        None,
+        &declarations,
+        &mut BTreeSet::new(),
+    )
 }
 
 struct Resolver<'a> {
@@ -873,9 +932,8 @@ struct Resolver<'a> {
     mapped: BTreeSet<String>,
     aliases: Vec<Field>,
     mapped_resources: BTreeMap<String, String>,
-    mapped_imports: BTreeMap<String, (String, String)>,
+    value_imports: BTreeMap<String, ValueImport>,
     concrete_imports: Vec<(Type, String, String)>,
-    imported_enums: BTreeMap<String, EnumImport>,
     owned_records: BTreeSet<String>,
     resources: BTreeMap<String, String>,
 }
@@ -1204,16 +1262,16 @@ impl Resolver<'_> {
                         return Ok(Value::Scalar(path.into()));
                     }
                     (_, []) => {
-                        if let Some((module, name)) = self.mapped_imports.get(path) {
-                            if self.mapped.contains(path) {
+                        if let Some(import) = self.value_imports.get(path) {
+                            if import.mapped {
                                 return Ok(Value::Mapped {
-                                    module: Some(module.clone()),
-                                    name: name.clone(),
+                                    module: Some(import.owner.clone()),
+                                    name: import.name.clone(),
                                 });
                             }
                             return Ok(Value::Imported {
-                                module: module.clone(),
-                                name: name.clone(),
+                                module: import.owner.clone(),
+                                name: import.name.clone(),
                             });
                         }
                         if let Some(handle) = self.handles.get(path) {
@@ -1223,12 +1281,6 @@ impl Resolver<'_> {
                             });
                         }
                         if let Some(name) = self.values.get(path) {
-                            if let Some(import) = self.imported_enums.get(name) {
-                                return Ok(Value::Imported {
-                                    module: import.owner.clone(),
-                                    name: name.clone(),
-                                });
-                            }
                             if self.aliases.iter().any(|a| a.name == *name) {
                                 return Ok(Value::Alias(name.clone()));
                             }
@@ -1660,6 +1712,7 @@ fn analyze(
     names: Names,
     module_interfaces: Option<&BTreeMap<String, String>>,
     declarations: &Declarations,
+    enum_bindings: &mut BTreeSet<(String, String)>,
 ) -> Result<Interface, String> {
     if !valid_identifier(name) {
         return Err(format!("invalid interface name {name}"));
@@ -1685,10 +1738,9 @@ fn analyze(
         handles: BTreeMap::new(),
         mapped: BTreeSet::new(),
         aliases: Vec::new(),
-        mapped_imports: BTreeMap::new(),
+        value_imports: BTreeMap::new(),
         concrete_imports: Vec::new(),
         mapped_resources: BTreeMap::new(),
-        imported_enums: BTreeMap::new(),
         owned_records: BTreeSet::new(),
         resources: BTreeMap::new(),
     };
@@ -1696,6 +1748,7 @@ fn analyze(
     let mut reexports = BTreeSet::new();
     let mut import_aliases = BTreeSet::new();
     let mut import_targets = BTreeMap::new();
+    let mut imported_enums = BTreeMap::new();
     let mut types = Vec::new();
     let mut operations = Vec::new();
     let mut seen = BTreeSet::new();
@@ -1765,7 +1818,7 @@ fn analyze(
                 if opts.is_none() && !local_handle {
                     continue;
                 }
-                let mut opts = opts.unwrap_or_default();
+                let opts = opts.unwrap_or_default();
                 if local_handle && opts.import.is_some() {
                     return Err(format!("{id}: import conflicts with a local resource"));
                 }
@@ -1782,7 +1835,12 @@ fn analyze(
                 let target = (owner.clone(), wire.clone());
                 let declaration = declarations.get(&target);
                 if declaration == Some(&Declaration::Resource) {
-                    if opts.mapped || opts.structural || opts.constants.is_some() || opts.skip {
+                    if opts.mapped
+                        || opts.structural
+                        || opts.generate_from
+                        || opts.constants.is_some()
+                        || opts.skip
+                    {
                         return Err(format!("{id}: resource handles cannot use value mappings"));
                     }
                     if let Some(alias) = opts.alias {
@@ -1801,19 +1859,7 @@ fn analyze(
                     );
                     continue;
                 }
-                if opts.import.is_some()
-                    && opts.name.is_none()
-                    && !opts.mapped
-                    && opts.constants.is_none()
-                    && (declaration == Some(&Declaration::Value)
-                        || (declaration == Some(&Declaration::Enum)
-                            && external_target(&resolver.names.lower(&alias.ty)?).is_none()))
-                {
-                    opts.name = Some(local.1);
-                }
-                if let (Some(local), Some(source), Some(wire)) =
-                    (&opts.alias, &opts.import, &opts.name)
-                {
+                if let (Some(local), Some(source)) = (&opts.alias, &opts.import) {
                     if !seen.insert(local.clone()) {
                         return Err(format!("duplicate type {local}"));
                     }
@@ -1834,7 +1880,7 @@ fn analyze(
                     if !args.is_empty() {
                         return Err(format!("{id}: generic structural import"));
                     }
-                    let (Some(source), Some(wire)) = (&opts.import, &opts.name) else {
+                    let Some(source) = &opts.import else {
                         if !seen.insert(id.to_kebab_case()) {
                             return Err(format!("duplicate type {id}"));
                         }
@@ -1862,67 +1908,65 @@ fn analyze(
                         format!("{module}::{id}"),
                     ));
                 }
-                if let (Some(source), Some(wire)) = (&opts.import, &opts.name) {
-                    // Mapped aliases convert through adapters, not `From`.
-                    if !opts.mapped
-                        && let Some(path) = external_target(&resolver.names.lower(&alias.ty)?)
-                    {
-                        insert_import_target(
-                            &mut import_targets,
-                            path,
-                            (source.clone(), wire.to_kebab_case()),
-                        )?;
+                if let Some(source) = &opts.import {
+                    let path = format!("{module}::{id}");
+                    let name = wire.to_upper_camel_case();
+                    resolver.value_imports.insert(
+                        path,
+                        ValueImport {
+                            owner: source.clone(),
+                            name: name.clone(),
+                            mapped: opts.mapped,
+                        },
+                    );
+                    if opts.mapped {
+                        continue;
                     }
-                    if !opts.structural && !opts.mapped {
-                        let concrete = resolver.names.lower(&alias.ty)?;
-                        if matches!(&concrete,Type::Named{path,args} if path.contains("::") && !args.is_empty())
+                    let concrete = resolver.names.lower(&alias.ty)?;
+                    if opts.constants.is_none()
+                        && let Some(path) = external_target(&concrete)
+                    {
+                        insert_import_target(&mut import_targets, path, target.clone())?;
+                    }
+                    if opts.generate_from || opts.constants.is_some() {
+                        // The resolved WIT determines whether a structural or mapped alias is an enum.
+                        if let Some(Declaration::Converted { rust, target }) = declaration
+                            && let Type::Named { path, .. } = &concrete
+                            && (path == rust || target.as_ref() == Some(path))
                         {
-                            resolver.concrete_imports.push((
-                                concrete,
-                                source.clone(),
-                                wire.to_upper_camel_case(),
+                            return Err(format!(
+                                "{source}.{wire} already has generated conversions for {path}"
                             ));
                         }
+                        let constants = opts
+                            .constants
+                            .map(|path| (path, matches!(&*alias.ty, syn::Type::Reference(_))));
+                        if !enum_bindings.insert(target) {
+                            return Err(format!(
+                                "duplicate enum mapping for {source}.{wire}, declare generate_from or constants only once"
+                            ));
+                        }
+                        imported_enums.insert(
+                            id,
+                            EnumImport {
+                                name,
+                                owner: source.clone(),
+                                constants,
+                            },
+                        );
+                    } else if !opts.structural
+                        && matches!(&concrete, Type::Named { path, args } if path.contains("::") && !args.is_empty())
+                    {
+                        resolver
+                            .concrete_imports
+                            .push((concrete, source.clone(), name));
                     }
-                    resolver.mapped_imports.insert(
-                        format!("{module}::{id}"),
-                        (source.clone(), wire.to_upper_camel_case()),
-                    );
                 } else if opts.mapped {
                     resolver
                         .values
                         .insert(format!("{module}::{id}"), id.clone());
-                    if let Some(source) = opts.import {
-                        resolver
-                            .mapped_imports
-                            .insert(format!("{module}::{id}"), (source, id.clone()));
-                    } else {
-                        external_wit = true;
-                    }
+                    external_wit = true;
                     resolver.mapped.insert(format!("{module}::{id}"));
-                } else if let Some(source) = opts.import {
-                    resolver
-                        .values
-                        .insert(format!("{module}::{id}"), id.clone());
-                    let constants = opts
-                        .constants
-                        .map(|path| (path, matches!(&*alias.ty, syn::Type::Reference(_))));
-                    if constants.is_none()
-                        && let Some(path) = external_target(&resolver.names.lower(&alias.ty)?)
-                    {
-                        insert_import_target(
-                            &mut import_targets,
-                            path,
-                            (source.clone(), id.to_kebab_case()),
-                        )?;
-                    }
-                    resolver.imported_enums.insert(
-                        id,
-                        EnumImport {
-                            owner: source,
-                            constants,
-                        },
-                    );
                 } else if !opts.blocking
                     && !opts.skip
                     && opts.name.is_none()
@@ -2025,9 +2069,14 @@ fn analyze(
                     "{ident}: omit owner when declaring a type in its own interface"
                 ));
             }
-            resolver
-                .mapped_imports
-                .insert(format!("{module}::{ident}"), (owner.clone(), value.clone()));
+            resolver.value_imports.insert(
+                format!("{module}::{ident}"),
+                ValueImport {
+                    owner: owner.clone(),
+                    name: value.clone(),
+                    mapped: false,
+                },
+            );
             owned_type_owners.insert(value, owner);
             continue;
         }
@@ -2367,8 +2416,8 @@ fn analyze(
         external_wit,
         aliases: resolver.aliases,
         mapped_resources: resolver.mapped_resources,
-        mapped_imports: resolver.mapped_imports.into_values().collect(),
-        imported_enums: resolver.imported_enums,
+        value_imports: resolver.value_imports,
+        imported_enums,
         import_targets,
         handles: resolver.handles,
         handle_imports: handles,

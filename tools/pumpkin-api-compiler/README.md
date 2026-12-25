@@ -63,7 +63,7 @@ renames it in the consuming WIT interface. The last example corresponds to
 `use %world.{%world as dimension};`. A handle keeps its original owner even
 when renamed. Local handles need no WIT `use`.
 
-For values, an unnamed import of an external Rust enum generates case conversions.
-Use a named import for existing `From` conversions, `structural` to check a record
-against its WIT layout, or `mapped` for a custom adapter. A resource's `mapped`
-option belongs on its defining impl.
+Value imports reuse existing `From` implementations. Put `generate_from` on one
+import to generate both directions for a matching enum. Use `structural` for
+record layout checks and `mapped` for custom adapters. For two Rust enums with
+matching unit variants, use `#[api(mirror = BossbarColor)]`.

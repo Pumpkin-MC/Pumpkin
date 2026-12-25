@@ -8,13 +8,13 @@ pub const API_SINCE: &str = "0.1.0";
 
 #[api(import = "server")]
 pub type Server = Arc<pumpkin_core::server::Server>;
-#[api(import = "event", name = "event-type")]
+#[api(import = "event")]
 pub type EventType = &'static str;
-#[api(import = "event", name = "event-priority")]
+#[api(import = "event")]
 pub type EventPriority = pumpkin_core::plugin::api::events::EventPriority;
 #[api(import = "command")]
 pub type Command = crate::command::Command;
-#[api(import = "player", name = "java-minecraft-version")]
+#[api(import = "player")]
 pub type JavaMinecraftVersion = pumpkin_util::version::JavaMinecraftVersion;
 
 /// Verified marketplace metadata for signed plugins.

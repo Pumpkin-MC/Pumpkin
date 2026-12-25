@@ -609,7 +609,7 @@ fn record_cannot_use_automatic_enum_mapping() -> Result<()> {
     let module = api::discover(
         "locations",
         r#"
-        #[api(import = "common")]
+        #[api(import = "common", generate_from)]
         pub type Position = Coordinates;
         #[api]
         pub fn spawn() -> Position {}

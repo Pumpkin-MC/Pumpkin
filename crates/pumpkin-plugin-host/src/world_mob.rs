@@ -190,7 +190,7 @@ impl From<DyeColor> for u8 {
 }
 
 /// Villager profession identifiers.
-#[api(mirror = "InternalVillagerProfession")]
+#[api(mirror = InternalVillagerProfession)]
 #[derive(Clone, Copy)]
 pub enum VillagerProfession {
     None,

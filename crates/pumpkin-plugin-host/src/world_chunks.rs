@@ -28,7 +28,7 @@ pub type World = Arc<CoreWorld>;
 pub type Entity = Arc<dyn EntityBase>;
 pub type Chunk = (Arc<CoreWorld>, Weak<ChunkData>);
 pub type WorldBorder = Arc<CoreWorld>;
-#[api(import = "biomes", name = "biome")]
+#[api(import = "biomes")]
 pub type Biome = BiomeIndex;
 #[api(import = "block-entity", mapped)]
 pub type BlockEntityType = crate::block_entity::BlockEntityType;

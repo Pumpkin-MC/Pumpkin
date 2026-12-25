@@ -15,13 +15,13 @@ pub const API_REEXPORTS: &[&str] = &["common.nbt-entry", "common.nbt-tree", "com
 
 #[api(import = "attributes", constants = pumpkin_data::attributes::Attributes)]
 pub type Attribute = &'static pumpkin_data::attributes::Attributes;
-#[api(import = "attributes", name = "attribute-modifier")]
+#[api(import = "attributes")]
 pub type AttributeModifier = pumpkin_core::entity::attributes::Modifier;
-#[api(import = "data-components")]
+#[api(import = "data-components", generate_from)]
 pub type DataComponent = pumpkin_data::data_component::DataComponent;
-#[api(import = "enchantments", name = "enchantment")]
-pub type Enchantment = &'static pumpkin_data::Enchantment;
 #[api(import = "enchantments")]
+pub type Enchantment = &'static pumpkin_data::Enchantment;
+#[api(import = "enchantments", generate_from)]
 pub type AttributeModifierSlot = pumpkin_data::enchantment::AttributeModifierSlot;
 #[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;

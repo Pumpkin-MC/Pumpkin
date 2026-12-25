@@ -15,7 +15,7 @@ pub type Player = Arc<pumpkin_core::entity::player::Player>;
 pub type TextComponent = pumpkin_util::text::TextComponent;
 
 /// Represents the color of a boss bar.
-#[api(mirror = "BossbarColor")]
+#[api(mirror = BossbarColor)]
 #[derive(Clone, Copy)]
 pub enum BossBarColor {
     Pink,

@@ -3,7 +3,7 @@ use pumpkin_macros::api;
 
 pub const API_SINCE: &str = "0.1.0";
 
-#[api(mirror = "EffectType")]
+#[api(mirror = EffectType)]
 #[derive(Clone, Copy)]
 pub enum StatusEffectType {
     Speed,

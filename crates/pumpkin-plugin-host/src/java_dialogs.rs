@@ -134,7 +134,7 @@ pub enum LinkLabel {
 }
 
 /// Built-in link types recognized by the Java Edition client.
-#[api(mirror = "pumpkin_protocol::LinkType")]
+#[api(mirror = pumpkin_protocol::LinkType)]
 pub enum LinkType {
     BugReport,
     CommunityGuidelines,

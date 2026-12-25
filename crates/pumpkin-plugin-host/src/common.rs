@@ -120,7 +120,7 @@ pub enum ClickType {
 }
 
 /// Represents the various poses an entity can be in.
-#[api(mirror = "pumpkin_data::entity::EntityPose")]
+#[api(mirror = pumpkin_data::entity::EntityPose)]
 #[derive(Clone, Copy)]
 pub enum EntityPose {
     Standing,

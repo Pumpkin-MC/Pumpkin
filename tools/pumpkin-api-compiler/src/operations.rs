@@ -2105,7 +2105,8 @@ pub(crate) fn imported_enums(
     for (owner, def) in &api.structural {
         check_structural(package, owner, def)?;
     }
-    for (name, import) in &api.imported_enums {
+    for (rust, import) in &api.imported_enums {
+        let name = &import.name;
         let module = &import.owner;
         let iface = package
             .interfaces
@@ -2127,7 +2128,8 @@ pub(crate) fn imported_enums(
         let owner = format_ident!("{}", module.to_snake_case());
         let ty = format_ident!("{name}");
         let wire = quote!(crate::pumpkin::plugin::#owner::#ty);
-        let host = quote!(#source::#ty);
+        let rust = format_ident!("{rust}");
+        let host = quote!(#source::#rust);
         if let Some((path, borrowed)) = &import.constants {
             let namespace = syn::parse_str::<syn::Path>(path).map_err(|e| e.to_string())?;
             let borrow = borrowed.then(|| quote!(&));

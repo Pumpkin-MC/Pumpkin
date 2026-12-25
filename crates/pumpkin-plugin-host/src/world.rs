@@ -63,19 +63,19 @@ pub type NbtInput = crate::item_stack::NbtInput;
 #[api(import = "common", name = "nbt-tree")]
 pub type NbtOutput = crate::item_stack::NbtOutput;
 
-#[api(import = "particles", name = "particle")]
+#[api(import = "particles")]
 pub type Particle = HostResult<pumpkin_data::particle::Particle, String>;
-#[api(import = "sounds", name = "sound")]
-pub type Sound = HostResult<pumpkin_data::sound::Sound, String>;
 #[api(import = "sounds")]
+pub type Sound = HostResult<pumpkin_data::sound::Sound, String>;
+#[api(import = "sounds", generate_from)]
 pub type SoundCategory = pumpkin_data::sound::SoundCategory;
-#[api(import = "entity-types", name = "entity-type")]
+#[api(import = "entity-types")]
 pub type EntityType = EntityTypeIndex;
-#[api(import = "biomes", name = "biome")]
+#[api(import = "biomes")]
 pub type Biome = BiomeIndex;
-#[api(import = "game-rules", name = "game-rule")]
+#[api(import = "game-rules")]
 pub type GameRule = pumpkin_data::game_rules::GameRule;
-#[api(import = "game-rules", name = "game-rule-value")]
+#[api(import = "game-rules")]
 pub type GameRuleValue = pumpkin_data::game_rules::GameRuleValue<i64, bool>;
 #[api(import = "block-entity", mapped)]
 pub type BlockEntityType = crate::block_entity::BlockEntityType;
@@ -191,7 +191,7 @@ pub trait GeneratorBackend: Send + Sync {
 }
 
 /// Defines how an explosion interacts with blocks in the world.
-#[api(mirror = "InternalExplosionInteraction")]
+#[api(mirror = InternalExplosionInteraction)]
 #[derive(Clone, Copy)]
 pub enum ExplosionInteraction {
     /// No interaction with blocks.
@@ -262,7 +262,7 @@ impl From<(Entity, Vector3<f64>, f64)> for RayTraceEntityResult {
 }
 
 /// World difficulty level.
-#[api(mirror = "pumpkin_util::Difficulty")]
+#[api(mirror = pumpkin_util::Difficulty)]
 #[derive(Clone, Copy)]
 pub enum WorldDifficulty {
     Peaceful,
@@ -272,7 +272,7 @@ pub enum WorldDifficulty {
 }
 
 /// Heightmap type for querying column surface heights.
-#[api(mirror = "ChunkHeightmapType")]
+#[api(mirror = ChunkHeightmapType)]
 #[derive(Clone, Copy)]
 pub enum HeightmapType {
     WorldSurface,
@@ -293,7 +293,7 @@ pub struct WorldSpawnLocation {
 }
 
 /// Represents a cardinal direction or block face.
-#[api(mirror = "InternalBlockDirection")]
+#[api(mirror = InternalBlockDirection)]
 #[derive(Clone, Copy)]
 pub enum BlockDirection {
     Down,

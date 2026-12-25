@@ -745,7 +745,7 @@ fn external_fields_require_one_exact_concrete_mapping() -> Result<(), Box<dyn st
     let input = r#"
         #[api(import = "coords", name = "position")]
         pub type Position = crate::geometry::Point<f64>;
-        #[api(import = "shapes", name = "shape", structural)]
+        #[api(import = "shapes", structural)]
         pub type Shape = crate::geometry::Shape;
         #[api] pub fn draw(value: Shape) {}
     "#;
@@ -1048,8 +1048,8 @@ fn aliased_imports_keyword_methods_and_resource_lists() {
     let api = discover(
         "realm",
         r#"
-        #[api(import = "packets", name = "clientbound-packet", alias = "java-packet", mapped)]
-        pub type JavaPacket = Packet;
+        #[api(import = "packets", alias = "java-packet", mapped)]
+        pub type ClientboundPacket = Packet;
         #[api(import = "other-packets", name = "clientbound-packet", alias = "bedrock-packet", mapped)]
         pub type BedrockPacket = Packet;
         pub struct Realm;
@@ -1059,7 +1059,7 @@ fn aliased_imports_keyword_methods_and_resource_lists() {
             pub fn all() -> Vec<Realm> { vec![] }
         }
         #[api]
-        pub async fn send(java: JavaPacket, bedrock: BedrockPacket) {}
+        pub async fn send(java: ClientboundPacket, bedrock: BedrockPacket) {}
         "#,
     )
     .unwrap();
@@ -1270,4 +1270,253 @@ fn renamed_handles_keep_their_owner_when_projecting_methods() {
             .find_map(|op| op.resource_method.clone()),
         Some(("storage".into(), "file".into()))
     );
+}
+
+#[test]
+fn mirror_requires_a_rust_path() {
+    for path in ["Color", "core_types::colors::Color"] {
+        let source = format!("#[api(mirror = {path})] pub enum Tint {{ Red }}");
+        discover("colors", &source).unwrap();
+    }
+    for path in ["\"Color\"", "42", "colors::", "Color<u8>", "Color::<u8>"] {
+        let source = format!("#[api(mirror = {path})] pub enum Tint {{ Red }}");
+        assert!(
+            discover("colors", &source)
+                .unwrap_err()
+                .contains("mirror expects a Rust path")
+        );
+    }
+}
+
+#[test]
+fn enum_conversions_are_declared_once_across_imports() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(root.join("lib.rs"), "pub mod event_types; pub mod gui;")?;
+    fs::write(
+        root.join("event_types.rs"),
+        r#"
+        #[api(import = "screens", generate_from)]
+        pub type Screen = pumpkin_data::screen::WindowType;
+    "#,
+    )?;
+    let gui = root.join("gui.rs");
+    let mut package = Resolve::default();
+    package.push_str(
+        "screens.wit",
+        "package test:gui; interface screens { enum screen { chest, furnace } }",
+    )?;
+    fs::write(
+        &gui,
+        r#"
+        #[api(import = "screens")]
+        pub type Screen = crate::event_types::Screen;
+        #[api] pub fn open(screen: Screen) {}
+    "#,
+    )?;
+    let modules = collect(root)?;
+    assert_eq!(
+        modules[1].imports,
+        [("screens".into(), "Screen".into())].into()
+    );
+    let glue = operations::imported_enums(&modules[0], &package)?.to_string();
+    assert_eq!(glue.matches("impl From").count(), 2);
+    assert!(operations::imported_enums(&modules[1], &package)?.is_empty());
+
+    fs::write(
+        gui,
+        r#"#[api(import = "screens", generate_from)] pub type Screen = external::Other;"#,
+    )?;
+    assert!(
+        collect(root)
+            .unwrap_err()
+            .contains("duplicate enum mapping")
+    );
+    Ok(())
+}
+
+#[test]
+fn wit_names_are_independent_of_from_generation() -> Result<(), Box<dyn std::error::Error>> {
+    let mut package = Resolve::default();
+    package.push_str(
+        "common.wit",
+        "package test:colors; interface common { enum named-color { red, blue } }",
+    )?;
+    for (rust, name) in [
+        ("NamedColor", ""),
+        ("NamedColor", r#", name = "named-color""#),
+        ("Tint", r#", name = "named-color""#),
+    ] {
+        for mode in ["", ", generate_from"] {
+            let api = discover(
+                "text",
+                &format!(
+                    r#"
+                #[api(import = "common"{name}{mode})] pub type {rust} = color::NamedColor;
+                #[api] pub fn paint(color: {rust}) {{}}
+            "#
+                ),
+            )?;
+            assert_eq!(
+                api.import_targets["color::NamedColor"],
+                ("common".into(), "named-color".into())
+            );
+            assert_eq!(api.imports, [("common".into(), "NamedColor".into())].into());
+            let glue = operations::imported_enums(&api, &package)?.to_string();
+            if mode.is_empty() {
+                assert!(glue.is_empty());
+            } else {
+                assert!(glue.contains(&format!("text :: {rust}")));
+                assert!(glue.contains("common :: NamedColor"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn conversion_only_enums_can_share_a_name_across_interfaces()
+-> Result<(), Box<dyn std::error::Error>> {
+    let api = discover(
+        "events",
+        r#"
+        #[api(import = "left", name = "state", generate_from)]
+        pub type LeftState = native::LeftState;
+        #[api(import = "right", name = "state", generate_from)]
+        pub type RightState = native::RightState;
+    "#,
+    )?;
+    let mut package = Resolve::default();
+    package.push_str(
+        "states.wit",
+        "package test:states;
+        interface left { enum state { open } }
+        interface right { enum state { connected } }",
+    )?;
+    let glue = operations::imported_enums(&api, &package)?.to_string();
+    assert!(glue.contains("left :: State > for pumpkin_plugin_host :: events :: LeftState"));
+    assert!(glue.contains("right :: State > for pumpkin_plugin_host :: events :: RightState"));
+    Ok(())
+}
+
+#[test]
+fn rust_only_aliases_are_not_implicitly_exported() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    for (ty, provider) in [
+        (
+            "Packet",
+            r#"
+            #[api(import = "packets", mapped)] pub type Packet = Option<Bytes>;
+            #[api] pub async fn receive(packet: Packet) {}
+        "#,
+        ),
+        (
+            "NbtOutput",
+            r#"
+            #[api(import = "common", name = "nbt-tree")] pub type NbtOutput = native::NbtTag;
+            #[api] pub fn read() -> NbtOutput {}
+        "#,
+        ),
+        (
+            "Hand",
+            r#"#[api(import = "common")] pub type Hand = native::Hand;"#,
+        ),
+        (
+            "Pose",
+            r#"
+            #[api(owner = "common")] pub enum Pose { Standing }
+            #[api] pub fn refresh() {}
+        "#,
+        ),
+    ] {
+        fs::write(
+            root.join("lib.rs"),
+            format!(
+                r#"
+            pub mod provider {{ {provider} }}
+            pub mod consumer {{
+                #[api] pub async fn send(value: crate::provider::{ty}) {{}}
+            }}
+        "#
+            ),
+        )?;
+        assert!(
+            collect(root)
+                .unwrap_err()
+                .contains(&format!("provider does not export API value {ty}"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn host_enum_conversions_cannot_be_generated_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("lib.rs"),
+        r#"
+        pub mod common {
+            #[api] pub enum Pose { Standing, Swimming }
+        }
+        pub mod player {
+            #[api(import = "common", generate_from)] pub type Pose = crate::common::Pose;
+        }
+    "#,
+    )
+    .unwrap();
+    assert!(
+        collect(root)
+            .unwrap_err()
+            .contains("common.pose already has generated conversions")
+    );
+}
+
+#[test]
+fn imported_enum_cases_are_checked_against_the_resolved_wit()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(
+        root.join("lib.rs"),
+        "pub mod native; pub mod common; pub mod events;",
+    )?;
+    fs::write(root.join("native.rs"), "pub enum Hand { Left, Right }")?;
+    fs::write(
+        root.join("common.rs"),
+        r#"
+        #[api(structural)] pub type Hand = crate::native::Hand;
+        #[api(mapped)] pub type Mode = native::Mode;
+    "#,
+    )?;
+    fs::write(
+        root.join("events.rs"),
+        r#"
+        #[api(import = "common", name = "hand", constants = external::Hands)]
+        pub type Side = &'static external::Hands;
+        #[api(import = "common", generate_from)] pub type Mode = external::Mode;
+    "#,
+    )?;
+    let modules = collect(root)?;
+    let mut package = Resolve::default();
+    package.push_str(
+        "common.wit",
+        "package test:values;
+        interface common { enum hand { left, right } enum mode { easy, hard } }",
+    )?;
+    let glue = operations::imported_enums(&modules[1], &package)?.to_string();
+    assert!(glue.contains("& external :: Hands :: LEFT"));
+    assert!(glue.contains("events :: Mode :: Hard"));
+
+    fs::write(
+        root.join("events.rs"),
+        r#"#[api(import = "common", generate_from)] pub type Hand = crate::native::Hand;"#,
+    )?;
+    assert!(
+        collect(root)
+            .unwrap_err()
+            .contains("common.hand already has generated conversions")
+    );
+    Ok(())
 }

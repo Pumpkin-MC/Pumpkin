@@ -18,11 +18,11 @@ const SEE_FRIENDLY_INVISIBLES: i8 = 0x02;
 
 #[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
-#[api(import = "common", name = "named-color")]
+#[api(import = "common")]
 pub type NamedColor = crate::text::NamedColor;
 
 /// How the client draws an objective score.
-#[api(mirror = "pumpkin_protocol::java::client::play::RenderType")]
+#[api(mirror = pumpkin_protocol::java::client::play::RenderType)]
 #[derive(Clone, Copy)]
 pub enum RenderType {
     Integer,

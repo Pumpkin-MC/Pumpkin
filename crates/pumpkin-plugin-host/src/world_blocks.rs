@@ -14,7 +14,7 @@ use pumpkin_world::world::BlockFlags as InternalBlockFlags;
 pub const API_INTERFACE: &str = "world";
 
 /// Defines how a block reacts when pushed by a piston.
-#[api(mirror = "InternalPistonBehavior")]
+#[api(mirror = InternalPistonBehavior)]
 #[derive(Clone, Copy)]
 pub enum PistonBehavior {
     /// Normal behavior; the block can be pushed and pulled.
@@ -99,7 +99,7 @@ pub struct BoundingBox {
 }
 
 /// Musical instruments used by note blocks.
-#[api(mirror = "InternalNoteblockInstrument")]
+#[api(mirror = InternalNoteblockInstrument)]
 #[derive(Clone, Copy)]
 pub enum NoteblockInstrument {
     Harp,

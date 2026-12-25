@@ -3,7 +3,7 @@ use pumpkin_util::translation::{add_translation_file, get_translation};
 
 pub const API_SINCE: &str = "0.1.0";
 
-#[api(import = "common", name = "locale")]
+#[api(import = "common")]
 pub type Locale = pumpkin_util::translation::Locale;
 
 /// Looks up a key such as `shop:welcome` without regard to case. If the

@@ -16,7 +16,7 @@ pub const API_SINCE: &str = "0.1.0";
 
 #[api(import = "item-stack")]
 pub type ItemStack = crate::item_stack::SharedStack;
-#[api(import = "common", name = "hand")]
+#[api(import = "common")]
 pub type Hand = crate::event_types::Hand;
 
 #[derive(Clone)]

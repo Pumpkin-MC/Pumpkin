@@ -136,19 +136,19 @@ pub type JavaPacket = Option<Bytes>;
     mapped
 )]
 pub type BedrockPacket = Option<Bytes>;
-#[api(import = "damage-types", name = "damage-type")]
+#[api(import = "damage-types")]
 pub type DamageType = pumpkin_data::damage::DamageType;
-#[api(import = "statistics")]
+#[api(import = "statistics", generate_from)]
 pub type StatisticCategory = pumpkin_data::statistic::StatisticCategory;
-#[api(import = "statistics")]
+#[api(import = "statistics", generate_from)]
 pub type CustomStatistic = pumpkin_data::statistic::CustomStatistic;
-#[api(import = "sounds", name = "sound")]
+#[api(import = "sounds")]
 pub type Sound = crate::world::Sound;
-#[api(import = "sounds", name = "sound-category")]
+#[api(import = "sounds")]
 pub type SoundCategory = pumpkin_data::sound::SoundCategory;
-#[api(import = "particles", name = "particle")]
+#[api(import = "particles")]
 pub type Particle = crate::world::Particle;
-#[api(import = "entity-statuses")]
+#[api(import = "entity-statuses", generate_from)]
 pub type EntityStatus = pumpkin_data::entity_status::EntityStatus;
 
 fn lock_ignore_poison<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -156,7 +156,7 @@ fn lock_ignore_poison<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Represents per-player weather condition overrides.
-#[api(mirror = "pumpkin_core::entity::player::PlayerWeather")]
+#[api(mirror = pumpkin_core::entity::player::PlayerWeather)]
 #[derive(Clone, Copy)]
 pub enum PlayerWeather {
     Clear,
@@ -179,7 +179,7 @@ pub enum ProjectileType {
 }
 
 /// Types of clientbound game events.
-#[api(mirror = "pumpkin_protocol::java::client::play::GameEvent")]
+#[api(mirror = pumpkin_protocol::java::client::play::GameEvent)]
 #[derive(Clone, Copy)]
 pub enum ClientGameEvent {
     NoRespawnBlockAvailable,
@@ -199,7 +199,7 @@ pub enum ClientGameEvent {
 }
 
 /// Built-in known server link types displayed in the client Escape pause menu.
-#[api(mirror = "pumpkin_protocol::LinkType")]
+#[api(mirror = pumpkin_protocol::LinkType)]
 #[derive(Clone, Copy)]
 pub enum KnownServerLink {
     BugReport,
@@ -828,7 +828,7 @@ pub struct JavaPlayerSettings {
 }
 
 /// The chat visibility settings for a player.
-#[api(mirror = "pumpkin_core::entity::player::ChatMode")]
+#[api(mirror = pumpkin_core::entity::player::ChatMode)]
 #[derive(Clone, Copy)]
 pub enum ChatMode {
     /// Chat is fully enabled.

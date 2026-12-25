@@ -7,7 +7,7 @@ use tokio::sync::Mutex;
 pub const API_SINCE: &str = "0.1.0";
 pub const API_REEXPORTS: &[&str] = &["common.click-type"];
 
-#[api(import = "screens", name = "screen")]
+#[api(import = "screens")]
 pub type Screen = crate::event_types::Screen;
 #[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;

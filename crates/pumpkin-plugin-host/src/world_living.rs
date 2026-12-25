@@ -23,11 +23,11 @@ pub type ItemStack = crate::item_stack::SharedStack;
 #[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
 
-#[api(import = "attributes", name = "attribute")]
+#[api(import = "attributes")]
 pub type Attribute = crate::item_stack::Attribute;
-#[api(import = "attributes", name = "attribute-modifier")]
+#[api(import = "attributes")]
 pub type AttributeModifier = pumpkin_core::entity::attributes::Modifier;
-#[api(import = "damage-types", name = "damage-type")]
+#[api(import = "damage-types")]
 pub type DamageType = pumpkin_data::damage::DamageType;
 
 /// Equipment slots available on living entities (mobs, armor stands, players).

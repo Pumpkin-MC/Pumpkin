@@ -54,15 +54,15 @@ pub type World = Arc<pumpkin_core::world::World>;
 pub type Player = Arc<pumpkin_core::entity::player::Player>;
 #[api(import = "block-entity")]
 pub type CommandBlockEntity = Arc<pumpkin_core::block::entities::command_block::CommandBlockEntity>;
-#[api(import = "common", name = "position")]
+#[api(import = "common")]
 pub type Position = (f64, f64, f64);
-#[api(import = "common", name = "block-pos")]
+#[api(import = "common")]
 pub type BlockPos = crate::common::BlockPos;
-#[api(import = "common", name = "locale")]
+#[api(import = "common")]
 pub type Locale = pumpkin_util::translation::Locale;
-#[api(import = "common", name = "game-mode")]
+#[api(import = "common")]
 pub type GameMode = pumpkin_util::GameMode;
-#[api(import = "server", name = "difficulty")]
+#[api(import = "server")]
 pub type Difficulty = pumpkin_util::Difficulty;
 #[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
@@ -319,7 +319,7 @@ pub enum CommandSenderType {
     Dummy,
 }
 
-#[api(mirror = "pumpkin_util::PermissionLvl")]
+#[api(mirror = pumpkin_util::PermissionLvl)]
 #[derive(Clone, Copy)]
 pub enum PermissionLevel {
     Zero,
@@ -490,7 +490,7 @@ pub enum Arg {
     EntityAnchor(EntityAnchor),
 }
 
-#[api(mirror = "pumpkin_core::world::bossbar::BossbarColor")]
+#[api(mirror = pumpkin_core::world::bossbar::BossbarColor)]
 #[derive(Clone, Copy)]
 pub enum BossbarColor {
     Pink,
@@ -502,7 +502,7 @@ pub enum BossbarColor {
     White,
 }
 
-#[api(mirror = "pumpkin_core::world::bossbar::BossbarDivisions")]
+#[api(mirror = pumpkin_core::world::bossbar::BossbarDivisions)]
 #[derive(Clone, Copy)]
 pub enum BossbarStyle {
     NoDivision,
@@ -527,7 +527,7 @@ pub enum SoundCategory {
     Voice,
 }
 
-#[api(mirror = "pumpkin_core::command::argument_types::entity_anchor::EntityAnchor")]
+#[api(mirror = pumpkin_core::command::argument_types::entity_anchor::EntityAnchor)]
 #[derive(Clone, Copy)]
 pub enum EntityAnchor {
     Eyes,

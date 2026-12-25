@@ -211,7 +211,7 @@ impl BlockEntityType {
     }
 }
 
-#[api(mirror = "InternalDyeColor")]
+#[api(mirror = InternalDyeColor)]
 #[derive(Clone, Copy)]
 pub enum DyeColor {
     White,

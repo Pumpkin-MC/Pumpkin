@@ -1161,14 +1161,39 @@ pub fn translate_java(input: TokenStream) -> TokenStream {
 /// Use `#[api(method = "custom_name")]` to override the method name without
 /// changing the interface function or its WIT signature.
 ///
-/// On a unit enum, `#[api(mirror = "path::To::Enum")]` also implements `From` both
+/// On an import, `name` overrides the source WIT name. Add `generate_from`
+/// once per imported enum to generate both conversions in the Wasm host.
+/// Other imports reuse existing conversions.
+///
+/// On a unit enum, `#[api(mirror = path::To::Enum)]` also implements `From` both
 /// ways with an enum that has exactly the same variant names.
+///
+/// ```
+/// use pumpkin_macros::api;
+/// mod native { pub enum Color { Red, Blue } }
+/// use native::Color;
+///
+/// #[api(mirror = Color)]
+/// enum Local { Red, Blue }
+/// #[api(mirror = native::Color)]
+/// enum Qualified { Red, Blue }
+///
+/// assert!(matches!(Color::from(Local::from(Color::Red)), Color::Red));
+/// assert!(matches!(Qualified::from(Color::from(Qualified::Blue)), Qualified::Blue));
+/// ```
 #[proc_macro_attribute]
 pub fn api(args: TokenStream, item: TokenStream) -> TokenStream {
     let mut mirror = None;
     let parser = syn::meta::parser(|meta| {
         if meta.path.is_ident("mirror") {
-            mirror = Some(meta.value()?.parse::<syn::LitStr>()?.parse::<syn::Path>()?);
+            let input = meta.value()?;
+            let path = syn::Path::parse_mod_style(input).map_err(|_| {
+                meta.error("mirror expects a Rust path, such as mirror = module::Enum")
+            })?;
+            if input.peek(syn::Token![<]) {
+                return Err(meta.error("mirror expects a Rust path without generic arguments"));
+            }
+            mirror = Some(path);
         } else if meta.input.peek(Token![=]) {
             meta.value()?.parse::<Expr>()?;
         } else if meta.input.peek(syn::token::Paren) {

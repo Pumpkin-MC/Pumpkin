@@ -4,7 +4,7 @@ use pumpkin_util::PermissionLvl;
 pub const API_SINCE: &str = "0.1.0";
 
 /// A player's permission level, from normal player to server owner.
-#[api(mirror = "PermissionLvl")]
+#[api(mirror = PermissionLvl)]
 #[derive(Clone, Copy)]
 pub enum PermissionLevel {
     /// Normal player.
