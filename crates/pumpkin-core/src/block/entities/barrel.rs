@@ -133,6 +133,10 @@ impl BlockEntity for BarrelBlockEntity {
         self.metadata.get_custom_name()
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn set_world(&self, world: Weak<World>) {
         *self
             .world
