@@ -1519,6 +1519,7 @@ fn constant_key(object: &Object) -> Option<u64> {
         Object::ModBlock(index) => index.hash(&mut hasher),
         Object::Item(item) => item.id.hash(&mut hasher),
         Object::Fluid(fluid) => fluid.id.hash(&mut hasher),
+        Object::Sound(sound) => (*sound as u16).hash(&mut hasher),
         Object::Direction(side) => (*side as u8).hash(&mut hasher),
         Object::Axis(axis) | Object::Plane(axis) => axis.hash(&mut hasher),
         Object::AxisDirection(positive) => positive.hash(&mut hasher),
@@ -2683,7 +2684,8 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
 /// block it looks at, answered before the
 /// stages, which cost microseconds each: no stage answers them otherwise for these receivers.
 /// `None` goes on through the stages.
-fn hot(class: &str, name: &str, this: Option<&Object>, arguments: &[i64]) -> Option<i64> {
+fn hot(slot: &HostSlot, class: &str, this: Option<&Object>, arguments: &[i64]) -> Option<i64> {
+    let name = slot.name.as_str();
     Some(match (class, name, this) {
         ("Direction", "instanceof", Some(this)) => matches!(this, Object::Direction(_)).into(),
         ("Direction", "name", Some(Object::Direction(side))) => direction_name(*side),
@@ -2730,6 +2732,19 @@ fn hot(class: &str, name: &str, this: Option<&Object>, arguments: &[i64]) -> Opt
             }
         }
         ("BlockState", "instanceof", Some(Object::State(_))) => 1,
+        ("Block" | "BlockBehaviour", "instanceof", Some(Object::Block(_))) => 1,
+        // A vanilla block's class and interfaces below `Block`, as 26.3 makes it.
+        (_, "instanceof", Some(Object::Block(block))) if slot.class.starts_with("net/minecraft/world/level/block/") => {
+            block_classes(block.name).contains(&class).into()
+        }
+        ("ServerLevel" | "Level", "getGameTime", Some(Object::World(world))) => world.get_world_age(),
+        ("ServerLevel" | "Level", "dimensionType", Some(Object::World(world))) => add(Object::LevelDimension(world.clone())),
+        ("FluidState", "isEmpty", Some(Object::FluidState(fluid))) => {
+            (fluid.id == pumpkin_data::fluid::Fluid::EMPTY.id).into()
+        }
+        ("FluidState", "getType", Some(Object::FluidState(fluid))) => {
+            constant(Object::Fluid(fluid), |known| matches!(known, Object::Fluid(other) if other.id == fluid.id))
+        }
         ("BlockState", "isAir", Some(Object::State(id))) => BlockStateId::from_raw(*id)?.to_state().is_air().into(),
         ("BlockState" | "BlockBehaviour$BlockStateBase", "getFluidState", Some(Object::State(id))) => {
             add(Object::FluidState(fluid_of(BlockStateId::from_raw(*id)?)))
@@ -2872,7 +2887,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     if slot.class.starts_with("org/graalvm/polyglot/") {
         return polyglot::serve(class, name, this.as_ref(), arguments);
     }
-    if let Some(answer) = hot(class, name, this.as_ref(), arguments) {
+    if let Some(answer) = hot(slot, class, this.as_ref(), arguments) {
         return Some(answer);
     }
     if let Some(answer) = blocks::serve((class, name, &slot.descriptor), this.as_ref(), arguments) {
@@ -3098,14 +3113,6 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         .into(),
         ("BlockState", "instanceof") => matches!(this, Some(Object::State(_))).into(),
         ("Block", "instanceof") => matches!(this, Some(Object::Block(_) | Object::ModBlock(_))).into(),
-        // A vanilla block's class and interfaces below `Block`, as 26.3 makes it.
-        (_, "instanceof")
-            if slot.class.starts_with("net/minecraft/world/level/block/")
-                && matches!(this, Some(Object::Block(_))) =>
-        {
-            let Some(Object::Block(block)) = this else { return None };
-            block_classes(block.name).contains(&class).into()
-        }
         ("Heightmap$Types", field) if field.starts_with("static.") => {
             let Some(name) = HEIGHTMAP_TYPES.iter().find(|name| **name == &field[7..]) else {
                 return None;
@@ -3152,16 +3159,6 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         ("FluidState", "getAmount") => match this? {
             Object::FluidState(fluid) if fluid.id == pumpkin_data::fluid::Fluid::EMPTY.id => 0,
             Object::FluidState(fluid) => 7 + i64::from([pumpkin_data::fluid::Fluid::WATER.id, pumpkin_data::fluid::Fluid::LAVA.id].contains(&fluid.id)),
-            _ => return None,
-        },
-        ("FluidState", "isEmpty") => match this? {
-            Object::FluidState(fluid) => (fluid.id == pumpkin_data::fluid::Fluid::EMPTY.id).into(),
-            _ => return None,
-        },
-        ("FluidState", "getType") => match this? {
-            Object::FluidState(fluid) => {
-                constant(Object::Fluid(fluid), |known| matches!(known, Object::Fluid(other) if other.id == fluid.id))
-            }
             _ => return None,
         },
         ("ServerLevel" | "Level", "scheduleTick") if slot.descriptor.contains("block/Block;I)") => {
@@ -5149,7 +5146,6 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             world.set_block_state(&pos, new, flags(3 | if arguments[1] != 0 { 64 } else { 0 }));
             (old != new).into()
         }
-        ("ServerLevel" | "Level", "dimensionType") => add(Object::LevelDimension(world(this)?)),
         (
             "DimensionType",
             "ultraWarm" | "natural" | "piglinSafe" | "bedWorks" | "hasRaids" | "ambientLight" | "hasCeiling" | "hasSkyLight"
@@ -6462,4 +6458,27 @@ fn loaded_mods() -> &'static std::collections::BTreeSet<String> {
             .map(|dir| pumpkin_hybrid_compat::jar_reader::fabric_mod_ids(&dir.join("mods")))
             .unwrap_or_default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_vanilla_block_is_of_its_classes() {
+        let is = |class: &str| {
+            let slot = HostSlot {
+                class: format!("net/minecraft/world/level/{class}"),
+                name: "instanceof".to_owned(),
+                descriptor: "()Z".to_owned(),
+            };
+            let simple = class.rsplit('/').next().unwrap_or_default();
+            hot(&slot, simple, Some(&Object::Block(&Block::OAK_FENCE_GATE)), &[])
+        };
+        assert_eq!(is("block/FenceGateBlock"), Some(1));
+        assert_eq!(is("block/state/BlockBehaviour"), Some(1));
+        assert_eq!(is("block/Block"), Some(1));
+        assert_eq!(is("block/DoorBlock"), Some(0));
+        assert_eq!(is("ItemLike"), None);
+    }
 }
