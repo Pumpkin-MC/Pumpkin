@@ -56,9 +56,10 @@ impl CommandCallbacks for WasmPlugin {
                 .collect(),
         );
         let plugin = Arc::clone(&self);
+        let runtime = server.runtime.clone();
 
         tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async {
+            runtime.block_on(async {
                 self.store
                     .call_guest(move |mut guest| {
                         Box::pin(async move {
