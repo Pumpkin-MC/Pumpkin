@@ -7,10 +7,12 @@ use std::sync::Arc;
 /// An event that occurs when determining player spawn position.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerSpawnLocationEvent {
     /// The player.
     pub player: Arc<Player>,
     /// Spawn position.
+    #[event(writable)]
     pub spawn_pos: Vector3<f64>,
 }
 

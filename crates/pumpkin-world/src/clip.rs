@@ -295,21 +295,12 @@ fn clip_fluid(
     to: Vector3<f64>,
     fluid_mode: ClipFluid,
 ) -> Option<(f64, BlockDirection, Vector3<f64>, bool)> {
+    // Vanilla `ClipContext.Fluid.canPick` tests the block state's fluid state.
     let should_clip = match fluid_mode {
         ClipFluid::None => false,
-        ClipFluid::SourceOnly => {
-            state.is_waterlogged()
-                || Fluid::from_state_id(state.id)
-                    .is_some_and(|f| f.id == Fluid::WATER.id || f.id == Fluid::LAVA.id)
-        }
-        ClipFluid::Any => {
-            state.is_waterlogged()
-                || Fluid::from_state_id(state.id).is_some_and(|f| f != &Fluid::EMPTY)
-        }
-        ClipFluid::Water => {
-            state.is_waterlogged()
-                || Fluid::from_state_id(state.id).is_some_and(|f| f.matches_type(&Fluid::WATER))
-        }
+        ClipFluid::SourceOnly => Fluid::fluid_state_of(state.id).1.is_source,
+        ClipFluid::Any => !Fluid::fluid_state_of(state.id).1.is_empty,
+        ClipFluid::Water => Fluid::of_block_state(state.id).matches_type(&Fluid::WATER),
     };
 
     if !should_clip {
@@ -366,6 +357,14 @@ fn check_block(
     let state = accessor.get_block_state(block_pos);
 
     let block_hit = match context.block {
+        ClipBlock::Collider if state.id.to_block() == &Block::MOVING_PISTON => clip_block_shapes(
+            accessor
+                .moving_piston_collision_shapes(block_pos)
+                .into_iter(),
+            block_pos,
+            from,
+            to,
+        ),
         ClipBlock::Collider => clip_block_shapes(
             state.get_block_collision_shapes_at(block_pos),
             block_pos,
@@ -546,6 +545,13 @@ mod tests {
     }
 
     impl BlockAccessor for TestWorld {
+        fn moving_piston_collision_shapes(&self, _: &BlockPos) -> Vec<BoundingBox> {
+            vec![BoundingBox {
+                min: Vector3::new(-0.5, 0.0, 0.0),
+                max: Vector3::new(0.5, 1.0, 1.0),
+            }]
+        }
+
         fn get_block(&self, position: &BlockPos) -> &'static Block {
             let state_id = self.get_block_state_id(position);
             Block::from_state_id(state_id)
@@ -569,6 +575,22 @@ mod tests {
             let state_id = self.get_block_state_id(position);
             BlockState::from_id_with_block(state_id)
         }
+    }
+
+    #[test]
+    fn collider_uses_moving_piston_offset() {
+        let mut world = TestWorld::new();
+        world.set_block(BlockPos::new(3, 0, 0), &Block::MOVING_PISTON);
+        let ray = |x| {
+            world.clip(&ClipContext::new(
+                Vector3::new(x, 0.5, -1.0),
+                Vector3::new(x, 0.5, 2.0),
+                ClipBlock::Collider,
+                ClipFluid::None,
+            ))
+        };
+        assert!(ray(3.25).is_hit());
+        assert!(ray(3.75).is_miss());
     }
 
     #[test]
@@ -642,6 +664,61 @@ mod tests {
         ));
         assert!(hit_any.is_hit());
         assert_eq!(hit_any.block_pos, BlockPos::new(3, 0, 0));
+    }
+
+    #[test]
+    fn ray_fluid_source_skips_flowing_water() {
+        use pumpkin_data::block_properties::WaterLikeProperties;
+
+        let mut world = TestWorld::new();
+        let flowing = WaterLikeProperties { level: 1 }.to_state_id(&Block::WATER);
+        world.blocks.insert(BlockPos::new(2, 0, 0), flowing);
+        world.set_block(BlockPos::new(3, 0, 0), &Block::WATER);
+
+        let from = Vector3::new(0.5, 0.5, 0.5);
+        let to = Vector3::new(5.5, 0.5, 0.5);
+
+        // SOURCE_ONLY ignores flowing water, so a bucket pick reaches the source behind it
+        let source_only = world.clip(&ClipContext::new(
+            from,
+            to,
+            ClipBlock::Outline,
+            ClipFluid::SourceOnly,
+        ));
+        assert!(source_only.is_hit());
+        assert_eq!(source_only.block_pos, BlockPos::new(3, 0, 0));
+
+        let any = world.clip(&ClipContext::new(
+            from,
+            to,
+            ClipBlock::Outline,
+            ClipFluid::Any,
+        ));
+        assert!(any.is_hit());
+        assert_eq!(any.block_pos, BlockPos::new(2, 0, 0));
+    }
+
+    #[test]
+    fn ray_fluid_source_hits_bubble_column() {
+        use pumpkin_data::fluid::Fluid;
+
+        let mut world = TestWorld::new();
+        world.set_block(BlockPos::new(2, 0, 0), &Block::BUBBLE_COLUMN);
+        world.set_block(BlockPos::new(3, 0, 0), &Block::WATER);
+
+        let hit = world.clip(&ClipContext::new(
+            Vector3::new(0.5, 0.5, 0.5),
+            Vector3::new(5.5, 0.5, 0.5),
+            ClipBlock::Outline,
+            ClipFluid::SourceOnly,
+        ));
+        assert!(hit.is_hit());
+        assert_eq!(hit.block_pos, BlockPos::new(2, 0, 0));
+        // The glass bottle consumer accepts this hit via its water fluid type (#5025).
+        assert!(
+            Fluid::of_block_state(Block::BUBBLE_COLUMN.default_state.id)
+                .matches_type(&Fluid::WATER)
+        );
     }
 
     #[test]

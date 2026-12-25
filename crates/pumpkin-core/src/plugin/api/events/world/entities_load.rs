@@ -4,6 +4,7 @@ use pumpkin_util::math::vector2::Vector2;
 /// An event that occurs when entities in a chunk are loaded.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct EntitiesLoadEvent {
     /// Chunk coordinates.
     pub chunk_pos: Vector2<i32>,

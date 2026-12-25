@@ -8,6 +8,7 @@ use crate::entity::player::Player;
 /// An event that occurs when a player uses a portal.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerPortalEvent {
     /// The player using the portal.
     pub player: Arc<Player>,
@@ -16,6 +17,7 @@ pub struct PlayerPortalEvent {
     pub from_pos: BlockPos,
 
     /// The destination position, if known.
+    #[event(writable)]
     pub to_pos: Option<BlockPos>,
 }
 

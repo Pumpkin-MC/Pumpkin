@@ -6,10 +6,12 @@ use std::sync::Arc;
 /// An event that occurs when a player discovers a recipe.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerRecipeDiscoverEvent {
     /// The player.
     pub player: Arc<Player>,
     /// Recipe ID.
+    #[event(writable)]
     pub recipe_id: String,
 }
 

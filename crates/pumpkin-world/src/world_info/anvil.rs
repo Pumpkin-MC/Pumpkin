@@ -21,8 +21,8 @@ use crate::world_info::{
         find_overworld_data_file, minecraft_data_dir, read_game_rules, read_wandering_trader,
         read_weather, read_world_clocks, read_world_gen_settings, write_custom_boss_events_stub,
         write_game_rules, write_random_sequences_stub, write_scheduled_events_stub,
-        write_scoreboard_stub, write_stopwatches_stub, write_wandering_trader, write_weather,
-        write_world_clocks, write_world_gen_settings,
+        write_stopwatches_stub, write_wandering_trader, write_weather, write_world_clocks,
+        write_world_gen_settings,
     },
     default_data_packs,
 };
@@ -251,7 +251,12 @@ fn level_data_from_nbt(data: &NbtCompound, seed: i64) -> LevelData {
     if let Some(data_version) = data.get_int("DataVersion") {
         level_data.data_version = data_version;
     }
-    if let Some(diff_comp) = data.get_compound("difficulty_settings") {
+    let settings = data.get_compound("difficulty_settings");
+    level_data.hardcore = settings
+        .and_then(|settings| settings.get_bool("hardcore"))
+        .or_else(|| data.get_bool("hardcore"))
+        .unwrap_or_default();
+    if let Some(diff_comp) = settings {
         if let Some(diff_str) = diff_comp.get_string("difficulty") {
             match diff_str {
                 "peaceful" => level_data.difficulty = Difficulty::Peaceful,
@@ -287,7 +292,15 @@ fn level_data_from_nbt(data: &NbtCompound, seed: i64) -> LevelData {
     if let Some(map_id) = data.get_int("map_id") {
         level_data.map_id = map_id;
     }
-    if let Some(day_time) = data.get_long("DayTime") {
+    if let Some(time) = data.get_long("Time") {
+        level_data.time = time;
+    }
+    if let Some(day_time) = data
+        .get_compound("world_clocks")
+        .and_then(|c| c.get_compound("minecraft:overworld"))
+        .and_then(|c| c.get_long("total_ticks"))
+        .or_else(|| data.get_long("DayTime"))
+    {
         level_data.day_time = day_time;
     }
     if let Some(clear_weather_time) = data.get_int("clearWeatherTime") {
@@ -319,7 +332,10 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
     data.put_int("DataVersion", info.data_version);
 
     // 26.2 difficulty_settings
-    let mut diff_comp = NbtCompound::new();
+    let mut diff_comp = data
+        .get_compound("difficulty_settings")
+        .cloned()
+        .unwrap_or_default();
     let diff_name = match info.difficulty {
         Difficulty::Peaceful => "peaceful",
         Difficulty::Easy => "easy",
@@ -327,7 +343,7 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
         Difficulty::Hard => "hard",
     };
     diff_comp.put_string("difficulty", diff_name.to_string());
-    diff_comp.put_bool("hardcore", false);
+    diff_comp.put_bool("hardcore", info.hardcore);
     diff_comp.put_bool("locked", info.difficulty_locked);
     data.put_compound("difficulty_settings", diff_comp);
 
@@ -338,8 +354,20 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
 
     put_spawn(info, data);
     data.put_compound("Version", world_version_to_nbt(&info.world_version));
+    let mut history: Vec<_> = data
+        .get_list("version_history")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(NbtTag::extract_int)
+        .map(NbtTag::Int)
+        .collect();
+    let current = NbtTag::Int(info.data_version);
+    if history.last() != Some(&current) {
+        history.push(current);
+    }
+    data.put_list("version_history", history);
     data.put_int("version", info.level_version);
-    data.put_int("map_id", info.map_id);
+    data.put_long("Time", info.time);
     put_world_gen_settings_seed(data, info.world_gen_settings.seed);
 }
 
@@ -395,21 +423,32 @@ impl WorldInfoReader for AnvilLevelInfo {
             }
             Err(error) => return Err(error.into()),
         };
-        let root = read_gzip_compound_tag(file)
+        let mut root = read_gzip_compound_tag(file)
             .map_err(|e| WorldInfoError::DeserializationError(e.to_string()))?;
-        let Some(data) = root.get_compound(LEVEL_DATA_TAG) else {
+        let Some(NbtTag::Compound(mut data)) = root.child_tags.remove(LEVEL_DATA_TAG) else {
             error!("The level.dat file has no {LEVEL_DATA_TAG} compound and is therefore corrupt");
             return Err(WorldInfoError::DeserializationError("Missing Data".into()));
         };
 
-        check_data_version(data)?;
-        check_level_version(data)?;
+        check_data_version(&data)?;
+        check_level_version(&data)?;
 
-        let Some(seed) = stored_world_seed(level_folder, data) else {
+        if let Some(data_version) = data.get_int("DataVersion")
+            && data_version < MAXIMUM_SUPPORTED_WORLD_DATA_VERSION
+        {
+            pumpkin_datafix::update_to_current(
+                pumpkin_datafix::DataFixType::Level,
+                &mut data,
+                data_version,
+                &pumpkin_datafix::FixContext::default(),
+            );
+        }
+
+        let Some(seed) = stored_world_seed(level_folder, &data) else {
             return Err(WorldInfoError::MissingWorldSeed);
         };
 
-        let mut level_data = level_data_from_nbt(data, seed);
+        let mut level_data = level_data_from_nbt(&data, seed);
 
         if let Some(wgs) = read_world_gen_settings(level_folder) {
             level_data.world_gen_settings = wgs;
@@ -468,7 +507,7 @@ fn update_level_dat(
     replace_compound(&path, root, Some(&path_old))
 }
 
-fn replace_compound(
+pub(super) fn replace_compound(
     path: &Path,
     root: NbtCompound,
     backup: Option<&Path>,
@@ -476,8 +515,11 @@ fn replace_compound(
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let file = File::create_new(&temp)?;
     let result = (|| {
-        write_gzip_compound_tag(root, file)
+        let mut writer = std::io::BufWriter::new(file);
+        write_gzip_compound_tag(root, &mut writer)
             .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+        std::io::Write::flush(&mut writer)?;
+        drop(writer);
         if let Some(backup) = backup
             && path.try_exists()?
         {
@@ -529,6 +571,7 @@ impl AnvilLevelInfo {
                 level_data_to_nbt(info, data);
             } else {
                 put_spawn(info, data);
+                data.put_long("Time", info.time);
             }
         })?;
         write_game_rules(level_folder, info, info.data_version)
@@ -613,11 +656,6 @@ impl WorldInfoWriter for AnvilLevelInfo {
         // random_sequences.dat
         if let Err(e) = write_random_sequences_stub(level_folder, data_version) {
             error!("Failed to write random_sequences.dat: {e}");
-        }
-
-        // scoreboard.dat
-        if let Err(e) = write_scoreboard_stub(level_folder, data_version) {
-            error!("Failed to write scoreboard.dat: {e}");
         }
 
         // stopwatches.dat
@@ -929,7 +967,7 @@ mod test {
         assert_eq!(data.border_size, 1024.0);
         assert_eq!(data.border_safe_zone, 5.0);
         assert_eq!(data.day_time, 5000);
-        assert_eq!(data.data_version, MINIMUM_SUPPORTED_WORLD_DATA_VERSION);
+        assert_eq!(data.data_version, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
         assert_eq!(data.level_version, MINIMUM_SUPPORTED_LEVEL_VERSION);
         assert_eq!(data.world_version.name, "1.21.9");
         assert_eq!(data.world_version.id, MINIMUM_SUPPORTED_WORLD_DATA_VERSION);
@@ -1002,6 +1040,12 @@ mod test {
         let root = read_level_dat(temp_dir.path());
         let data = root.get_compound("Data").unwrap();
         assert_eq!(data.get_bool("hardcore"), Some(true));
+        assert_eq!(
+            data.get_compound("difficulty_settings")
+                .unwrap()
+                .get_bool("hardcore"),
+            Some(true)
+        );
         assert_eq!(data.get_string("LevelName"), Some("Renamed World"));
         assert_eq!(
             data.get_compound("Version").unwrap().get_string("Series"),
@@ -1012,15 +1056,26 @@ mod test {
     #[test]
     fn rewrite_level_dat_stamps_current_version() {
         let temp_dir = TempDir::new().unwrap();
-        write_level_dat(temp_dir.path(), converted_level_dat(Some(42)));
+        let mut root = converted_level_dat(Some(42));
+        let mut data = root.get_compound("Data").unwrap().clone();
+        let previous = NbtTag::Int(MINIMUM_SUPPORTED_WORLD_DATA_VERSION);
+        data.put_list("version_history", vec![previous.clone()]);
+        root.put_compound("Data", data);
+        write_level_dat(temp_dir.path(), root);
 
-        let imported = AnvilLevelInfo.read_world_info(temp_dir.path()).unwrap();
-        AnvilLevelInfo
-            .write_world_info(&imported, temp_dir.path())
-            .unwrap();
+        for _ in 0..2 {
+            let imported = AnvilLevelInfo.read_world_info(temp_dir.path()).unwrap();
+            AnvilLevelInfo
+                .write_world_info(&imported, temp_dir.path())
+                .unwrap();
+        }
 
         let root = read_level_dat(temp_dir.path());
         let data = root.get_compound("Data").unwrap();
+        assert_eq!(
+            data.get_list("version_history"),
+            Some([previous, NbtTag::Int(MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)].as_slice())
+        );
         assert_eq!(
             data.get_int("DataVersion"),
             Some(MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
@@ -1070,6 +1125,7 @@ mod test {
         original.level_name = "Round Trip".to_string();
         original.difficulty = Difficulty::Easy;
         original.difficulty_locked = true;
+        original.hardcore = true;
         original.set_pos(16, -32);
         original.spawn_dimension = "minecraft:the_end".to_string();
         original.spawn_y = 64;
@@ -1077,7 +1133,7 @@ mod test {
         original.border_size = 2048.0;
         original.border_center_x = 8.0;
         original.day_time = 12_345;
-        original.map_id = 3;
+        original.time = 987_654;
         original
             .enabled_features
             .push("minecraft:minecart_improvements".to_string());
@@ -1106,7 +1162,7 @@ mod test {
         assert_eq!(data.get_float("SpawnAngle"), Some(45.0));
         assert_eq!(data.get_double("BorderSize"), Some(2048.0));
         assert_eq!(data.get_double("BorderCenterX"), Some(8.0));
-        assert_eq!(data.get_int("map_id"), Some(3));
+        assert_eq!(data.get_long("Time"), Some(987_654));
         assert!(data.get_long("LastPlayed").is_some_and(|played| played > 0));
 
         let version = data.get_compound("Version").unwrap();
@@ -1168,6 +1224,7 @@ mod test {
             day_time: 1727,
             difficulty: Difficulty::Normal,
             difficulty_locked: false,
+            hardcore: false,
             game_rules: GameRuleRegistry {
                 block_explosion_drop_decay: true,
                 command_block_output: true,
@@ -1215,6 +1272,7 @@ mod test {
                 series: "main".to_string(),
             },
             map_id: 0,
+            time: 0,
         },
     });
 
@@ -1336,7 +1394,6 @@ mod test {
         let expected_files = [
             "game_rules.dat",
             "random_sequences.dat",
-            "scoreboard.dat",
             "stopwatches.dat",
             "wandering_trader.dat",
             "world_clocks.dat",

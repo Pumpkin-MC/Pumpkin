@@ -1716,6 +1716,11 @@ interface java-packets {
     /// Introduced in the 1.20 "Trails & Tales" update for double-sided signs.
     is-front-text: bool,
   }
+  enum particle-randomization {
+    default,
+    alternative,
+    alternative-with-speed,
+  }
   /// Spawns a cluster of particles at a specific location.
   /// 
   /// This is the most versatile visual packet in the protocol. It allows for
@@ -1723,11 +1728,9 @@ interface java-packets {
   /// carry extra data for complex particles like redstone dust (color) or
   /// block/item breaking (textures).
   record c-particle {
-    /// If true, the particle renders even if the client's "Particles"
-    /// setting is set to "Minimal".
+    /// Overrides the normal particle distance limit.
     force-spawn: bool,
-    /// If true, the distance at which particles are visible is significantly
-    /// increased (from 256 to 65536 blocks). Often used for massive events.
+    /// Shows particles even with minimal particle settings.
     important: bool,
     /// The absolute center position of the particle cluster.
     position: tuple<f64, f64, f64>,

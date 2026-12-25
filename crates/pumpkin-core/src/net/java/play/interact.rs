@@ -31,7 +31,7 @@ impl JavaClient {
         let target: Option<Arc<dyn EntityBase>> = player_target
             .as_ref()
             .map(|p| Arc::clone(p) as Arc<dyn EntityBase>)
-            .or_else(|| world.get_entity_by_id(entity_id.0));
+            .or_else(|| world.get_entity_or_part(entity_id.0));
 
         if let Some(target) = target {
             if !player.can_interact_with_entity(target.as_ref(), 1.0) {
@@ -53,7 +53,7 @@ impl JavaClient {
                 );
 
                 'after: {
-                    if event.target.get_entity().is_removed() {
+                    if !valid_target(player, &target, &event.target) {
                         return;
                     }
                     match event.action {
@@ -63,12 +63,22 @@ impl JavaClient {
                                 return;
                             }
 
-                            if entity_id.0 == player.entity_id() {
-                                self.try_kick(&TextComponent::translate_cross(translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED, translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED, []));
+                            if super::attack::is_invalid_attack_target(
+                                player,
+                                event.target.as_ref(),
+                            ) {
+                                if action == ActionType::Attack && Arc::ptr_eq(&target, &event.target)
+                                {
+                                    self.try_kick(&TextComponent::translate_cross(
+                                        translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED,
+                                        translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED,
+                                        [],
+                                    ));
+                                }
                                 return;
                             }
 
-                            if let Some(player_victim) = &player_target {
+                            if let Some(player_victim) = event.target.get_player() {
                                 if player_victim.living_entity.health.load() <= 0.0 {
                                     return;
                                 }
@@ -100,7 +110,7 @@ impl JavaClient {
                                     u8::from(interact.hand.map_or(0, |h| h.0) != 0),
                                 );
                                 at_event = server.plugin_manager.fire_blocking(server, at_event);
-                                if at_event.cancelled {
+                                if at_event.cancelled || !valid_target(player, &target, &event.target) {
                                     return;
                                 }
                             }
@@ -128,22 +138,9 @@ impl JavaClient {
                                     .use_on_entity(&mut stack, player, event.target.clone());
                             }
                             if interacted || !stack.are_equal(&before) {
-                                let is_baby =
-                                    event.target.get_entity().age.load(Ordering::Relaxed) < 0;
-                                let player_wearing_safe_armor =
-                                    crate::entity::mob::piglin_ai::PiglinAi::is_wearing_safe_armor(
-                                        &player.living_entity,
-                                    );
-                                player.trigger_advancement(
-                                    crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerInteractedWithEntity {
-                                        entity_type: format!(
-                                            "minecraft:{}",
-                                            event.target.get_entity().entity_type.resource_name
-                                        ),
-                                        item_id: before.item.registry_key.to_string(),
-                                        is_baby,
-                                        player_wearing_safe_armor,
-                                    },
+                                player.trigger_interacted_with_entity(
+                                    event.target.get_entity(),
+                                    &before,
                                 );
                             }
                             if native_interaction.is_none() && !stack.are_equal(&before) {
@@ -187,4 +184,28 @@ impl JavaClient {
             }}
         }
     }
+}
+
+pub(super) fn valid_target(
+    player: &Player,
+    original: &Arc<dyn EntityBase>,
+    target: &Arc<dyn EntityBase>,
+) -> bool {
+    let entity = target.get_entity();
+    if entity.is_removed() {
+        return false;
+    }
+    if Arc::ptr_eq(original, target) {
+        return true;
+    }
+    let world = player.world();
+    entity.entity_id != player.entity_id()
+        && Arc::ptr_eq(&world, &entity.world.load_full())
+        && world
+            .get_entity_or_part(entity.entity_id)
+            .is_some_and(|live| Arc::ptr_eq(&live, target))
+        && target
+            .get_living_entity()
+            .is_none_or(crate::entity::living::LivingEntity::is_alive)
+        && player.can_interact_with_entity(target.as_ref(), 1.0)
 }

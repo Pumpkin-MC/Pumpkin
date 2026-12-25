@@ -15,7 +15,7 @@ impl JavaClient {
         let target: Option<Arc<dyn EntityBase>> = player_target
             .as_ref()
             .map(|p| Arc::clone(p) as Arc<dyn EntityBase>)
-            .or_else(|| world.get_entity_by_id(entity_id.0));
+            .or_else(|| world.get_entity_or_part(entity_id.0));
         // Vanilla ignores a target that is gone, like a cart broken by the previous hit.
         let Some(target) = target else {
             return;
@@ -42,7 +42,7 @@ impl JavaClient {
             server,
             PlayerInteractEntityEvent::new(
                 player,
-                target,
+                Arc::clone(&target),
                 ActionType::Attack,
                 None,
                 player_entity.is_sneaking(),
@@ -52,12 +52,13 @@ impl JavaClient {
         if event.cancelled || event.action != ActionType::Attack || !config.enabled {
             return;
         }
-        let target = event.target;
-        if target.get_entity().is_removed() || is_invalid_attack_target(player, target.as_ref()) {
+        if !super::interact::valid_target(player, &target, &event.target)
+            || is_invalid_attack_target(player, event.target.as_ref())
+        {
             return;
         }
-        let player_target = world.get_player_by_id(target.get_entity().entity_id);
-        if let Some(player_victim) = &player_target {
+        let target = event.target;
+        if let Some(player_victim) = target.get_player() {
             if player_victim.living_entity.health.load() <= 0.0 {
                 return;
             }
@@ -76,7 +77,7 @@ impl JavaClient {
 
 /// Vanilla `handleAttack`: items, experience orbs, the player itself and arrows that can't be
 /// hit are never valid targets.
-fn is_invalid_attack_target(player: &Player, target: &dyn EntityBase) -> bool {
+pub(super) fn is_invalid_attack_target(player: &Player, target: &dyn EntityBase) -> bool {
     let target_entity = target.get_entity();
     let entity_type = target_entity.entity_type;
     target_entity.entity_id == player.entity_id()

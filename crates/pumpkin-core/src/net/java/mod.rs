@@ -1,14 +1,13 @@
-use pumpkin_protocol::java::client::play::{
-    CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect, CTransfer,
-};
+use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect};
 use pumpkin_world::level::SyncChunk;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 use std::{io::Write, sync::Arc};
 
 use bytes::Bytes;
 use crossbeam::atomic::AtomicCell;
+use futures::{StreamExt, stream};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::translation;
 use pumpkin_protocol::java::server::play::{
@@ -182,6 +181,9 @@ pub struct JavaClient {
     pub brand: ArcSwap<Option<String>>,
     /// Associated player reference. Lock-free `ArcSwap`.
     pub player: ArcSwap<Option<Arc<Player>>>,
+    pub(crate) spawn_pending: AtomicBool,
+    pub(crate) join_event: AtomicCell<JoinEventState>,
+    pub(crate) world_transfers: TaskTracker,
     /// A collection of tasks associated with this client. The tasks await completion when removing the client.
     tasks: TaskTracker,
     rt_handle: tokio::runtime::Handle,
@@ -222,6 +224,10 @@ pub struct JavaClient {
     pub packet_limiter: PacketRateLimiter,
     /// ID of the last vehicle ridden by this player.
     pub last_vehicle_id: AtomicCell<Option<i32>>,
+    /// Vanilla `dropSpamThrottler`: creative item drops, raised per drop and lowered each tick.
+    pub drop_spam_count: AtomicI32,
+    /// Vanilla `vehicleFirstGood*`: the controlled vehicle's position at the start of the tick.
+    pub vehicle_first_good_pos: AtomicCell<pumpkin_util::math::vector3::Vector3<f64>>,
     /// Whether the player was floating on their last move packet.
     pub client_is_floating: AtomicBool,
     /// Consecutive ticks the player has been floating on foot.
@@ -234,6 +240,13 @@ pub struct JavaClient {
     suspend_flushing: Arc<AtomicBool>,
     /// Set by the outgoing writer while it runs a `PacketSentEvent` transform.
     writer_in_transform: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JoinEventState {
+    Pending,
+    Finished,
+    Announced,
 }
 
 impl JavaClient {
@@ -253,6 +266,9 @@ impl JavaClient {
             address: pending.address,
             connection_state: pending.connection_state,
             close_token: pending.close_token,
+            spawn_pending: AtomicBool::new(false),
+            join_event: AtomicCell::new(JoinEventState::Pending),
+            world_transfers: TaskTracker::new(),
             tasks: TaskTracker::new(),
             rt_handle: tokio::runtime::Handle::current(),
             outgoing_packet_queue_send: send,
@@ -273,6 +289,8 @@ impl JavaClient {
             pending_block_entity_resync: std::sync::Mutex::new(Vec::new()),
             packet_limiter: pending.packet_limiter,
             last_vehicle_id: AtomicCell::new(None),
+            drop_spam_count: AtomicI32::new(0),
+            vehicle_first_good_pos: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
             client_is_floating: AtomicBool::new(false),
             above_ground_tick_count: AtomicI32::new(0),
             client_vehicle_is_floating: AtomicBool::new(false),
@@ -327,7 +345,53 @@ impl JavaClient {
         self.player.store(Arc::new(Some(player)));
     }
 
+    async fn read_player_packet(
+        &self,
+        network_reader: &mut TCPNetworkDecoder<BufReader<JavaReadHalf>>,
+        server: &Server,
+    ) -> Result<Option<RawPacket>, TextComponent> {
+        let packet = match network_reader.get_raw_packet().await {
+            Ok(packet) => packet,
+            Err(PacketDecodeError::ConnectionClosed) => return Ok(None),
+            Err(err) => {
+                debug!("Failed to decode packet from client {}: {}", self.id, err);
+                let text = format!("Error while reading incoming packet {err}");
+                return Err(TextComponent::text(text));
+            }
+        };
+        self.last_packet_time.store(Instant::now());
+
+        if !self.packet_limiter.check_packet() {
+            warn!(
+                "Client {} ({}) exceeded packet rate limit (rate: {}/s)",
+                self.id,
+                self.gameprofile.name,
+                self.packet_limiter.max_rate()
+            );
+            return Err(TextComponent::text(
+                server
+                    .advanced_config
+                    .networking
+                    .java
+                    .packet_limiter
+                    .kick_message
+                    .clone(),
+            ));
+        }
+        Ok(Some(packet))
+    }
+
     pub async fn progress_player_packets(&self, player: &Arc<Player>, server: &Arc<Server>) {
+        self.progress_with_spawn(player, server, std::future::ready(true))
+            .await;
+    }
+
+    pub(crate) async fn progress_with_spawn(
+        &self,
+        player: &Arc<Player>,
+        server: &Arc<Server>,
+        spawn: impl Future<Output = bool>,
+    ) {
         let Some(mut network_reader) = self
             .network_reader
             .lock()
@@ -337,92 +401,85 @@ impl JavaClient {
             return;
         };
 
-        let keep_alive_time = server.advanced_config.networking.java.keep_alive_time;
-        let mut keep_alive_interval =
-            tokio::time::interval(std::time::Duration::from_secs(keep_alive_time.max(1)));
-        let timeout_duration =
-            std::time::Duration::from_secs(keep_alive_time.saturating_mul(2).max(1));
+        // Keep a partial frame alive across spawn completion.
+        let packets = stream::unfold(&mut network_reader, |reader| async move {
+            self.read_player_packet(reader, server)
+                .await
+                .transpose()
+                .map(|packet| (packet, reader))
+        });
+        let keep_alives =
+            self.send_keep_alives(server.advanced_config.networking.java.keep_alive_time);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        let spawn_timeout = tokio::time::sleep_until(deadline);
+        tokio::pin!(packets, spawn, spawn_timeout, keep_alives);
+        let mut joining = true;
+        let mut buffered = Vec::new();
+        let mut buffered_bytes = 0;
 
-        // Skip the immediate first tick so we don't send a keep-alive the exact millisecond they join
-        keep_alive_interval.tick().await;
-
-        loop {
+        let timeout_reason = || {
+            pumpkin_macros::translate_cross!(
+                translation::java::DISCONNECT_TIMEOUT,
+                translation::bedrock::DISCONNECT_TIMEOUT
+            )
+        };
+        let kick_reason = loop {
             tokio::select! {
-                // KEEP-ALIVE TIMER
-                _ = keep_alive_interval.tick() => {
-                    // Check if the client has timed out on keep-alive responses or no packet activity
-                    let has_timed_out = {
-                        let pending = self
-                            .pending_keep_alives
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        pending.iter().any(|(_, send_time)| send_time.elapsed() > timeout_duration)
-                    } || (self.wait_for_keep_alive.load(Ordering::Relaxed) && self.last_keep_alive_time.load().elapsed() > timeout_duration)
-                      || (self.last_packet_time.load().elapsed() > timeout_duration);
-
-                    if has_timed_out {
-                        self.kick(pumpkin_macros::translate_cross!(translation::java::DISCONNECT_TIMEOUT, translation::bedrock::DISCONNECT_TIMEOUT)).await;
-                        break;
-                    }
-
-                    let keep_alive_id = i64::from(
-                        SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as i32,
-                    );
-
-                    self.keep_alive_id.store(keep_alive_id);
-                    self.wait_for_keep_alive.store(true, Ordering::Relaxed);
-                    self.last_keep_alive_time.store(Instant::now());
-                    {
-                        let mut pending = self
-                            .pending_keep_alives
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        pending.push((keep_alive_id, Instant::now()));
-                        if pending.len() > 16 {
-                            pending.remove(0);
-                        }
-                    }
-                    let packet = pumpkin_protocol::java::client::play::CKeepAlive::new(keep_alive_id);
-                    self.enqueue_client_packet(&packet).await;
+                biased;
+                () = server.stop_token.cancelled(), if joining => break None,
+                () = &mut spawn_timeout, if joining => {
+                    break Some(timeout_reason());
                 }
-
-                () = self.close_token.cancelled() => {
-                    break;
+                spawned = &mut spawn, if joining => {
+                    if !spawned || self.is_closed() || server.stop_token.is_cancelled() {
+                        return;
+                    }
+                    joining = false;
+                    if self.spawn_pending.swap(false, Ordering::AcqRel) {
+                        self.last_packet_time.store(Instant::now());
+                    }
+                    for packet in std::mem::take(&mut buffered) {
+                        player.inbound_packets.push(packet);
+                    }
                 }
-
-                // INCOMING PACKETS
-                packet_opt = self.get_packet_with_reader(&mut network_reader) => {
-                    let Some(packet) = packet_opt else {
-                        break;
+                () = self.close_token.cancelled() => break None,
+                () = &mut keep_alives, if !joining => {
+                    break Some(timeout_reason());
+                }
+                result = packets.next() => {
+                    let packet = match result {
+                        Some(Ok(packet)) => packet,
+                        Some(Err(reason)) => break Some(reason),
+                        None => break None,
                     };
-                    self.last_packet_time.store(Instant::now());
-
-                    if !self.packet_limiter.check_packet() {
-                        warn!(
-                            "Client {} ({}) exceeded packet rate limit (rate: {}/s)",
-                            self.id,
-                            self.gameprofile.name,
-                            self.packet_limiter.max_rate()
-                        );
-                        self.kick(TextComponent::text(
-                            server
-                                .advanced_config
-                                .networking
-                                .java
-                                .packet_limiter
-                                .kick_message
-                                .clone(),
-                        ))
-                        .await;
-                        break;
+                    if joining {
+                        buffered_bytes += size_of::<RawPacket>() + packet.payload.len();
+                        if buffered_bytes > pumpkin_protocol::MAX_PACKET_DATA_SIZE {
+                            warn!("Client {} exceeded the join packet buffer", self.id);
+                            break None;
+                        }
+                        buffered.push(packet);
+                    } else {
+                        player.inbound_packets.push(packet);
                     }
-
-                    player.inbound_packets.push(packet);
                 }
             }
+        };
+
+        // Stop admitting packets before waiting for the disconnect to flush.
+        if let Some(reason) = kick_reason {
+            if joining {
+                self.try_kick(&reason);
+            } else {
+                self.kick(reason).await;
+            }
+        }
+        if joining {
+            drop(buffered);
+            self.close();
+            // Let a running join handler finish within the original spawn deadline.
+            let grace = deadline.min(tokio::time::Instant::now() + DISCONNECT_FLUSH_TIMEOUT);
+            let _ = tokio::time::timeout_at(grace, spawn).await;
         }
     }
 
@@ -484,16 +541,9 @@ impl JavaClient {
             for chunk in valid_chunks {
                 let pos = Vector2::new(chunk.x, chunk.z);
                 let mut buf = Vec::with_capacity(32 * 1024);
-                if let Err(err) = buf.write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
-                {
-                    error!("Failed to write chunk data id: {err:?}");
-                    serialized.push((pos, None));
-                    continue;
-                }
                 let biomes = chunk_data::section_biomes(&chunk, &level);
-                if let Err(err) = CChunkData::new(&chunk, &biomes, has_skylight)
-                    .write_packet_data(&mut buf, &CURRENT_MC_VERSION)
-                {
+                let packet = CChunkData::new(&chunk, &biomes, has_skylight);
+                if let Err(err) = Self::write_packet(&packet, &mut buf) {
                     error!("Failed to write chunk data: {err:?}");
                     serialized.push((pos, None));
                     continue;
@@ -733,10 +783,7 @@ impl JavaClient {
                         .collect(),
                     };
                 }
-                if bundle
-                    && let Ok(delimiter) =
-                        Self::serialize_packet_for_version(&CBundleDelimiter, version)
-                {
+                if bundle && let Ok(delimiter) = Self::encode_packet(&CBundleDelimiter) {
                     packets.insert(0, delimiter.clone());
                     packets.insert(bundle_end + 1, delimiter);
                 }
@@ -764,13 +811,6 @@ impl JavaClient {
     pub(crate) async fn wait_for_packet(&self, packet: Bytes) -> bool {
         self.send_and_wait(packet, OutgoingPacket::high_priority, false)
             .await
-    }
-
-    pub(super) fn try_enqueue_transfer(&self, host: &str, port: u16) -> Enqueued {
-        let Ok(data) = self.serialize_packet(&CTransfer::new(host, VarInt(i32::from(port)))) else {
-            return Enqueued::Dropped;
-        };
-        self.try_enqueue_packet_data_tracked(data, None)
     }
 
     pub fn try_enqueue_packet(&self, packet_data: Bytes) {
@@ -856,6 +896,30 @@ impl JavaClient {
         }
     }
 
+    /// Like [`Self::try_enqueue_packet_data`], but drops the packet unless `still_current`
+    /// holds once the `PacketSentEvent` handlers ran, as they may have made it stale.
+    pub fn try_enqueue_packet_data_if(
+        &self,
+        packet_data: Bytes,
+        still_current: impl FnOnce() -> bool + Send + 'static,
+    ) -> bool {
+        let Some((data, len, transform)) = self.reserve_pending_bytes(packet_data, true) else {
+            return false;
+        };
+        let transform = transform.map(|transform| -> Transform {
+            Box::new(move |data| {
+                Box::pin(async move {
+                    let mut result = transform(data).await;
+                    if !still_current() {
+                        result.packet = None;
+                    }
+                    result
+                })
+            })
+        });
+        self.queue_outgoing(OutgoingPacket::normal(data).with_transform(transform), len)
+    }
+
     /// Like [`Self::try_enqueue_packet_data`] but does not fire `PacketSentEvent` for
     /// current-version clients. For packets that a plugin already observed itself.
     pub fn try_enqueue_packet_data_unobserved(&self, packet_data: Bytes) -> bool {
@@ -906,31 +970,6 @@ impl JavaClient {
 
     pub async fn await_close_interrupt(&self) {
         self.close_token.cancelled().await;
-    }
-
-    pub async fn get_packet_with_reader(
-        &self,
-        network_reader: &mut TCPNetworkDecoder<BufReader<JavaReadHalf>>,
-    ) -> Option<RawPacket> {
-        tokio::select! {
-            () = self.await_close_interrupt() => {
-                debug!("Canceling player packet processing");
-                None
-            },
-            packet_result = network_reader.get_raw_packet() => {
-                match packet_result {
-                    Ok(packet) => Some(packet),
-                    Err(err) => {
-                        if !matches!(err, PacketDecodeError::ConnectionClosed) {
-                            debug!("Failed to decode packet from client {}: {}", self.id, err);
-                            let text = format!("Error while reading incoming packet {err}");
-                            self.kick(TextComponent::text(text)).await;
-                        }
-                        None
-                    }
-                }
-            }
-        }
     }
 
     /// Disconnect packet for the current state. `None` in handshake/status.
@@ -1053,6 +1092,7 @@ impl JavaClient {
         written.unwrap_or(false)
     }
 
+    /// For layouts other than the current one; everything else uses [`Self::write_packet`].
     pub fn write_packet_for_version<P: ClientPacket>(
         packet: &P,
         version: JavaMinecraftVersion,
@@ -1061,15 +1101,23 @@ impl JavaClient {
         pumpkin_protocol::java::packet_encoder::write_packet(packet, &version, write)
     }
 
-    pub fn serialize_packet_for_version<P: ClientPacket>(
+    /// Writes the packet id and payload as `CURRENT_MC_VERSION`.
+    pub fn write_packet<P: ClientPacket>(
         packet: &P,
-        version: JavaMinecraftVersion,
-    ) -> Result<Bytes, WritingError> {
-        pumpkin_protocol::java::packet_encoder::serialize_packet(packet, &version)
+        write: impl Write,
+    ) -> Result<(), WritingError> {
+        Self::write_packet_for_version(packet, CURRENT_MC_VERSION, write)
     }
 
+    /// The bytes every Java client is sent, whatever its version. Older clients get them
+    /// translated by a `PacketSentEvent` handler.
+    pub fn encode_packet<P: ClientPacket>(packet: &P) -> Result<Bytes, WritingError> {
+        pumpkin_protocol::java::packet_encoder::serialize_packet(packet, &CURRENT_MC_VERSION)
+    }
+
+    /// [`Self::encode_packet`] as a method.
     pub fn serialize_packet<P: ClientPacket>(&self, packet: &P) -> Result<Bytes, WritingError> {
-        Self::serialize_packet_for_version(packet, CURRENT_MC_VERSION)
+        Self::encode_packet(packet)
     }
 
     /// `false` when serialization or enqueueing fails (closed, buffer full). A
@@ -1090,14 +1138,6 @@ impl JavaClient {
         if let Ok(data) = self.serialize_packet(packet) {
             self.enqueue_packet(data).await;
         }
-    }
-
-    pub fn write_packet<P: ClientPacket>(
-        &self,
-        packet: &P,
-        write: impl Write,
-    ) -> Result<(), WritingError> {
-        Self::write_packet_for_version(packet, CURRENT_MC_VERSION, write)
     }
 
     /// Handles an incoming packet, routing it to the appropriate handler based on the current connection state.

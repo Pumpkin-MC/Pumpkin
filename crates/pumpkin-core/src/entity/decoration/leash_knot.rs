@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 const CHECK_INTERVAL: i32 = 100;
 
 pub struct LeashKnotEntity {
+    pub(crate) last_damage: std::sync::OnceLock<super::LastDamage>,
     entity: Entity,
     ticks_since_last_check: AtomicI32,
 }
@@ -25,6 +26,7 @@ impl LeashKnotEntity {
 
     pub const fn new(entity: Entity) -> Self {
         Self {
+            last_damage: std::sync::OnceLock::new(),
             entity,
             ticks_since_last_check: AtomicI32::new(0),
         }
@@ -180,15 +182,10 @@ impl EntityBase for LeashKnotEntity {
         if self.entity.is_invulnerable_to(&damage_type, cause) {
             return false;
         }
-        let world = self.entity.world.load();
-        if !world.level_info.load().game_rules.mob_griefing
-            && cause.is_some_and(|cause| cause.get_mob().is_some())
-        {
+        if super::mob_damage_blocked(&self.entity, cause) {
             return false;
         }
-        if !self.entity.is_removed() {
-            self.entity.remove();
-            world.emit_game_event(GameEvent::EntityDie.name(), self.entity.pos.load());
+        if super::kill_with_damage(self, &self.last_damage, cause) {
             self.drop_item();
         }
         true

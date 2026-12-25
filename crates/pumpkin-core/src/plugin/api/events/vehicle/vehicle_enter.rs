@@ -3,6 +3,7 @@ use pumpkin_macros::{Event, cancellable};
 /// An event that occurs when an entity enters a vehicle.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct VehicleEnterEvent {
     /// The ID of the vehicle entity.
     pub vehicle_id: i32,

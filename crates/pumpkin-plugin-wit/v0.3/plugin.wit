@@ -15,52 +15,35 @@ world plugin {
 
     // --- Host-provided imports ---
 
-    /// Provides logging capabilities to the plugin.
-    import logging;
-    /// Provides GUI creation and management.
-    import gui;
-    /// Provides scoreboard management.
-    import scoreboard;
-    /// Provides global server information and player lookup.
-    import server;
-    /// Provides text component building and formatting.
-    import text;
-    /// Provides command registration and argument parsing.
-    import command;
-    /// Provides the plugin execution context.
-    import context;
-    /// Provides internationalization and translation support.
-    import i18n;
-    /// Provides task scheduling for delayed or repeating logic.
-    import scheduler;
-    /// Provides world information and block manipulation.
-    import %world;
-    /// Provides entity types and manipulation.
-    import entity;
-    /// Provides boss bar creation and management.
-    import boss-bar;
-    /// Provides Bedrock custom forms.
-    import forms;
-    /// Provides Java Edition dialogs.
-    import java-dialogs;
-    /// Provides status effect types and instances.
-    import status-effect;
-    /// Provides block entity types and instances.
-    import block-entity;
-    /// Provides 1 : 1 inter-plugin communication
-    import ipc;
     /// Provides entity attribute types and modifiers.
     import attributes;
-    /// Provides player management.
-    import player;
-    /// Provides advancement definitions and progress types.
     import advancement;
-    /// Provides custom recipe registration and management.
-    import recipe;
-    /// Provides inventory manipulation and management.
-    import inventory;
-    /// Provides datapack inspection and management.
+    import block-entity;
+    import boss-bar;
+    import command;
+    import common;
+    import context;
     import datapack;
+    import display;
+    import entity;
+    import forms;
+    import gui;
+    import i18n;
+    import inventory;
+    import ipc;
+    import item-stack;
+    import java-dialogs;
+    import logging;
+    import permission;
+    import player;
+    import recipe;
+    import scheduler;
+    import scoreboard;
+    import server;
+    import status-effect;
+    import text;
+    import uuid;
+    import %world;
     /// Provides custom enchantment registration and management.
     import enchantments;
     /// Provides damage types.
@@ -69,8 +52,6 @@ world plugin {
     import screens;
     /// Provides player statistics categories and types.
     import statistics;
-    /// Provides Display and Interaction entities.
-    import display;
     /// Provides game rules definitions and queries.
     import game-rules;
     /// Provides game event types.

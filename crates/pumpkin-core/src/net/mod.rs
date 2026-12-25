@@ -173,6 +173,19 @@ impl ClientPlatform {
         })
     }
 
+    pub(crate) fn spawn_pending(&self) -> bool {
+        self.java()
+            .is_some_and(|client| client.spawn_pending.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn can_save_player_data(&self) -> bool {
+        let placement_finished = !self.spawn_pending()
+            || self
+                .java()
+                .is_some_and(|client| client.join_event.load() != java::JoinEventState::Pending);
+        placement_finished && self.should_persist_player_data()
+    }
+
     pub(crate) const fn should_persist_player_data(&self) -> bool {
         match self {
             Self::SimulatedPlayer(client) => client.persistent,
@@ -362,16 +375,30 @@ impl ClientPlatform {
     }
 
     pub(crate) fn try_enqueue_transfer(&self, host: &str, port: u16) -> Enqueued {
+        self.try_enqueue_editioned_tracked(
+            &pumpkin_protocol::java::client::play::CTransfer::new(host, i32::from(port).into()),
+            &pumpkin_protocol::bedrock::client::transfer::CTransfer::new(
+                host.to_owned(),
+                port,
+                false,
+            ),
+        )
+    }
+
+    pub(crate) fn try_enqueue_editioned_tracked<J: ClientPacket, B: BClientPacket>(
+        &self,
+        java_packet: &J,
+        bedrock_packet: &B,
+    ) -> Enqueued {
         match self {
-            Self::Java(java) => java.try_enqueue_transfer(host, port),
+            Self::Java(java) => java
+                .serialize_packet(java_packet)
+                .map_or(Enqueued::Dropped, |data| {
+                    java.try_enqueue_packet_data_tracked(data, None)
+                }),
             Self::Bedrock(bedrock) => {
-                let packet = pumpkin_protocol::bedrock::client::transfer::CTransfer::new(
-                    host.to_owned(),
-                    port,
-                    false,
-                );
                 if bedrock
-                    .serialize_packet(&packet)
+                    .serialize_packet(bedrock_packet)
                     .is_ok_and(|data| bedrock.try_queue_packet_data(data))
                 {
                     Enqueued::Queued
