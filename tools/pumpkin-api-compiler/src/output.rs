@@ -422,7 +422,7 @@ pub fn prepare_bindings() -> Result<()> {
     let stamp = out.join("api.sha256");
     let tracks = crate::versions::runtime_inputs()?;
     println!("cargo::rustc-check-cfg=cfg(legacy_managers)");
-    let migrations = if tracks.len() > 1 {
+    let migrations = if tracks.len() > 1 && Path::new(crate::versions::MIGRATIONS).try_exists()? {
         println!("cargo::rerun-if-changed={}", crate::versions::MIGRATIONS);
         Some(fs::read(crate::versions::MIGRATIONS)?)
     } else {
