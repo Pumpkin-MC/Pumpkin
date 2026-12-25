@@ -730,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn java_version_bijection() {
+    fn java_version_round_trip() {
         use pumpkin_util::version::JavaMinecraftVersion as J;
         let versions = [
             J::V_1_7_2,
@@ -786,14 +786,24 @@ mod tests {
             J::V_26_2,
             J::V_26_3,
             J::V_26_4,
-            J::V_26_4_1,
             J::Unknown,
         ];
         for v in versions {
             let wasm_v = crate::player::to_wasm_java_version(v);
             let round_trip = crate::player::from_wasm_java_version(wasm_v);
-            assert_eq!(round_trip, v, "Failed bijection for version {v:?}");
+            assert_eq!(round_trip, v, "Failed round trip for version {v:?}");
         }
+    }
+
+    #[test]
+    fn java_version_26_4_1_shares_the_wit_26_4_variant() {
+        use crate::player::{from_wasm_java_version, to_wasm_java_version};
+        use crate::pumpkin::plugin::player::JavaMinecraftVersion::V264;
+        use pumpkin_util::version::JavaMinecraftVersion::{V_26_4, V_26_4_1};
+
+        assert_eq!(to_wasm_java_version(V_26_4), V264);
+        assert_eq!(to_wasm_java_version(V_26_4_1), V264);
+        assert_eq!(from_wasm_java_version(V264), V_26_4);
     }
 
     #[test]
