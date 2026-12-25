@@ -579,7 +579,7 @@ mod tests {
             world.set_block_state(&source, state_id, BlockFlags::NOTIFY_ALL);
             let dropper = world
                 .get_block_entity(&source)
-                .and_then(|be| be.get_inventory())
+                .and_then(BlockEntity::get_inventory)
                 .ok_or("missing dropper")?;
             dropper.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
             server
