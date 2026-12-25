@@ -42,6 +42,16 @@ import pumpkin.library.HostLevel;
 public final class Level {
     private Level() {}
 
+    /** `SignalGetter.getDirectSignalTo`. */
+    public static int getDirectSignalTo(net.minecraft.world.level.Level level, BlockPos at) {
+        int strongest = 0;
+        for (Direction side : Direction.values()) {
+            BlockPos from = at.relative(side);
+            strongest = Math.max(strongest, level.getBlockState(from).getDirectSignal(level, from, side));
+        }
+        return strongest;
+    }
+
     private static DamageSources damageSources;
 
     public static DamageSources damageSources(net.minecraft.world.level.Level level) {

@@ -4,7 +4,7 @@
 
 use super::{Object, add, argument, constant, living, position, world};
 use pumpkin_core::{entity::EntityBase, world::World};
-use pumpkin_data::{Block, BlockDirection, BlockStateId, fluid::Fluid, game_rules::{GameRule, GameRuleValue}};
+use pumpkin_data::{Block, BlockDirection, BlockStateId, fluid::Fluid, game_rules::{GameRule, GameRuleValue}, poi_type::PoiType, structures::StructureKeys};
 use pumpkin_hybrid_compat::aot::general_runtime::{array_list, double_array, list_push, object_array, read_array, read_byte_array, read_string, string};
 use pumpkin_world::chunk::io::Dirtiable;
 use pumpkin_util::{Hand, math::{boundingbox::BoundingBox, position::BlockPos, vector2::Vector2, vector3::Vector3}};
@@ -52,6 +52,51 @@ fn list(words: impl IntoIterator<Item = i64>) -> Option<i64> {
         list_push(made, word)?;
     }
     Some(made)
+}
+
+fn structure_id(key: StructureKeys) -> String {
+    match key {
+        StructureKeys::Dynamic(id) => id.to_owned(),
+        _ => format!("minecraft:{}", key.to_name()),
+    }
+}
+
+fn structure_tagged(key: StructureKeys, tag: &str) -> bool {
+    pumpkin_data::tag::get_tag_values(pumpkin_data::tag::RegistryKey::WorldgenStructure, tag)
+        .is_some_and(|members| members.iter().any(|member| StructureKeys::from_name(member) == Some(key)))
+}
+
+const POI_TYPES: &str = "minecraft:point_of_interest_type";
+
+/// The blocks of some states in the loaded chunks, within a distance of `center`.
+// shortcut: looks at the sections' palettes each time (289 chunks for a radius of 128); keep the
+// places by chunk if it shows in a profile.
+fn blocks_within(world: &World, center: BlockPos, radius: i32, wanted: impl Fn(BlockStateId) -> bool) -> Vec<BlockPos> {
+    const SIDE: i32 = 16;
+    let found = std::cell::RefCell::new(Vec::new());
+    for x in (center.0.x - radius) >> 4..=(center.0.x + radius) >> 4 {
+        for z in (center.0.z - radius) >> 4..=(center.0.z + radius) >> 4 {
+            world.level.read_chunk_sync(&Vector2::new(x, z), |chunk| {
+                let sections = chunk.section.block_sections.read().unwrap_or_else(PoisonError::into_inner);
+                for (index, section) in sections.iter().enumerate() {
+                    let bottom = chunk.section.min_y + index as i32 * SIDE;
+                    if bottom > center.0.y + radius || bottom + SIDE <= center.0.y - radius || !section.contains_matching(&wanted) {
+                        continue;
+                    }
+                    for (y, dz, dx) in (0..SIDE).flat_map(|y| (0..SIDE).flat_map(move |z| (0..SIDE).map(move |x| (y, z, x)))) {
+                        if wanted(section.get(dx as usize, y as usize, dz as usize)) {
+                            let at = Vector3::new(x * SIDE + dx, bottom + y, z * SIDE + dz);
+                            let away = [at.x - center.0.x, at.y - center.0.y, at.z - center.0.z].map(i64::from);
+                            if away.iter().map(|side| side * side).sum::<i64>() <= i64::from(radius).pow(2) {
+                                found.borrow_mut().push(BlockPos(at));
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }
+    found.into_inner()
 }
 
 /// `pumpkin.library.HostLevel`, the contract of these.
@@ -108,8 +153,45 @@ fn host_level(name: &str, arguments: &[i64]) -> Option<i64> {
     if name == "building" {
         return super::features::building(arguments);
     }
-    let world = world(argument(arguments[0]))?;
+    if name == "create" {
+        let wanted = read_string(arguments[1])?;
+        let Some((kind, _)) = super::entities::registered().into_iter().find(|(_, key)| *key == wanted) else { return Some(0) };
+        return super::entities::create(kind, arguments[0]);
+    }
+    if name == "poiTypes" {
+        let vanilla = PoiType::ALL.iter().map(|kind| format!("minecraft:{}", kind.name()));
+        let mods = super::items::mod_entry_keys().into_iter().filter(|(registry, _)| registry == POI_TYPES);
+        return list(vanilla.chain(mods.map(|(_, key)| key)).map(|key| add(Object::PoiHolder(key))));
+    }
+    let world = match argument(arguments[0])? {
+        Object::Chunk(world, ..) => world,
+        level => world(Some(level))?,
+    };
     Some(match name {
+        "structures" => {
+            let found = world.level.world_gen().structures_in_chunk(arguments[1] as i32, arguments[2] as i32);
+            list(found.into_iter().map(|key| add(Object::Structure(key))))?
+        }
+        "pois" => {
+            let Object::PoiHolder(kind) = argument(arguments[1])? else { return None };
+            let center = position(argument(arguments[3]))?;
+            let found = match read_array(arguments[2]) {
+                Some(states) => {
+                    let states: Vec<BlockStateId> = states
+                        .into_iter()
+                        .filter_map(|state| super::state_id(argument(state)))
+                        .collect();
+                    blocks_within(&world, center, arguments[4] as i32, |state| states.contains(&state))
+                }
+                None => {
+                    let kind = PoiType::from_name(&kind)?;
+                    blocks_within(&world, center, arguments[4] as i32, |state| {
+                        u16::try_from(u32::from(state.as_raw())).ok().and_then(PoiType::from_state_id) == Some(kind)
+                    })
+                }
+            };
+            list(found.into_iter().map(|at| add(Object::Pos(at.0.x, at.0.y, at.0.z))))?
+        }
         "entities" => {
             let except = argument(arguments[1]).and_then(|except| living::base(&except)).map(|except| except.get_entity().entity_id);
             let found = world.get_all_at_box(&bounds(&arguments[2..])?);
@@ -249,6 +331,9 @@ const SOURCES: [&str; 10] =
 pub(super) const RULES: &str = "net/minecraft/world/level/GameRules";
 
 /// A server's constant of a class without a model, by its field.
+/// What an explosion does to the blocks, which is all a mod's block reads of it.
+pub(super) const BLOCK_INTERACTION: &str = "net/minecraft/world/level/Explosion$BlockInteraction";
+
 pub(super) fn named(class: &str, field: &str) -> i64 {
     constant(Object::ServerConstant(class.to_owned(), field.to_owned()), |known| {
         matches!(known, Object::ServerConstant(c, n) if c == class && n == field)
@@ -625,16 +710,42 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
         ("LevelChunk" | "ChunkAccess", "getFluidState", Some(Object::Chunk(world, ..))) => {
             Some(position(argument(arguments[0])).map(|at| add(Object::FluidState(world.get_fluid(&at)))))
         }
-        // shortcut: a mod sees no structure in any chunk, so what it spawns only in one never does;
-        // list the engine's `structure_references_in_chunk` once it is public.
-        ("StructureManager", "startsForStructure", Some(Object::World(_))) => {
-            Some(pumpkin_hybrid_compat::aot::general_runtime::array_list())
+        ("Structure" | "StructureStart", "instanceof", Some(object)) => Some(Some(matches!(object, Object::Structure(_)).into())),
+        ("Registry", "wrapAsHolder", Some(Object::BuiltInRegistry("minecraft:worldgen/structure"))) => Some(Some(arguments[0])),
+        ("Holder" | "Holder$Reference" | "StructureStart", _, Some(&Object::Structure(key))) => {
+            let id = structure_id(key);
+            Some(match name {
+                "value" | "getStructure" => Some(add(Object::Structure(key))),
+                "isBound" | "isValid" | "instanceof" => Some(1),
+                "unwrapKey" | "key" => Some(add(Object::ResourceKey(id))),
+                "getRegisteredName" => Some(string(&id)),
+                "is" => match argument(arguments[0]) {
+                    Some(Object::Tag(_, tag)) => Some(structure_tagged(key, &tag).into()),
+                    Some(Object::ResourceKey(other) | Object::Identifier(other)) => Some((other == id).into()),
+                    _ => None,
+                },
+                _ => return None,
+            })
         }
-        // shortcut: no point of interest is told to a mod: its own (Cobblemon's habitats and honeyed
-        // logs) are not in the engine's storage; give it them when a mod's bees or habitats must work.
-        ("PoiManager", "findAll" | "getInRange" | "findAllClosestFirstWithType", Some(Object::World(_))) => {
-            Some(Some(object_array(&[]))) // its elements, which a bridge makes a stream
-        }
+        ("Holder" | "Holder$Reference", _, Some(Object::PoiHolder(key))) => Some(match name {
+            // No object is made of vanilla's own types.
+            "value" => Some(super::items::lookup_mod_entry(POI_TYPES, key).unwrap_or(0)),
+            "isBound" | "instanceof" => Some(1),
+            "unwrapKey" | "key" => Some(add(Object::ResourceKey(key.clone()))),
+            "getRegisteredName" => Some(string(key)),
+            "is" => match argument(arguments[0]) {
+                Some(Object::Tag(_, tag)) => {
+                    // shortcut: only vanilla's types are in a tag; read the jars' when a mod tags its own.
+                    let members = pumpkin_data::tag::get_tag_values(pumpkin_data::tag::RegistryKey::PointOfInterestType, &tag);
+                    Some(members.is_some_and(|all| all.iter().any(|one| one.trim_start_matches("minecraft:") == key.trim_start_matches("minecraft:"))).into())
+                }
+                Some(Object::ResourceKey(other) | Object::Identifier(other)) => Some((other == *key).into()),
+                _ => None,
+            },
+            _ => return None,
+        }),
+        // `pumpkin.codecs.PoiManager` gives a record as its position.
+        ("PoiRecord", "getPos", Some(&Object::Pos(x, y, z))) => Some(Some(add(Object::Pos(x, y, z)))),
         ("WorldgenRandom", "seedSlimeChunk", None) => {
             let seed = pumpkin_util::random::seed_slime_chunk(
                 arguments[0] as i32,
@@ -697,6 +808,15 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
             Some(Some(named(RULES, &field[7..])))
         }
         ("GameRules", field, None) if field.starts_with("static.RULE_") => Some(Some(named(RULES, &field[7..]))),
+        // A rule's value is its key, which `get` reads as `getBoolean` does.
+        ("GameRules", "getRule", Some(Object::World(_))) => Some(Some(arguments[0])),
+        ("GameRules$BooleanValue" | "GameRules$IntegerValue", "instanceof", Some(Object::ServerConstant(class, _))) if class == RULES => Some(Some(1)),
+        ("GameRules$BooleanValue" | "GameRules$IntegerValue", "get", Some(Object::ServerConstant(class, field))) if class == RULES => {
+            // shortcut: of whichever world is loaded; the rules are the server's.
+            serve(("GameRules", "getInt", descriptor), Some(&Object::World(super::any_world()?)), &[named(RULES, field)])
+        }
+        ("Explosion", "getBlockInteraction", Some(Object::ServerConstant(class, field))) if class == BLOCK_INTERACTION => Some(Some(named(BLOCK_INTERACTION, field))),
+        ("Explosion$BlockInteraction", field, None) if field.starts_with("static.") => Some(Some(named(BLOCK_INTERACTION, &field[7..]))),
         ("GameRules", "getBoolean" | "getInt", Some(Object::World(world))) => {
             let rule = match argument(arguments[0]) {
                 Some(Object::ServerConstant(class, field)) if class == RULES && !field.starts_with("mod:") => game_rule(&field)?,

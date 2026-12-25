@@ -18,7 +18,7 @@ use crate::Result;
 /// The classes of Minecraft taken, each with its nested ones; a name that ends in `/` is a package,
 /// one that ends in `;` leaves its nested ones to the host, and one that starts with `!` is the
 /// host's although its package is taken.
-const MINECRAFT: [&str; 175] = [
+const MINECRAFT: [&str; 178] = [
     "net/minecraft/world/LockCode",
     "net/minecraft/network/protocol/common/custom/CustomPacketPayload;",
     "net/minecraft/network/codec/",
@@ -27,6 +27,7 @@ const MINECRAFT: [&str; 175] = [
     "net/minecraft/util/Mth",
     "net/minecraft/world/entity/projectile/ProjectileUtil",
     "net/minecraft/world/entity/vehicle/DismountHelper",
+    "net/minecraft/commands/arguments/EntityAnchorArgument$Anchor",
     "net/minecraft/world/level/entity/EntityTypeTest",
     "net/minecraft/util/StringRepresentable",
     "net/minecraft/core/UUIDUtil",
@@ -125,6 +126,9 @@ const MINECRAFT: [&str; 175] = [
     "net/minecraft/world/level/block/SaplingBlock",
     "net/minecraft/world/level/block/grower/TreeGrower",
     // A mod's block entities, and what places a block.
+    // Mixins give a hive occupants of their own.
+    "net/minecraft/world/level/block/entity/BeehiveBlockEntity$Occupant",
+    "net/minecraft/world/item/component/CustomData",
     "net/minecraft/world/level/block/entity/BlockEntity",
     "net/minecraft/world/level/block/entity/BlockEntityTicker",
     "net/minecraft/world/level/block/entity/BaseContainerBlockEntity",
@@ -262,6 +266,11 @@ const TAGS: [&str; 12] = [
     "data/minecraft/loot_table/pots/",
     "data/minecraft/loot_table/spawners/",
 ];
+
+/// Whether `library_jar` takes this class of Minecraft's, which then runs compiled with the mods.
+pub(crate) fn compiled(name: &str) -> bool {
+    selected(name, &MINECRAFT)
+}
 
 /// What `library_jar` takes, for the name of the file that keeps it.
 pub fn library_selection() -> String {

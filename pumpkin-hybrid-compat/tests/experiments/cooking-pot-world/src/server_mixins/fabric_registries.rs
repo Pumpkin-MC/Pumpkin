@@ -8,7 +8,7 @@ fn inert() -> i64 {
     constant(Object::Inert, |known| matches!(known, Object::Inert))
 }
 
-pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[i64]) -> Option<Option<i64>> {
+pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<Object>, arguments: &[i64]) -> Option<Option<i64>> {
     let answer = match (class, name) {
         // `CustomPacketPayload.Type(id)` and `PayloadTypeRegistry.playS2C()` / `playC2S()`.
         ("CustomPacketPayload$Type", "<init>") => {
@@ -36,8 +36,16 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
         // tree take vanilla's. Model each when a mod's POI, trade, rule or argument type must
         // work in play.
         // A point of interest's type: its tickets and range, which a villager's brain reads.
-        // Its matching states: the mod's set (`new PoiType(states, …)`), else none here.
-        ("PointOfInterestHelper", "register") => Some(add(Object::PoiType(0, arguments[1] as i32, arguments[2] as i32))),
+        // Its matching states: the mod's (`new PoiType(states, …)`).
+        ("PointOfInterestHelper", "register") => {
+            let Some(Object::Identifier(id)) = argument(arguments[0]) else { return Some(None) };
+            retain();
+            // shortcut: the blocks of the other `register` are not kept; list their states when a mod uses it.
+            let states = if descriptor.contains("Ljava/lang/Iterable;") { arguments[3] } else { 0 };
+            let made = add(Object::PoiType(states, arguments[1] as i32, arguments[2] as i32));
+            super::items::record_mod_entry("minecraft:point_of_interest_type", Some(id), made);
+            Some(made)
+        }
         ("PoiType", "<init>") => {
             retain();
             Some(add(Object::PoiType(arguments[0], arguments[1] as i32, arguments[2] as i32)))

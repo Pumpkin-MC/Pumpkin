@@ -270,6 +270,16 @@ La prueba guarda seis Pokémon en el equipo, uno en el PC, un cofre dorado y una
 - **`getConstructor` sin constructor.** Lanza `NoSuchMethodException`, que es como el mod decide cómo crear cada almacén.
 - **Lo que no se puede leer se conserva.** Una entidad que el mod no consigue cargar se guarda tal como estaba y se avisa en el registro.
 
+### Lo que Cobblemon pregunta al mundo
+
+- **Estructuras.** `StructureManager` responde qué estructuras llegan a un chunk (`mod-structure-queries.patch`). En una aldea aparecen 24 especies más.
+- **Puntos de interés.** `PoiManager` busca los bloques en los chunks. Un mod da los estados de sus puntos antes de registrar sus bloques; `state_id` los resuelve cuando ya tienen número. El hábitat con `ReplaceSpawns` deja solo las especies de su grupo, y al quitarlo vuelven las 58 de antes.
+- **Colmenas.** Un Combee entra y sale de una colmena o un nido junto a las abejas (`mod-hive-occupants.patch`, `server_mixins/hives.rs`).
+- **Carteles y explosiones.** Un objeto de mod puede hacer brillar un cartel. El motor pregunta al bloque antes de romperlo con una explosión (`survives_explosion`): solo se rompe si el `onExplosionHit` del mod llama al de Minecraft. Así el corral suelta a sus Pokémon (`mod-engine-access.patch`).
+- **Lambdas en mixins.** Al tejer un mixin, sus entradas de `BootstrapMethods` se añaden a las de la clase objetivo y sus `invokedynamic` se renumeran. Antes llamaban a las lambdas de la clase objetivo que tenían el mismo número.
+
+Límites: la búsqueda de puntos no sabe cuáles están ocupados ni lee las etiquetas de los mods; una estructura llega sin sus piezas; de los cambios de un mod en un cartel solo cuenta el brillo.
+
 Límites conocidos:
 
 - La comida de 1.21.1 llega siempre con 1,6 s, sin efectos ni recipiente. `can_break` y `can_place_on` no llegan al cliente.

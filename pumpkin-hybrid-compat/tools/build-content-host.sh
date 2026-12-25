@@ -250,6 +250,12 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/wide-block-state-ids.p
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/version-content.patch"
 # The recipe book also of recipes whose types only a mod has, and of older clients.
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-recipe-book.patch"
+# Which structures reach into a chunk, for the mods that ask.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-structure-queries.patch"
+# What a mod's item asks of a sign, and its block of an explosion.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-engine-access.patch"
+# The occupants of a hive that are no bees, which their mod lets out.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-hive-occupants.patch"
 # The loot tables of mods in every container, and their own predicates.
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-loot.patch"
 # The shapes a mod's block class gives each of its states.

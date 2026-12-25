@@ -27,11 +27,10 @@ const STEP: usize = 8;
 /// change, which the server's log names. Any other injection without a hook refuses its JAR.
 // shortcut: Cobblemon's changes to vanilla mobs, bees, brewing, riding and old saves are not made;
 // take a class out as `SERVER_HOOKS` gets its points.
-const WITHOUT_HOOK: [&str; 46] = [
+const WITHOUT_HOOK: [&str; 45] = [
     "com/cobblemon/mod/common/mixin/AbstractArrowMixin",
     "com/cobblemon/mod/common/mixin/BeeEntityMixin",
     "com/cobblemon/mod/common/mixin/BeehiveBlockEntityMixin",
-    "com/cobblemon/mod/common/mixin/BeeOccupantMixin",
     "com/cobblemon/mod/common/mixin/ChunkStorageMixin",
     "com/cobblemon/mod/common/mixin/CrashReportMixin",
     "com/cobblemon/mod/common/mixin/DecoratedPotPatternsMixin",
@@ -6396,6 +6395,45 @@ fn retarget(method: &mut MethodInfo<'_>, mixin: &str, target: &str) {
     }
 }
 
+/// A mixin's bootstrap methods, its lambdas', go after its target's; how far they move.
+fn join_lambdas<'a>(mixin: &mut ClassFile<'a>, target: &mut ClassFile<'a>) -> u16 {
+    let Some(mut moved) = mixin.attributes.iter_mut().find_map(|attribute| match &mut attribute.data {
+        AttributeData::BootstrapMethods(entries) => Some(std::mem::take(entries)),
+        _ => None,
+    }) else {
+        return 0;
+    };
+    for argument in moved.iter_mut().flat_map(|entry| &mut entry.arguments) {
+        if let cafebabe::constant_pool::BootstrapArgument::MethodHandle(handle) = argument
+            && *handle.class_name == *mixin.this_class
+        {
+            handle.class_name = Cow::Owned(target.this_class.to_string());
+        }
+    }
+    for attribute in &mut target.attributes {
+        if let AttributeData::BootstrapMethods(entries) = &mut attribute.data {
+            let first = entries.len();
+            entries.append(&mut moved);
+            // A class file counts them in 16 bits.
+            return u16::try_from(first).unwrap_or(u16::MAX);
+        }
+    }
+    target.attributes.push(cafebabe::attributes::AttributeInfo {
+        name: Cow::Borrowed("BootstrapMethods"),
+        data: AttributeData::BootstrapMethods(moved),
+    });
+    0
+}
+
+/// The `invokedynamic`s of a mixin's code, after `join_lambdas`.
+fn shift_lambdas<'o, 'a: 'o>(ops: impl Iterator<Item = &'o mut Opcode<'a>>, by: u16) {
+    for op in ops {
+        if let Opcode::Invokedynamic(call) = op {
+            call.attr_index = call.attr_index.saturating_add(by);
+        }
+    }
+}
+
 fn member_ref<'a>(class: &str, name: &str, descriptor: &str) -> MemberRef<'a> {
     MemberRef {
         class_name: Cow::Owned(class.to_owned()),
@@ -7569,6 +7607,7 @@ pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Woven
         }
         any_woven = true;
         let target_class = &mut parsed[at];
+        let moved_lambdas = join_lambdas(&mut mixin, target_class);
         if interface && let Ok(accessor) = ClassName::try_from(Cow::Owned(name.clone())) {
             target_class.interfaces.push(accessor);
         }
@@ -7592,6 +7631,9 @@ pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Woven
                         PlanKind::Added
                     };
                     retarget(&mut method, &name, target);
+                    if let Some(bytecode) = code_of(&mut method).and_then(|code| code.bytecode.as_mut()) {
+                        shift_lambdas(bytecode.opcodes.iter_mut().map(|(_, op)| op), moved_lambdas);
+                    }
                     if let Member::Inject(found) = plan {
                         injections.extend(found);
                     }
@@ -7619,6 +7661,7 @@ pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Woven
         }
         if let Some(mut code) = static_code {
             retarget_ops(&mut code, &name, target);
+            shift_lambdas(code.iter_mut(), moved_lambdas);
             if let Some(method) = target_class
                 .methods
                 .iter_mut()

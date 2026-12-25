@@ -31,6 +31,13 @@ public class Shop {
     /** Its argument goes through a mixin first. */
     public static int adjusted(int n, int m) { return n * 100 + m; }
 
+    /** Its lambdas and its mixin's share one table once woven. */
+    public static int picked(int n) {
+        java.util.function.IntUnaryOperator twice = x -> x * 2;
+        java.util.function.IntSupplier seven = () -> 7;
+        return twice.applyAsInt(n) + seven.getAsInt();
+    }
+
     public static int audited(int n) {
         record(n);
         return n * 3;

@@ -44,7 +44,7 @@ fn gets_values() -> bool {
 fn is_holder(object: Option<&Object>) -> bool {
     match object {
         // A fluid, a level and a dimension type are their own holders.
-        Some(Object::Attribute(_) | Object::Effect(_) | Object::World(_) | Object::LevelDimension(_) | Object::Fluid(_) | Object::SetHolder(_) | Object::BlockHolder(_) | Object::ItemHolder(_) | Object::EnchantmentHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Holder(_)) => true,
+        Some(Object::Attribute(_) | Object::Effect(_) | Object::World(_) | Object::LevelDimension(_) | Object::Fluid(_) | Object::SetHolder(_) | Object::BlockHolder(_) | Object::ItemHolder(_) | Object::EnchantmentHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Structure(_) | Object::PoiHolder(_) | Object::Holder(_)) => true,
         Some(Object::ServerConstant(class, _)) => class == "net/minecraft/world/level/gameevent/GameEvent",
         _ => false,
     }
@@ -1820,6 +1820,8 @@ pub(super) fn serve(
                 _ => empty || one.are_items_and_components_equal(&other),
             }))
         }
+        // shortcut: only the item, which equal stacks share; add the components when a mod fills a map with many of one item.
+        ("ItemStack", "hashItemAndComponents") => with_stack(&first()?, |stack| i64::from(i32::from(stack.item.id) + 31)),
         ("ItemStack", "getHoverName" | "getDisplayName") => {
             // shortcut: an item's own name in the server's English, not translated by the client.
             with_stack(&this?, |stack| {
@@ -2483,7 +2485,27 @@ pub(super) fn use_duration(player: &Arc<Player>, hand: Hand, stack: &ItemStack) 
         .map_or_else(|| stack.get_max_use_time(), |ticks| ticks as i32)
 }
 
+const APPLY: &str = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/entity/SignBlockEntity;ZLnet/minecraft/world/entity/player/Player;)Z";
+
 impl ItemBehaviour for CompiledItem {
+    fn is_sign_applicator(&self) -> bool {
+        method_of(self.index, "tryApplyToSign", APPLY).is_some()
+    }
+
+    fn apply_to_sign(&self, player: &Arc<Player>, sign: &Arc<dyn pumpkin_core::block::entities::BlockEntity>, front: bool) -> bool {
+        let run = || {
+            let world = player.world();
+            let words = [
+                add(Object::World(world.clone())),
+                add(Object::EngineBlockEntity(sign.clone(), world)),
+                front.into(),
+                add(Object::Player(player.clone())),
+            ];
+            call_item(self.index, "tryApplyToSign", APPLY, &words)
+        };
+        MODULE.get().and_then(|module| super::reclaimable(module, || together(run)).ok().flatten()).is_some_and(|applied| applied & 1 != 0)
+    }
+
     fn use_on_block(
         &self,
         item: &mut ItemStack,

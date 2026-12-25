@@ -7,9 +7,10 @@
 
 use super::{MODULE, Object, add, argument, constant, deferred, living, position, reclaimable, state, state_id, together, values::helper, warn, world};
 use crate::formations_processors::pairs;
+use pumpkin_core::world::explosion::BlockInteraction;
 use pumpkin_core::{
     block::{
-        BlockBehaviour, BonemealArgs, BrokenArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, NormalUseArgs, OnPlaceArgs,
+        BlockBehaviour, BonemealArgs, BrokenArgs, CanPlaceAtArgs, ExplodeArgs, GetStateForNeighborUpdateArgs, NormalUseArgs, OnPlaceArgs,
         OnScheduledTickArgs, OnStateReplacedArgs, OnSyncedBlockEventArgs, PlacedArgs, PlayerPlacedArgs, RandomTickArgs, UseWithItemArgs,
         blocks::{dynamic::DynamicBlock, redstone::block_receives_redstone_power}, entities::{BlockEntity, create_block_entity_for_state}, registry::{BlockActionResult, BlockRegistry, default_registry},
     },
@@ -223,7 +224,7 @@ impl CodeBlock {
         all.extend(words);
         match MODULE.get()?.call(class, name, descriptor, &all) {
             Ok((0, result)) => {
-                if super::trace_on() && matches!(name, "getStateForPlacement" | "canSurvive" | "useWithoutItem" | "useItemOn") {
+                if super::trace_on() && matches!(name, "getStateForPlacement" | "canSurvive" | "useWithoutItem" | "useItemOn" | "getTicker" | "onExplosionHit") {
                     eprintln!("BLOQUE {class}.{name} -> {result:x}");
                 }
                 Some(result)
@@ -234,6 +235,29 @@ impl CodeBlock {
                 None
             }
         }
+    }
+
+    /// The mod's `onExplosionHit`; `None` when its class leaves it to Minecraft's.
+    fn exploded(&self, args: &ExplodeArgs<'_>) -> Option<i64> {
+        const HIT: &str = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/Explosion;Ljava/util/function/BiConsumer;)V";
+        let interaction = match args.explosion.block_interaction {
+            BlockInteraction::Keep => "KEEP",
+            BlockInteraction::Destroy => "DESTROY",
+            BlockInteraction::DestroyWithDecay => "DESTROY_WITH_DECAY",
+            BlockInteraction::TriggerBlock => "TRIGGER_BLOCK",
+        };
+        self.run(
+            "onExplosionHit",
+            HIT,
+            || {
+                let explosion = super::level::named(super::level::BLOCK_INTERACTION, interaction);
+                let level = level_word(args.world);
+                let drops = helper("drops", &format!("({LEVEL})Ljava/lang/Object;"), &[level])?;
+                let state = state_word(args.world.get_block_state_id(args.position));
+                Some(vec![state, level, pos_word(args.position), explosion, drops])
+            },
+            Some,
+        )
     }
 
     /// `getStateForPlacement`: `Some(None)` when the block cannot go there, `None` when its
@@ -280,6 +304,8 @@ pub(super) fn outcome(word: i64) -> Option<BlockActionResult> {
 thread_local! {
     /// The block entity of the block being replaced, which `onRemove` still finds.
     static LEAVING: RefCell<Option<(BlockPos, Arc<dyn BlockEntity>)>> = const { RefCell::new(None) };
+    /// Whether the mod's `onExplosionHit` that runs called Minecraft's.
+    static BREAKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl BlockBehaviour for CodeBlock {
@@ -433,6 +459,19 @@ impl BlockBehaviour for CodeBlock {
         );
     }
 
+    fn survives_explosion(&self, args: ExplodeArgs<'_>) -> bool {
+        // Only `Block.onExplosionHit`, which a mod's calls as its super, breaks the block.
+        BREAKS.set(false);
+        self.exploded(&args).is_some() && !BREAKS.get()
+    }
+
+    /// After the block went, which `survives_explosion` saw, or of one that breaks none.
+    fn explode(&self, args: ExplodeArgs<'_>) {
+        if args.explosion.block_interaction == BlockInteraction::TriggerBlock {
+            self.exploded(&args);
+        }
+    }
+
     /// Whether the clients hear of it: a container's viewers, which its lid follows.
     // shortcut: vanilla asks the block entity's `triggerEvent`; ask it when a mod's does
     // something on the server.
@@ -450,10 +489,10 @@ impl BlockBehaviour for CodeBlock {
             },
             Some,
         );
-        if let Some((_, entity)) = LEAVING.take()
-            && let Some(entity) = entity.as_any().downcast_ref::<CodeBlockEntity>()
-        {
-            entity.run(args.world, |word| helper("blockRemoved", "(Ljava/lang/Object;)V", &[word]));
+        if let Some((_, entity)) = LEAVING.take() {
+            if let Some(entity) = entity.as_any().downcast_ref::<CodeBlockEntity>() {
+                entity.run(args.world, |word| helper("blockRemoved", "(Ljava/lang/Object;)V", &[word]));
+            }
         }
     }
 }
@@ -589,7 +628,7 @@ impl CodeBlockEntity {
             Some(class) => MODULE
                 .get()?
                 .in_permanent_arena(|| {
-                    let words = vec![level_word(world), state_word(id), add(Object::ModBlockEntityType(self.kind))];
+                    let words = vec![level_word(world), state_word(id), super::block_entities::type_word(self.kind)];
                     block.call(class, "getTicker", &descriptor, words)
                 })
                 .ok()?
@@ -813,6 +852,11 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
                         None => super::values::shape(&[FULL])?,
                     },
                 }
+            }
+            // The engine breaks the block and drops its loot: see `survives_explosion`.
+            "onExplosionHit" => {
+                BREAKS.set(true);
+                0
             }
             // shortcut: what a vanilla subclass does here (leaves decaying, a crop growing) is
             // not run; compile those classes with the module when a mod's block needs it.

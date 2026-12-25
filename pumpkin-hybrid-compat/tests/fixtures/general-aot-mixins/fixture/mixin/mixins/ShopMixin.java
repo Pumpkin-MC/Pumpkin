@@ -69,4 +69,14 @@ public abstract class ShopMixin {
             cir.setReturnValue(-5);
         }
     }
+
+    /** With lambdas of other shapes than the target's. */
+    @Inject(method = "picked", at = @At("HEAD"), cancellable = true)
+    private static void pickNegative(int n, CallbackInfoReturnable<Integer> cir) {
+        java.util.function.IntPredicate negative = x -> x < 0;
+        java.util.function.IntUnaryOperator less = x -> x - 1;
+        if (negative.test(n)) {
+            cir.setReturnValue(less.applyAsInt(n));
+        }
+    }
 }

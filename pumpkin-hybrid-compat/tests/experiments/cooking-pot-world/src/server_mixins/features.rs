@@ -266,9 +266,6 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
             at(0).map(|at| add(Object::BiomeHolder(unsafe { &**region }.biome(&at).id)))
         }
         (_, "blockUpdated", None) if matches!(this, Some(Object::GenLevel(_))) => Some(0),
-        // shortcut: a generated bee nest is empty; give it its bees when the engine's region
-        // lends the block entities it holds.
-        (_, "getBlockEntity", None) if matches!(this, Some(Object::GenLevel(_))) && descriptor.contains("BlockEntityType;") => Some(0),
         (_, "isStateAtPosition", None) => {
             let block = block_at(this?, at(0)?)?;
             match MODULE.get()?.run_lambda(arguments[1], &[state(block.as_raw())])? {

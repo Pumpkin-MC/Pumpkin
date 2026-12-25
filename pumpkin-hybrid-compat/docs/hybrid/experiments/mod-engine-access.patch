@@ -1,0 +1,90 @@
+--- a/crates/pumpkin-core/src/block/blocks/signs.rs
++++ b/crates/pumpkin-core/src/block/blocks/signs.rs
+@@ -606,7 +606,8 @@
+         let is_applicator = pumpkin_item.as_any().is::<HoneyCombItem>()
+             || pumpkin_item.as_any().is::<GlowingInkSacItem>()
+             || pumpkin_item.as_any().is::<InkSacItem>()
+-            || pumpkin_item.as_any().is::<DyeItem>();
++            || pumpkin_item.as_any().is::<DyeItem>()
++            || pumpkin_item.is_sign_applicator();
+ 
+         let has_applicator_to_use = is_applicator && args.player.may_build();
+ 
+@@ -633,6 +634,11 @@
+                 result = ink_sac_item.apply_to_sign(&args, &block_entity, text);
+             } else if let Some(dye) = any_item.downcast_ref::<DyeItem>() {
+                 result = dye.apply_to_sign(&args, &block_entity, text);
++            } else if text.has_message(args.player.is_text_filtering_enabled())
++                && pumpkin_item.apply_to_sign(args.player, &block_entity, is_front_text)
++            {
++                args.world.update_block_entity(&block_entity);
++                result = BlockActionResult::Success;
+             }
+ 
+             if result == BlockActionResult::Success {
+--- a/crates/pumpkin-core/src/world/explosion.rs
++++ b/crates/pumpkin-core/src/world/explosion.rs
+@@ -370,7 +370,7 @@
+ pub struct Explosion<'a> {
+     power: f32,
+     pos: Vector3<f64>,
+-    block_interaction: BlockInteraction,
++    pub block_interaction: BlockInteraction,
+     damage_calculator: Option<Arc<dyn ExplosionDamageCalculator>>,
+     preserve_rails: bool,
+     source: Option<&'a dyn EntityBase>,
+@@ -953,6 +953,16 @@
+                         continue;
+                     }
+                     let pumpkin_block = world.block_registry.get_pumpkin_block(block.id);
++                    if pumpkin_block.is_some_and(|pumpkin_block| {
++                        pumpkin_block.survives_explosion(ExplodeArgs {
++                            world,
++                            block,
++                            position: pos,
++                            explosion: self,
++                        })
++                    }) {
++                        continue;
++                    }
+ 
+                     // TODO vanilla `onExplosionHit`: blocks drop XP (`spawnAfterBreak`) when the indirect source is a player.
+                     if pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion()) {
+--- a/crates/pumpkin-core/src/item/mod.rs
++++ b/crates/pumpkin-core/src/item/mod.rs
+@@ -24,6 +24,21 @@
+ pub trait ItemBehaviour: Send + Sync {
+     fn normal_use(&self, _item: &Item, _player: &Player) {}
+ 
++    /// Whether a sign takes it before its text is edited, as vanilla's `SignApplicator`.
++    fn is_sign_applicator(&self) -> bool {
++        false
++    }
++
++    /// Changes a side of a sign; whether it did.
++    fn apply_to_sign(
++        &self,
++        _player: &Arc<Player>,
++        _sign: &Arc<dyn crate::block::entities::BlockEntity>,
++        _front: bool,
++    ) -> bool {
++        false
++    }
++
+     /// Handles an item use with the rotation reported for that action.
+     ///
+     /// Java clients include this rotation in the use-item packet. Item behaviours
+--- a/crates/pumpkin-core/src/block/mod.rs
++++ b/crates/pumpkin-core/src/block/mod.rs
+@@ -111,6 +111,11 @@
+ 
+     fn explode(&self, _args: ExplodeArgs<'_>) {}
+ 
++    /// Asked before an explosion breaks the block, which stays when it answers `true`.
++    fn survives_explosion(&self, _args: ExplodeArgs<'_>) -> bool {
++        false
++    }
++
+     /// Handles the block event, which is an event specific to a block with an integer ID and data.
+     ///
+     /// returns whether the event was handled successfully

@@ -50,7 +50,7 @@ use pumpkin_core::{
 };
 use pumpkin_data::Rotation;
 use pumpkin_data::{
-    Block, BlockDirection, BlockStateId, block_properties::RedstoneWireLikeProperties,
+    Block, BlockDirection, BlockStateId, block_properties::RedstoneWireLikeProperties, structures::StructureKeys,
 };
 use pumpkin_data::{item_stack::ItemStack, sound::Sound};
 use pumpkin_hybrid_compat::{
@@ -103,6 +103,7 @@ pub(crate) mod living;
 pub(super) mod effects;
 pub(super) mod statistics;
 mod dispensers;
+mod hives;
 mod entities;
 mod fabric_registries;
 mod hosted_objects;
@@ -596,7 +597,7 @@ enum Object {
     /// A state of a mod's block before it is registered: its values.
     ModState(usize, Vec<(String, String)>),
     /// A block entity of the engine's own, as a campfire's.
-    EngineBlockEntity(Arc<dyn pumpkin_core::block::entities::BlockEntity>),
+    EngineBlockEntity(Arc<dyn pumpkin_core::block::entities::BlockEntity>, Arc<World>),
     /// A mod's `BlockEntityType` and block entity, by their `deferred` indices.
     ModBlockEntityType(usize),
     /// A mod's `EntityType.Builder` and the `EntityType` it built, by their `entities` index.
@@ -890,6 +891,12 @@ enum Object {
     /// The generation region a code mod's feature is placed in, as its `WorldGenLevel`: valid
     /// while the placement runs.
     GenLevel(*mut (dyn pumpkin_world::generation::feature::configured_features::FeatureWorld + 'static)),
+    /// A nest being generated there, and its occupants so far.
+    GenHive(
+        *mut (dyn pumpkin_world::generation::feature::configured_features::FeatureWorld + 'static),
+        BlockPos,
+        Rc<RefCell<Vec<pumpkin_nbt::tag::NbtTag>>>,
+    ),
     /// `Shapes.block()`, the full block's shape, and an `AABB`'s bounds.
     FullShape,
     /// A shape of boxes, in blocks: `Block.box(...)`, `Shapes.or(...)`.
@@ -903,6 +910,12 @@ enum Object {
     /// A biome tag's holder set, by the biomes' ids, and a biome's holder.
     BiomeTag(Rc<Vec<u8>>),
     BiomeHolder(u8),
+    /// A side of a sign, by whether it glows.
+    SignText(bool),
+    /// A structure, which is its own holder and start.
+    Structure(StructureKeys),
+    /// A type of point of interest's holder, by its key.
+    PoiHolder(String),
     /// A damage type's holder, by its key.
     DamageHolder(String),
     /// An enchantment's holder.
@@ -1177,6 +1190,9 @@ fn add(object: Object) -> i64 {
             &Object::BiomeHolder(id) => {
                 return constant(object, |known| matches!(known, Object::BiomeHolder(other) if *other == id));
             }
+            &Object::Structure(key) => {
+                return constant(object, |known| matches!(known, Object::Structure(other) if *other == key));
+            }
             Object::LevelDimension(world) => {
                 let world = world.clone();
                 return constant(object, |known| matches!(known, Object::LevelDimension(other) if Arc::ptr_eq(other, &world)));
@@ -1228,6 +1244,7 @@ fn lasting(object: &Object) -> bool {
             | Object::Connection(_)
             | Object::PlayerList(_)
             | Object::BiomeHolder(_)
+            | Object::PoiHolder(_)
             | Object::DamageHolder(_)
             | Object::EnchantmentHolder(_)
             | Object::UniformInt(..)
@@ -1533,6 +1550,7 @@ fn constant_key(object: &Object) -> Option<u64> {
         Object::BlockHolder(block) => block.id.hash(&mut hasher),
         Object::ItemHolder(item) => item.hash(&mut hasher),
         Object::BiomeHolder(id) => id.hash(&mut hasher),
+        Object::Structure(key) => key.hash(&mut hasher),
         Object::LevelRandom | Object::RegistryAccess | Object::Nbt(pumpkin_nbt::tag::NbtTag::End) => {}
         // Only the empty one is a constant.
         Object::Stack(_) => {}
@@ -1705,6 +1723,11 @@ fn position(object: Option<Object>) -> Option<BlockPos> {
 fn state_id(object: Option<Object>) -> Option<BlockStateId> {
     match object? {
         Object::State(id) => BlockStateId::from_raw(id),
+        // One a mod took before its block was registered, as those of a point of interest.
+        Object::ModState(index, values) => {
+            let state = deferred::registered_block(index)?.default_state.id;
+            values.iter().try_fold(state, |state, (key, value)| with_property(state, key, value))
+        }
         _ => None,
     }
 }
@@ -2119,6 +2142,7 @@ pub(super) fn install(jars: &[PathBuf], fml: Option<pumpkin_hybrid_compat::aot::
         .map_err(|_| "ya hay un módulo de mixins del servidor")?;
     recipe_book::install();
     dispensers::install();
+    hives::install();
     loot::install();
     if let Some(injection) = find("net/minecraft/server/MinecraftServer", "saveAllChunks") {
         SAVE.set(injection.clone()).ok();
@@ -2656,7 +2680,7 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
             let made = match get(receiver)? {
                 Object::ModBlock(index) => deferred::block_class(index)?,
                 Object::ModItem(index) => items::item_class(index)?,
-                Object::EngineBlockEntity(entity) => return Some(block_entities::is_a(&entity, class).into()),
+                Object::EngineBlockEntity(entity, _) => return Some(block_entities::is_a(&entity, class).into()),
                 _ => return None,
             };
             Some(i64::from(MODULE.get()?.hosted_is_a(&made, &slot.class)))
@@ -2896,6 +2920,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     if let Some(answer) = loot::serve(class, name, receiver, this.as_ref(), arguments) {
         return answer;
     }
+    if let Some(answer) = hives::serve((class, name, &slot.descriptor), this.as_ref(), arguments) {
+        return answer;
+    }
     if let Some(answer) = level::serve((class, name, &slot.descriptor), this.as_ref(), arguments) {
         return answer;
     }
@@ -2971,7 +2998,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     if let Some(answer) = game_rules::serve(class, name, &slot.descriptor, arguments) {
         return answer;
     }
-    if let Some(answer) = fabric_registries::serve(class, name, this.clone(), arguments) {
+    if let Some(answer) = fabric_registries::serve((class, name, &slot.descriptor), this.clone(), arguments) {
         return answer;
     }
     if let Some(answer) = resources::serve(class, name, this.clone(), arguments) {
@@ -3130,8 +3157,12 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             add(Object::Tag("minecraft:item", format!("minecraft:{}", field[7..].to_lowercase())))
         }
         // The tags of what a mod's entities read, by their fields.
-        ("EntityTypeTags" | "DamageTypeTags", field) if field.starts_with("static.") => {
-            let registry = if class == "EntityTypeTags" { "minecraft:entity_type" } else { "minecraft:damage_type" };
+        ("EntityTypeTags" | "DamageTypeTags" | "PoiTypeTags", field) if field.starts_with("static.") => {
+            let registry = match class {
+                "EntityTypeTags" => "minecraft:entity_type",
+                "DamageTypeTags" => "minecraft:damage_type",
+                _ => "minecraft:point_of_interest_type",
+            };
             add(Object::Tag(registry, format!("minecraft:{}", field[7..].to_lowercase())))
         }
         ("Block", "static.BLOCK_STATE_REGISTRY") => {
@@ -4244,6 +4275,13 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             })
         }
         ("BlockPos", "immutable") => receiver.map_or(0, |handle| wrap(handle)),
+        // The same text when it changes nothing, as vanilla's.
+        ("SignText", "instanceof") => i64::from(matches!(this, Some(Object::SignText(_)))),
+        ("SignText", "setHasGlowingText") => match this? {
+            Object::SignText(glows) if glows == (arguments[0] & 1 != 0) => wrap(receiver?),
+            Object::SignText(glows) => add(Object::SignText(!glows)),
+            _ => return None,
+        },
         // `betweenClosedStream(a, b)`: every position of the box, x fastest, then y, then z, as
         // vanilla's cursor goes; the frontend makes the stream of the array.
         ("BlockPos", "betweenClosedStream") => {
@@ -5103,7 +5141,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         ("ServerLevel" | "Level", "getBlockEntity") => {
             let (world, pos) = (world(this)?, position(argument(arguments[0]))?);
             match world.get_block_entity(&pos) {
-                Some(entity) => add(Object::EngineBlockEntity(entity)),
+                Some(entity) => add(Object::EngineBlockEntity(entity, world)),
                 None => block_entity(world.get_block_state_id(&pos)),
             }
         }

@@ -10,6 +10,7 @@ import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.MapCodec;
 import java.util.ArrayList;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import net.minecraft.advancements.critereon.EntitySubPredicate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -40,13 +41,17 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.ai.Brain;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.vehicle.Boat;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.entity.BeehiveBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityTicker;
 import net.minecraft.world.level.block.state.BlockState;
@@ -290,6 +295,24 @@ public final class Entities {
 
     public static void load(Object loaded, CompoundTag from) {
         ((Entity) loaded).load(from);
+    }
+
+    /** Lets a mod's entity out of a hive, as `BeehiveBlockEntity.releaseOccupant`; whether it is in the world. */
+    public static boolean leaveHive(Level level, BlockPos hive, CompoundTag kept, int ticks, Player angryAt) {
+        Entity out = new BeehiveBlockEntity.Occupant(CustomData.of(kept), ticks, 0).createEntity(level, hive);
+        if (out == null) {
+            return false;
+        }
+        if (angryAt != null && out instanceof LivingEntity living) {
+            living.getBrain().setMemory(MemoryModuleType.ATTACK_TARGET, angryAt);
+        }
+        return level.addFreshEntity(out);
+    }
+
+    /** Who takes the drops of a block an explosion hits: they fall where it says. */
+    public static Object drops(Level level) {
+        BiConsumer<net.minecraft.world.item.ItemStack, BlockPos> taker = (stack, at) -> Block.popResource(level, at, stack);
+        return taker;
     }
 
     /** A loot predicate of a mod's own type (`EntitySubPredicate`), given as its JSON. */

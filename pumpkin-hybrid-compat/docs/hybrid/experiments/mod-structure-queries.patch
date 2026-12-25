@@ -1,0 +1,70 @@
+--- a/crates/pumpkin-world/src/generation/generator/mod.rs
++++ b/crates/pumpkin-world/src/generation/generator/mod.rs
+@@ -199,6 +199,26 @@
+         }
+     }
+ 
++    /// The structures that reach into a chunk, like vanilla `ChunkAccess.getAllReferences`.
++    #[must_use]
++    pub fn structures_in_chunk(&self, chunk_x: i32, chunk_z: i32) -> Vec<StructureKeys> {
++        let references = match self {
++            Self::Noise(noise_gen) => noise_gen.structure_references(chunk_x, chunk_z, |_| true),
++            Self::Flat(flat_gen) => ProtoChunk::structure_references_with(
++                flat_gen.structure_generation(),
++                chunk_x,
++                chunk_z,
++                |_| true,
++                |key, x, z| flat_gen.structure_start(key, x, z),
++            ),
++            Self::Custom(_) => Vec::new(),
++        };
++        // The starts of one structure come together.
++        let mut keys: Vec<_> = references.into_iter().map(|(key, _)| key).collect();
++        keys.dedup();
++        keys
++    }
++
+     #[must_use]
+     pub fn global_structure_cache(
+         &self,
+@@ -270,6 +290,21 @@
+         pos: pumpkin_util::math::position::BlockPos,
+         wanted: &[StructureKeys],
+     ) -> bool {
++        references_contain_piece(
++            self.structure_references(pos.0.x >> 4, pos.0.z >> 4, |key| wanted.contains(&key)),
++            pos,
++        )
++    }
++
++    fn structure_references(
++        &self,
++        chunk_x: i32,
++        chunk_z: i32,
++        wanted: impl Fn(StructureKeys) -> bool,
++    ) -> Vec<(
++        StructureKeys,
++        Arc<std::sync::Mutex<super::structure::structures::StructurePiecesCollector>>,
++    )> {
+         let dimension = &self.dimension;
+         let bottom_y = dimension.min_y as i8;
+         let shape = self
+@@ -278,17 +313,7 @@
+             .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
+         let min_y = i32::from(shape.min_y.max(bottom_y));
+         let height = shape.height.min(dimension.height as u16);
+-        references_contain_piece(
+-            ProtoChunk::structure_references_in_chunk(
+-                self,
+-                pos.0.x >> 4,
+-                pos.0.z >> 4,
+-                min_y,
+-                height,
+-                |key| wanted.contains(&key),
+-            ),
+-            pos,
+-        )
++        ProtoChunk::structure_references_in_chunk(self, chunk_x, chunk_z, min_y, height, wanted)
+     }
+ 
+     #[must_use]

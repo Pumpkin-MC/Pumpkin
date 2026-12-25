@@ -9,7 +9,8 @@
 //! behind its own mutexes, never held across a module call.
 
 use super::{MODULE, Object, add, argument, constant, warn};
-use pumpkin_core::block::entities::{BlockEntity, DynamicBlockEntityRegistration};
+use pumpkin_core::world::World;
+use pumpkin_core::block::entities::{BlockEntity, beehive::BeehiveBlockEntity, DynamicBlockEntityRegistration, sign::SignEntityRef};
 use pumpkin_data::{Block, BlockStateId};
 use pumpkin_hybrid_compat::aot::general_runtime::{array_list, list_push, read_string};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
@@ -110,6 +111,11 @@ pub(super) fn take_block_entities() -> Vec<DynamicBlockEntityRegistration> {
 /// The key a type was registered under.
 pub(super) fn type_key(index: usize) -> Option<&'static str> {
     TYPES.lock().unwrap_or_else(PoisonError::into_inner).get(index)?.id
+}
+
+/// A mod's type, the same object each time: its blocks' `getTicker` compares it with their own.
+pub(super) fn type_word(index: usize) -> i64 {
+    super::constant(Object::ModBlockEntityType(index), |known| matches!(known, Object::ModBlockEntityType(other) if *other == index))
 }
 
 /// Registers a type the mod's supplier made under its key, for each of its blocks.
@@ -364,7 +370,7 @@ pub(super) fn is_a(entity: &Arc<dyn BlockEntity>, class: &str) -> bool {
 }
 
 /// What a mod asks of a block entity of the engine's.
-fn engine_block_entity(entity: &Arc<dyn BlockEntity>, name: &str) -> Option<i64> {
+fn engine_block_entity(entity: &Arc<dyn BlockEntity>, world: &World, name: &str, arguments: &[i64]) -> Option<i64> {
     let kind = entity.resource_location().trim_start_matches("minecraft:");
     Some(match name {
         "getItems" if kind == "campfire" => {
@@ -375,6 +381,23 @@ fn engine_block_entity(entity: &Arc<dyn BlockEntity>, name: &str) -> Option<i64>
                 list_push(list, add(Object::Stack(Rc::new(RefCell::new(stack)))))?;
             }
             list
+        }
+        "getText" if matches!(kind, "sign" | "hanging_sign") => {
+            let front = arguments[0] & 1 != 0;
+            let glows = SignEntityRef::from_block_entity(&**entity)?.get_text(front).has_glowing_text();
+            add(Object::SignText(glows))
+        }
+        // shortcut: only its glow, which is all a mod changes today; the colour and lines stay.
+        "setText" => {
+            let Object::SignText(glows) = argument(arguments[0])? else { return None };
+            SignEntityRef::from_block_entity(&**entity)?.get_text(arguments[1] & 1 != 0).set_has_glowing_text(glows);
+            1
+        }
+        "isFull" if kind == "beehive" => entity.as_any().downcast_ref::<BeehiveBlockEntity>()?.is_full().into(),
+        "isFireNearby" if kind == "beehive" => entity.as_any().downcast_ref::<BeehiveBlockEntity>()?.is_fire_nearby(world).into(),
+        "getBlockPos" => {
+            let at = entity.get_position().0;
+            add(Object::Pos(at.x, at.y, at.z))
         }
         // The engine drops it when the block changes.
         "setRemoved" => 0,
@@ -388,8 +411,8 @@ pub(super) fn serve(
     arguments: &[i64],
 ) -> Option<Option<i64>> {
     let first = || argument(arguments.first().copied().unwrap_or(0));
-    if let Some(Object::EngineBlockEntity(entity)) = &this
-        && let Some(answer) = engine_block_entity(entity, name)
+    if let Some(Object::EngineBlockEntity(entity, world)) = &this
+        && let Some(answer) = engine_block_entity(entity, world, name, arguments)
     {
         return Some(Some(answer));
     }
@@ -398,7 +421,7 @@ pub(super) fn serve(
         // with the same, whose `build(null)` is the type.
         ("BlockEntityType$Builder", "build") if matches!(this, Some(Object::ModBlockEntityType(_))) => {
             let Some(Object::ModBlockEntityType(index)) = this else { return None };
-            Some(add(Object::ModBlockEntityType(index)))
+            Some(type_word(index))
         }
         // `Registry.register(BLOCK_ENTITY_TYPE, key, type)`.
         ("Registry", "register")
@@ -434,7 +457,9 @@ pub(super) fn serve(
             pumpkin_hybrid_compat::aot::general_runtime::retain();
             let mut types = TYPES.lock().unwrap_or_else(PoisonError::into_inner);
             types.push(EntityType { id: None, factory: arguments[0], blocks });
-            Some(add(Object::ModBlockEntityType(types.len() - 1)))
+            let index = types.len() - 1;
+            drop(types);
+            Some(type_word(index))
         }
         ("BlockEntityType", "instanceof") => Some(i64::from(matches!(this, Some(Object::ModBlockEntityType(_))))),
         // A mod's block entity, which the server makes for its compiled constructor, and

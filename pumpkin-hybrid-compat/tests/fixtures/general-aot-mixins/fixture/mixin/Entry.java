@@ -43,6 +43,7 @@ public final class Entry {
             case 7 -> Shop.recorded(n) * 1000 + Shop.adjusted(n, n * 3);
             case 8 -> Shop.quoted(n);
             case 9 -> new Counter(n).scaled(2);
+            case 10 -> Shop.picked(n);
             default -> Shop.audited(n);
         };
     }

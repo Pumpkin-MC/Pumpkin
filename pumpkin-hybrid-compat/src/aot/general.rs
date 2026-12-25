@@ -3359,7 +3359,7 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
     let hosted = !is_static && plain.hosted.contains(&candidate.class);
     // Minecraft's classes that compile with a mod and still cross in the overrides the server
     // calls on its blocks, items and features: who acts, where, and what came of it.
-    const CROSSING: [&str; 20] = [
+    const CROSSING: [&str; 21] = [
         "net/minecraft/world/entity/Entity",
         "net/minecraft/world/entity/LivingEntity",
         "net/minecraft/world/entity/player/Player",
@@ -3380,6 +3380,8 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
         "net/minecraft/world/level/levelgen/feature/FeaturePlaceContext",
         "net/minecraft/world/phys/shapes/CollisionContext",
         "net/minecraft/world/phys/shapes/VoxelShape",
+        // Who takes the drops of an exploded block.
+        "java/util/function/BiConsumer",
     ];
     let crossing: &[&str] = if hosted && host::against_minecraft(&plain.host_classes) { &CROSSING } else { &[] };
     let returns_foreign = match &candidate.method.descriptor.return_type {
@@ -7529,7 +7531,18 @@ const SAVED_DATA_MODELS: [&[u8]; 3] = [
 ];
 /// The codecs of Minecraft's own types and Netty's buffer, for the mods of a version whose
 /// `StreamCodec` is a library of the group (`mixins::minecraft_codecs`).
-const CODEC_MODELS: [&[u8]; 67] = [
+const CODEC_MODELS: [&[u8]; 78] = [
+    include_bytes!("jdk/codecs/BeehiveBlockEntity.class"),
+    include_bytes!("jdk/codecs/EntityType.class"),
+    include_bytes!("jdk/codecs/MultifaceBlock.class"),
+    include_bytes!("jdk/codecs/CampfireBlock.class"),
+    include_bytes!("jdk/codecs/CandleBlock.class"),
+    include_bytes!("jdk/codecs/CandleCakeBlock.class"),
+    include_bytes!("jdk/codecs/BlockState.class"),
+    include_bytes!("jdk/codecs/SignBlockEntity.class"),
+    include_bytes!("jdk/codecs/StructureManager.class"),
+    include_bytes!("jdk/codecs/ChunkAccess.class"),
+    include_bytes!("jdk/codecs/PoiManager.class"),
     include_bytes!("jdk/codecs/HolderSet_Named.class"),
     include_bytes!("jdk/codecs/Ingredient.class"),
     include_bytes!("jdk/codecs/Inventory.class"),
@@ -8150,8 +8163,11 @@ pub fn server_injections(jar: &std::path::Path, fml: Option<mixins::Fml>) -> Res
         println!("{}: mixins sin efecto en este servidor: {}", jar.display(), inert.join(", "));
     }
     let configured = mixins::skipping_injections(configured, &parsed);
+    // A mod of an older version is compiled with some of its Minecraft's classes, which take
+    // its mixins as the mod's own do.
+    let older = jar.parent().is_some_and(|parent| parent.ends_with(".aot-cache/remapped"));
     Ok(mixins::server_injections(&parsed, &configured, &|name| {
-        seen.contains(name)
+        seen.contains(name) || older && crate::remap::official::compiled(name)
     })?)
 }
 
@@ -9342,6 +9358,9 @@ mod tests {
         // `@WrapMethod`, static and on an instance.
         assert_eq!(call("shop", &[8, 3]), (0, 74));
         assert_eq!(call("shop", &[9, 4]), (0, 13));
+        // Lambdas in the target and in its mixin: each `invokedynamic` keeps its own.
+        assert_eq!(call("shop", &[10, 4]), (0, 15));
+        assert_eq!(call("shop", &[10, -4]), (0, -5));
     }
 
     #[test]

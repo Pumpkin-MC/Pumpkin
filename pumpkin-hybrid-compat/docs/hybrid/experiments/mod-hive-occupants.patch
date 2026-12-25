@@ -1,0 +1,106 @@
+--- a/crates/pumpkin-core/src/block/entities/beehive.rs
++++ b/crates/pumpkin-core/src/block/entities/beehive.rs
+@@ -53,6 +53,21 @@
+     "UUID",
+ ];
+ 
++/// Lets out an occupant that is no bee, which a mod put there: the hive, the occupant and who it
++/// is angry at. Whether it came out.
++pub type OccupantHook = fn(&Arc<World>, &BlockPos, &NbtCompound, Option<&Arc<crate::entity::player::Player>>) -> bool;
++
++/// The occupant hook the host installs before the server starts.
++pub static OCCUPANT_HOOK: std::sync::OnceLock<OccupantHook> = std::sync::OnceLock::new();
++
++/// The entity data of an occupant that is no bee.
++fn is_foreign(occupant: &NbtCompound) -> bool {
++    occupant
++        .get_compound("entity_data")
++        .and_then(|data| data.get_string("id"))
++        .is_some_and(|id| id != "minecraft:bee" && id != "bee")
++}
++
+ pub struct BeehiveBlockEntity {
+     pub position: BlockPos,
+     pub bees: Mutex<Option<Vec<NbtTag>>>,
+@@ -263,16 +278,9 @@
+                 MIN_TICKS_IN_HIVE
+             },
+         );
+-        let mut stored = self
+-            .bees
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        let bees = stored.get_or_insert_with(Vec::new);
+-        if bees.len() >= MAX_OCCUPANTS {
++        if !self.store(occupant) {
+             return;
+         }
+-        bees.push(NbtTag::Compound(occupant));
+-        drop(stored);
+         if let Some(pos) = bee.saved_flower_pos() {
+             let mut flower = self
+                 .flower_pos
+@@ -282,13 +290,32 @@
+                 *flower = Some(pos);
+             }
+         }
++        self.entered(world);
++        world.remove_entity(bee);
++    }
++
++    /// Keeps an occupant, unless the hive is full.
++    pub fn store(&self, occupant: NbtCompound) -> bool {
++        let mut stored = self
++            .bees
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        let bees = stored.get_or_insert_with(Vec::new);
++        if bees.len() >= MAX_OCCUPANTS {
++            return false;
++        }
++        bees.push(NbtTag::Compound(occupant));
++        true
++    }
++
++    /// What is heard and saved once an occupant is in.
++    pub fn entered(&self, world: &World) {
+         world.play_sound(
+             Sound::BlockBeehiveEnter,
+             SoundCategory::Blocks,
+             &self.position.to_f64(),
+         );
+         world.emit_game_event(GameEvent::BlockChange.name(), self.position.to_f64());
+-        world.remove_entity(bee);
+         self.mark_chunk_dirty(world);
+     }
+ 
+@@ -316,6 +343,29 @@
+         let honey_before = props.honey_level;
+         let sedated = player.is_some() && CampfireBlock::is_smokey_pos(world, &self.position);
+         for occupant in candidates {
++            if let Some(hook) = OCCUPANT_HOOK.get()
++                && let Some(data) = occupant.extract_compound().filter(|data| is_foreign(data))
++            {
++                let angry_at = player.filter(|player| {
++                    !sedated
++                        && self
++                            .position
++                            .to_centered_f64()
++                            .squared_distance_to_vec(&player.get_entity().pos.load())
++                            <= 16.0
++                });
++                if hook(world, &self.position, data, angry_at) {
++                    world.play_sound(
++                        Sound::BlockBeehiveExit,
++                        SoundCategory::Blocks,
++                        &self.position.to_f64(),
++                    );
++                    world.emit_game_event(GameEvent::BlockChange.name(), self.position.to_f64());
++                } else {
++                    failed.push(occupant);
++                }
++                continue;
++            }
+             let Some(bee) = occupant
+                 .extract_compound()
+                 .and_then(|data| self.restore_occupant(world, data, flower))

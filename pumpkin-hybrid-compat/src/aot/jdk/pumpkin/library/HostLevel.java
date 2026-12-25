@@ -65,6 +65,21 @@ public final class HostLevel {
     /** A registry's tag, or null when nothing has it. */
     public static native Object tag(net.minecraft.core.Registry<?> registry, net.minecraft.tags.TagKey<?> tag);
 
+    /** The structures that reach into a chunk: each is its own holder and start. */
+    public static native List<Object> structures(Object level, int x, int z);
+
+    /** The types of points of interest, as holders: vanilla's, then the mods'. */
+    public static native List<net.minecraft.core.Holder<net.minecraft.world.entity.ai.village.poi.PoiType>> poiTypes();
+
+    /** Where a type's blocks are in the loaded chunks, within a radius; `states` are a mod type's, null for vanilla's. */
+    public static native List<BlockPos> pois(Object level, Object type, Object[] states, BlockPos center, int radius);
+
+    /** A mod's entity by its type's key, or null. */
+    public static native Entity create(Object level, String type);
+
+    /** One more occupant of a hive, by the tags it is kept as. */
+    public static native void storeBee(Object hive, net.minecraft.nbt.CompoundTag entity, int ticks, int least);
+
     /** What a table gives with its `LootParams`; with the slots already taken, one stack for each slot, empty where it puts none. */
     public static native List<net.minecraft.world.item.ItemStack> loot(
         Object table, Object params, byte[] taken, long seed);

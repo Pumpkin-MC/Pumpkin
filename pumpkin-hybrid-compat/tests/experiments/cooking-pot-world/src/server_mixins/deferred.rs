@@ -709,7 +709,7 @@ pub(super) fn serve(
             let all = REGISTERS.lock().unwrap_or_else(PoisonError::into_inner);
             match all.get(register)?.entries.get(entry)?.made? {
                 Made::Block(block) => Some(super::block(block)),
-                Made::BlockEntityType(index) => Some(add(Object::ModBlockEntityType(index))),
+                Made::BlockEntityType(index) => Some(super::block_entities::type_word(index)),
             }
         }
         ("DeferredHolder" | "DeferredBlock" | "DeferredItem" | "RegistryObject", "getId") => {
