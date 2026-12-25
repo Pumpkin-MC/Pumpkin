@@ -2393,10 +2393,11 @@ impl PluginManager {
                 return Arc::clone(handlers);
             }
             let mut new_handlers = (**handlers).clone();
-            new_handlers
-                .entry(event_type)
-                .or_default()
-                .push(handler.clone());
+            let handlers = new_handlers.entry(event_type).or_default();
+            // EventPriority declares Highest first. Insert after ties so higher priorities run last.
+            let priority = handler.get_priority();
+            let index = handlers.partition_point(|existing| existing.get_priority() >= priority);
+            handlers.insert(index, Arc::clone(handler));
             Arc::new(new_handlers)
         });
     }

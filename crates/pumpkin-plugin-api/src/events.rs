@@ -209,7 +209,8 @@ impl Context {
     /// blocks an operating system thread: a blocking handler's [`EventRef::set`] changes the
     /// event, and a notification handler's `set` fails with [`EventAccessError`]
     ///
-    /// `event_priority` decides when this handler runs relative to the others for the same event
+    /// Blocking handlers run from [`EventPriority::Lowest`] to [`EventPriority::Highest`].
+    /// Ties follow registration order. Notifications run concurrently after all edits.
     ///
     /// # Examples
     ///
