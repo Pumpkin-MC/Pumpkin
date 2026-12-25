@@ -383,7 +383,7 @@ use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::world::chunk_send::ChunkSend;
 use crate::server::Server;
-use crate::world::{BlockBreakingProgress, World};
+use crate::world::{BlockBreakingProgress, World, chunker};
 use bytes::Bytes;
 
 use super::breath::BreathManager;
@@ -1769,20 +1769,10 @@ impl Player {
         self.clean_up_chunk_tickets(&world.level);
 
         // Decrement the value of watched chunks
-        let mut chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
-        world.retain_active_raid_entity_chunks(&mut chunks_to_clean);
-        // Remove chunks with no watchers from the cache
-        if !chunks_to_clean.is_empty() {
-            world.remove_entities_in_chunks(&chunks_to_clean).await;
-            level.clean_entity_chunks(&chunks_to_clean);
-        }
-        // Remove left over entries from all possiblily loaded chunks
-        let mut cleaned_chunks = world.entity_chunks_to_clean();
-        world.retain_active_raid_entity_chunks(&mut cleaned_chunks);
-        if !cleaned_chunks.is_empty() {
-            world.remove_entities_in_chunks(&cleaned_chunks).await;
-            level.clean_entity_chunks(&cleaned_chunks);
-        }
+        let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
+        self.clean_unwatched_chunks(&world, chunks_to_clean).await;
+        self.clean_unwatched_chunks(&world, world.entity_chunks_to_clean())
+            .await;
 
         debug!(
             "Removed player id {} from world {} ({} chunks remain cached)",
@@ -5634,6 +5624,15 @@ impl Player {
         closest_entity
     }
 
+    async fn clean_unwatched_chunks(&self, world: &Arc<World>, chunks: Vec<Vector2<i32>>) {
+        // Cancelling a join must not interrupt an entity save after removal from the registry.
+        if self.client.spawn_pending() {
+            chunker::schedule_chunk_cleanup(world, chunks);
+        } else {
+            chunker::clean_unwatched_chunks(world, chunks).await;
+        }
+    }
+
     pub async fn unload_watched_chunks(&self, world: &Arc<World>) {
         let radial_chunks = {
             let _sender = self
@@ -5649,14 +5648,8 @@ impl Player {
         };
         let level = &world.level;
         let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
-        let mut entity_chunks_to_clean = chunks_to_clean.clone();
-        world.retain_active_raid_entity_chunks(&mut entity_chunks_to_clean);
-        if !entity_chunks_to_clean.is_empty() {
-            world
-                .remove_entities_in_chunks(&entity_chunks_to_clean)
-                .await;
-            level.clean_entity_chunks(&entity_chunks_to_clean);
-        }
+        self.clean_unwatched_chunks(world, chunks_to_clean.clone())
+            .await;
         for chunk in &chunks_to_clean {
             self.send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y))
                 .await;
@@ -6027,7 +6020,12 @@ impl Player {
                             CRespawn::KEEP_ALL_DATA,
                         );
                         if let Ok(data) = java.serialize_packet(&packet) {
-                            java.send_packet_now(data).await;
+                            // Keep membership changes synchronous while the join can be cancelled.
+                            if self.client.spawn_pending() {
+                                java.try_enqueue_packet(data);
+                            } else {
+                                java.send_packet_now(data).await;
+                            }
                         }
                     }
                     ClientPlatform::Bedrock(bedrock) => {

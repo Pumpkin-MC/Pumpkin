@@ -10,6 +10,7 @@ use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use crate::{
     entity::{EntityBase, player::Player},
     net::ClientPlatform,
+    world::World,
 };
 
 pub fn get_view_distance(player: &Player) -> NonZero<u8> {
@@ -171,24 +172,32 @@ pub fn update_position(player: &Arc<Player>) {
         sender.enqueue_chunk(*pos);
     }
     level.mark_chunks_as_newly_watched(&loading_chunks);
-    let mut chunks_to_clean = level.mark_chunks_as_not_watched(unloading_chunks);
+    let chunks_to_clean = level.mark_chunks_as_not_watched(unloading_chunks);
     player.watched_section.store(new_cylindrical);
     drop(sender);
 
+    schedule_chunk_cleanup(&world, chunks_to_clean);
+
+    if !loading_chunks.is_empty() {
+        world.spawn_world_entity_chunks(player.clone(), loading_chunks);
+    }
+}
+
+pub(crate) fn schedule_chunk_cleanup(world: &Arc<World>, chunks_to_clean: Vec<Vector2<i32>>) {
     if !chunks_to_clean.is_empty()
         && let Some(server) = world.server.upgrade()
     {
         let world = world.clone();
         server.spawn_task(async move {
-            world.retain_active_raid_entity_chunks(&mut chunks_to_clean);
-            if !chunks_to_clean.is_empty() {
-                world.remove_entities_in_chunks(&chunks_to_clean).await;
-                world.level.clean_entity_chunks(&chunks_to_clean);
-            }
+            clean_unwatched_chunks(&world, chunks_to_clean).await;
         });
     }
+}
 
-    if !loading_chunks.is_empty() {
-        world.spawn_world_entity_chunks(player.clone(), loading_chunks);
+pub(crate) async fn clean_unwatched_chunks(world: &Arc<World>, mut chunks: Vec<Vector2<i32>>) {
+    world.retain_active_raid_entity_chunks(&mut chunks);
+    if !chunks.is_empty() {
+        world.remove_entities_in_chunks(&chunks).await;
+        world.level.clean_entity_chunks(&chunks);
     }
 }

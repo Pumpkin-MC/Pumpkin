@@ -501,25 +501,9 @@ impl JavaClient {
         if joining {
             drop(buffered);
             self.close();
-            self.drain_spawn(spawn, deadline).await;
-        }
-    }
-
-    async fn drain_spawn(
-        &self,
-        mut spawn: std::pin::Pin<&mut impl Future<Output = bool>>,
-        deadline: tokio::time::Instant,
-    ) {
-        // Let a running handler finish, without retaining a stalled join indefinitely.
-        let grace = deadline.min(tokio::time::Instant::now() + DISCONNECT_FLUSH_TIMEOUT);
-        if tokio::time::timeout_at(grace, &mut spawn).await.is_err() {
-            // Finish only the part of a transfer that changes world membership.
-            self.world_transfers.close();
-            tokio::select! {
-                biased;
-                () = self.world_transfers.wait() => {}
-                _ = spawn => {}
-            }
+            // Let a running join handler finish within the original spawn deadline.
+            let grace = deadline.min(tokio::time::Instant::now() + DISCONNECT_FLUSH_TIMEOUT);
+            let _ = tokio::time::timeout_at(grace, spawn).await;
         }
     }
 
