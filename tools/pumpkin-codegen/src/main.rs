@@ -381,12 +381,11 @@ pub fn format_code(unformatted_code: &str) -> Result<String, String> {
         .spawn()
         .map_err(|error| format!("could not run rustfmt: {error}"))?;
 
-    // Write the code to rustfmt's stdin
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(unformatted_code.as_bytes())
-            .map_err(|error| format!("could not write to rustfmt: {error}"))?;
-    }
+    // Write the code to rustfmt's stdin. If rustfmt exits early this fails too, but its own
+    // error below says more.
+    let written = child.stdin.take().map_or(Ok(()), |mut stdin| {
+        stdin.write_all(unformatted_code.as_bytes())
+    });
 
     let output = child
         .wait_with_output()
@@ -398,5 +397,6 @@ pub fn format_code(unformatted_code: &str) -> Result<String, String> {
             String::from_utf8_lossy(&output.stderr)
         ));
     }
+    written.map_err(|error| format!("could not write to rustfmt: {error}"))?;
     String::from_utf8(output.stdout).map_err(|error| error.to_string())
 }
