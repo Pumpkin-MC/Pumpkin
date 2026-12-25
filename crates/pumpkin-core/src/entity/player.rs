@@ -3527,6 +3527,8 @@ impl Player {
             });
             resync.reverse();
         }
+        let server = world.server.upgrade();
+        let player_handle = client.player.load_full();
         for (source, pos, expected) in resync {
             if source.as_ptr() != Arc::as_ptr(&world) {
                 continue;
@@ -3544,11 +3546,26 @@ impl Player {
             {
                 match pumpkin_nbt::Nbt::from(nbt).try_write_unnamed() {
                     Ok(bytes) => {
-                        client.try_send_packet(&CBlockEntityData::new(
+                        let entity_id = block_entity.get_id();
+                        let packet = CBlockEntityData::new(
                             pos,
-                            VarInt(block_entity.get_id() as i32),
+                            VarInt(entity_id as i32),
                             bytes.as_ref().into(),
-                        ));
+                        );
+                        if let Ok(data) = client.serialize_packet(&packet) {
+                            let settings = world.anti_xray.load();
+                            let bypass = settings.rules.is_some()
+                                && server.as_ref().is_some_and(|server| {
+                                    settings.view_for(client, server).is_none()
+                                });
+                            let check = world.resync_block_entity_check(
+                                pos,
+                                entity_id,
+                                player_handle.clone(),
+                                bypass,
+                            );
+                            client.try_enqueue_packet_data_guarded(data, check, None, None);
+                        }
                     }
                     Err(error) => {
                         tracing::error!(
@@ -3888,7 +3905,7 @@ impl Player {
             ClientPlatform::Java(client) => {
                 let settings = world.anti_xray.load();
                 let view = settings.view_for(client, server).cloned();
-                client.set_anti_xray_view(view.as_ref());
+                client.set_anti_xray_view(settings.rules.as_ref(), view.as_ref());
                 // A permission hook can replace the rules while resolving this view.
                 let stale = settings.rules.is_some()
                     && settings.config.use_permission
@@ -3915,6 +3932,9 @@ impl Player {
                             return None;
                         }
                         sender.sync_anti_xray(view.as_ref());
+                        if client.take_chunk_resend_required() {
+                            sender.resend_sent_chunks();
+                        }
                         revealed_entities =
                             sender.flush_chunk_updates(&world.level.loaded_chunks, client, &world);
                     }

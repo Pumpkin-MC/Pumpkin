@@ -29,6 +29,10 @@ impl World {
             WorldEvent::ParticlesDestroyBlock | WorldEvent::ParticlesAndSoundDestroyBlock => {
                 BlockStateId::new(u16::try_from(data).ok()?)?
             }
+            WorldEvent::ParticlesTrialSpawnerDetectPlayer
+            | WorldEvent::ParticlesTrialSpawnerDetectPlayerOminous => {
+                Block::TRIAL_SPAWNER.default_state.id
+            }
             _ => return None,
         };
         let settings = self.anti_xray.load();

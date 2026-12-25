@@ -180,14 +180,28 @@ struct FramePacket {
 }
 
 impl FramePacket {
+    fn check_guard(&mut self) -> bool {
+        let Some(guard) = self.guard.take() else {
+            return true;
+        };
+        if guard.allow() {
+            true
+        } else {
+            guard.reject();
+            false
+        }
+    }
+
     fn discard_in_place(&mut self, ctx: &WriterCtx) {
+        if let Some(guard) = self.guard.take() {
+            guard.reject();
+        }
         if let PacketGroup::Chunk(Some(ref batch), _) = self.group {
             batch.dropped_chunks.fetch_add(1, Ordering::Relaxed);
         }
         decrement_pending_bytes(&ctx.pending_bytes, self.reserved);
         complete_dropped(self.completion.take());
         self.transform = None;
-        self.guard = None;
         self.reserved = 0;
     }
 
@@ -698,22 +712,43 @@ async fn write_queued_frames<W: AsyncWrite + Unpin + Send + 'static>(
 ) -> Option<TCPNetworkEncoder<W>> {
     let mut ready = VecDeque::with_capacity(packets.len());
     for mut packet in packets {
-        // The writer resolves batch packets in order, even across flush barriers.
-        if !packet.group.prepare(&mut packet.data) {
-            packet.discard(ctx);
-            continue;
-        }
+        drop_rejected(&mut ready, ctx);
         if let Some(transform) = packet.transform.take() {
+            // The writer resolves batch packets in order, even across flush barriers.
+            if !packet.group.prepare(&mut packet.data) {
+                packet.discard(ctx);
+                continue;
+            }
             writer = write_ready_frames(writer, &mut ready, state, ctx).await?;
             if !state.on_flush.is_empty() {
                 state.flush_pending(&mut writer, ctx).await.ok()?;
             }
             transform_packet(packet, transform, &mut ready, &mut writer, state, ctx).await?;
         } else {
+            if !packet.check_guard() {
+                packet.discard(ctx);
+                continue;
+            }
+            if !packet.group.prepare(&mut packet.data) {
+                packet.discard(ctx);
+                continue;
+            }
             ready.push_back(packet);
         }
     }
+    drop_rejected(&mut ready, ctx);
     write_ready_frames(writer, &mut ready, state, ctx).await
+}
+
+fn drop_rejected(ready: &mut VecDeque<FramePacket>, ctx: &WriterCtx) {
+    ready.retain_mut(|packet| {
+        if packet.check_guard() {
+            true
+        } else {
+            packet.discard_in_place(ctx);
+            false
+        }
+    });
 }
 
 async fn write_ready_frames<W: AsyncWrite + Unpin + Send + 'static>(
@@ -724,17 +759,6 @@ async fn write_ready_frames<W: AsyncWrite + Unpin + Send + 'static>(
 ) -> Option<TCPNetworkEncoder<W>> {
     let (close_token, id) = (&ctx.close_token, ctx.id);
     while !ready.is_empty() {
-        ready.retain_mut(|packet| {
-            if packet.guard.as_ref().is_none_or(PacketGuard::allow) {
-                true
-            } else {
-                packet.discard_in_place(ctx);
-                false
-            }
-        });
-        if ready.is_empty() {
-            break;
-        }
         let frame_batch = take_frame_batch(ready);
         let (returned_writer, returned_batch, mut frame, frame_err) =
             match frame_batch_maybe_offload(writer, frame_batch).await {

@@ -89,16 +89,27 @@ pub enum Enqueued {
 }
 
 pub(crate) type GuardCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+pub(crate) type GuardReject = Arc<dyn Fn() + Send + Sync>;
 
 /// Runs on the writer after plugin transforms, before the packet is framed.
 pub(crate) struct PacketGuard {
     check: GuardCheck,
     on_pass: Option<Arc<AtomicBool>>,
+    on_reject: Option<GuardReject>,
 }
 
 impl PacketGuard {
     fn shared(check: GuardCheck, on_pass: Option<Arc<AtomicBool>>) -> Self {
-        Self { check, on_pass }
+        Self {
+            check,
+            on_pass,
+            on_reject: None,
+        }
+    }
+
+    fn with_reject(mut self, on_reject: Option<GuardReject>) -> Self {
+        self.on_reject = on_reject;
+        self
     }
 
     fn allow(&self) -> bool {
@@ -110,6 +121,18 @@ impl PacketGuard {
         }
         true
     }
+
+    fn reject(&self) {
+        if let Some(on_reject) = &self.on_reject {
+            on_reject();
+        }
+    }
+}
+
+#[derive(Default)]
+struct AntiXrayViewState {
+    rules: Option<Arc<AntiXray>>,
+    view: Option<Arc<AntiXray>>,
 }
 
 use arc_swap::ArcSwap;
@@ -211,7 +234,9 @@ pub struct JavaClient {
     /// Only populated if a dimension transfer starts before login registers the player.
     pub(crate) login_transfer: AtomicCell<Option<oneshot::Receiver<()>>>,
     /// The last anti-xray view allowed into the writer queue for chunk packets.
-    anti_xray_view: Arc<ArcSwap<Option<Arc<AntiXray>>>>,
+    anti_xray_view: Arc<ArcSwap<AntiXrayViewState>>,
+    /// Set by the writer when a chunk guard rejects a queued packet.
+    chunk_resend_required: Arc<AtomicBool>,
     /// A collection of tasks associated with this client. The tasks await completion when removing the client.
     tasks: TaskTracker,
     rt_handle: tokio::runtime::Handle,
@@ -299,7 +324,8 @@ impl JavaClient {
             brand: ArcSwap::from_pointee(pending.brand),
             player: ArcSwap::from_pointee(None),
             login_transfer: AtomicCell::new(None),
-            anti_xray_view: Arc::new(ArcSwap::from_pointee(None)),
+            anti_xray_view: Arc::new(ArcSwap::from_pointee(AntiXrayViewState::default())),
+            chunk_resend_required: Arc::new(AtomicBool::new(false)),
             wait_for_keep_alive: AtomicBool::new(false),
             received_movement_this_tick: AtomicBool::new(false),
             keep_alive_id: AtomicCell::new(0),
@@ -321,45 +347,35 @@ impl JavaClient {
         }
     }
 
-    pub(crate) fn set_anti_xray_view(&self, view: Option<&Arc<AntiXray>>) {
-        let same = self
-            .anti_xray_view
-            .load()
-            .as_ref()
-            .as_ref()
-            .map(Arc::as_ptr)
-            == view.map(Arc::as_ptr);
-        if !same {
-            self.anti_xray_view.store(Arc::new(view.cloned()));
+    pub(crate) fn set_anti_xray_view(
+        &self,
+        rules: Option<&Arc<AntiXray>>,
+        view: Option<&Arc<AntiXray>>,
+    ) {
+        let current = self.anti_xray_view.load();
+        if current.rules.as_ref().map(Arc::as_ptr) != rules.map(Arc::as_ptr)
+            || current.view.as_ref().map(Arc::as_ptr) != view.map(Arc::as_ptr)
+        {
+            self.anti_xray_view.store(Arc::new(AntiXrayViewState {
+                rules: rules.cloned(),
+                view: view.cloned(),
+            }));
         }
     }
 
-    fn same_view(left: Option<&Arc<AntiXray>>, right: Option<&Arc<AntiXray>>) -> bool {
-        match (left, right) {
-            (None, None) => true,
-            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
-            _ => false,
-        }
+    fn same_view(left: &AntiXrayViewState, right: &AntiXrayViewState) -> bool {
+        left.rules.as_ref().map(Arc::as_ptr) == right.rules.as_ref().map(Arc::as_ptr)
+            && left.view.as_ref().map(Arc::as_ptr) == right.view.as_ref().map(Arc::as_ptr)
     }
 
     /// Rechecks the negotiated view when the writer is about to frame a chunk packet.
-    fn chunk_view_guard(&self) -> Option<PacketGuard> {
+    fn chunk_view_guard(&self) -> PacketGuard {
         let cached = self.anti_xray_view.clone();
         let expected = self.anti_xray_view.load_full();
         let player = self.player.load_full();
-        let active = expected.as_ref().is_some()
-            || player
-                .as_ref()
-                .as_ref()
-                .is_some_and(|player| player.world().anti_xray.load().rules.is_some());
-        if !active {
-            return None;
-        }
+        let resend = self.chunk_resend_required.clone();
         let check = Arc::new(move || {
-            if !Self::same_view(
-                cached.load_full().as_ref().as_ref(),
-                expected.as_ref().as_ref(),
-            ) {
+            if !Self::same_view(&cached.load(), &expected) {
                 return false;
             }
             let Some(player) = player.as_ref().as_ref() else {
@@ -367,33 +383,45 @@ impl JavaClient {
             };
             let world = player.world();
             let settings = world.anti_xray.load();
-            match (expected.as_ref().as_ref(), settings.rules.as_ref()) {
-                (Some(expected), Some(rules)) => Arc::ptr_eq(expected, rules),
-                (None, None) => true,
-                (Some(_), None) => false,
-                (None, Some(rules)) => {
-                    if !rules.use_permission {
-                        return false;
-                    }
-                    let Some(server) = world.server.upgrade() else {
-                        return false;
-                    };
-                    if server
-                        .plugin_manager
-                        .has_handlers::<crate::plugin::player::player_permission_check::PlayerPermissionCheckEvent>()
-                    {
-                        // Cached view changes come from the tick; plugin results are not run on the writer.
-                        return true;
-                    }
-                    server.permission_manager.has_permission(
-                        &player.gameprofile.id,
-                        BYPASS_PERMISSION,
-                        player.permission_lvl.load(),
-                    )
-                }
+            if settings.rules.as_ref().map(Arc::as_ptr) != expected.rules.as_ref().map(Arc::as_ptr)
+            {
+                return false;
             }
+            if let Some(view) = expected.view.as_ref() {
+                return settings
+                    .rules
+                    .as_ref()
+                    .is_some_and(|rules| Arc::ptr_eq(view, rules));
+            }
+            let Some(rules) = expected.rules.as_ref() else {
+                return true;
+            };
+            if !rules.use_permission {
+                return false;
+            }
+            let Some(server) = world.server.upgrade() else {
+                return false;
+            };
+            if server
+                .plugin_manager
+                .has_handlers::<crate::plugin::player::player_permission_check::PlayerPermissionCheckEvent>()
+            {
+                // Cached view changes come from the tick; plugin results are not run on the writer.
+                return true;
+            }
+            server.permission_manager.has_permission(
+                &player.gameprofile.id,
+                BYPASS_PERMISSION,
+                player.permission_lvl.load(),
+            )
         });
-        Some(PacketGuard::shared(check, None))
+        PacketGuard::shared(check, None).with_reject(Some(Arc::new(move || {
+            resend.store(true, Ordering::Release);
+        })))
+    }
+
+    pub(crate) fn take_chunk_resend_required(&self) -> bool {
+        self.chunk_resend_required.swap(false, Ordering::AcqRel)
     }
 
     /// Vanilla `ServerCommonPacketListenerImpl.suspendFlushing`.
@@ -593,7 +621,7 @@ impl JavaClient {
         let settings = world.anti_xray.load_full();
         let anti_xray = settings.view_for(self, &server);
         outcome.view = anti_xray.map(Arc::downgrade);
-        self.set_anti_xray_view(anti_xray);
+        self.set_anti_xray_view(settings.rules.as_ref(), anti_xray);
         // Reserve before queueing work so even a single worker can coalesce concurrent logins.
         let jobs: Vec<_> = valid_chunks
             .into_iter()
@@ -709,7 +737,7 @@ impl JavaClient {
                     let chunk = self.chunk_packet(&data, None, frame);
                     OutgoingPacket::high_priority(data, tx)
                         .with_group(chunk)
-                        .with_guard(guard)
+                        .with_guard(Some(guard))
                 },
                 false,
             )
@@ -927,7 +955,7 @@ impl JavaClient {
             return false;
         };
         let chunk = self.chunk_packet(&packet_data, None, frame);
-        let guard = frame.and_then(|_| self.chunk_view_guard());
+        let guard = frame.map(|_| self.chunk_view_guard());
         self.queue_outgoing(
             OutgoingPacket::normal(packet_data)
                 .with_transform(transform)
@@ -982,7 +1010,8 @@ impl JavaClient {
         frame: Option<&ChunkFrameSlot>,
     ) -> Enqueued {
         let chunk = self.chunk_packet(&packet_data, batch, frame);
-        self.try_enqueue_tracked(packet_data, chunk, self.chunk_view_guard(), false)
+        // A rejection marks the client for a sender refresh; keep the untracked fast path.
+        self.try_enqueue_tracked(packet_data, chunk, Some(self.chunk_view_guard()), false)
     }
 
     pub(super) fn try_enqueue_packet_data_tracked_guarded(
@@ -1007,6 +1036,7 @@ impl JavaClient {
         packet_data: Bytes,
         check: GuardCheck,
         on_pass: Option<Arc<AtomicBool>>,
+        on_reject: Option<GuardReject>,
     ) -> bool {
         let Some((packet_data, packet_len, transform)) =
             self.reserve_pending_bytes(packet_data, true)
@@ -1016,7 +1046,9 @@ impl JavaClient {
         self.queue_outgoing(
             OutgoingPacket::normal(packet_data)
                 .with_transform(transform)
-                .with_guard(Some(PacketGuard::shared(check, on_pass))),
+                .with_guard(Some(
+                    PacketGuard::shared(check, on_pass).with_reject(on_reject),
+                )),
             packet_len,
         )
     }

@@ -6,7 +6,9 @@ use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::potent_sulfur::PotentSulfurBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt};
 use crate::net::chunk_sender::ChunkPacketCache;
-use crate::net::java::chunk_data::anti_xray::{AntiXray, AntiXraySettings, BlockFaces};
+use crate::net::java::chunk_data::anti_xray::{
+    AntiXray, AntiXraySettings, BYPASS_PERMISSION, BlockFaces,
+};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
 use dashmap::DashMap;
@@ -75,7 +77,7 @@ use crate::{
     net::{
         ClientPlatform,
         bedrock::BedrockClient,
-        java::{GuardCheck, JavaClient},
+        java::{GuardCheck, GuardReject, JavaClient},
     },
     plugin::{
         block::block_break::BlockBreakEvent,
@@ -2521,6 +2523,7 @@ impl World {
                                     sensitive_changes.clone(),
                                 ))
                             };
+                            let on_reject = self.block_update_recovery(pending_updates);
                             for client in pending_clients {
                                 let token = needs_pending_token
                                     .then(|| Arc::new(std::sync::atomic::AtomicBool::new(false)));
@@ -2528,6 +2531,7 @@ impl World {
                                     data.clone(),
                                     check.clone(),
                                     token.clone(),
+                                    on_reject.clone(),
                                 ) && let Some(token) = token
                                 {
                                     section_state_recipients.push((client, token));
@@ -2547,6 +2551,7 @@ impl World {
                             } else {
                                 self.block_state_publication_check(Arc::from(sensitive_updates))
                             };
+                            let on_reject = self.block_update_recovery(&projected);
                             for client in java_recipients {
                                 let token = needs_java_token
                                     .then(|| Arc::new(std::sync::atomic::AtomicBool::new(false)));
@@ -2554,6 +2559,7 @@ impl World {
                                     data.clone(),
                                     check.clone(),
                                     token.clone(),
+                                    on_reject.clone(),
                                 ) && let Some(token) = token
                                 {
                                     section_state_recipients.push((client, token.clone()));
@@ -2598,10 +2604,10 @@ impl World {
                 };
                 match &block_entity_recipients {
                     Some(recipients) if !recipients.is_empty() => {
-                        self.broadcast_block_entity_data(&entity, Some(recipients));
+                        self.broadcast_block_entity_data(&entity, Some(recipients), false);
                     }
                     Some(_) => {}
-                    None => self.broadcast_block_entity_data(&entity, None),
+                    None => self.broadcast_block_entity_data(&entity, None, false),
                 }
                 if let Some(data) = entity.bedrock_block_actor_data(state) {
                     self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(pos, data));
@@ -2684,6 +2690,36 @@ impl World {
             })
     }
 
+    fn requeue_block_updates(&self, positions: &[BlockPos]) {
+        let current: Vec<_> = positions
+            .iter()
+            .filter_map(|&pos| self.get_block_state_id_if_loaded(&pos).map(|id| (pos, id)))
+            .collect();
+        if current.is_empty() {
+            return;
+        }
+        let mut pending = self
+            .unsent_block_changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (pos, id) in current {
+            pending.insert(pos, PendingBlockUpdate::Change(id));
+        }
+    }
+
+    fn block_update_recovery(&self, updates: &[(BlockPos, BlockStateId)]) -> Option<GuardReject> {
+        let world = self.guard_world()?;
+        let positions: Arc<[BlockPos]> = updates
+            .iter()
+            .map(|&(pos, _)| pos)
+            .collect::<Vec<_>>()
+            .into();
+        let callback: GuardReject = Arc::new(move || {
+            world.requeue_block_updates(positions.as_ref());
+        });
+        Some(callback)
+    }
+
     fn blocks_published(&self, updates: &[(BlockPos, BlockStateId)]) -> bool {
         let settings = self.anti_xray.load();
         updates.iter().all(|&(pos, id)| {
@@ -2713,7 +2749,7 @@ impl World {
         })
     }
 
-    fn block_entity_publication_check(
+    pub(crate) fn block_entity_publication_check(
         &self,
         pos: BlockPos,
         entity_id: u32,
@@ -2739,6 +2775,107 @@ impl World {
             !settings.rules.as_ref().is_some_and(|rules| {
                 pos.0.y < rules.max_block_height && world.hides_block(rules, pos, id)
             })
+        })
+    }
+
+    pub(crate) fn resync_block_entity_check(
+        &self,
+        pos: BlockPos,
+        entity_id: u32,
+        player: Arc<Option<Arc<Player>>>,
+        bypass: bool,
+    ) -> GuardCheck {
+        let world = self.guard_world();
+        Arc::new(move || {
+            let Some(world) = world.as_ref() else {
+                return false;
+            };
+            let Some(id) = world.get_block_state_id_if_loaded(&pos) else {
+                return false;
+            };
+            if u32::from(id.to_block().block_entity_type) != entity_id {
+                return false;
+            }
+            let settings = world.anti_xray.load();
+            let Some(rules) = settings.rules.as_ref() else {
+                return true;
+            };
+            if pos.0.y >= rules.max_block_height || !world.hides_block(rules, pos, id) {
+                return true;
+            }
+            if !rules.use_permission {
+                return false;
+            }
+            let Some(player) = player.as_ref().as_ref() else {
+                return false;
+            };
+            let Some(server) = world.server.upgrade() else {
+                return false;
+            };
+            if server
+                .plugin_manager
+                .has_handlers::<crate::plugin::player::player_permission_check::PlayerPermissionCheckEvent>()
+            {
+                return bypass;
+            }
+            server.permission_manager.has_permission(
+                &player.gameprofile.id,
+                BYPASS_PERMISSION,
+                player.permission_lvl.load(),
+            )
+        })
+    }
+
+    fn has_pending_state_update(&self, pos: BlockPos) -> bool {
+        let has_visibility = {
+            let pending = self
+                .unsent_block_changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match pending.get(&pos) {
+                Some(PendingBlockUpdate::Change(_)) => return true,
+                Some(PendingBlockUpdate::Visibility { .. }) => true,
+                None => false,
+            }
+        };
+        has_visibility
+            && self.anti_xray.load().rules.as_ref().is_some_and(|rules| {
+                pos.0.y < rules.max_block_height
+                    && self
+                        .get_block_state_id_if_loaded(&pos)
+                        .is_some_and(|id| rules.protects(pos, id))
+            })
+    }
+
+    fn independent_block_entity_check(
+        &self,
+        pos: BlockPos,
+        entity_id: u32,
+        require_visible: bool,
+    ) -> GuardCheck {
+        let world = self.guard_world();
+        Arc::new(move || {
+            let Some(world) = world.as_ref() else {
+                return false;
+            };
+            let Some(id) = world.get_block_state_id_if_loaded(&pos) else {
+                return false;
+            };
+            if u32::from(id.to_block().block_entity_type) != entity_id {
+                return false;
+            }
+            if require_visible {
+                let settings = world.anti_xray.load();
+                if settings.rules.as_ref().is_some_and(|rules| {
+                    pos.0.y < rules.max_block_height && world.hides_block(rules, pos, id)
+                }) {
+                    return false;
+                }
+                if world.has_pending_state_update(pos) {
+                    return false;
+                }
+            }
+            true
         })
     }
 
@@ -2781,7 +2918,7 @@ impl World {
                 && entity.get_position() == pos
                 && entity.get_id() == u32::from(state.to_block().block_entity_type)
             {
-                self.broadcast_block_entity_data(&entity, Some(&recipients));
+                self.broadcast_block_entity_data(&entity, Some(&recipients), false);
             }
         }
     }
@@ -4854,7 +4991,7 @@ impl World {
         // permission changes made while the center packet was in flight.
         let view = current.rules.as_ref().filter(|_| outcome.view.is_some());
         sender.sync_anti_xray(view);
-        java_client.set_anti_xray_view(view);
+        java_client.set_anti_xray_view(current.rules.as_ref(), view);
         sender.finish_center(center_chunk, &chunk);
         if outcome.view.as_ref().map(Weak::as_ptr) == view.map(Arc::as_ptr)
             && self
@@ -6826,7 +6963,13 @@ impl World {
         reloaded.write_nbt(&mut after);
         let changed = before != after;
 
-        reloaded.set_world(Arc::downgrade(self));
+        let world = Arc::downgrade(self);
+        if let Some(sign) =
+            crate::block::entities::sign::SignEntityRef::from_block_entity(reloaded.as_ref())
+        {
+            sign.resolve_lines(&world);
+        }
+        reloaded.set_world(world);
         let full_nbt = block_entity_nbt(reloaded.as_ref());
         self.register_block_entity(&reloaded, Some(&full_nbt));
         if !self.is_live_block_entity(&pos, &reloaded) {
@@ -7231,7 +7374,8 @@ impl World {
         }
 
         // A bypass permission listener may synchronously replace or remove this entity.
-        self.broadcast_block_entity_data(block_entity, None);
+        // Visible updates wait for the block change flush to publish their state first.
+        self.broadcast_block_entity_data(block_entity, None, true);
     }
 
     fn is_live_block_entity(&self, pos: &BlockPos, expected: &Arc<dyn BlockEntity>) -> bool {
@@ -7509,6 +7653,7 @@ impl World {
         &self,
         entity: &Arc<dyn BlockEntity>,
         revealed_to: Option<&[BlockEntityRecipient<'_>]>,
+        defer_visible: bool,
     ) {
         let pos = entity.get_position();
         let chunk_pos = pos.chunk_position();
@@ -7535,6 +7680,9 @@ impl World {
                 recipients.iter().all(|recipient| recipient.require_visible)
             })
         {
+            return;
+        }
+        if revealed_to.is_none() && settings.rules.is_some() && self.has_pending_state_update(pos) {
             return;
         }
 
@@ -7565,9 +7713,12 @@ impl World {
                         entity_id,
                         recipient.published.clone(),
                     );
-                    recipient
-                        .client
-                        .try_enqueue_packet_data_guarded(data.clone(), check, None);
+                    recipient.client.try_enqueue_packet_data_guarded(
+                        data.clone(),
+                        check,
+                        None,
+                        None,
+                    );
                 } else {
                     recipient.client.try_enqueue_packet(data.clone());
                 }
@@ -7575,7 +7726,31 @@ impl World {
             return;
         }
         if !hidden {
-            self.broadcast_to_chunk(chunk_pos, &packet);
+            if settings.rules.is_none() {
+                self.broadcast_to_chunk(chunk_pos, &packet);
+                return;
+            }
+            let Ok(data) = JavaClient::encode_packet(&packet) else {
+                return;
+            };
+            let entity_id = entity.get_id();
+            let players = self.players.load();
+            for player in players.iter().filter(|player| {
+                player
+                    .watched_section
+                    .load()
+                    .is_within_distance(chunk_pos.x, chunk_pos.y)
+            }) {
+                let Some(client) = player.client.java() else {
+                    continue;
+                };
+                let require_visible = !self.anti_xray_bypass(&settings, client);
+                if defer_visible {
+                    continue;
+                }
+                let check = self.independent_block_entity_check(pos, entity_id, require_visible);
+                client.try_enqueue_packet_data_guarded(data.clone(), check, None, None);
+            }
             return;
         }
 
@@ -7613,7 +7788,7 @@ impl World {
         {
             self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
         }
-        self.broadcast_block_entity_data(block_entity, None);
+        self.broadcast_block_entity_data(block_entity, None, false);
     }
 
     pub fn spawn_structure_entity(

@@ -45,7 +45,7 @@ impl BlockList {
 enum Action {
     Status,
     Reset,
-    Enabled(Option<bool>),
+    Enabled,
     Mode,
     LavaObscures,
     UsePermission,
@@ -71,12 +71,7 @@ impl Action {
                     .anti_xray
                     .for_dimension(context.world().dimension.minecraft_name);
             }
-            Self::Enabled(value) => {
-                config.enabled = match value {
-                    Some(enabled) => enabled,
-                    None => BoolArgumentType::get(context, "value")?,
-                };
-            }
+            Self::Enabled => config.enabled = BoolArgumentType::get(context, "value")?,
             Self::Mode => config.engine_mode = IntegerArgumentType::get(context, "mode")? as u8,
             Self::LavaObscures => config.lava_obscures = BoolArgumentType::get(context, "value")?,
             Self::UsePermission => config.use_permission = BoolArgumentType::get(context, "value")?,
@@ -208,10 +203,7 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
         .requires(PERMISSION)
         .requires(|source: &CommandSource| source.output.has_permission_lvl(PermissionLvl::Four))
         .executes(Action::Status)
-        .then(literal("status").executes(Action::Status))
         .then(literal("reset").executes(Action::Reset))
-        .then(literal("on").executes(Action::Enabled(Some(true))))
-        .then(literal("off").executes(Action::Enabled(Some(false))))
         .then(
             literal("max_block_height").then(
                 argument("height", IntegerArgumentType::any()).executes(Action::MaxBlockHeight),
@@ -226,15 +218,13 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                 .executes(Action::UpdateRadius),
             ),
         );
-    for name in ["mode", "engine_mode"] {
-        let modes = IntegerArgumentType::new(
-            i32::from(AntiXrayConfig::HIDE),
-            i32::from(AntiXrayConfig::OBFUSCATE_LAYER),
-        );
-        root = root.then(literal(name).then(argument("mode", modes).executes(Action::Mode)));
-    }
+    let modes = IntegerArgumentType::new(
+        i32::from(AntiXrayConfig::HIDE),
+        i32::from(AntiXrayConfig::OBFUSCATE_LAYER),
+    );
+    root = root.then(literal("engine_mode").then(argument("mode", modes).executes(Action::Mode)));
     for (name, action) in [
-        ("enabled", Action::Enabled(None)),
+        ("enabled", Action::Enabled),
         ("lava_obscures", Action::LavaObscures),
         ("use_permission", Action::UsePermission),
     ] {
@@ -267,21 +257,17 @@ mod tests {
         register(&mut dispatcher, &PermissionRegistry::default());
         let mut source = CommandSource::dummy();
         assert!(source.has_permission(PERMISSION));
-        let input = "antixray mode 3";
+        let input = "antixray engine_mode 3";
         let parsed = dispatcher.parse_input(input, &source);
         assert!(parsed.context.build(input).command.is_none());
 
         source.output = CommandSender::Console;
-        for input in [
-            "antixray mode 2",
-            "antixray mode 3",
-            "antixray engine_mode 3",
-        ] {
+        for input in ["antixray engine_mode 2", "antixray engine_mode 3"] {
             let parsed = dispatcher.parse_input(input, &source);
             assert_eq!(parsed.reader.remaining_length(), 0);
             assert!(parsed.context.build(input).command.is_some());
         }
-        let input = "antixray mode 4";
+        let input = "antixray engine_mode 4";
         let parsed = dispatcher.parse_input(input, &source);
         assert!(parsed.context.build(input).command.is_none());
     }

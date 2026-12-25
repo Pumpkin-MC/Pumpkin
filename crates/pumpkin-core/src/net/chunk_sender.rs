@@ -1092,6 +1092,10 @@ impl ChunkSender {
         self.update_writes.clear();
         // Keep existing delivery tokens and plugin retry delays. The normal batch quota
         // drains these positions, including any old packets still waiting on the writer.
+        self.resend_sent_chunks();
+    }
+
+    pub(crate) fn resend_sent_chunks(&mut self) {
         for &pos in &self.sent_chunks {
             if !self.parked_chunks.contains_key(&pos) {
                 self.pending_chunks.insert(pos);

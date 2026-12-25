@@ -451,6 +451,7 @@ pub fn place_structure_template_in_world(
     }
 
     placer.finalize();
+    world.queue_block_updates(&placer.changed_positions);
     for nbt in &placer.block_entity_nbts {
         if let (Some(x), Some(y), Some(z)) = (nbt.get_int("x"), nbt.get_int("y"), nbt.get_int("z"))
             && let Some(be) = world.get_block_entity(&BlockPos::new(x, y, z))
@@ -458,7 +459,6 @@ pub fn place_structure_template_in_world(
             world.update_block_entity(&be);
         }
     }
-    world.queue_block_updates(&placer.changed_positions);
     world.flush_block_updates();
 
     if !strict {
