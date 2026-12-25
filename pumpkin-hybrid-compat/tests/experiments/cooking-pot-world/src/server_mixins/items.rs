@@ -817,22 +817,11 @@ pub(super) fn serve(
                 .collect();
             Some(pumpkin_hybrid_compat::aot::general_runtime::object_array(&holders))
         }
-        ("Holder" | "Holder$Reference", "unwrapKey" | "key" | "is") if matches!(this, Some(Object::BiomeHolder(_))) => {
+        ("Holder" | "Holder$Reference", "unwrapKey" | "key") if matches!(this, Some(Object::BiomeHolder(_))) => {
             let Some(Object::BiomeHolder(id)) = this else { return None };
             let biome = pumpkin_data::biome_registry::by_id(id)?.registry_id;
             let key = if biome.contains(':') { biome.to_owned() } else { format!("minecraft:{biome}") };
-            if name != "is" {
-                return Some(Some(add(Object::ResourceKey(key))));
-            }
-            match first()? {
-                Object::Tag(_, tag) => Some(
-                    pumpkin_data::biome_tags::get(&tag)
-                        .is_some_and(|found| found.ids.contains(&u16::from(id)))
-                        .into(),
-                ),
-                Object::Identifier(other) | Object::ResourceKey(other) => Some((other == key).into()),
-                _ => None,
-            }
+            Some(add(Object::ResourceKey(key)))
         }
         // The biome registry's keys, in id order, as a list of the module's, which
         // `Holders.keySet` makes the registry's key set.

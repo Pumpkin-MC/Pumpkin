@@ -1479,6 +1479,17 @@ fn constant(object: Object, same: impl Fn(&Object) -> bool) -> i64 {
         index.insert(key, at);
         return wrap(CONSTANT + at as u64);
     }
+    // The rare ones among those found before of their kind, then by a scan of them all.
+    static FOUND: Mutex<Option<HashMap<std::mem::Discriminant<Object>, Vec<usize>>>> = Mutex::new(None);
+    let mut found = FOUND.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = found.get_or_insert_default().entry(std::mem::discriminant(&object)).or_default();
+    let is = |at: usize| constants.get(at).is_some_and(|known| same(&known.0));
+    if let Some(&at) = found.iter().find(|&&at| is(at)) {
+        return wrap(CONSTANT + at as u64);
+    }
+    // What a reclaimed run took away with its constants.
+    let kind = std::mem::discriminant(&object);
+    found.retain(|&at| constants.get(at).is_some_and(|known| std::mem::discriminant(&known.0) == kind));
     let index = constants
         .iter()
         .position(|known| same(&known.0))
@@ -1486,6 +1497,7 @@ fn constant(object: Object, same: impl Fn(&Object) -> bool) -> i64 {
             constants.push(Constant(object));
             constants.len() - 1
         });
+    found.push(index);
     wrap(CONSTANT + index as u64)
 }
 
@@ -2697,10 +2709,48 @@ fn hot(class: &str, name: &str, this: Option<&Object>, arguments: &[i64]) -> Opt
             // SAFETY: the region is lent for the placement that made the object.
             state(unsafe { &**region }.block_state(&at.0).as_raw())
         }
+        ("BlockTags", field, _) if field.starts_with("static.") => {
+            add(Object::Tag("minecraft:block", format!("minecraft:{}", field[7..].to_lowercase())))
+        }
+        ("FluidTags", field, _) if field.starts_with("static.") => {
+            add(Object::Tag("minecraft:fluid", format!("minecraft:{}", field[7..].to_lowercase())))
+        }
+        ("ServerLevel" | "Level", "getBlockState" | "getFluidState", Some(Object::World(world))) => {
+            let at = world.get_block_state_id(&position(argument(arguments[0]))?);
+            if name == "getBlockState" { state(at.as_raw()) } else { add(Object::FluidState(fluid_of(at))) }
+        }
         ("BlockState", "is", Some(Object::State(id))) => {
-            let Some(Object::Tag("minecraft:block", tag)) = argument(arguments[0]) else { return None };
-            let of = Block::from_state_id(BlockStateId::from_raw(*id)?).id.as_u16();
-            items::tagged(pumpkin_data::tag::RegistryKey::Block, of, &tag).into()
+            let of = Block::from_state_id(BlockStateId::from_raw(*id)?).id;
+            match argument(arguments[0])? {
+                Object::Tag("minecraft:block", tag) => {
+                    items::tagged(pumpkin_data::tag::RegistryKey::Block, of.as_u16(), &tag).into()
+                }
+                Object::Block(other) => (of == other.id).into(),
+                _ => return None,
+            }
+        }
+        ("BlockState", "instanceof", Some(Object::State(_))) => 1,
+        ("BlockState", "isAir", Some(Object::State(id))) => BlockStateId::from_raw(*id)?.to_state().is_air().into(),
+        ("BlockState" | "BlockBehaviour$BlockStateBase", "getFluidState", Some(Object::State(id))) => {
+            add(Object::FluidState(fluid_of(BlockStateId::from_raw(*id)?)))
+        }
+        ("FluidState", "is", Some(Object::FluidState(fluid))) => {
+            let Some(Object::Tag("minecraft:fluid", tag)) = argument(arguments[0]) else { return None };
+            items::tagged(pumpkin_data::tag::RegistryKey::Fluid, fluid.id, &tag).into()
+        }
+        ("Holder", "instanceof", Some(Object::BiomeHolder(_) | Object::BlockHolder(_) | Object::ItemHolder(_))) => 1,
+        ("Holder" | "Holder$Reference", "is", Some(Object::BiomeHolder(id))) => {
+            let biome = pumpkin_data::biome_registry::by_id(*id)?.registry_id;
+            match argument(arguments[0])? {
+                Object::Tag(_, tag) => {
+                    pumpkin_data::biome_tags::get(&tag).is_some_and(|found| found.ids.contains(&u16::from(*id))).into()
+                }
+                Object::Identifier(other) | Object::ResourceKey(other) => {
+                    let own = if biome.contains(':') { Some(other.as_str()) } else { other.strip_prefix("minecraft:") };
+                    (own == Some(biome)).into()
+                }
+                _ => return None,
+            }
         }
         ("BlockState", "getBlock", Some(Object::State(id))) => {
             block(Block::from_state_id(BlockStateId::from_raw(*id)?))
@@ -3068,21 +3118,13 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }),
             _ => return None,
         },
-        // A block tag by its field in `BlockTags`.
-        ("BlockTags", field) if field.starts_with("static.") => {
-            add(Object::Tag("minecraft:block", format!("minecraft:{}", field[7..].to_lowercase())))
-        }
         // An item tag by its field in `ItemTags`.
         ("ItemTags", field) if field.starts_with("static.") => {
             add(Object::Tag("minecraft:item", format!("minecraft:{}", field[7..].to_lowercase())))
         }
         // The tags of what a mod's entities read, by their fields.
-        ("EntityTypeTags" | "DamageTypeTags" | "FluidTags", field) if field.starts_with("static.") => {
-            let registry = match class {
-                "EntityTypeTags" => "minecraft:entity_type",
-                "DamageTypeTags" => "minecraft:damage_type",
-                _ => "minecraft:fluid",
-            };
+        ("EntityTypeTags" | "DamageTypeTags", field) if field.starts_with("static.") => {
+            let registry = if class == "EntityTypeTags" { "minecraft:entity_type" } else { "minecraft:damage_type" };
             add(Object::Tag(registry, format!("minecraft:{}", field[7..].to_lowercase())))
         }
         ("Block", "static.BLOCK_STATE_REGISTRY") => {
@@ -3105,14 +3147,6 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             };
             items::tagged(pumpkin_data::tag::RegistryKey::Block, Block::from_state_id(BlockStateId::from_raw(id)?).id.as_u16(), &tag).into()
         }
-        ("BlockState" | "BlockBehaviour$BlockStateBase", "getFluidState") => match this? {
-            Object::State(id) => add(Object::FluidState(fluid_of(BlockStateId::from_raw(id)?))),
-            _ => return None,
-        },
-        ("ServerLevel" | "Level", "getFluidState") => {
-            let (world, pos) = (world(this)?, position(argument(arguments[0]))?);
-            add(Object::FluidState(fluid_of(world.get_block_state_id(&pos))))
-        }
         // shortcut: a flowing fluid counts as one step from its source; keep the block's state in
         // `FluidState` when a mod tells them apart.
         ("FluidState", "getAmount") => match this? {
@@ -3130,14 +3164,6 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }
             _ => return None,
         },
-        ("FluidState", "is") if slot.descriptor == "(Lnet/minecraft/tags/TagKey;)Z" => {
-            let (Some(Object::FluidState(fluid)), Some(Object::Tag("minecraft:fluid", tag))) =
-                (this, argument(arguments[0]))
-            else {
-                return None;
-            };
-            items::tagged(pumpkin_data::tag::RegistryKey::Fluid, fluid.id, &tag).into()
-        }
         ("ServerLevel" | "Level", "scheduleTick") if slot.descriptor.contains("block/Block;I)") => {
             let (Some(world), Some(pos), Some(block)) = (
                 world(this),
@@ -4425,7 +4451,6 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             add(Object::BlockHolder(Block::from_state_id(state_id(this)?)))
         }
         ("BlockState", "getBlock") => block(Block::from_state_id(state_id(this)?)),
-        ("BlockState", "isAir") => state_id(this)?.to_state().is_air().into(),
         // The state's flags as vanilla's `BlockStateBase` keeps them.
         ("BlockState" | "BlockBehaviour$BlockStateBase", "canBeReplaced") if slot.descriptor == "()Z" => {
             state_id(this)?.to_state().replaceable().into()
@@ -5195,11 +5220,6 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             };
             let min = world.dimension.min_y;
             (y < min || y >= min + world.dimension.height).into()
-        }
-        ("ServerLevel" | "Level", "getBlockState") => {
-            let world = world(this)?;
-            let pos = position(argument(arguments[0]))?;
-            state(world.get_block_state_id(&pos).as_raw())
         }
         _ => return serve_command(slot, receiver, arguments),
     })

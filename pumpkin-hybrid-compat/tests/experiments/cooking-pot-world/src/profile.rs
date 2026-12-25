@@ -14,15 +14,20 @@ static CODE: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 static SAMPLES: [[AtomicU64; DEPTH]; SLOTS] = [const { [const { AtomicU64::new(0) }; DEPTH] }; SLOTS];
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+/// Copies the memory at `from` to `words`, up to what is not mapped: how many it copied.
+fn copy(from: u64, words: &mut [u64]) -> usize {
+    let local = libc::iovec { iov_base: words.as_mut_ptr().cast(), iov_len: size_of_val(words) };
+    let remote = libc::iovec { iov_base: from as *mut libc::c_void, iov_len: size_of_val(words) };
+    // SAFETY: a system call that copies what is mapped of this process and stops where it is not.
+    let read = unsafe { libc::process_vm_readv(libc::getpid(), &raw const local, 1, &raw const remote, 1, 0) };
+    read.max(0) as usize / 8
+}
+
 /// The nearest module frame on the stack from `from`: `[its frame, its return address]`.
 fn caller(from: u64, start: u64, end: u64) -> Option<[u64; 2]> {
     let mut words = [0_u64; 2048];
-    let local = libc::iovec { iov_base: words.as_mut_ptr().cast(), iov_len: size_of_val(&words) };
-    let remote = libc::iovec { iov_base: from as *mut libc::c_void, iov_len: size_of_val(&words) };
-    // SAFETY: a system call that copies what is mapped of this process and stops where it is not.
-    let read = unsafe { libc::process_vm_readv(libc::getpid(), &raw const local, 1, &raw const remote, 1, 0) };
-    let words = &words[..read.max(0) as usize / 8];
-    words.windows(2).find(|pair| (start..end).contains(&pair[1]) && pair[0] > from && pair[0] < from + (64 << 20) && pair[0] % 8 == 0).map(|pair| [pair[0], pair[1]])
+    let read = copy(from, &mut words);
+    words[..read].windows(2).find(|pair| (start..end).contains(&pair[1]) && pair[0] > from && pair[0] < from + (64 << 20) && pair[0] % 8 == 0).map(|pair| [pair[0], pair[1]])
 }
 
 extern "C" fn sample(_: libc::c_int, _: *mut libc::siginfo_t, context: *mut libc::c_void) {
@@ -47,13 +52,12 @@ extern "C" fn sample(_: libc::c_int, _: *mut libc::siginfo_t, context: *mut libc
         if frame < stack || frame > stack + (64 << 20) || frame % 8 != 0 {
             break;
         }
-        // SAFETY: a frame of this thread's stack: `[caller's frame, return address]`.
-        let next = unsafe { *(frame as *const u64) };
-        at = unsafe { *((frame + 8) as *const u64) };
-        if next <= frame {
+        // `[caller's frame, return address]`; `caller` may have taken an old word for a frame.
+        let mut above = [0; 2];
+        if copy(frame, &mut above) < 2 || above[0] <= frame {
             break;
         }
-        frame = next;
+        [frame, at] = above;
     }
     if depth < DEPTH {
         slot[depth].store(0, Relaxed);

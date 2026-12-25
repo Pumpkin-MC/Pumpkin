@@ -295,9 +295,11 @@ Con un jugador moviéndose, la memoria del módulo (4 GiB) se llenaba a los 6 mi
 - El host guarda solo el objeto que necesita y lo que este alcanza (`retain_word`), no todo lo creado en la llamada. Cada recargador de datos corre en su propia llamada.
 - A partir de 512 MiB nuevos, y luego cada 256, una recogida completa busca qué se alcanza todavía desde la memoria del proceso y libera el resto. Detiene el módulo mientras corre. Si un objeto vivo lleva a memoria sin clase, avisa con `COLLECT:` y no libera nada; los nodos y tablas que una colección ya soltó no cuentan.
 
-Prueba de 20 minutos (host `perf`, un jugador, nueve teletransportes): ningún fallo, 2,7 de los 4 GiB usados, dos recogidas de 0,7 y 1,3 s. El proceso llegó a 5,9 GB y seguía creciendo; después se dejó de crear un objeto por cada etiqueta consultada, y esa mejora no se ha medido en 20 minutos.
+Prueba de 20 minutos (host `perf`, un jugador, nueve teletransportes): ningún fallo, 2,9 de los 4 GiB usados y tres recogidas de 0,6 a 1,1 s. El proceso acaba en 4,4 GB y aún crece despacio.
 
-Límites: la recogida completa solo existe en Linux x86_64. Generar gemas (`TypeGemFeature.place`) sigue siendo lento.
+Las consultas que un mod repite millones de veces (bloque, fluido, etiqueta, bioma) se responden en `hot`, antes de las etapas de `serve_slot`, y las constantes poco comunes se buscan entre las de su clase. En esa prueba, el módulo pasó de estar ocupado 1764 s a 929 s con más llamadas, las colocaciones de gemas de más de medio segundo bajaron de 200 a 41, y los avisos de retraso, de 35 a 7. `PUMPKIN_AOT_PROFILE` muestra al cerrar las llamadas al host que más tiempo suman (`SLOT`).
+
+Límite: la recogida completa solo existe en Linux x86_64.
 
 ### Los mods de 26.3, repasados
 
