@@ -323,11 +323,7 @@ async fn server_drains_queued_generation_before_removing_the_world() {
             proto_chunk::ProtoChunk,
         },
     };
-    use std::{
-        path::PathBuf,
-        sync::atomic::{AtomicUsize, Ordering},
-        time::Duration,
-    };
+    use std::{path::PathBuf, time::Duration};
     use tokio::sync::oneshot;
 
     struct GatedGenerator {
@@ -347,25 +343,16 @@ async fn server_drains_queued_generation_before_removing_the_world() {
             0
         }
 
+        fn requires_guest_callback(&self, stage: StagedChunkEnum) -> bool {
+            stage == StagedChunkEnum::Surface
+        }
+
         fn step_to_surface(&self, chunk: &mut ProtoChunk) {
             chunk.stage = StagedChunkEnum::Surface;
-            let entered = AtomicUsize::new(0);
-            let directory = self.directory.clone();
-            let ready = self.ready.clone();
-            let release = self.release.clone();
-            let finished = self.finished.clone();
-            // The final worker queues one more job while every worker is occupied.
-            rayon::spawn_broadcast(move |worker| {
-                if entered.fetch_add(1, Ordering::Relaxed) + 1 == worker.num_threads() {
-                    let path = directory.clone();
-                    let done = finished.clone();
-                    rayon::spawn(move || {
-                        let _ = done.send(path.exists());
-                    });
-                    let _ = ready.send(());
-                }
-                let _ = release.recv();
-            });
+            // The shared worker has handed this stage to the world's callback queue.
+            let _ = self.ready.send(());
+            let _ = self.release.recv();
+            let _ = self.finished.send(self.directory.exists());
         }
     }
 
@@ -374,17 +361,27 @@ async fn server_drains_queued_generation_before_removing_the_world() {
     let (finished, completed) = channel::unbounded();
     let (started, closing) = oneshot::channel();
     let mut teardown = tokio::task::spawn_blocking(move || {
-        let owner = TestServer::new();
+        let mut runtime = Builder::new_multi_thread();
+        runtime.worker_threads(2);
+        let owner = TestServer::open(
+            runtime,
+            tempfile::tempdir().unwrap(),
+            test_support::server,
+            TestServer::close,
+        )
+        .unwrap();
         let world = owner.get_loaded_world(&Dimension::OVERWORLD).unwrap();
         let level = &world.level;
         let directory = level.level_folder.root_folder.clone();
-        level.set_world_gen(Arc::new(WorldGenerator::Custom(Arc::new(GatedGenerator {
+        let generator = Arc::new(WorldGenerator::Custom(Arc::new(GatedGenerator {
             dimension: world.dimension.clone(),
             directory: directory.clone(),
             ready,
             release: gate,
             finished,
-        }))));
+        })));
+        futures::executor::block_on(level.update_world_gen(None, move |_| Ok((generator, ()))))
+            .unwrap();
         let mut loading = level.chunk_loading.lock().unwrap();
         loading.add_ticket(Vector2::new(0, 0), ChunkLoading::MAX_LEVEL - 1);
         loading.send_change();

@@ -179,6 +179,17 @@ impl WasmChunkGenerator {
 }
 
 impl pumpkin_world::generation::generator::CustomChunkGenerator for WasmChunkGenerator {
+    fn requires_guest_callback(&self, stage: pumpkin_world::chunk_system::StagedChunkEnum) -> bool {
+        use pumpkin_world::chunk_system::StagedChunkEnum;
+        matches!(
+            stage,
+            StagedChunkEnum::Biomes
+                | StagedChunkEnum::Noise
+                | StagedChunkEnum::Surface
+                | StagedChunkEnum::Features
+        )
+    }
+
     fn dimension(&self) -> &pumpkin_data::dimension::Dimension {
         &self.dimension
     }

@@ -515,3 +515,339 @@ fn center_chunk_pyramid_prioritized_ahead_of_outer_rings() {
         "Inner ring Full chunks must not be preempted by outer-ring Empty tasks"
     );
 }
+
+mod generator_changes {
+    use super::*;
+    use crate::{
+        ProtoChunk,
+        chunk::io::{Dirtiable, FileIO},
+        generation::generator::{
+            CustomChunkGenerator, HybridChunkGenerator, VanillaGenerator, WorldGenerator,
+        },
+        level::Level,
+    };
+    use pumpkin_data::dimension::Dimension;
+    use std::sync::{Arc, Condvar, Mutex};
+    use tokio::sync::{mpsc, oneshot};
+
+    const SURFACE_LEVEL: i8 = 48;
+    const CARVERS_LEVEL: i8 = 47;
+
+    fn request_stage(level: &Level, pos: ChunkPos, ticket: i8) {
+        let mut loading = level.chunk_loading.lock().unwrap();
+        loading.add_ticket(pos, ticket);
+        loading.send_change();
+    }
+
+    #[derive(Default)]
+    struct Pause {
+        released: Mutex<bool>,
+        wake: Condvar,
+    }
+
+    impl Pause {
+        fn release(&self) {
+            *self.released.lock().unwrap() = true;
+            self.wake.notify_all();
+        }
+    }
+
+    struct ReleaseOnDrop(Arc<Pause>);
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    struct Generator {
+        dimension: Dimension,
+        version: u64,
+        fail_noise: bool,
+        callback: bool,
+        pause: Option<Arc<Pause>>,
+        started: Mutex<Option<oneshot::Sender<()>>>,
+        stages: mpsc::UnboundedSender<(ChunkPos, StagedChunkEnum, u64)>,
+    }
+
+    impl CustomChunkGenerator for Generator {
+        fn requires_guest_callback(&self, stage: StagedChunkEnum) -> bool {
+            self.callback && stage == StagedChunkEnum::Noise
+        }
+        fn dimension(&self) -> &Dimension {
+            &self.dimension
+        }
+        fn seed(&self) -> u64 {
+            self.version
+        }
+        fn step_to_noise_with_vanilla(
+            &self,
+            chunk: &mut ProtoChunk,
+            _vanilla: Option<&VanillaGenerator>,
+            _run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
+        ) -> bool {
+            if chunk.x == 0
+                && chunk.z == 0
+                && let Some(pause) = &self.pause
+            {
+                let started = self.started.lock().unwrap().take();
+                if let Some(started) = started {
+                    let _ = started.send(());
+                }
+                let released = pause.released.lock().unwrap();
+                drop(
+                    pause
+                        .wake
+                        .wait_while(released, |released| !*released)
+                        .unwrap(),
+                );
+            }
+            if self.fail_noise {
+                return false;
+            }
+            chunk.stage = StagedChunkEnum::Noise;
+            true
+        }
+        fn step_to_surface(&self, chunk: &mut ProtoChunk) {
+            chunk.stage = StagedChunkEnum::Surface;
+            let _ = self
+                .stages
+                .send((ChunkPos::new(chunk.x, chunk.z), chunk.stage, self.version));
+        }
+        fn step_to_carvers(&self, chunk: &mut ProtoChunk) {
+            chunk.stage = StagedChunkEnum::Carvers;
+            let _ = self
+                .stages
+                .send((ChunkPos::new(chunk.x, chunk.z), chunk.stage, self.version));
+        }
+    }
+
+    enum Change {
+        Plain,
+        InstallWorker,
+        WithdrawWorker,
+    }
+
+    async fn stage_version(
+        completed: &mut mpsc::UnboundedReceiver<(ChunkPos, StagedChunkEnum, u64)>,
+        target: ChunkPos,
+        expected: StagedChunkEnum,
+    ) -> u64 {
+        loop {
+            let (pos, stage, version) = completed.recv().await.unwrap();
+            if pos == target && stage == expected {
+                return version;
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chunks_keep_their_generator_when_it_changes_between_stages() {
+        check_generator_change(false, Change::Plain, 1).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_noise_retries_with_the_replacement_generator() {
+        check_generator_change(true, Change::Plain, 2).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worker_replacement_runs_remaining_phases_on_unfinished_chunks() {
+        check_generator_change(false, Change::InstallWorker, 2).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worker_withdrawal_pins_the_replacement_for_later_stages() {
+        check_generator_change(false, Change::WithdrawWorker, 2).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn foreign_generator_updates_reject_a_stored_current_thread_runtime() {
+        let folder = tempfile::tempdir().unwrap();
+        let level = Level::from_root_folder(
+            &pumpkin_config::world::LevelConfig::default(),
+            folder.path().to_path_buf(),
+            1,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
+        let foreign = level.clone();
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let sync = foreign.set_world_gen(foreign.world_gen());
+            let asynchronous = futures::executor::block_on(
+                foreign.update_world_gen(None, |current| Ok((current.clone(), ()))),
+            );
+            let _ = tx.send((sync, asynchronous));
+        });
+        let (sync, asynchronous) = rx.await.unwrap();
+        level.shutdown().await;
+        assert!(sync.unwrap_err().contains("multithreaded world runtime"));
+        assert!(
+            asynchronous
+                .unwrap_err()
+                .contains("multithreaded world runtime")
+        );
+    }
+
+    async fn check_generator_change(fail_noise: bool, change: Change, expected_version: u64) {
+        let folder = tempfile::tempdir().unwrap();
+        let mut dimension = Dimension::OVERWORLD;
+        dimension.min_y = 0;
+        dimension.height = 16;
+        let (started, entered_noise) = oneshot::channel();
+        let (stages, mut completed) = mpsc::unbounded_channel();
+        let pause = Arc::new(Pause::default());
+        let _release = ReleaseOnDrop(pause.clone());
+        let original = Arc::new(WorldGenerator::Custom(Arc::new(Generator {
+            dimension: dimension.clone(),
+            version: 1,
+            fail_noise,
+            callback: false,
+            pause: Some(pause.clone()),
+            started: Mutex::new(Some(started)),
+            stages: stages.clone(),
+        })));
+        let initial = if matches!(change, Change::WithdrawWorker) {
+            let hybrid = HybridChunkGenerator::from_world_generator(&original).unwrap();
+            Arc::new(WorldGenerator::Hybrid(Box::new(hybrid)))
+        } else {
+            original.clone()
+        };
+        let level = Level::from_root_folder(
+            &pumpkin_config::world::LevelConfig::default(),
+            folder.path().to_path_buf(),
+            1,
+            dimension.clone(),
+        )
+        .unwrap();
+        level
+            .update_world_gen(None, move |_| Ok((initial, ())))
+            .await
+            .unwrap();
+        level.world_portal.store(Arc::new(Some(Arc::new(
+            crate::generation::proto_chunk_test::stage_parity::TestBlockRegistry,
+        ))));
+        let center = ChunkPos::new(0, 0);
+        request_stage(&level, center, SURFACE_LEVEL);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            entered_noise.await.unwrap();
+            let replacement = Arc::new(WorldGenerator::Custom(Arc::new(Generator {
+                dimension,
+                version: 2,
+                fail_noise: false,
+                callback: false,
+                pause: None,
+                started: Mutex::new(None),
+                stages,
+            })));
+            let replacement = if matches!(change, Change::InstallWorker) {
+                let hybrid = HybridChunkGenerator::from_world_generator(&replacement).unwrap();
+                Arc::new(WorldGenerator::Hybrid(Box::new(hybrid)))
+            } else {
+                replacement
+            };
+            level
+                .update_world_gen(None, move |_| Ok((replacement, ())))
+                .await
+                .unwrap();
+            pause.release();
+            assert_eq!(
+                stage_version(&mut completed, center, StagedChunkEnum::Surface).await,
+                expected_version
+            );
+            let other = ChunkPos::new(100, 0);
+            request_stage(&level, other, SURFACE_LEVEL);
+            assert_eq!(
+                stage_version(&mut completed, other, StagedChunkEnum::Surface).await,
+                2
+            );
+            if matches!(change, Change::WithdrawWorker) {
+                level
+                    .update_world_gen(None, move |_| Ok((original, ())))
+                    .await
+                    .unwrap();
+                request_stage(&level, center, CARVERS_LEVEL);
+                assert_eq!(
+                    stage_version(&mut completed, center, StagedChunkEnum::Carvers).await,
+                    2
+                );
+            }
+        })
+        .await;
+        pause.release();
+        level.shutdown().await;
+        result.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guest_fetch_releases_admission_when_generation_needs_a_callback() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut dimension = Dimension::OVERWORLD;
+        dimension.min_y = 0;
+        dimension.height = 16;
+        let (started, entered_noise) = oneshot::channel();
+        let pause = Arc::new(Pause::default());
+        let _release = ReleaseOnDrop(pause.clone());
+        let generator = Arc::new(WorldGenerator::Custom(Arc::new(Generator {
+            dimension: dimension.clone(),
+            version: 1,
+            fail_noise: false,
+            callback: true,
+            pause: Some(pause.clone()),
+            started: Mutex::new(Some(started)),
+            stages: mpsc::unbounded_channel().0,
+        })));
+        let level = Level::from_root_folder(
+            &pumpkin_config::world::LevelConfig::default(),
+            folder.path().to_path_buf(),
+            1,
+            dimension,
+        )
+        .unwrap();
+        level
+            .update_world_gen(None, move |_| Ok((generator, ())))
+            .await
+            .unwrap();
+        level.world_portal.store(Arc::new(Some(Arc::new(
+            crate::generation::proto_chunk_test::stage_parity::TestBlockRegistry,
+        ))));
+        let pos = ChunkPos::new(0, 0);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            // Start the fetch before the callback. It must give up its force
+            // ticket and listener once generation needs to enter the guest.
+            let mut pending = Box::pin(level.try_get_plugin_chunk(pos));
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(std::future::Future::poll(pending.as_mut(), &mut context).is_pending());
+            entered_noise.await.unwrap();
+            assert!(pending.await.is_none());
+            assert!(!level.chunk_listener.has_pending_requests());
+            // A callback fetching its own unfinished chunk cannot wait either.
+            assert!(level.try_get_plugin_chunk(pos).await.is_none());
+            let loaded = ChunkPos::new(25, 25);
+            let chunk = crate::chunk::ChunkData::empty_sync(loaded.x, loaded.y);
+            level.loaded_chunks.insert(loaded, chunk.clone());
+            assert!(Arc::ptr_eq(
+                &level.try_get_plugin_chunk(loaded).await.unwrap(),
+                &chunk
+            ));
+            level.loaded_chunks.remove(&loaded);
+
+            let saved = crate::chunk::ChunkData::empty_sync(loaded.x, loaded.y);
+            saved
+                .light_populated
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let marker = pumpkin_data::Block::DIAMOND_BLOCK.default_state.id;
+            saved.set_block_absolute_y(0, 8, 0, marker);
+            saved.mark_dirty(true);
+            level.write_chunks(vec![(loaded, saved)]).await;
+            level.chunk_saver.flush_all().await;
+            assert!(!level.is_chunk_loaded(&loaded));
+            let restored = level.try_get_plugin_chunk(loaded).await.unwrap();
+            assert_eq!(restored.section.get_block_absolute_y(0, 8, 0), Some(marker));
+        })
+        .await;
+        pause.release();
+        level.shutdown().await;
+        result.unwrap();
+    }
+}

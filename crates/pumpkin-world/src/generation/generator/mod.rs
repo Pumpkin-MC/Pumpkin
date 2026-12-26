@@ -45,6 +45,10 @@ pub struct StructureQueryFailed;
 pub trait CustomChunkGenerator: Send + Sync {
     fn dimension(&self) -> &Dimension;
     fn seed(&self) -> u64;
+    /// Whether a generation phase can wait for an admitted plugin guest call.
+    fn requires_guest_callback(&self, _stage: StagedChunkEnum) -> bool {
+        false
+    }
     /// Drop spare instances when the generation queue has stayed idle.
     fn trim_idle_workers(&self) {}
     fn default_block(&self) -> &'static BlockState {
@@ -698,6 +702,23 @@ pub enum WorldGenerator {
 }
 
 impl WorldGenerator {
+    pub(crate) fn requires_guest_callback(&self, stage: StagedChunkEnum) -> bool {
+        match self {
+            Self::Custom(custom) => custom.requires_guest_callback(stage),
+            Self::Hybrid(hybrid) => {
+                hybrid
+                    .base
+                    .as_ref()
+                    .is_some_and(|base| base.requires_guest_callback(stage))
+                    || hybrid
+                        .overlays
+                        .iter()
+                        .any(|o| o.generator.requires_guest_callback(stage))
+            }
+            Self::Noise(_) | Self::Flat(_) => false,
+        }
+    }
+
     #[must_use]
     pub fn dimension(&self) -> &Dimension {
         match self {
