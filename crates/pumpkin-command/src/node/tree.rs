@@ -88,8 +88,7 @@ pub struct Tree<S: CommandSource = DummySource> {
 
 impl<S: CommandSource> Clone for Tree<S> {
     fn clone(&self) -> Self {
-        // Registrations append to a snapshot. Vec::clone would force the first push
-        // of every registration to reallocate the entire node array.
+        // Preserve spare capacity so appending a command to the copy can reuse it.
         let mut nodes = Vec::with_capacity(self.nodes.capacity());
         nodes.extend_from_slice(&self.nodes);
         Self {
@@ -130,21 +129,20 @@ impl<S: CommandSource> Tree<S> {
                 .all(|node| node.owned_node_data_ref().registration.is_none())
     }
 
-    fn active_redirect(&self, id: NodeId) -> Option<Redirection> {
+    pub(super) fn active_redirect(&self, id: NodeId) -> Option<Redirection> {
         self[id].redirect().filter(|_| !self.redirect_retired(id))
     }
 
-    // Dispatch follows the primary's redirect, but removal needs the alias-to-primary link.
-    pub(super) fn redirect_edge(&self, id: NodeId) -> Option<(NodeId, Redirection)> {
-        let edge = self.active_redirect(id)?;
-        if let AttachedNode::Command(command) = &self[id]
-            && self.aliases.contains_key(command.meta.literal.as_ref())
-            && let Some(primary) = self.resolve(edge)
-            && let Some(redirect) = self.active_redirect(primary)
-        {
-            return Some((primary, redirect));
-        }
-        Some((id, edge))
+    pub(super) fn alias_primary(&self, id: NodeId) -> Option<NodeId> {
+        let AttachedNode::Command(command) = &self[id] else {
+            return None;
+        };
+        let Redirection::Local(primary) = command.redirect? else {
+            return None;
+        };
+        self.aliases
+            .contains_key(command.meta.literal.as_ref())
+            .then_some(primary)
     }
 
     // Redirects can skip ancestors whose requirements still apply to the target.
@@ -214,10 +212,9 @@ impl<S: CommandSource> Tree<S> {
 
             if let Some(dependents) = incoming.remove(&id) {
                 for source in dependents {
-                    let node = &mut self.nodes[index(source)];
                     // An alias disappears with its primary even if it copied the executor.
-                    let alias = matches!(node, AttachedNode::Command(cmd)
-                        if self.aliases.contains_key(cmd.meta.literal.as_ref()));
+                    let alias = self.alias_primary(source).is_some();
+                    let node = &mut self.nodes[index(source)];
                     if alias || (node.command().is_none() && branches[index(source)].children == 0)
                     {
                         pending.push(source);
@@ -271,7 +268,7 @@ impl<S: CommandSource> Tree<S> {
             }
             true
         });
-        // A large unload should not carry peak capacity into every future snapshot.
+        // Shrink in powers of two so future snapshots don't inherit peak capacity.
         self.nodes.shrink_to(self.nodes.len().next_power_of_two());
         let roots = self.nodes[0].children_ref();
         self.aliases

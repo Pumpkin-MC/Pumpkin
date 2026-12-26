@@ -215,13 +215,14 @@ impl<S: CommandSource> CommandDispatcher<S> {
             }
     }
 
-    /// Caches each node's permission check for one client command list.
-    /// This keeps links and restriction flags consistent even for stateful predicates.
+    /// Caches permission checks for one command list. Aliases share their primary's
+    /// requirements, but each alias can be disabled independently.
     pub fn cached_access<'a>(&'a self, source: &'a S) -> impl Fn(NodeId) -> NodeAccess + 'a {
         let allowed = vec![OnceCell::new(); self.tree.len()];
         move |id| {
             self.node_access_if(id, |node| {
-                *allowed[node.0.get() - 1].get_or_init(|| self.tree.can_use(node, source))
+                let primary = self.tree.alias_primary(node).unwrap_or(node);
+                *allowed[primary.0.get() - 1].get_or_init(|| self.tree.can_use(primary, source))
             })
         }
     }
@@ -240,18 +241,25 @@ impl<S: CommandSource> CommandDispatcher<S> {
     }
 
     fn redirect_access(&self, id: NodeId, permitted: impl Fn(NodeId) -> bool) -> NodeAccess {
-        let Some((via, edge)) = self.tree.redirect_edge(id) else {
+        let Some(edge) = self.tree.active_redirect(id) else {
             return NodeAccess::Direct;
         };
-        // Aliases copy their primary's requirements, so checking both would run them twice.
-        let alias = id == via
-            && matches!(&self.tree[id], AttachedNode::Command(cmd)
-            if self.tree.aliases.contains_key(cmd.meta.literal.as_ref()));
+        let (via, edge) = if let Some(primary) = self.tree.alias_primary(id) {
+            // Only a redirect beyond the primary needs another permission check.
+            let Some(redirect) = self.tree.active_redirect(primary) else {
+                return NodeAccess::Redirect {
+                    via: id,
+                    target: primary,
+                };
+            };
+            (primary, redirect)
+        } else {
+            (id, edge)
+        };
         if let Some(target) = self.tree.resolve(edge)
-            && (alias
-                || self.tree.path_permitted(target, &|node| {
-                    !self.is_disabled_root(node) && permitted(node)
-                }))
+            && self.tree.path_permitted(target, &|node| {
+                !self.is_disabled_root(node) && permitted(node)
+            })
         {
             NodeAccess::Redirect { via, target }
         } else if self.tree[id].command().is_some() {
@@ -444,7 +452,8 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// Parses and executes a command for this source.
     ///
     /// # Errors
-    /// Returns a syntax error if the command is unavailable, parsing fails, or a callback fails.
+    /// Returns an error for invalid input, unavailable commands or failed execution.
+    /// After a fork, only successful branches count toward the result.
     pub fn execute_input(&self, input: &str, source: &S) -> Result<i32, CommandSyntaxError> {
         let reader = StringReader::new(input);
 
@@ -617,22 +626,22 @@ impl<S: CommandSource> CommandDispatcher<S> {
         }
     }
 
-    /// Dispatches a command with an optional leading slash and reports errors to the source.
-    ///
-    /// A registered name such as `/set` takes precedence over `set`. For player packets
-    /// whose prefix has already been removed, use [`Self::handle_command_input`].
-    pub fn handle_command(&self, source: &S, mut input: &str) {
-        if let Some(sliced) = input.strip_prefix('/') {
-            let first_token = input.split_whitespace().next().unwrap_or("");
-            let sliced_token = sliced.split_whitespace().next().unwrap_or("");
-            if !self.has_command(first_token)
-                && (self.has_command(sliced_token) || !first_token.starts_with("//"))
-            {
-                input = sliced;
-            }
+    /// Strips an optional command prefix, preserving registered names such as `/set`.
+    #[must_use]
+    pub fn strip_command_prefix<'a>(&self, input: &'a str) -> &'a str {
+        if let Some(sliced) = input.strip_prefix('/')
+            && !self.has_command(Self::command_name(input))
+            && (!sliced.starts_with('/') || self.has_command(Self::command_name(sliced)))
+        {
+            return sliced;
         }
+        input
+    }
 
-        self.handle_command_input(source, input);
+    /// Dispatches a command with an optional leading slash and reports errors to the source.
+    /// For player packets whose prefix is already removed, use [`Self::handle_command_input`].
+    pub fn handle_command(&self, source: &S, input: &str) {
+        self.handle_command_input(source, self.strip_command_prefix(input));
     }
 
     /// Dispatches input verbatim, treating any remaining slash as part of the name.
@@ -845,42 +854,31 @@ impl<S: CommandSource> CommandDispatcher<S> {
         self.get_completion_suggestions_at_end(parsed)
     }
 
-    /// Gets all the commands usable in this dispatcher, sorted.
-    /// The map returned has the key as the command name
-    /// and the value as the command's description.
+    /// Lists enabled commands and aliases without checking source permissions.
     #[must_use]
     pub fn get_all_commands(&self) -> BTreeMap<&str, &str> {
-        let mut commands: BTreeMap<&str, &str> = BTreeMap::new();
-
-        for command in self.tree.get_root_children() {
-            let meta = &self.tree[command].meta;
-            if !self.tree.branch_available(command.into())
-                || self.is_disabled(&meta.literal_lowercase)
-            {
-                continue;
-            }
-            commands.insert(&meta.literal_lowercase, &meta.description);
-        }
-
-        commands
+        self.command_descriptions(|id| !self.is_disabled_root(id))
     }
 
-    /// Gets all the commands usable in this dispatcher, which
-    /// the given source is able to use.
-    /// The map returned has the key as the command name
-    /// and the value as the command's description.
+    /// Lists permitted commands and aliases by name, with their descriptions.
     #[must_use]
     pub fn get_all_permitted_commands(&self, source: &S) -> BTreeMap<&str, &str> {
-        let mut commands: BTreeMap<&str, &str> = BTreeMap::new();
+        let access = self.cached_access(source);
+        self.command_descriptions(|id| access(id).is_visible())
+    }
 
-        for command in self.tree.get_root_children() {
-            if self.node_access(command.into(), source).is_visible() {
-                let meta = &self.tree[command].meta;
-                commands.insert(&meta.literal_lowercase, &meta.description);
-            }
-        }
-
-        commands
+    fn command_descriptions(&self, include: impl Fn(NodeId) -> bool) -> BTreeMap<&str, &str> {
+        let mut roots = self.tree.get_root_children();
+        roots.retain(|&id| include(id.into()));
+        // A permission check can unregister a command that passed an earlier check.
+        roots
+            .into_iter()
+            .filter(|&id| self.tree.branch_available(id.into()))
+            .map(|id| {
+                let meta = &self.tree[id].meta;
+                (meta.literal_lowercase.as_str(), meta.description.as_ref())
+            })
+            .collect()
     }
 
     /// Gets the description and usage of each permitted command of the given source.

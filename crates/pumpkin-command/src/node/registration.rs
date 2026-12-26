@@ -420,6 +420,13 @@ mod tests {
         assert_eq!(dispatcher.execute_input("short", &source), Ok(1));
         assert_eq!(source.checks.load(Ordering::Relaxed), 2);
         assert_eq!(dispatcher.execute_input("short new", &source), Ok(1));
+
+        source.checks.store(0, Ordering::Relaxed);
+        let access = dispatcher.cached_access(&source);
+        let alias = dispatcher.tree.get("short").unwrap();
+        let primary = access(alias.into()).redirect_target().unwrap();
+        assert!(access(primary).is_visible());
+        assert_eq!(source.checks.load(Ordering::Relaxed), 2);
     }
 
     #[test]

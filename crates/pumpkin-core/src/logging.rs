@@ -19,7 +19,6 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::filter::LevelFilter;
 
 use crate::command::CommandSender;
-use crate::command::string_reader::StringReader;
 use crate::server::Server;
 
 #[macro_export]
@@ -455,66 +454,65 @@ impl Completer for PumpkinCommandCompleter {
         pos: usize,
         _ctx: &rustyline::Context<'_>,
     ) -> rustyline::Result<(usize, Vec<Self::Candidate>)> {
-        let cmd_to_cursor = &line[..pos];
-        let has_slash = cmd_to_cursor.starts_with('/');
-        let cmd = if has_slash {
-            &cmd_to_cursor[1..]
-        } else {
-            cmd_to_cursor
-        };
-
-        let Ok(server_guard) = self.server.try_read() else {
+        let Some(server) = self
+            .server
+            .try_read()
+            .ok()
+            .and_then(|server| server.clone())
+        else {
             return Ok((0, Vec::new()));
         };
-        let Some(server) = server_guard.as_ref() else {
-            return Ok((0, Vec::new()));
-        };
-
         let dispatcher = server.command_dispatcher.load();
-        let source = CommandSender::Console.into_source(server);
-
-        // Temporary setups to unify both dispatchers for now:
-
-        {
-            if cmd.trim().is_empty() {
-                // Give all commands as suggestions.
-
-                let suggestions: Vec<String> = dispatcher
-                    .get_all_commands()
-                    .keys()
-                    .map(ToString::to_string)
-                    .collect();
-                return Ok((pos, suggestions));
-            }
+        let source = CommandSender::Console.into_source(&server);
+        let cmd = dispatcher.strip_command_prefix(&line[..pos]);
+        if cmd.trim().is_empty() {
+            let names = dispatcher
+                .get_all_permitted_commands(&source)
+                .into_keys()
+                .map(str::to_owned)
+                .collect();
+            return Ok((pos, names));
         }
 
-        // Not sure if this is necessary, but I guess we better be safe than sorry.
-        if let Some(cursor) = pos.checked_sub(usize::from(has_slash)) {
-            let mut reader = StringReader::new(cmd);
-            if reader.peek() == Some('/') {
-                reader.skip();
-            }
-            let parsed = dispatcher.parse(&reader, &source);
-            let suggestions = dispatcher.get_completion_suggestions(parsed, cursor);
-
-            if !suggestions.is_empty() {
-                let start = suggestions.range.start;
-                let suggestions = suggestions
-                    .suggestions
-                    .into_iter()
-                    .map(|s| s.text.cached_text().clone())
-                    .collect();
-                return Ok((start + usize::from(has_slash), suggestions));
-            }
-        }
-
-        Ok((0, Vec::new()))
+        let suggestions = dispatcher.suggest_with_range(cmd, &source);
+        let start = pos - cmd.len() + suggestions.range.start;
+        let candidates = suggestions
+            .suggestions
+            .into_iter()
+            .map(|suggestion| suggestion.text.cached_text().clone())
+            .collect();
+        Ok((start, candidates))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::sanitize_log_message;
+
+    #[test]
+    fn console_completion_respects_slash_commands_across_unload() {
+        use super::{Completer, FileHistory, PumpkinCommandCompleter};
+        use crate::command::argument_builder::{ArgumentBuilder, command, literal};
+        use crate::test_support::TestServer;
+
+        let server = TestServer::new();
+        server.register_test_command(command("tool", "").then(literal("regular")));
+        let scope = server.register_test_command(command("//tool", "").then(literal("plugin")));
+        let helper = PumpkinCommandCompleter::new();
+        *helper.server.write().unwrap() = Some(server.clone());
+        let history = FileHistory::new();
+        let ctx = rustyline::Context::new(&history);
+        let complete = |line: &str| helper.complete(line, line.len(), &ctx).unwrap();
+
+        for input in ["/tool ", "//tool "] {
+            assert_eq!(complete(input), (input.len(), vec!["plugin".to_owned()]));
+        }
+        assert!(server.command_dispatcher.close(&scope).is_some());
+        assert!(complete("//tool ").1.is_empty());
+        let (start, candidates) = complete("/tool r");
+        assert_eq!(start, "/tool ".len());
+        assert_eq!(candidates, ["regular"]);
+    }
 
     #[test]
     fn a_message_cannot_start_another_log_record() {
