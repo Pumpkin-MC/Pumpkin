@@ -1,8 +1,7 @@
+use crate::assets::read_data_dir;
+use crate::names;
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::Path;
 
-use heck::{ToPascalCase, ToShoutySnakeCase};
 use proc_macro2::TokenStream;
 use pumpkin_util::math::float_provider::FloatProvider;
 use quote::{format_ident, quote};
@@ -62,36 +61,15 @@ struct SoundSettingsJson {
 }
 
 pub fn build() -> TokenStream {
-    let dir = Path::new("../../assets/datapack/data/minecraft/sulfur_cube_archetype");
-
-    let mut archetypes: BTreeMap<String, SulfurCubeArchetypeJson> = BTreeMap::new();
-
-    let mut entries = fs::read_dir(dir)
-        .expect("read sulfur_cube_archetype dir")
-        .filter_map(Result::ok)
-        .collect::<Vec<_>>();
-    entries.sort_by_key(|e| e.file_name());
-
-    for entry in entries {
-        let path = entry.path();
-        if !path.extension().is_some_and(|ext| ext == "json") {
-            continue;
-        }
-
-        let stem = path.file_stem().unwrap().to_string_lossy().to_string();
-        let content = fs::read_to_string(&path).expect("read sulfur_cube_archetype file");
-        let json: SulfurCubeArchetypeJson =
-            serde_json::from_str(&content).expect("parse sulfur_cube_archetype JSON");
-
-        archetypes.insert(stem, json);
-    }
+    let archetypes: BTreeMap<String, SulfurCubeArchetypeJson> =
+        read_data_dir("sulfur_cube_archetype");
 
     let mut const_defs = Vec::new();
     let mut all_archetypes = Vec::new();
     let mut requirements_generator = LootConditionGenerator::default();
 
     for (name, json) in &archetypes {
-        let const_ident = format_ident!("{}", name.to_shouty_snake_case());
+        let const_ident = names::shouty(&name);
         all_archetypes.push(quote! { &Self::#const_ident });
 
         let items = json
@@ -102,11 +80,8 @@ pub fn build() -> TokenStream {
         let items = quote! { &crate::tag::Item::#items_ident };
 
         let modifiers = json.attribute_modifiers.iter().map(|modifier| {
-            let attribute = modifier
-                .attribute
-                .strip_prefix("minecraft:")
-                .unwrap_or(&modifier.attribute);
-            let attribute_ident = format_ident!("{}", attribute.to_shouty_snake_case());
+            let attribute = names::bare(&modifier.attribute);
+            let attribute_ident = names::shouty(&attribute);
             let operation_ident = match modifier.operation.as_str() {
                 "add_value" => format_ident!("AddValue"),
                 "add_multiplied_base" => format_ident!("AddMultipliedBase"),
@@ -143,11 +118,8 @@ pub fn build() -> TokenStream {
 
         let contact_damage = match &json.contact_damage {
             Some(contact_damage) => {
-                let damage_type = contact_damage
-                    .damage_type
-                    .strip_prefix("minecraft:")
-                    .unwrap_or(&contact_damage.damage_type);
-                let damage_type_ident = format_ident!("{}", damage_type.to_shouty_snake_case());
+                let damage_type = names::bare(&contact_damage.damage_type);
+                let damage_type_ident = names::shouty(&damage_type);
                 let amount = &contact_damage.amount;
                 let attribute_to_source = contact_damage.attribute_to_source;
                 quote! {
@@ -285,17 +257,8 @@ pub fn build() -> TokenStream {
 }
 
 fn optional_sound_tokens(sound: Option<&str>) -> TokenStream {
-    sound.map_or_else(
-        || quote! { None },
-        |sound| {
-            let variant = format_ident!(
-                "{}",
-                sound
-                    .strip_prefix("minecraft:")
-                    .unwrap_or(sound)
-                    .to_pascal_case()
-            );
-            quote! { Some(Sound::#variant) }
-        },
-    )
+    names::option(sound.map(|sound| {
+        let sound = names::sound(sound);
+        quote! { Sound::#sound }
+    }))
 }

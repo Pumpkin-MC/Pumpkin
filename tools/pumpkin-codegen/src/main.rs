@@ -26,8 +26,8 @@ use std::{
 };
 
 mod advancement;
+mod assets;
 mod attributes;
-mod banner_pattern;
 mod bedrock_biome;
 mod bedrock_creative;
 mod bedrock_jigsaw;
@@ -38,8 +38,6 @@ mod bitsets;
 mod block;
 mod block_transformer;
 mod carver;
-mod cat_variant;
-mod chat_type;
 mod chunk_status;
 mod chunk_view_lut;
 mod command_registry;
@@ -47,10 +45,8 @@ mod configured_feature;
 mod context_provider;
 mod damage_type;
 pub mod data_component;
-mod decorated_pot_pattern;
 mod dimension;
 mod dispense_behavior;
-mod dye_color;
 mod effect;
 mod enchantment_provider;
 mod enchantments;
@@ -61,26 +57,21 @@ mod entity_variant;
 mod environment_attribute;
 mod flower_pot_transformations;
 mod fluid;
-mod frog_variant;
 mod game_event;
 mod game_rules;
 mod game_version;
 mod infested_blocks;
-mod instrument;
 mod item;
-mod jukebox_song;
 pub mod loot_table;
 mod map_color;
 mod map_decoration;
 mod material_rule;
-mod message_type;
 mod meta_data_type;
-mod mob_variant;
+mod names;
 mod noise_parameter;
 mod noise_router;
 mod noise_settings;
 mod packet;
-mod painting_variant;
 mod particle;
 mod placed_feature;
 mod poi_type;
@@ -99,7 +90,6 @@ mod statistic;
 mod structure_metadata;
 mod structure_template;
 mod structures;
-mod sulfur_cube_archetype;
 mod suspicious_effects;
 mod tag;
 mod template_pool;
@@ -107,31 +97,16 @@ mod test_instance;
 mod tracked_data;
 mod translations;
 mod trial_spawner;
-mod trim_material;
-mod trim_pattern;
 mod version;
 mod villager;
 mod wit;
-mod wolf_variant;
 mod world_event;
 
 /// Output directory where all generated Rust source files are written.
 pub const OUT_DIR: &str = "../../crates/pumpkin-data/src/generated";
 
-/// Finds assets beside the executable, falling back to the source checkout.
-fn asset_path(path: &str) -> std::path::PathBuf {
-    let assets = std::env::current_exe()
-        .expect("Failed to locate codegen executable")
-        .with_file_name("assets");
-    let assets = if assets.is_dir() {
-        assets
-    } else {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")
-    };
-    assets.join(path)
-}
-
-type BuilderFn = fn() -> TokenStream;
+/// Builds the content of a file.
+type Generator = (fn() -> TokenStream, &'static str);
 
 /// Entry point for the code generator. Runs all registered builder functions in parallel
 /// and writes their output to [`OUT_DIR`].
@@ -207,7 +182,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     fs::create_dir_all(OUT_DIR).expect("Failed to create output directory");
 
-    let mut build_functions: Vec<(BuilderFn, &str)> = vec![
+    let mut build_functions: Vec<Generator> = vec![
         (advancement::build, "advancement.rs"),
         (bedrock_biome::build, "bedrock_biome.rs"),
         (bedrock_creative::build, "bedrock_creative.rs"),
@@ -226,10 +201,8 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         (game_event::build, "game_event.rs"),
         (game_version::build, "game_version.rs"),
         (game_rules::build, "game_rules.rs"),
-        (registry::build, "registry.rs"),
         (dimension::build, "dimension.rs"),
         (translations::build, "translation.rs"),
-        (jukebox_song::build, "jukebox_song.rs"),
         (sound_category::build, "sound_category.rs"),
         (entity_pose::build, "entity_pose.rs"),
         (scoreboard_slot::build, "scoreboard_slot.rs"),
@@ -240,7 +213,6 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         (noise_parameter::build, "noise_parameter.rs"),
         (biome::build, "biome.rs"),
         (damage_type::build, "damage_type.rs"),
-        (message_type::build, "message_type.rs"),
         (spawn_egg::build, "spawn_egg.rs"),
         (block::build, "block.rs"),
         (infested_blocks::build, "infested_blocks.rs"),
@@ -253,7 +225,6 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         (test_instance::build, "test_instance.rs"),
         (test_instance::build_environment, "test_environment.rs"),
         (test_instance::build_function, "test_function.rs"),
-        (painting_variant::build, "painting_variant.rs"),
         (poi_type::build, "poi_type.rs"),
         (context_provider::build, "context_provider.rs"),
         (material_rule::build, "material_rule.rs"),
@@ -287,35 +258,13 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         (loot_table::build, "loot_table.rs"),
         (map_color::build, "map_color.rs"),
         (map_decoration::build, "map_decoration.rs"),
-        (dye_color::build, "dye_color.rs"),
         (entity_variant::build, "entity_variant.rs"),
         (block_transformer::build, "block_transformer.rs"),
         (dispense_behavior::build, "dispense_behavior.rs"),
         (trial_spawner::build, "trial_spawner.rs"),
-        (banner_pattern::build, "banner_pattern.rs"),
-        (cat_variant::build, "cat_variant.rs"),
-        (chat_type::build, "chat_type.rs"),
-        (decorated_pot_pattern::build, "decorated_pot_pattern.rs"),
-        (frog_variant::build, "frog_variant.rs"),
-        (sulfur_cube_archetype::build, "sulfur_cube_archetype.rs"),
-        (instrument::build, "instrument.rs"),
-        (trim_material::build, "trim_material.rs"),
-        (trim_pattern::build, "trim_pattern.rs"),
-        (wolf_variant::build, "wolf_variant.rs"),
         (enchantment_provider::build, "enchantment_provider.rs"),
-        (mob_variant::build_cow, "cow_variant.rs"),
-        (mob_variant::build_cow_sound, "cow_sound_variant.rs"),
-        (mob_variant::build_pig, "pig_variant.rs"),
-        (mob_variant::build_pig_sound, "pig_sound_variant.rs"),
-        (mob_variant::build_chicken, "chicken_variant.rs"),
-        (mob_variant::build_chicken_sound, "chicken_sound_variant.rs"),
-        (mob_variant::build_cat_sound, "cat_sound_variant.rs"),
-        (mob_variant::build_wolf_sound, "wolf_sound_variant.rs"),
-        (
-            mob_variant::build_zombie_nautilus,
-            "zombie_nautilus_variant.rs",
-        ),
     ];
+    build_functions.extend(registry::GENERATORS);
 
     if filters.is_empty() {
         assert_all_files_have_generators(&build_functions);
@@ -359,7 +308,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Panics if [`OUT_DIR`] contains a Rust file that no generator writes.
-fn assert_all_files_have_generators(build_functions: &[(BuilderFn, &str)]) {
+fn assert_all_files_have_generators(build_functions: &[Generator]) {
     let mut orphans: Vec<String> = fs::read_dir(OUT_DIR)
         .expect("Failed to read output directory")
         .map(|entry| {

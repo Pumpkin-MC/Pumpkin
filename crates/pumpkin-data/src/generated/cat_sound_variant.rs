@@ -3,8 +3,8 @@
 #[repr(u8)]
 pub enum CatSoundVariant {
     #[default]
-    Classic = 0u8,
-    Royal = 1u8,
+    Classic,
+    Royal,
 }
 impl CatSoundVariant {
     pub const ALL: &'static [Self] = &[Self::Classic, Self::Royal];
@@ -209,6 +209,7 @@ impl CatSoundVariant {
             }
         }
     }
+    #[doc = "Returns every vanilla sound variant."]
     #[must_use]
     pub const fn all() -> &'static [Self] {
         Self::ALL
