@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use pumpkin_data::noise_router::WrapperType;
 use pumpkin_util::math::vector3::Vector3;
 use rustc_hash::FxHashMap;
@@ -44,6 +46,56 @@ pub struct SurfaceHeightEstimateSampler<'a> {
     cache: FxHashMap<u64, i32>,
 }
 
+/// Columns per side of [`SharedHeights`], one every 4 blocks: 512 blocks.
+const SHARED_SIDE: usize = 128;
+
+#[derive(Clone, Copy)]
+struct SharedHeight {
+    estimator_id: u64,
+    x: i32,
+    z: i32,
+    height: i32,
+}
+
+/// Direct-mapped estimates kept across chunks, since neighbours ask for the same columns.
+struct SharedHeights(Box<[SharedHeight]>);
+
+impl SharedHeights {
+    fn new() -> Self {
+        // Estimator ids start at 1, so 0 marks an empty slot.
+        let empty = SharedHeight {
+            estimator_id: 0,
+            x: 0,
+            z: 0,
+            height: 0,
+        };
+        Self(vec![empty; SHARED_SIDE * SHARED_SIDE].into_boxed_slice())
+    }
+
+    fn slot(x: i32, z: i32) -> usize {
+        let column = |v: i32| biome_coords::from_block(v) as usize & (SHARED_SIDE - 1);
+        column(x) * SHARED_SIDE + column(z)
+    }
+
+    fn get(&self, estimator_id: u64, x: i32, z: i32) -> Option<i32> {
+        let entry = &self.0[Self::slot(x, z)];
+        (entry.estimator_id == estimator_id && entry.x == x && entry.z == z).then_some(entry.height)
+    }
+
+    fn insert(&mut self, estimator_id: u64, x: i32, z: i32, height: i32) {
+        self.0[Self::slot(x, z)] = SharedHeight {
+            estimator_id,
+            x,
+            z,
+            height,
+        };
+    }
+}
+
+thread_local! {
+    static SHARED_HEIGHTS: RefCell<SharedHeights> = RefCell::new(SharedHeights::new());
+}
+
 impl<'a> SurfaceHeightEstimateSampler<'a> {
     pub fn estimate_height(&mut self, block_x: i32, block_z: i32) -> i32 {
         let biome_aligned_x = biome_coords::to_block(biome_coords::from_block(block_x));
@@ -54,7 +106,16 @@ impl<'a> SurfaceHeightEstimateSampler<'a> {
             return estimate;
         }
 
-        let estimate = self.calculate_height_estimate(biome_aligned_x, biome_aligned_z);
+        let id = self.base.id;
+        let shared =
+            SHARED_HEIGHTS.with_borrow(|heights| heights.get(id, biome_aligned_x, biome_aligned_z));
+        let estimate = shared.unwrap_or_else(|| {
+            let height = self.calculate_height_estimate(biome_aligned_x, biome_aligned_z);
+            SHARED_HEIGHTS.with_borrow_mut(|heights| {
+                heights.insert(id, biome_aligned_x, biome_aligned_z, height);
+            });
+            height
+        });
         self.cache.insert(packed_column, estimate);
         estimate
     }

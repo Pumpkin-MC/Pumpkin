@@ -6,7 +6,10 @@ use pumpkin_data::{
     },
 };
 use pumpkin_util::random::{legacy_rand::LegacyRand, xoroshiro128::XoroshiroSplitter};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use crate::{
     GlobalRandomConfig,
@@ -268,6 +271,18 @@ pub struct ProtoNoiseRouter {
 
 pub struct ProtoSurfaceEstimator {
     pub full_component_stack: Box<[ProtoNoiseFunctionComponent]>,
+    /// Never reused, so per-thread caches can outlive the generator they were filled from.
+    pub(super) id: u64,
+}
+
+impl ProtoSurfaceEstimator {
+    fn new(full_component_stack: Box<[ProtoNoiseFunctionComponent]>) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        Self {
+            full_component_stack,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        }
+    }
 }
 
 pub struct ProtoMultiNoiseRouter {
@@ -811,9 +826,7 @@ impl ProtoNoiseRouters {
                 vein_ridged: base.noise.vein_ridged,
                 vein_gap: base.noise.vein_gap,
             },
-            surface_estimator: ProtoSurfaceEstimator {
-                full_component_stack: surface_stack,
-            },
+            surface_estimator: ProtoSurfaceEstimator::new(surface_stack),
             multi_noise: Arc::new(ProtoMultiNoiseRouter {
                 full_component_stack: multi_noise_stack,
                 temperature: base.multi_noise.temperature,
