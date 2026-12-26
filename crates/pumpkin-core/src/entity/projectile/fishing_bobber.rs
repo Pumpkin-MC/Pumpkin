@@ -72,6 +72,8 @@ pub struct FishingBobberEntity {
     luck: i32,
     lure_speed: i32,
     synchronized_random: Mutex<LegacyRand>,
+    /// Set while a reel resolves, so a listener that uses the rod again cannot reel twice.
+    reeling: AtomicBool,
 }
 
 impl FishingBobberEntity {
@@ -128,6 +130,7 @@ impl FishingBobberEntity {
             luck: luck.max(0),
             lure_speed: lure_speed.max(0),
             synchronized_random: Mutex::new(LegacyRand::from_seed(0)),
+            reeling: AtomicBool::new(false),
         }
     }
 
@@ -143,6 +146,15 @@ impl FishingBobberEntity {
     }
 
     pub fn reel_in(&self, player: &Player, rod: &ItemStack, hand: Hand) -> i32 {
+        if self.reeling.swap(true, Ordering::AcqRel) {
+            return 0;
+        }
+        let damage = self.reel_in_unguarded(player, rod, hand);
+        self.reeling.store(false, Ordering::Release);
+        damage
+    }
+
+    fn reel_in_unguarded(&self, player: &Player, rod: &ItemStack, hand: Hand) -> i32 {
         if self.should_stop_fishing(player) {
             return 0;
         }

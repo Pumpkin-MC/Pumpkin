@@ -21,7 +21,37 @@ use pumpkin_util::Hand;
 pub struct FishingRodItem;
 
 impl FishingRodItem {
-    fn cast(player: &Player, yaw: f32, pitch: f32, hand: Hand) {
+    /// Held in `Player::fishing_bobber` while the Fishing event is dispatched, so a listener
+    /// that uses the rod again cannot start a second cast.
+    const CAST_IN_PROGRESS: i32 = -2;
+
+    /// Returns whether a bobber was cast.
+    fn cast(player: &Player, yaw: f32, pitch: f32, hand: Hand) -> bool {
+        if player
+            .fishing_bobber
+            .compare_exchange(
+                -1,
+                Self::CAST_IN_PROGRESS,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            return false;
+        }
+        let cast = Self::reserved_cast(player, yaw, pitch, hand);
+        if !cast {
+            let _ = player.fishing_bobber.compare_exchange(
+                Self::CAST_IN_PROGRESS,
+                -1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        }
+        cast
+    }
+
+    fn reserved_cast(player: &Player, yaw: f32, pitch: f32, hand: Hand) -> bool {
         let world = player.world();
         let rod = player.inventory().get_stack_in_hand(hand);
         let lure_speed =
@@ -49,7 +79,7 @@ impl FishingRodItem {
             );
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
-                return;
+                return false;
             }
         }
 
@@ -61,7 +91,18 @@ impl FishingRodItem {
             0.4 / (rand::random::<f32>() * 0.4 + 0.8),
         );
         let bobber_id = bobber.entity.entity_id;
-        player.fishing_bobber.store(bobber_id, Ordering::Relaxed);
+        if player
+            .fishing_bobber
+            .compare_exchange(
+                Self::CAST_IN_PROGRESS,
+                bobber_id,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            return false;
+        }
         let bobber_arc: Arc<FishingBobberEntity> = Arc::new(bobber);
         if world.spawn_entity(bobber_arc.clone()) {
             apply_on_projectile_spawned(&bobber_arc.entity, &rod, None, None);
@@ -77,6 +118,7 @@ impl FishingRodItem {
         player
             .living_entity
             .cause_use_vibration(&rod, GameEvent::ItemInteractStart);
+        true
     }
 
     fn reel_in(player: &Player, bobber_id: i32, rod: &ItemStack, hand: Hand) {
@@ -142,24 +184,125 @@ impl ItemBehaviour for FishingRodItem {
         self.normal_use_with_hand(item, player, yaw, pitch, Hand::Right);
     }
 
-    fn normal_use_with_hand(
+    fn normal_use_with_hand(&self, item: &Item, player: &Player, yaw: f32, pitch: f32, hand: Hand) {
+        let _ = self.normal_use_with_hand_result(item, player, yaw, pitch, hand);
+    }
+
+    fn normal_use_with_hand_result(
         &self,
         _item: &Item,
         player: &Player,
         yaw: f32,
         pitch: f32,
         hand: Hand,
-    ) {
-        let bobber_id = player.fishing_bobber.load(Ordering::Relaxed);
-        if bobber_id == -1 {
-            Self::cast(player, yaw, pitch, hand);
-        } else {
-            let rod = player.inventory().get_stack_in_hand(hand);
-            Self::reel_in(player, bobber_id, &rod, hand);
+    ) -> bool {
+        match player.fishing_bobber.load(Ordering::Relaxed) {
+            -1 => Self::cast(player, yaw, pitch, hand),
+            // A Fishing listener used the rod while its own cast is still being decided.
+            Self::CAST_IN_PROGRESS => false,
+            bobber_id => {
+                let rod = player.inventory().get_stack_in_hand(hand);
+                Self::reel_in(player, bobber_id, &rod, hand);
+                true
+            }
         }
     }
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support::{java_sound_recipient, server};
+    use crate::plugin::api::events::EventPriority;
+    use crate::plugin::{BoxFuture, EventRwHandler};
+    use crate::server::Server;
+    use pumpkin_data::dimension::Dimension;
+
+    struct FishingCanceller;
+
+    impl EventRwHandler<PlayerFishEvent> for FishingCanceller {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PlayerFishEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.state == PlayerFishState::Fishing {
+                    event.cancelled = true;
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn use_during_pending_cast_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "Fisher")?;
+        player
+            .inventory
+            .set_stack_in_hand(Hand::Right, ItemStack::new(1, &Item::FISHING_ROD));
+        player
+            .fishing_bobber
+            .store(FishingRodItem::CAST_IN_PROGRESS, Ordering::Relaxed);
+
+        let used = FishingRodItem.normal_use_with_hand_result(
+            &Item::FISHING_ROD,
+            &player,
+            0.0,
+            0.0,
+            Hand::Right,
+        );
+
+        assert!(!used);
+        assert_eq!(
+            player.fishing_bobber.load(Ordering::Relaxed),
+            FishingRodItem::CAST_IN_PROGRESS
+        );
+        assert!(
+            !world
+                .entities
+                .load()
+                .iter()
+                .any(|entity| { entity.get_entity().entity_type == &EntityType::FISHING_BOBBER })
+        );
+        player.remove().await;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_cast_releases_reservation() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "Fisher")?;
+        player
+            .inventory
+            .set_stack_in_hand(Hand::Right, ItemStack::new(1, &Item::FISHING_ROD));
+        server.plugin_manager.register_blocking(
+            Arc::new(FishingCanceller),
+            EventPriority::Normal,
+            None,
+        );
+
+        let used = FishingRodItem.normal_use_with_hand_result(
+            &Item::FISHING_ROD,
+            &player,
+            0.0,
+            0.0,
+            Hand::Right,
+        );
+
+        assert!(!used);
+        assert_eq!(player.fishing_bobber.load(Ordering::Relaxed), -1);
+        player.remove().await;
+        server.shutdown().await;
+        Ok(())
     }
 }
