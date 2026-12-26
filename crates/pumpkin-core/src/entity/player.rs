@@ -6325,7 +6325,7 @@ impl Player {
                 let packet = CPlayerPosition::new(
                     teleport_id.into(),
                     position,
-                    Vector3::new(0.0, 0.0, 0.0),
+                    entity.velocity.load(),
                     yaw.unwrap_or(0.0),
                     pitch.unwrap_or(0.0),
                     [
