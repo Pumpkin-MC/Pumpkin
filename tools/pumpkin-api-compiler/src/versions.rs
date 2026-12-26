@@ -240,9 +240,13 @@ fn generate(
         #definitions
         #helpers
         #callbacks
+        #[allow(dead_code, reason = "Contract metadata precedes legacy runtime support")]
         const CURRENT_TRACK:&str=#label;
+        #[allow(dead_code, reason = "Contract metadata precedes legacy runtime support")]
         const CURRENT_VERSION:&str=#version;
+        #[allow(dead_code, reason = "Contract metadata precedes legacy runtime support")]
         const SUPPORTED_TRACKS:&[&str]=&[#(#labels),*];
+        #[allow(dead_code, reason = "Historical imports are checked before runtime support is enabled")]
         fn register_worlds(linker:&mut Linker<PluginHostState>)->wasmtime::Result<()>{
             crate::add_to_linker(linker)?;
             #imports
