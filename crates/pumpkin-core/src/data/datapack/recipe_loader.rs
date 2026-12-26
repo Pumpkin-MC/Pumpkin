@@ -812,12 +812,6 @@ mod tests {
             });
             assert!(parse_recipe("test", "bad_size", &recipe.to_string()).is_none());
         }
-        for (reach, valid) in [(64, true), (65, false)] {
-            let result = serde_json::json!({
-                "id": "stick", "components": {"minecraft:attack_range": {"max_reach": reach}}
-            });
-            assert_eq!(parse_smithing_result(&result).is_some(), valid, "{reach}");
-        }
     }
 
     #[test]

@@ -699,19 +699,20 @@ pub struct AttackRangeImpl {
 impl AttackRangeImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        let read = |key, default, max| {
+        // Vanilla rejects values out of range, but that would drop items saved with them.
+        let read = |key, default: f32, max| {
             compound
-                .get(key)
-                .map_or(Some(default), NbtTag::as_numeric_float)
-                .filter(|value| (0.0..=max).contains(value))
+                .get_numeric_float(key)
+                .unwrap_or(default)
+                .clamp(0.0, max)
         };
         Some(Self {
-            min_reach: read("min_reach", 0.0, 64.0)?,
-            max_reach: read("max_reach", 3.0, 64.0)?,
-            min_creative_reach: read("min_creative_reach", 0.0, 64.0)?,
-            max_creative_reach: read("max_creative_reach", 5.0, 64.0)?,
-            hitbox_margin: read("hitbox_margin", 0.3, 1.0)?,
-            mob_factor: read("mob_factor", 1.0, 2.0)?,
+            min_reach: read("min_reach", 0.0, 64.0),
+            max_reach: read("max_reach", 3.0, 64.0),
+            min_creative_reach: read("min_creative_reach", 0.0, 64.0),
+            max_creative_reach: read("max_creative_reach", 5.0, 64.0),
+            hitbox_margin: read("hitbox_margin", 0.3, 1.0),
+            mob_factor: read("mob_factor", 1.0, 2.0),
         })
     }
     fn values(&self) -> [f32; 6] {
