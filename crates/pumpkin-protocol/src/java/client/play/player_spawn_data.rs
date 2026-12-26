@@ -53,6 +53,8 @@ pub(super) fn read_game_modes(
 pub struct PlayerSpawnData {
     /// The Dimension for the current dimension's properties (lighting, sky color).
     pub dimension: Dimension,
+    /// The key the client knows the world by. `None` is the dimension's own name.
+    world_name: Option<String>,
     /// Used by the client to seed local biome noise and decoration algorithms.
     pub hashed_seed: i64,
     pub game_mode: u8,
@@ -86,6 +88,7 @@ impl PlayerSpawnData {
     ) -> Self {
         Self {
             dimension,
+            world_name: None,
             hashed_seed,
             game_mode,
             previous_gamemode,
@@ -95,6 +98,22 @@ impl PlayerSpawnData {
             portal_cooldown,
             sealevel,
         }
+    }
+
+    /// Names the world apart from the other worlds of its dimension.
+    #[must_use]
+    pub fn with_world_name(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        self.world_name = (name != self.dimension.minecraft_name).then_some(name);
+        self
+    }
+
+    /// The key the client knows the world by.
+    #[must_use]
+    pub fn world_name(&self) -> &str {
+        self.world_name
+            .as_deref()
+            .unwrap_or(self.dimension.minecraft_name)
     }
 
     pub fn write_packet_data(
@@ -111,7 +130,7 @@ impl PlayerSpawnData {
         } else {
             write.write_i8(self.dimension.id as i8)?;
         }
-        write.write_string(self.dimension.minecraft_name)?;
+        write.write_string(self.world_name())?;
         if version < &JavaMinecraftVersion::V_26_4 {
             write.write_i64_be(self.hashed_seed)?;
         }
@@ -166,7 +185,7 @@ impl PlayerSpawnData {
             }
         };
 
-        let _world_name = read.get_str()?;
+        let world_name = read.get_str()?;
         let hashed_seed = if version < &JavaMinecraftVersion::V_26_4 {
             read.get_i64_be()?
         } else {
@@ -200,7 +219,7 @@ impl PlayerSpawnData {
             VarInt(63)
         };
 
-        Ok(Self {
+        Ok(Self::new(
             dimension,
             hashed_seed,
             game_mode,
@@ -210,6 +229,7 @@ impl PlayerSpawnData {
             death_dimension_name,
             portal_cooldown,
             sealevel,
-        })
+        )
+        .with_world_name(world_name))
     }
 }

@@ -393,7 +393,7 @@ mod view_tests {
             BlockFlags::empty(),
         );
         world.set_block_state(&bed, Block::RED_BED.default_state.id, BlockFlags::empty());
-        player.set_respawn_point(world.dimension.clone(), bed, 0.0, 0.0, false);
+        player.set_respawn_point(&world, bed, 0.0, 0.0, false);
         let exit = crate::world::portal::PortalType::end_destination(&end, world, player.as_ref())
             .await
             .ok_or("missing return destination")?;
@@ -422,7 +422,7 @@ mod view_tests {
             Anchor { charges: 1 }.to_state_id(&Block::RESPAWN_ANCHOR),
             BlockFlags::empty(),
         );
-        player.set_respawn_point(world.dimension.clone(), anchor, 45.0, 0.0, false);
+        player.set_respawn_point(&world, anchor, 45.0, 0.0, false);
         for consume in [false, true] {
             let exit = player
                 .calculate_respawn_point(consume)

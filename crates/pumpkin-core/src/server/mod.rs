@@ -893,6 +893,36 @@ impl Server {
             .cloned()
     }
 
+    /// The dimension of the world known by `key`, loaded or not. A key of no known form is
+    /// returned as it is.
+    #[must_use]
+    pub fn dimension_name_of_world_key(&self, key: &str) -> String {
+        if let Some(world) = self
+            .worlds
+            .load()
+            .iter()
+            .find(|world| world.world_key() == key)
+        {
+            return world.dimension.minecraft_name.to_string();
+        }
+        if self.dimensions.iter().any(|d| d.minecraft_name == key) {
+            return key.to_string();
+        }
+        dimension_of_folder_key(key).unwrap_or_else(|| key.to_string())
+    }
+
+    /// The key of a world made at runtime. It only depends on the folder and the dimension, so
+    /// saved keys keep their meaning after an unload or a restart.
+    fn created_world_key(&self, world: &World) -> String {
+        let root = &world.level.level_folder.root_folder;
+        let dimension = world.dimension.minecraft_name;
+        match root.strip_prefix(self.basic_config.get_world_path()) {
+            // A dimension of the primary world that was not loaded at startup.
+            Ok(folder) if folder.as_os_str().is_empty() => dimension.to_string(),
+            folder => world_key_of_folder(folder.unwrap_or(root), dimension),
+        }
+    }
+
     fn prepare_world(world: World) -> Arc<World> {
         // A ring search can outlive a short-lived test world. Tests start it on first lookup.
         #[cfg(not(test))]
@@ -917,6 +947,7 @@ impl Server {
         let registry = self.block_registry.clone();
         let weak = Arc::downgrade(self);
         let mut world = World::load(level, l_info, dimension, registry, weak);
+        world.set_world_key(self.created_world_key(&world));
         if let Some(sibling) = self
             .worlds
             .load()
@@ -2259,6 +2290,41 @@ fn world_folder(name: &Path) -> PathBuf {
     folder
 }
 
+/// `pumpkin:<folder>` for an Overworld, `pumpkin:<folder>..<namespace>/<name>` for another dimension.
+/// Bytes a resource location does not allow, and `.`, are written `.` and two hex digits, so two
+/// folders never share a key.
+fn world_key_of_folder(folder: &Path, dimension: &str) -> String {
+    use std::fmt::Write;
+
+    let mut key = String::from("pumpkin:");
+    for (index, component) in folder.components().enumerate() {
+        if index > 0 {
+            key.push('/');
+        }
+        for &byte in component.as_os_str().as_encoded_bytes() {
+            if matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-') {
+                key.push(char::from(byte));
+            } else {
+                let _ = write!(key, ".{byte:02x}");
+            }
+        }
+    }
+    if dimension != Dimension::OVERWORLD.minecraft_name {
+        key.push_str("..");
+        key.push_str(&dimension.replacen(':', "/", 1));
+    }
+    key
+}
+
+/// The dimension in a key made by [`world_key_of_folder`].
+fn dimension_of_folder_key(key: &str) -> Option<String> {
+    let path = key.strip_prefix("pumpkin:")?;
+    Some(path.split_once("..").map_or_else(
+        || Dimension::OVERWORLD.minecraft_name.to_string(),
+        |(_, dimension)| dimension.replacen('/', ":", 1),
+    ))
+}
+
 #[cfg(test)]
 mod worldgen_tests {
     use super::{Path, world_folder};
@@ -2604,6 +2670,89 @@ mod tests {
         for world in server.worlds.load().iter() {
             world.shutdown().await?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn world_keys_are_valid_and_differ_per_folder_and_dimension() {
+        use pumpkin_util::identifier::Identifier;
+
+        let overworld = Dimension::OVERWORLD.minecraft_name;
+        let nether = Dimension::THE_NETHER.minecraft_name;
+        let keys = [
+            ("arena", overworld, "pumpkin:arena"),
+            ("Arena", overworld, "pumpkin:.41rena"),
+            ("a b", overworld, "pumpkin:a.20b"),
+            ("a_b", overworld, "pumpkin:a_b"),
+            ("a.20b", overworld, "pumpkin:a.2e20b"),
+            ("maps/arena", overworld, "pumpkin:maps/arena"),
+            ("arena", nether, "pumpkin:arena..minecraft/the_nether"),
+            (
+                "arena..minecraft/the_nether",
+                overworld,
+                "pumpkin:arena.2e.2eminecraft/the_nether",
+            ),
+            ("\u{e9}", overworld, "pumpkin:.c3.a9"),
+        ];
+        for (folder, dimension, expected) in keys {
+            let key = super::world_key_of_folder(Path::new(folder), dimension);
+            assert_eq!(key, expected);
+            let (_, path) = key.split_once(':').unwrap_or_default();
+            assert!(Identifier::is_valid_path(path), "{key}");
+            assert_eq!(
+                super::dimension_of_folder_key(&key).as_deref(),
+                Some(dimension)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn created_world_keys_survive_unloads_and_restarts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let key_of = |server: &Arc<Server>, name: &str| {
+            server
+                .create_world(name.to_owned(), Dimension::OVERWORLD)
+                .world_key()
+                .to_owned()
+        };
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let default = server
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("missing world")?;
+        assert_eq!(default.world_key(), "minecraft:overworld");
+
+        let spaced = key_of(&server, "a b");
+        assert_eq!(
+            server.dimension_name_of_world_key(&spaced),
+            "minecraft:overworld"
+        );
+        server.unload_world("a b").await?;
+        assert_eq!(
+            server.dimension_name_of_world_key(&spaced),
+            "minecraft:overworld"
+        );
+        assert_eq!(
+            server.dimension_name_of_world_key("other:gone"),
+            "other:gone"
+        );
+        let underscored = key_of(&server, "a_b");
+        assert_ne!(spaced, underscored);
+        assert_eq!(key_of(&server, "a b"), spaced);
+        // The test server starts without the Nether of its primary world.
+        let primary = default.get_world_name().to_owned();
+        let nether = server.create_world(primary, Dimension::THE_NETHER);
+        assert_eq!(nether.world_key(), "minecraft:the_nether");
+        server.shutdown().await;
+
+        // The other order after a restart.
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        assert_eq!(key_of(&server, "a_b"), underscored);
+        assert_eq!(key_of(&server, "a b"), spaced);
+        server.shutdown().await;
         Ok(())
     }
 
