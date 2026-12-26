@@ -661,25 +661,47 @@ fn hot_reloaded_owner_brings_its_children_back() {
     });
 }
 
+/// Hot-reloads `path`, whose child `c` initializes until `gate` opens, and expects it to wait.
+async fn hot_reload_waits_for_c(server: &Arc<Server>, path: PathBuf, gate: &Notify) {
+    let manager = &server.plugin_manager;
+    let reloading = Arc::clone(server);
+    let mut reload =
+        tokio::spawn(async move { reloading.plugin_manager.hot_reload(&reloading, &path).await });
+    eventually(|| manager.is_plugin_active("p") && manager.is_plugin_loaded("c")).await;
+    let waits = tokio::time::timeout(HANDLER_DRAIN_POLL * 5, &mut reload)
+        .await
+        .is_err();
+    assert!(waits, "the reload returned while c was initializing");
+    assert!(!manager.is_plugin_active("c"));
+
+    gate.notify_one();
+    reload.await.expect("reload task panicked");
+    assert!(manager.is_plugin_active("c"));
+}
+
+/// An `on_load` that finishes once `gate` opens.
+fn gated(gate: &Arc<Notify>) -> Hook {
+    let gate = Arc::clone(gate);
+    hook(move |_| {
+        let gate = Arc::clone(&gate);
+        async move {
+            gate.notified().await;
+            Ok(())
+        }
+    })
+}
+
 #[test]
 fn hot_reload_waits_for_a_child_its_loaders_retry_took() {
     let loader = Arc::new(TestLoader::default());
-    let mut child = PathBuf::new();
-    let mut child_loaders = Vec::new();
-    for _ in 0..2 {
-        let child_loader = Arc::new(TestLoader::default());
-        // Still initializing when the reload gets to it
-        child = child_loader.add(
-            "c",
-            hook(|_| async {
-                tokio::time::sleep(HANDLER_DRAIN_POLL * 5).await;
-                Ok(())
-            }),
-            ok(),
-        );
-        child_loaders.push(child_loader);
-    }
-    let child_loaders = SyncMutex::new(child_loaders);
+    let gate = Arc::new(Notify::new());
+    let (first, second) = (
+        Arc::new(TestLoader::default()),
+        Arc::new(TestLoader::default()),
+    );
+    let child = first.add("c", ok(), ok());
+    second.add("c", gated(&gate), ok());
+    let child_loaders = SyncMutex::new(vec![second, first]);
     let owner = loader.add(
         "p",
         hook(move |context| {
@@ -708,8 +730,49 @@ fn hot_reload_waits_for_a_child_its_loaders_retry_took() {
         assert!(manager.try_load_plugin(&server, &child).await.is_ok());
 
         manager.unloaded_files.write().await.insert(child);
-        manager.hot_reload(&server, &owner).await;
-        assert!(manager.is_plugin_active("c"));
+        hot_reload_waits_for_c(&server, owner, &gate).await;
+    });
+}
+
+#[test]
+fn hot_reload_waits_for_a_blocked_child_a_later_retry_took() {
+    let loader = Arc::new(TestLoader::default());
+    let gate = Arc::new(Notify::new());
+    let (first, second) = (
+        Arc::new(TestLoader::default()),
+        Arc::new(TestLoader::default()),
+    );
+    let child = first.add("c", ok(), ok());
+    let failing = first.add("f", ok(), ok());
+    // The new c needs d, which only comes while f loads. f fails, so nothing else loads
+    second.add("c", gated(&gate), ok());
+    second.depend(&child, "d");
+    let late = Arc::new(TestLoader::default());
+    let dependency = late.add("d", ok(), ok());
+    second.add(
+        "f",
+        hook(move |context| {
+            let late = Arc::clone(&late);
+            async move {
+                let manager = Arc::clone(&context.plugin_manager);
+                manager.add_loader(&context.server, late).await;
+                eventually(|| manager.is_plugin_loaded("c")).await;
+                Err("f fails".to_string())
+            }
+        }),
+        ok(),
+    );
+    let child_loaders = Arc::new(SyncMutex::new(vec![second, first]));
+    let owner = loader.add("p", registers_one_of(child_loaders), ok());
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        for path in [&owner, &child, &failing] {
+            assert!(manager.try_load_plugin(&server, path).await.is_ok());
+        }
+
+        manager.unloaded_files.write().await.insert(dependency);
+        hot_reload_waits_for_c(&server, owner, &gate).await;
     });
 }
 

@@ -259,13 +259,24 @@ impl PluginManager {
                             error!("Failed to reload plugin {child} after its loader's owner: {e}");
                         }
                     }
-                    if !loaded || blocked.is_empty() {
-                        for (child, _, e) in blocked {
+                    // A retry may have taken a blocked child too, after its check
+                    let mut still_blocked = Vec::new();
+                    for (child, child_path, e) in blocked {
+                        if self.wait_for_initialization(&child).await.is_ok()
+                            && self.is_plugin_active(&child)
+                        {
+                            loaded = true;
+                        } else {
+                            still_blocked.push((child, child_path, e));
+                        }
+                    }
+                    if !loaded || still_blocked.is_empty() {
+                        for (child, _, e) in still_blocked {
                             error!("Failed to reload plugin {child} after its loader's owner: {e}");
                         }
                         break;
                     }
-                    pending = blocked
+                    pending = still_blocked
                         .into_iter()
                         .map(|(child, child_path, _)| (child, child_path))
                         .collect();
