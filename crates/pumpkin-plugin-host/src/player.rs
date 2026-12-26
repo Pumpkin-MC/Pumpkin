@@ -1391,7 +1391,14 @@ impl Player {
         self.0.config.load().locale.clone()
     }
 
-    /// Returns the player's current ping in milliseconds.
+    /// Returns transport round-trip time in milliseconds; zero is valid and None means unavailable.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn get_latency(&self) -> Option<u32> {
+        self.0.get_latency()
+    }
+
+    /// Returns smoothed game-packet round-trip time in milliseconds, including processing delays.
     #[must_use]
     pub fn get_ping(&self) -> u32 {
         self.0.ping.load(Ordering::Relaxed)
