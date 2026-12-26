@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use pumpkin_data::fluid::Fluid;
 use pumpkin_data::{Block, BlockId, BlockState};
 use pumpkin_data::{Mirror, Rotation};
 use pumpkin_util::HeightMap;
@@ -438,10 +439,14 @@ impl StructurePiece {
         // World interaction
         world.set_block_state(block_pos.x, block_pos.y, block_pos.z, block);
 
-        // let fluid_state = world.get_fluid_state(&block_pos);
-        // if !fluid_state.is_empty() {
-        //     world.schedule_fluid_tick(&block_pos, fluid_state.fluid(), 0);
-        // }
+        if block.is_liquid() {
+            world.schedule_fluid_tick(
+                block_pos.x,
+                block_pos.y,
+                block_pos.z,
+                Fluid::of_block_state(block.id),
+            );
+        }
 
         // if block.needs_post_processing() {
         //     world.mark_block_for_post_processing(&block_pos);

@@ -67,6 +67,10 @@ use crate::generation::{
 };
 
 pub fn bench_create_and_populate_noise(random_config: &GlobalRandomConfig) {
+    create_and_populate_noise(random_config.seed, 0, 0);
+}
+
+fn create_and_populate_noise(seed: u64, chunk_x: i32, chunk_z: i32) -> ProtoChunk {
     use crate::generation::generator::{GeneratorInit, VanillaGenerator, WorldGenerator};
     use crate::generation::noise::router::surface_height_sampler::{
         SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
@@ -75,13 +79,13 @@ pub fn bench_create_and_populate_noise(random_config: &GlobalRandomConfig) {
     use pumpkin_util::world_seed::Seed;
 
     let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
-        Seed(random_config.seed),
+        Seed(seed),
         Dimension::OVERWORLD,
     )));
     let WorldGenerator::Noise(generator) = &world_gen else {
         unreachable!()
     };
-    let mut chunk = ProtoChunk::new(0, 0, &world_gen);
+    let mut chunk = ProtoChunk::new(chunk_x, chunk_z, &world_gen);
 
     // Create noise sampler and other required components
     let settings = generator.settings;
@@ -94,8 +98,8 @@ pub fn bench_create_and_populate_noise(random_config: &GlobalRandomConfig) {
         FluidLevel::new(-54, &pumpkin_data::Block::LAVA),
     );
 
-    let start_x = chunk_pos::start_block_x(0);
-    let start_z = chunk_pos::start_block_z(0);
+    let start_x = chunk_pos::start_block_x(chunk_x);
+    let start_z = chunk_pos::start_block_z(chunk_z);
 
     let mut noise_sampler = ChunkNoiseGenerator::new(
         &generator.base_router.noise,
@@ -134,6 +138,7 @@ pub fn bench_create_and_populate_noise(random_config: &GlobalRandomConfig) {
         &generator.random_config.ore_random_deriver,
         &mut surface_height_estimate_sampler,
     );
+    chunk
 }
 
 pub fn bench_create_and_populate_biome(random_config: &GlobalRandomConfig) {
@@ -258,4 +263,33 @@ pub fn bench_create_and_populate_noise_with_surface(random_config: &GlobalRandom
         &surface_biomes,
         &mut surface_height_estimate_sampler,
     );
+}
+
+#[cfg(test)]
+mod fluid_tick_tests {
+    use super::create_and_populate_noise;
+    use pumpkin_data::fluid::Fluid;
+    use pumpkin_util::math::vector3::Vector3;
+
+    #[test]
+    fn noise_aquifer_fluids_get_initial_fluid_ticks() {
+        let chunk = create_and_populate_noise(1_798_865_136_851_136_945, -116, 57);
+
+        // Vanilla marks this water for post-processing. Its aquifer similarity is close to
+        // `FLOWING_UPDATE_SIMILARITY`, so a stricter cutoff drops it.
+        assert!(
+            chunk
+                .fluid_ticks
+                .iter()
+                .any(|tick| tick.position.0 == Vector3::new(-1847, 51, 925)
+                    && tick.delay == 0
+                    && tick.value.id == Fluid::WATER.id),
+            "aquifer water that may flow needs an initial fluid tick"
+        );
+        for tick in &chunk.fluid_ticks {
+            let pos = tick.position.0;
+            let state = chunk.get_block_state(&Vector3::new(pos.x, pos.y, pos.z));
+            assert!(pumpkin_data::BlockState::from_id(state).is_liquid());
+        }
+    }
 }

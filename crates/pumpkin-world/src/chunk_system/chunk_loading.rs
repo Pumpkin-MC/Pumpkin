@@ -37,6 +37,9 @@ fn ticket_ring(radius: u8) -> impl Iterator<Item = (i32, i32)> {
 impl ChunkLoading {
     // pub const FULL_CHUNK_LEVEL: i8 = 33;
     pub const FULL_CHUNK_LEVEL: i8 = 43;
+    /// Vanilla `ChunkLevel.ENTITY_TICKING_LEVEL`. Its block ticking ring is one level up, so
+    /// every ticking chunk has eight full neighbours.
+    pub const ENTITY_TICKING_LEVEL: i8 = Self::FULL_CHUNK_LEVEL - 2;
     pub const MAX_LEVEL: i8 = 49; // level 49 will be unloaded.
     fn debug_check_error(&self) -> bool {
         let mut temp = ChunkLevel::default();
@@ -126,7 +129,7 @@ impl ChunkLoading {
     #[inline]
     #[must_use]
     pub const fn get_level_from_simulation_distance(simulation_distance: u8) -> i8 {
-        Self::FULL_CHUNK_LEVEL - (simulation_distance as i8)
+        Self::ENTITY_TICKING_LEVEL - (simulation_distance as i8)
     }
 
     pub fn new(sender: Arc<LevelChannel>) -> Self {
@@ -191,20 +194,36 @@ impl ChunkLoading {
         }
     }
 
+    /// Loads the chunk and lets it tick, for chunks in the active set.
     pub fn add_force_ticket(&mut self, pos: ChunkPos) {
-        // debug!("add force ticket at {pos:?}");
-        self.high_priority.push(pos);
-        self.is_priority_dirty = true;
-        self.add_ticket(pos, Self::FULL_CHUNK_LEVEL);
+        self.add_priority_ticket(pos, Self::ENTITY_TICKING_LEVEL);
     }
 
     pub fn remove_force_ticket(&mut self, pos: ChunkPos) {
-        // debug!("remove force ticket at {pos:?}");
+        self.remove_priority_ticket(pos, Self::ENTITY_TICKING_LEVEL);
+    }
+
+    /// Loads only this chunk, without the neighbours it would need to tick.
+    pub fn add_load_ticket(&mut self, pos: ChunkPos) {
+        self.add_priority_ticket(pos, Self::FULL_CHUNK_LEVEL);
+    }
+
+    pub fn remove_load_ticket(&mut self, pos: ChunkPos) {
+        self.remove_priority_ticket(pos, Self::FULL_CHUNK_LEVEL);
+    }
+
+    fn add_priority_ticket(&mut self, pos: ChunkPos, level: i8) {
+        self.high_priority.push(pos);
+        self.is_priority_dirty = true;
+        self.add_ticket(pos, level);
+    }
+
+    fn remove_priority_ticket(&mut self, pos: ChunkPos, level: i8) {
         if let Some(index) = self.high_priority.iter().position(|x| *x == pos) {
             self.high_priority.remove(index);
         }
         self.is_priority_dirty = true;
-        self.remove_ticket(pos, Self::FULL_CHUNK_LEVEL);
+        self.remove_ticket(pos, level);
     }
 
     pub fn add_ticket(&mut self, pos: ChunkPos, level: i8) {
