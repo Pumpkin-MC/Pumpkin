@@ -24,12 +24,12 @@ use crate::{
     server::Server,
 };
 
-use super::World;
 use crate::plugin::api::events::entity::entity_pose_change::EntityPoseChangeEvent;
 use crate::plugin::api::events::vehicle::{
     vehicle_damage::VehicleDamageEvent, vehicle_exit::VehicleExitEvent,
 };
 use crate::plugin::api::events::world::generic_game::GenericGameEvent;
+use crate::world::World;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::{Block, game_event::GameEvent};
 use pumpkin_util::math::vector2::Vector2;
@@ -142,7 +142,7 @@ async fn vehicle_exit_preserves_an_attachment_recreated_by_a_listener() -> TestR
     Ok(())
 }
 
-pub(super) async fn bedrock_rider(
+pub(in crate::world) async fn bedrock_rider(
     server: &Arc<Server>,
     world: &Arc<World>,
     name: &str,
@@ -1050,7 +1050,11 @@ async fn mounted_players_reset_fall_distance_on_both_editions() -> TestResult {
             player.get_entity().fall_distance.store(9.0);
         }
         if active {
-            super::tick_passengers(boat.as_ref(), &rustc_hash::FxHashSet::default(), &server);
+            crate::world::tick_passengers(
+                boat.as_ref(),
+                &rustc_hash::FxHashSet::default(),
+                &server,
+            );
         } else {
             crate::entity::ride_tick_riders(boat.as_ref());
         }
@@ -1415,7 +1419,7 @@ async fn minecart_vehicle_hit_stops_after_removal_during_damage_or_destruction()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn minecart_vehicle_and_boat_ignore_mob_blast_damage_and_impulse_without_griefing()
 -> TestResult {
-    use super::{BlockInteraction, Explosion};
+    use crate::world::{BlockInteraction, Explosion};
 
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;

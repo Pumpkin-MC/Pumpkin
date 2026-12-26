@@ -7428,7 +7428,4 @@ fn block_entity_nbt(block_entity: &dyn BlockEntity) -> NbtCompound {
 }
 
 #[cfg(test)]
-mod vehicle_tests;
-
-#[cfg(test)]
 mod tests;

@@ -1,5 +1,6 @@
 mod late_peaceful_tests;
 mod tnt_bench;
+pub(super) mod vehicle_tests;
 
 #[tokio::test]
 async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn std::error::Error>>

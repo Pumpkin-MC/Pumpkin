@@ -2398,7 +2398,8 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let server = server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let viewer = crate::world::vehicle_tests::bedrock_rider(&server, &world, "Viewer").await?;
+        let viewer =
+            crate::world::tests::vehicle_tests::bedrock_rider(&server, &world, "Viewer").await?;
         let client = viewer.client.bedrock().ok_or("Bedrock")?;
         let boat = Arc::new(BoatEntity::new(Entity::new(
             world.clone(),
