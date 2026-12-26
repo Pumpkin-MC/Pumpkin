@@ -478,7 +478,7 @@ macro_rules! sdk_exports {
         RaidTriggerEvent, LightningStrikeEvent, PlayerChatRenderEvent,
         PlayerChatViewerEvent, PlayerAuthenticationFailedEvent,
         InventoryContentsChangeEvent, InventoryButtonClickEvent,
-        PlayerInventorySlotChangeEvent, EventType, Event };
+        PlayerInventorySlotChangeEvent, FarmlandTrampleEvent, EventType, Event };
     };
     (event) => {
         sdk_exports!(types event);

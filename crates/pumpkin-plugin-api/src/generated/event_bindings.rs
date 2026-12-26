@@ -247,6 +247,7 @@ event_kinds! {
         InventoryContentsChangeEvent => InventoryContentsChange, get_inventory_contents_change, set_inventory_contents_change;
         InventoryButtonClickEvent => InventoryButtonClick, get_inventory_button_click, set_inventory_button_click;
         PlayerInventorySlotChangeEvent => PlayerInventorySlotChange, get_player_inventory_slot_change, set_player_inventory_slot_change;
+        FarmlandTrampleEvent => FarmlandTrample, get_farmland_trample, set_farmland_trample;
     }
     by_ref {
         ServerCommandEvent => ServerCommand, get_server_command, set_server_command;

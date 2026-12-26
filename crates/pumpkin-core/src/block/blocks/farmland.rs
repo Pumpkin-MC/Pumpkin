@@ -4,6 +4,7 @@ use crate::block::{
     BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnLandedUponArgs, OnPlaceArgs,
     OnScheduledTickArgs, PathComputationType, RandomTickArgs,
 };
+use crate::plugin::api::events::block::farmland_trample::FarmlandTrampleEvent;
 use crate::world::World;
 use pumpkin_data::block_properties::FarmlandLikeProperties;
 use pumpkin_data::tag;
@@ -181,4 +182,109 @@ fn is_water_nearby(world: &Arc<World>, block_pos: &BlockPos) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        entity::{Entity, EntityBase, ai::test_support, passive::cow::CowEntity},
+        plugin::{BoxFuture, EventPriority, EventRwHandler},
+        server::Server,
+    };
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_util::PermissionLvl;
+    use pumpkin_world::chunk::ChunkData;
+    use std::sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct Handler {
+        cancel: AtomicBool,
+        seen: Mutex<Vec<(i32, BlockPos, Arc<World>)>>,
+    }
+
+    impl EventRwHandler<FarmlandTrampleEvent> for Handler {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut FarmlandTrampleEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.seen
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((event.entity_id, event.block_pos, event.world.clone()));
+                event.cancelled = self.cancel.load(Ordering::Relaxed);
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn trample_event_can_preserve_farmland_for_players_and_mobs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Trampler")?;
+        player.permission_lvl.store(PermissionLvl::Four);
+        let landing_pos = Vector3::new(8.5, 65.0, 8.5);
+        player.get_entity().set_pos(landing_pos);
+        let cow = CowEntity::new(Entity::new(world.clone(), landing_pos, &EntityType::COW));
+        let handler = Arc::new(Handler {
+            cancel: AtomicBool::new(true),
+            seen: Mutex::new(Vec::new()),
+        });
+        server
+            .plugin_manager
+            .register_blocking::<FarmlandTrampleEvent, _>(
+                handler.clone(),
+                EventPriority::Normal,
+                None,
+            );
+
+        world.set_block_state(
+            &pos,
+            Block::FARMLAND.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let health_before = player.living_entity.health.load();
+        for entity in [&*player as &dyn EntityBase, cow.as_ref()] {
+            FarmlandBlock.on_landed_upon(OnLandedUponArgs {
+                world: &world,
+                block: &Block::FARMLAND,
+                fall_distance: 4.0,
+                entity,
+            });
+            assert_eq!(world.get_block(&pos), &Block::FARMLAND);
+        }
+        assert!(player.living_entity.health.load() < health_before);
+        let seen =
+            std::mem::take(&mut *handler.seen.lock().unwrap_or_else(PoisonError::into_inner));
+        assert_eq!(seen.len(), 2);
+        for ((id, block_pos, event_world), expected) in seen
+            .into_iter()
+            .zip([player.entity_id(), cow.get_entity().entity_id])
+        {
+            assert_eq!((id, block_pos), (expected, pos));
+            assert!(Arc::ptr_eq(&world, &event_world));
+        }
+
+        handler.cancel.store(false, Ordering::Relaxed);
+        FarmlandBlock.on_landed_upon(OnLandedUponArgs {
+            world: &world,
+            block: &Block::FARMLAND,
+            fall_distance: 2.0,
+            entity: cow.as_ref(),
+        });
+        assert_eq!(world.get_block(&pos), &Block::DIRT);
+        server.shutdown().await;
+        Ok(())
+    }
 }

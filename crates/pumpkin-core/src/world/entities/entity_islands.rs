@@ -23,7 +23,7 @@ use crate::entity::{
 };
 use crate::plugin::api::events::block::block_physics::BlockPhysicsEvent;
 use crate::plugin::api::events::{
-    block::entity_block_form::EntityBlockFormEvent,
+    block::{entity_block_form::EntityBlockFormEvent, farmland_trample::FarmlandTrampleEvent},
     entity::{
         EntityBreedEvent, EntityChangeBlockEvent, EntityMountEvent, EntityPoseChangeEvent,
         EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent, PigZombieAngerEvent,
@@ -143,6 +143,7 @@ pub(in crate::world) fn plugins_observe_entity_ticks(plugins: &PluginManager) ->
         || plugins.has_handlers::<PigZombieAngerEvent>()
         || plugins.has_handlers::<EntityToggleSitEvent>()
         || plugins.has_handlers::<EntityBlockFormEvent>()
+        || plugins.has_handlers::<FarmlandTrampleEvent>()
         || plugins.has_handlers::<EntityChangeBlockEvent>()
         || plugins.has_handlers::<StriderTemperatureChangeEvent>()
         || plugins.has_handlers::<EntityPoseChangeEvent>()

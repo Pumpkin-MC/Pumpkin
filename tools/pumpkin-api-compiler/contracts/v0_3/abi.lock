@@ -292,5 +292,6 @@
   "player-authentication-failed",
   "inventory-contents-change",
   "inventory-button-click",
-  "player-inventory-slot-change"
+  "player-inventory-slot-change",
+  "farmland-trample"
 ]
