@@ -24,6 +24,7 @@ use pumpkin_util::math::{
     boundingbox::BoundingBox as InternalBoundingBox, position::BlockPos as InternalBlockPos,
     vector2::Vector2, vector3::Vector3,
 };
+use pumpkin_util::random::RandomImpl;
 use pumpkin_world::{
     chunk::{ChunkHeightmapType, io::Dirtiable},
     generation::generator::{
@@ -1037,6 +1038,31 @@ impl WorldHandle {
     #[must_use]
     pub fn get_seed(&self) -> i64 {
         self.0.level.seed.0 as i64
+    }
+
+    /// Draws the next value from this world's random source (`Level.random`).
+    #[must_use]
+    pub fn next_random_i32(&self) -> i32 {
+        self.0.with_random(RandomImpl::next_i32)
+    }
+
+    /// Draws the next random float in `[0.0, 1.0)` from this world's random source.
+    #[must_use]
+    pub fn next_random_f32(&self) -> f32 {
+        self.0.with_random(RandomImpl::next_f32)
+    }
+
+    /// Draws the next random double in `[0.0, 1.0)` from this world's random source.
+    #[must_use]
+    pub fn next_random_f64(&self) -> f64 {
+        self.0.with_random(RandomImpl::next_f64)
+    }
+
+    /// Draws a random integer in `[0, bound)` from this world's random source, or `None` when
+    /// `bound` is not positive.
+    #[must_use]
+    pub fn next_random_bounded(&self, bound: i32) -> Option<i32> {
+        (bound > 0).then(|| self.0.with_random(|random| random.next_bounded_i32(bound)))
     }
 
     /// Gets the world border associated with this world (alias for get-world-border).

@@ -6020,6 +6020,15 @@ impl World {
         players.choose(&mut rng()).cloned()
     }
 
+    /// Vanilla `Level.random`: this world's random source, for gameplay rolls that must not
+    /// use a separate generator.
+    pub fn with_random<T>(&self, f: impl FnOnce(&mut LegacyRand) -> T) -> T {
+        f(&mut self
+            .random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
     pub fn get_fluid(&self, position: &BlockPos) -> &'static pumpkin_data::fluid::Fluid {
         let id = self.get_block_state_id(position);
         Fluid::of_block_state(id)

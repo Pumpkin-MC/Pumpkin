@@ -18950,6 +18950,15 @@ interface %world {
         get-uuid: func() -> uuid;
         /// Returns the world generation seed of this world.
         get-seed: func() -> s64;
+        /// Draws the next value from this world's random source (`Level.random`).
+        next-random-i32: func() -> s32;
+        /// Draws the next random float in `[0.0, 1.0)` from this world's random source.
+        next-random-f32: func() -> f32;
+        /// Draws the next random double in `[0.0, 1.0)` from this world's random source.
+        next-random-f64: func() -> f64;
+        /// Draws a random integer in `[0, bound)` from this world's random source, or `None` when
+        /// `bound` is not positive.
+        next-random-bounded: func(bound: s32) -> option<s32>;
         /// Gets the world border associated with this world (alias for get-world-border).
         get-border: func() -> world-border;
         /// Gets the world border associated with this world.
