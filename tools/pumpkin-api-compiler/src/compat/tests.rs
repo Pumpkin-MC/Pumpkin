@@ -1816,3 +1816,21 @@ fn explicit_removal_does_not_hide_other_breaks() -> Result<(), String> {
     assert_eq!(routes[0].source, "fixture:api/player/second");
     Ok(())
 }
+
+#[test]
+fn explicit_removal_covers_a_changed_operation() -> Result<(), String> {
+    let old = contract(2, "interface player { first: func(); second: func(); }")?;
+    let new = contract(
+        3,
+        "interface player { first: func(id: u32); second: func(); }",
+    )?;
+    let rules = Rules {
+        removed: BTreeSet::from(["fixture:api/player/first".into()]),
+        ..Default::default()
+    };
+    assert!(plan(&[&old, &new], &[Rules::default()]).is_err());
+    let routes = plan(&[&old, &new], &[rules])?;
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0].source, "fixture:api/player/second");
+    Ok(())
+}

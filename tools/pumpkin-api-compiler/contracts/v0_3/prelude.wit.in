@@ -5,7 +5,7 @@ interface event {
     use enchantments.{enchantment};
     use damage-types.{damage-type};
     use screens.{screen};
-    use player.{player, java-minecraft-version, bedrock-minecraft-version};
+    use player.{player, bedrock-minecraft-version};
     use text.{text-component};
     use %world.{%world, block-direction};
     use java-packets.{serverbound-packet as java-serverbound-packet, clientbound-packet as java-clientbound-packet};
@@ -66,7 +66,8 @@ interface event {
         reload,
     }
 
-    /// A packet already in the client's format.
+    /// A packet no event fires for, so already in the format of its receiver: the client's for sent
+    /// packets, the server's current one for received packets.
     record raw-packet {
         packet-id: s32,
         payload: list<u8>,

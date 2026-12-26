@@ -4120,7 +4120,6 @@ interface context {
     use event.{event-priority};
     use event.{event-type};
     use permission.{permission};
-    use player.{java-minecraft-version};
     use command.{command};
     use server.{server};
 
@@ -4167,10 +4166,9 @@ interface context {
         reload-commands-for-everyone: async func();
         /// Registers a permission node with the server.
         register-permission: func(permission: permission) -> result<_, string>;
-        /// Admits Java clients on these versions besides the server's own. The plugin
-        /// translates their packets in the connection and packet events. Replaces this
-        /// plugin's earlier list; dropped when it unloads.
-        register-java-versions: func(versions: list<java-minecraft-version>);
+        /// Admits Java clients on these raw network protocol versions besides the server's own.
+        /// Replaces this plugin's earlier list; dropped when it unloads.
+        register-java-versions: func(protocols: list<u32>);
         /// Admits Bedrock clients on these raw network protocol versions besides the server's own.
         /// Replaces this plugin's earlier list; dropped when it unloads.
         register-bedrock-versions: func(protocols: list<u32>);
@@ -5013,7 +5011,7 @@ interface event {
     use item-stack.{item-stack};
     use java-dialogs.{dialog};
     use java-packets.{clientbound-packet as java-clientbound-packet, serverbound-packet as java-serverbound-packet};
-    use player.{bedrock-minecraft-version, java-minecraft-version, player};
+    use player.{bedrock-minecraft-version, player};
     use screens.{screen};
     use text.{text-component};
     use uuid.{uuid};
@@ -5072,7 +5070,8 @@ interface event {
         reload,
     }
 
-    /// A packet already in the client's format.
+    /// A packet no event fires for, so already in the format of its receiver: the client's for sent
+    /// packets, the server's current one for received packets.
     record raw-packet {
         packet-id: s32,
         payload: list<u8>,
@@ -5805,6 +5804,9 @@ interface event {
         packet: serverbound-packet,
         packet-id: s32,
         raw-payload: list<u8>,
+        /// Handled right after this packet, even when it is cancelled.
+        /// In the current format, without events. More than 64 packets or 8 MiB disconnect the client.
+        extra-packets: list<raw-packet>,
         cancelled: bool
     }
 
@@ -5821,10 +5823,14 @@ interface event {
     /// A Java packet from a client below `CURRENT_MC_VERSION` before play, in the client's format.
     record java-connection-packet-received-event {
         connection-id: u64,
-        version: java-minecraft-version,
+        /// The client's raw network protocol version, 0 when the server does not know it.
+        protocol-version: u32,
         state: java-connection-state,
         packet-id: s32,
         raw-payload: list<u8>,
+        /// Handled right after this packet, even when it is cancelled, until one ends the login.
+        /// In the current format, without events. More than 64 packets or 8 MiB disconnect the client.
+        extra-packets: list<raw-packet>,
         cancelled: bool
     }
 
@@ -5832,11 +5838,15 @@ interface event {
     /// The login encryption request and response are in the 26.3 format, which has the RSA fields.
     record java-connection-packet-sent-event {
         connection-id: u64,
-        version: java-minecraft-version,
+        /// The client's raw network protocol version, 0 when the server does not know it.
+        protocol-version: u32,
         state: java-connection-state,
         packet-id: s32,
         raw-payload: list<u8>,
         extra-packets: list<raw-packet>,
+        /// Handled as if the client had answered with them, until one ends the login. In the current
+        /// format, without events. More than 64 packets or 8 MiB disconnect the client.
+        replies: list<raw-packet>,
         cancelled: bool
     }
 
@@ -5847,6 +5857,9 @@ interface event {
         version: bedrock-minecraft-version,
         packet-id: s32,
         raw-payload: list<u8>,
+        /// Handled right after this packet, even when it is cancelled, until one ends the login.
+        /// In the current format, without events. More than 64 packets or 8 MiB disconnect the client.
+        extra-packets: list<raw-packet>,
         cancelled: bool
     }
 
@@ -14079,84 +14092,6 @@ interface player {
         rotation-locked-to-vehicle,
     }
 
-    /// Represents a specific version of the Minecraft Java Edition protocol.
-    enum java-minecraft-version {
-        /// 1.7.2: The Update That Changed The World.
-        v-1-7-2,
-        v-1-7-6,
-        /// 1.8: The Bountiful Update.
-        v-1-8,
-        /// 1.9: The Combat Update.
-        v-1-9,
-        v-1-9-1,
-        v-1-9-2,
-        v-1-9-3,
-        /// 1.10: The Frostburn Update.
-        v-1-10,
-        /// 1.11: The Exploration Update.
-        v-1-11,
-        v-1-11-1,
-        /// 1.12: The World of Color Update.
-        v-1-12,
-        v-1-12-1,
-        v-1-12-2,
-        /// 1.13: Update Aquatic.
-        v-1-13,
-        v-1-13-1,
-        v-1-13-2,
-        /// 1.14: Village & Pillage.
-        v-1-14,
-        v-1-14-1,
-        v-1-14-2,
-        v-1-14-3,
-        v-1-14-4,
-        /// 1.15: Buzzy Bees.
-        v-1-15,
-        v-1-15-1,
-        v-1-15-2,
-        /// 1.16: Nether Update.
-        v-1-16,
-        v-1-16-1,
-        v-1-16-2,
-        v-1-16-3,
-        v-1-16-4,
-        /// 1.17: Caves & Cliffs: Part I.
-        v-1-17,
-        v-1-17-1,
-        /// 1.18: Caves & Cliffs: Part II.
-        v-1-18,
-        v-1-18-2,
-        /// 1.19: The Wild Update.
-        v-1-19,
-        v-1-19-1,
-        v-1-19-3,
-        v-1-19-4,
-        /// 1.20: Trails & Tales.
-        v-1-20,
-        v-1-20-2,
-        v-1-20-3,
-        /// 1.20.5: Armored Paws.
-        v-1-20-5,
-        /// 1.21: Tricky Trials.
-        v-1-21,
-        v-1-21-2,
-        v-1-21-4,
-        /// 1.21.5: Bundles of Bravery.
-        v-1-21-5,
-        v-1-21-6,
-        v-1-21-7,
-        v-1-21-9,
-        v-1-21-11,
-        v-26-1,
-        v-26-2,
-        /// 26.3: Wilderness Bound
-        v-26-3,
-        /// 26.4: Deep Freeze
-        v-26-4,
-        /// Fallback for unrecognized protocol versions.
-        unknown,
-    }
-
     /// Represents a specific version of the Minecraft Bedrock Edition protocol.
     enum bedrock-minecraft-version {
         v-1-21,
@@ -14627,8 +14562,8 @@ interface player {
     }
 
     resource java-player {
-        /// Returns the Minecraft Java Edition version of the player.
-        get-version: func() -> java-minecraft-version;
+        /// Returns the raw Java network protocol version spoken by the client.
+        get-protocol-version: func() -> u32;
         /// Returns the network connection ID assigned when the client connected.
         get-connection-id: func() -> u64;
         /// Returns the brand of the player's client (e.g., "vanilla", "fabric").

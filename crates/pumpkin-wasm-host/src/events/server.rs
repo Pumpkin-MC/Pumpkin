@@ -182,7 +182,7 @@ mod tests {
         let payload = bytes::Bytes::from_static(&[1, 2, 3, 4]);
         let mut event = JavaConnectionPacketReceivedEvent::new(
             42,
-            pumpkin_util::version::JavaMinecraftVersion::V_1_20_2,
+            764,
             ProtoConnectionState::Login,
             0x00,
             payload,
@@ -193,10 +193,7 @@ mod tests {
             .expect("event conversion failed");
 
         assert_eq!(data.connection_id, 42);
-        assert_eq!(
-            data.version,
-            crate::pumpkin::plugin::player::JavaMinecraftVersion::V1202
-        );
+        assert_eq!(data.protocol_version, 764);
         assert_eq!(data.state, JavaConnectionState::Login);
         assert_eq!(data.packet_id, 0x00);
         assert_eq!(data.raw_payload, vec![1, 2, 3, 4]);
@@ -204,10 +201,14 @@ mod tests {
 
         let modified_event = JavaConnectionPacketReceivedEventData {
             connection_id: 42,
-            version: crate::pumpkin::plugin::player::JavaMinecraftVersion::V1202,
+            protocol_version: 764,
             state: JavaConnectionState::Login,
             packet_id: 0x05,
             raw_payload: vec![9, 8, 7],
+            extra_packets: vec![RawPacket {
+                packet_id: 0x03,
+                payload: vec![60],
+            }],
             cancelled: true,
         };
 
@@ -216,6 +217,7 @@ mod tests {
             .expect("event conversion failed");
         assert_eq!(event.packet_id, 0x05);
         assert_eq!(&event.payload[..], &[9, 8, 7]);
+        assert_eq!(event.extra_packets, [(0x03, vec![60].into())]);
         assert!(event.cancelled);
     }
 
@@ -225,7 +227,7 @@ mod tests {
         let payload = bytes::Bytes::from_static(&[10, 20]);
         let mut event = JavaConnectionPacketSentEvent::new(
             99,
-            pumpkin_util::version::JavaMinecraftVersion::V_1_16_4,
+            754,
             ProtoConnectionState::HandShake,
             0x01,
             payload,
@@ -236,10 +238,7 @@ mod tests {
             .expect("event conversion failed");
 
         assert_eq!(data.connection_id, 99);
-        assert_eq!(
-            data.version,
-            crate::pumpkin::plugin::player::JavaMinecraftVersion::V1164
-        );
+        assert_eq!(data.protocol_version, 754);
         assert_eq!(data.state, JavaConnectionState::Handshake);
         assert_eq!(data.packet_id, 0x01);
         assert_eq!(data.raw_payload, vec![10, 20]);
@@ -248,13 +247,17 @@ mod tests {
 
         let modified_event = JavaConnectionPacketSentEventData {
             connection_id: 99,
-            version: crate::pumpkin::plugin::player::JavaMinecraftVersion::V1164,
+            protocol_version: 754,
             state: JavaConnectionState::Handshake,
             packet_id: 0x02,
             raw_payload: vec![30, 40, 50],
             extra_packets: vec![RawPacket {
                 packet_id: 0x03,
                 payload: vec![60],
+            }],
+            replies: vec![RawPacket {
+                packet_id: 0x04,
+                payload: vec![70],
             }],
             cancelled: true,
         };
@@ -267,83 +270,8 @@ mod tests {
         assert_eq!(event.extra_packets.len(), 1);
         assert_eq!(event.extra_packets[0].0, 0x03);
         assert_eq!(&event.extra_packets[0].1[..], &[60]);
+        assert_eq!(event.replies, [(0x04, vec![70].into())]);
         assert!(event.cancelled);
-    }
-
-    #[test]
-    fn java_version_round_trip() {
-        use pumpkin_util::version::JavaMinecraftVersion as J;
-        let versions = [
-            J::V_1_7_2,
-            J::V_1_7_6,
-            J::V_1_8,
-            J::V_1_9,
-            J::V_1_9_1,
-            J::V_1_9_2,
-            J::V_1_9_3,
-            J::V_1_10,
-            J::V_1_11,
-            J::V_1_11_1,
-            J::V_1_12,
-            J::V_1_12_1,
-            J::V_1_12_2,
-            J::V_1_13,
-            J::V_1_13_1,
-            J::V_1_13_2,
-            J::V_1_14,
-            J::V_1_14_1,
-            J::V_1_14_2,
-            J::V_1_14_3,
-            J::V_1_14_4,
-            J::V_1_15,
-            J::V_1_15_1,
-            J::V_1_15_2,
-            J::V_1_16,
-            J::V_1_16_1,
-            J::V_1_16_2,
-            J::V_1_16_3,
-            J::V_1_16_4,
-            J::V_1_17,
-            J::V_1_17_1,
-            J::V_1_18,
-            J::V_1_18_2,
-            J::V_1_19,
-            J::V_1_19_1,
-            J::V_1_19_3,
-            J::V_1_19_4,
-            J::V_1_20,
-            J::V_1_20_2,
-            J::V_1_20_3,
-            J::V_1_20_5,
-            J::V_1_21,
-            J::V_1_21_2,
-            J::V_1_21_4,
-            J::V_1_21_5,
-            J::V_1_21_6,
-            J::V_1_21_7,
-            J::V_1_21_9,
-            J::V_1_21_11,
-            J::V_26_1,
-            J::V_26_2,
-            J::V_26_3,
-            J::V_26_4,
-            J::Unknown,
-        ];
-        for v in versions {
-            let wasm_v = crate::pumpkin::plugin::player::JavaMinecraftVersion::from(v);
-            let round_trip = J::from(wasm_v);
-            assert_eq!(round_trip, v, "Failed round trip for version {v:?}");
-        }
-    }
-
-    #[test]
-    fn java_version_26_4_1_shares_the_wit_26_4_variant() {
-        use crate::pumpkin::plugin::player::JavaMinecraftVersion as Wit;
-        use pumpkin_util::version::JavaMinecraftVersion as Core;
-
-        assert_eq!(Wit::from(Core::V_26_4), Wit::V264);
-        assert_eq!(Wit::from(Core::V_26_4_1), Wit::V264);
-        assert_eq!(Core::from(Wit::V264), Core::V_26_4);
     }
 
     #[test]
@@ -378,6 +306,7 @@ mod tests {
             version: crate::pumpkin::plugin::player::BedrockMinecraftVersion::V121,
             packet_id: 1,
             raw_payload: vec![0xCC, 0xDD, 0xEE],
+            extra_packets: Vec::new(),
             cancelled: false,
         };
         event

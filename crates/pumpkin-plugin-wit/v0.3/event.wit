@@ -7,7 +7,7 @@ interface event {
     use item-stack.{item-stack};
     use java-dialogs.{dialog};
     use java-packets.{clientbound-packet as java-clientbound-packet, serverbound-packet as java-serverbound-packet};
-    use player.{bedrock-minecraft-version, java-minecraft-version, player};
+    use player.{bedrock-minecraft-version, player};
     use screens.{screen};
     use text.{text-component};
     use uuid.{uuid};
@@ -66,7 +66,8 @@ interface event {
         reload,
     }
 
-    /// A packet already in the client's format.
+    /// A packet no event fires for, so already in the format of its receiver: the client's for sent
+    /// packets, the server's current one for received packets.
     record raw-packet {
         packet-id: s32,
         payload: list<u8>,
@@ -799,6 +800,9 @@ interface event {
         packet: serverbound-packet,
         packet-id: s32,
         raw-payload: list<u8>,
+        /// Handled right after this packet, even when it is cancelled.
+        /// In the current format, without events. More than 64 packets or 8 MiB disconnect the client.
+        extra-packets: list<raw-packet>,
         cancelled: bool
     }
 
@@ -815,10 +819,14 @@ interface event {
     /// A Java packet from a client below `CURRENT_MC_VERSION` before play, in the client's format.
     record java-connection-packet-received-event {
         connection-id: u64,
-        version: java-minecraft-version,
+        /// The client's raw network protocol version, 0 when the server does not know it.
+        protocol-version: u32,
         state: java-connection-state,
         packet-id: s32,
         raw-payload: list<u8>,
+        /// Handled right after this packet, even when it is cancelled, until one ends the login.
+        /// In the current format, without events. More than 64 packets or 8 MiB disconnect the client.
+        extra-packets: list<raw-packet>,
         cancelled: bool
     }
 
@@ -826,11 +834,15 @@ interface event {
     /// The login encryption request and response are in the 26.3 format, which has the RSA fields.
     record java-connection-packet-sent-event {
         connection-id: u64,
-        version: java-minecraft-version,
+        /// The client's raw network protocol version, 0 when the server does not know it.
+        protocol-version: u32,
         state: java-connection-state,
         packet-id: s32,
         raw-payload: list<u8>,
         extra-packets: list<raw-packet>,
+        /// Handled as if the client had answered with them, until one ends the login. In the current
+        /// format, without events. More than 64 packets or 8 MiB disconnect the client.
+        replies: list<raw-packet>,
         cancelled: bool
     }
 
@@ -841,6 +853,9 @@ interface event {
         version: bedrock-minecraft-version,
         packet-id: s32,
         raw-payload: list<u8>,
+        /// Handled right after this packet, even when it is cancelled, until one ends the login.
+        /// In the current format, without events. More than 64 packets or 8 MiB disconnect the client.
+        extra-packets: list<raw-packet>,
         cancelled: bool
     }
 

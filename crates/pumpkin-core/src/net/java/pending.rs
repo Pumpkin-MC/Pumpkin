@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     net::SocketAddr,
     num::NonZero,
     sync::{Arc, Weak},
@@ -40,7 +41,10 @@ use crate::{
         EncryptionError, GameProfile, PacketHandlerResult, PacketRateLimiter, PlayerConfig,
         can_not_join,
     },
-    plugin::server::packet::{JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent},
+    plugin::server::packet::{
+        JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent,
+        MAX_EXTRA_RECEIVED_PACKETS, packets_to_handle,
+    },
     server::{
         Server,
         session_key_exchange::{SessionKeyExchange, StreamKeys},
@@ -96,6 +100,8 @@ pub struct PendingConnection {
     /// Whether `CLoginSuccess` has been sent, mirroring vanilla's
     /// `State::PROTOCOL_SWITCHING`. Login acknowledgement is only valid after it.
     pub login_success_sent: bool,
+    /// Packets plugins answered sent ones with, handled after the one that is being handled.
+    replies: Vec<(i32, Bytes)>,
     /// The verified stream keys, switched on once the client answers `CApplyOptions`.
     pub pending_stream_keys: Option<StreamKeys>,
     /// Compression announced to the client, switched on at login acknowledgement.
@@ -155,6 +161,7 @@ impl PendingConnection {
             packet_limiter,
             login_started: false,
             login_success_sent: false,
+            replies: Vec::new(),
             known_packs_started: false,
             awaiting_known_packs: false,
             finish_config_sent: false,
@@ -337,7 +344,7 @@ impl PendingConnection {
     }
 
     /// `JavaConnectionPacketSentEvent` with the 26.3 packet. `(None, extras)` when cancelled.
-    async fn translate_outgoing(&self, packet_data: Bytes) -> (Option<Bytes>, Vec<Bytes>) {
+    async fn translate_outgoing(&mut self, packet_data: Bytes) -> (Option<Bytes>, Vec<Bytes>) {
         let Some(server) = self.translating_server() else {
             return (Some(packet_data), Vec::new());
         };
@@ -355,12 +362,13 @@ impl PendingConnection {
         let payload = packet_data.slice(packet_data.len() - reader.len()..);
         let mut event = JavaConnectionPacketSentEvent::new(
             self.id,
-            self.version.load(),
+            self.version.load().protocol_number(),
             self.connection_state.load(),
             packet_id.0,
             payload,
         );
         event = server.plugin_manager.fire(&server, event).await;
+        self.replies.append(&mut event.replies);
         let extras = event
             .extra_packets
             .iter()
@@ -376,35 +384,42 @@ impl PendingConnection {
         )
     }
 
-    /// `JavaConnectionPacketReceivedEvent` with the client's packet; handlers rewrite it to 26.3.
-    /// `None` when cancelled.
-    async fn translate_incoming(&self, packet: &RawPacket) -> Option<RawPacket> {
-        let unchanged = || RawPacket {
-            id: packet.id,
-            payload: packet.payload.clone(),
+    /// `JavaConnectionPacketReceivedEvent`, whose handlers rewrite the packet to the current one.
+    /// The packet is `None` when cancelled.
+    async fn translate_incoming(
+        &self,
+        packet: &RawPacket,
+    ) -> (Option<RawPacket>, Vec<(i32, Bytes)>) {
+        let unchanged = || {
+            let packet = RawPacket {
+                id: packet.id,
+                payload: packet.payload.clone(),
+            };
+            (Some(packet), Vec::new())
         };
         let Some(server) = self.translating_server() else {
-            return Some(unchanged());
+            return unchanged();
         };
         if !server
             .plugin_manager
             .has_handlers::<JavaConnectionPacketReceivedEvent>()
         {
-            return Some(unchanged());
+            return unchanged();
         }
 
         let mut event = JavaConnectionPacketReceivedEvent::new(
             self.id,
-            self.version.load(),
+            self.version.load().protocol_number(),
             self.connection_state.load(),
             packet.id,
             packet.payload.clone(),
         );
         event = server.plugin_manager.fire(&server, event).await;
-        (!event.cancelled).then(|| RawPacket {
+        let packet = (!event.cancelled).then_some(RawPacket {
             id: event.packet_id,
             payload: event.payload,
-        })
+        });
+        (packet, event.extra_packets)
     }
 
     pub async fn kick(&mut self, reason: TextComponent) {
@@ -518,10 +533,44 @@ impl PendingConnection {
         server: &Arc<Server>,
         packet: &RawPacket,
     ) -> Result<Option<PacketHandlerResult>, ReadingError> {
-        let Some(packet) = self.translate_incoming(packet).await else {
-            return Ok(None);
+        let (packet, extras) = self.translate_incoming(packet).await;
+        let Some(packets) = packets_to_handle(packet, extras) else {
+            return Ok(Some(self.refuse_packet().await));
         };
-        let packet = &packet;
+        let mut packets: VecDeque<_> = packets.collect();
+        let mut replied = 0;
+        while let Some(packet) = packets.pop_front() {
+            if self.is_closed() {
+                break;
+            }
+            let result = self.handle_current_packet(server, &packet).await?;
+            if result.is_some() {
+                return Ok(result);
+            }
+            // Counted together, as handling a reply can send packets that get one again
+            replied += self.replies.len();
+            let replies = packets_to_handle(None, std::mem::take(&mut self.replies));
+            match replies {
+                Some(replies) if replied <= MAX_EXTRA_RECEIVED_PACKETS => packets.extend(replies),
+                _ => return Ok(Some(self.refuse_packet().await)),
+            }
+        }
+        Ok(None)
+    }
+
+    /// Vanilla `onPacketError`
+    async fn refuse_packet(&mut self) -> PacketHandlerResult {
+        self.kick(TextComponent::translate("disconnect.packetError", vec![]))
+            .await;
+        PacketHandlerResult::Stop
+    }
+
+    /// Handles a packet in the current format, in the state the one before left.
+    async fn handle_current_packet(
+        &mut self,
+        server: &Arc<Server>,
+        packet: &RawPacket,
+    ) -> Result<Option<PacketHandlerResult>, ReadingError> {
         match self.connection_state.load() {
             ConnectionState::HandShake => self.handle_handshake_packet(server, packet).await,
             ConnectionState::Status => self.handle_status_packet(server, packet).await,
