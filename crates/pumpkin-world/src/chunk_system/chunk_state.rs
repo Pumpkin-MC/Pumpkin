@@ -1,6 +1,6 @@
 use crate::chunk::{
     ChunkData, ChunkHeightmapType, ChunkHeightmaps, ChunkLight, ChunkSections,
-    palette::{BiomePalette, BlockPalette},
+    palette::{BiomePalette, BlockPalette, SectionBiomePalette},
 };
 use crate::generation::biome_coords;
 use crate::tick::scheduler::ChunkTickScheduler;
@@ -225,7 +225,11 @@ impl Chunk {
         }
     }
 
-    fn build_level_sections(proto_chunk: &ProtoChunk, dimension: &Dimension) -> ChunkSections {
+    fn build_level_sections(
+        proto_chunk: &ProtoChunk,
+        dimension: &Dimension,
+        block_biome_sections: Option<Box<[SectionBiomePalette]>>,
+    ) -> ChunkSections {
         let total_sections = dimension.height as usize / BlockPalette::SIZE;
         let biome_min_y = biome_coords::from_block(dimension.min_y);
         let block_sections = (0..total_sections)
@@ -250,7 +254,12 @@ impl Chunk {
             .collect::<Vec<_>>()
             .into_boxed_slice();
 
-        ChunkSections::from_palettes(block_sections, biome_sections, dimension.min_y)
+        ChunkSections::from_palettes(
+            block_sections,
+            biome_sections,
+            block_biome_sections,
+            dimension.min_y,
+        )
     }
 
     fn build_level_heightmaps(proto_chunk: &ProtoChunk, min_y: i32) -> ChunkHeightmaps {
@@ -316,7 +325,8 @@ impl Chunk {
         let mut proto_chunk = *proto_chunk_box;
         proto_chunk.store_generation_metadata();
 
-        let sections = Self::build_level_sections(&proto_chunk, dimension);
+        let block_biome_sections = proto_chunk.block_biome_sections.take();
+        let sections = Self::build_level_sections(&proto_chunk, dimension, block_biome_sections);
         let heightmaps = Self::build_level_heightmaps(&proto_chunk, dimension.min_y);
 
         let pending = proto_chunk.take_pending_block_entities();
