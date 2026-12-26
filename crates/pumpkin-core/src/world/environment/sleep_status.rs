@@ -2,6 +2,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::entity::player::Player;
+use crate::world::World;
+use pumpkin_data::translation;
+use pumpkin_util::text::TextComponent;
 
 /// Counts of active and sleeping players in a world, mirroring vanilla `SleepStatus`.
 #[derive(Default)]
@@ -68,5 +71,76 @@ impl SleepStatus {
         (old_sleeping_players > 0 || self.sleeping_players > 0)
             && (old_active_players != self.active_players
                 || old_sleeping_players != self.sleeping_players)
+    }
+}
+
+impl World {
+    /// Returns true if enough players are sleeping and we should skip the night.
+    pub fn should_skip_night(&self) -> bool {
+        let percentage = self.players_sleeping_percentage();
+        let status = self
+            .sleep_status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        status.are_enough_sleeping(percentage)
+            && status.are_enough_deep_sleeping(percentage, &self.players.load())
+    }
+
+    fn players_sleeping_percentage(&self) -> i64 {
+        self.level_info
+            .load()
+            .game_rules
+            .players_sleeping_percentage
+    }
+
+    /// Vanilla `ServerLevel.wakeUpAllPlayers`.
+    pub(in crate::world) fn wake_up_all_players(&self) {
+        self.sleep_status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove_all_sleepers();
+        for player in self.players.load().iter() {
+            if player.is_sleeping() {
+                player.stop_sleep_in_bed(false, false);
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn can_sleep_through_nights(&self) -> bool {
+        self.players_sleeping_percentage() <= 100
+    }
+
+    /// Recounts sleeping players and announces the change, as vanilla
+    /// `ServerLevel.updateSleepingPlayerList` does.
+    pub fn update_sleeping_player_list(&self) {
+        let players = self.players.load();
+        if players.is_empty() {
+            return;
+        }
+        let percentage = self.players_sleeping_percentage();
+        let message = {
+            let mut status = self
+                .sleep_status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !status.update(&players) || !self.can_sleep_through_nights() {
+                return;
+            }
+            if status.are_enough_sleeping(percentage) {
+                TextComponent::translate(translation::java::SLEEP_SKIPPING_NIGHT, [])
+            } else {
+                TextComponent::translate(
+                    translation::java::SLEEP_PLAYERS_SLEEPING,
+                    [
+                        TextComponent::text(status.amount_sleeping().to_string()),
+                        TextComponent::text(status.sleepers_needed(percentage).to_string()),
+                    ],
+                )
+            }
+        };
+        for player in players.iter() {
+            player.send_system_message_raw(&message, true);
+        }
     }
 }

@@ -1018,12 +1018,12 @@ pub fn build_sign_actor(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestServer;
 
     #[tokio::test]
     async fn trusted_sign_data_sources_require_operator_features()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let mut storage = NbtCompound::new();
         let mut styled = NbtCompound::new();

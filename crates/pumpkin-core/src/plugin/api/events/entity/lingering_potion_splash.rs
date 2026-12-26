@@ -4,6 +4,7 @@ use pumpkin_util::math::position::BlockPos;
 /// An event that occurs when a lingering potion splashes.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct LingeringPotionSplashEvent {
     /// Potion entity ID.
     pub entity_id: i32,

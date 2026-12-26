@@ -4,6 +4,7 @@ use pumpkin_util::math::vector2::Vector2;
 /// An event that occurs when a chunk is unloaded.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct ChunkUnloadEvent {
     /// Chunk coordinates.
     pub chunk_pos: Vector2<i32>,

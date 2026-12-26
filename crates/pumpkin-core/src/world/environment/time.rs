@@ -3,6 +3,7 @@ use pumpkin_protocol::{bedrock::client::set_time::CSetTime, java::client::play::
 
 use pumpkin_world::world_info::LevelData;
 
+use crate::server::Server;
 use crate::world::World;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,9 +108,12 @@ impl LevelTime {
     #[must_use]
     pub fn for_dimension(dimension: &Dimension, level_data: &LevelData) -> Self {
         let mut level_time = Self::new();
-        if *dimension == Dimension::OVERWORLD {
-            level_time.load_from(level_data.day_time, 0);
-        }
+        let time_of_day = if *dimension == Dimension::OVERWORLD {
+            level_data.day_time
+        } else {
+            level_time.time_of_day
+        };
+        level_time.load_from(time_of_day, level_data.time);
         level_time
     }
 
@@ -215,6 +219,127 @@ impl LevelTime {
     }
 }
 
+impl World {
+    pub fn get_world_age(&self) -> i64 {
+        self.level_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .world_age
+    }
+
+    /// Vanilla `MinecraftServer.forceGameTimeSynchronization`.
+    ///
+    /// Broadcasts current overworld `getGameTime()` with an empty clock map.
+    /// Must run before [`crate::world::time::LevelTime::tick`]: the client
+    /// already advanced to this number in `ClientLevel.tickTime()`. Sending the
+    /// post-increment value, or a clock snapshot, makes `getGameTime()` hold
+    /// for two client ticks, so `Entity.limitPistonMovement` does not reset
+    /// `pistonDeltas` and clips the second honey/piston step at ±0.51.
+    pub fn force_game_time_synchronization(&self, server: &Server) {
+        let level_time = self
+            .level_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        level_time.send_game_time_sync(server);
+    }
+
+    pub fn get_time_of_day(&self) -> i64 {
+        self.level_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .time_of_day
+    }
+
+    pub fn set_time_of_day(&self, time: i64) {
+        let level_time = {
+            let mut guard = self
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.set_time(time);
+            guard.clone()
+        };
+        level_time.send_time(self);
+    }
+}
+
+struct CubicCurve {
+    a: f32,
+    b: f32,
+    c: f32,
+}
+
+impl CubicCurve {
+    fn new(v1: f32, v2: f32) -> Self {
+        Self {
+            a: 3.0 * v1 - 3.0 * v2 + 1.0,
+            b: -6.0 * v1 + 3.0 * v2,
+            c: 3.0 * v1,
+        }
+    }
+
+    fn sample(&self, t: f32) -> f32 {
+        ((self.a * t + self.b) * t + self.c) * t
+    }
+
+    fn sample_gradient(&self, t: f32) -> f32 {
+        (3.0 * self.a * t + 2.0 * self.b) * t + self.c
+    }
+}
+
+/// Calculates the celestial (sun) angle fraction in `[0.0, 1.0]`.
+/// Matches vanilla 26.2 `EnvironmentAttributes.SUN_ANGLE` easing with `symmetricCubicBezier(0.362, 0.241)`.
+#[must_use]
+pub fn calculate_celestial_angle(time_of_day: i64) -> f32 {
+    let ticks = time_of_day.rem_euclid(24000);
+    let alpha = if ticks < 6000 {
+        (ticks + 18000) as f32 / 24000.0
+    } else {
+        (ticks - 6000) as f32 / 24000.0
+    };
+
+    let x_curve = CubicCurve::new(0.362, 0.638);
+    let y_curve = CubicCurve::new(0.241, 0.759);
+
+    let mut t = alpha;
+    let mut solved = false;
+    for _ in 0..4 {
+        let error = x_curve.sample(t) - alpha;
+        if error.abs() < 1e-5 {
+            solved = true;
+            break;
+        }
+        let gradient = x_curve.sample_gradient(t);
+        if gradient < 1e-5 {
+            break;
+        }
+        t -= (error / gradient).clamp(-0.25, 0.25);
+    }
+
+    if !solved {
+        let mut t0 = 0.0f32;
+        let mut t1 = 1.0f32;
+        for _ in 0..64 {
+            if t0 >= t1 {
+                break;
+            }
+            let error = x_curve.sample(t) - alpha;
+            if error.abs() < 1e-5 {
+                break;
+            }
+            if error < 0.0 {
+                t0 = t;
+            } else {
+                t1 = t;
+            }
+            t = f32::midpoint(t1, t0);
+        }
+    }
+
+    y_curve.sample(t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,6 +379,36 @@ mod tests {
         assert_eq!(clock.total_ticks, 4);
     }
 
+    #[tokio::test]
+    async fn saved_game_time_survives_a_daylight_change() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use pumpkin_world::world_info::{WorldInfoReader, anvil::AnvilLevelInfo};
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let game_time = {
+            let mut clock = world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            clock.load_from(6000, 4_000_000_000);
+            clock.tick(false);
+            clock.set_time(18_000);
+            clock.query_gametime()
+        };
+        server.save_world_info()?;
+        let saved = AnvilLevelInfo.read_world_info(&server.basic_config.get_world_path())?;
+        let overworld = LevelTime::for_dimension(&Dimension::OVERWORLD, &saved);
+        let nether = LevelTime::for_dimension(&Dimension::THE_NETHER, &saved);
+        assert_eq!(overworld.time_of_day, 18_000);
+        assert_eq!(overworld.world_age, game_time);
+        assert_eq!(nether.world_age, overworld.world_age);
+        assert_eq!(nether.time_of_day, 0);
+        server.shutdown().await;
+        Ok(())
+    }
+
     #[test]
     fn level_time_set_and_add() {
         let mut time = LevelTime::new();
@@ -266,5 +421,42 @@ mod tests {
 
         time.add_time(-2000);
         assert_eq!(time.time_of_day, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_world_info_sends_the_world_clock() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::{
+            java_sound_recipient, server, wait_for_java_packets,
+        };
+        use pumpkin_data::{
+            game_rules::{GameRule, GameRuleValue},
+            packet::clientbound::play::SET_TIME,
+        };
+        use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        assert!(world.set_game_rule(&GameRule::AdvanceTime, GameRuleValue::Bool(false)));
+        let (player, mut peer) = java_sound_recipient(&server, &world, "ClockTest")?;
+        // Skip the join packets.
+        wait_for_java_packets(&player, &mut peer).await?;
+
+        world.send_world_info(&player);
+
+        let mut decoder = TCPNetworkDecoder::new(&mut peer);
+        let clock = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let packet = decoder.get_raw_packet().await?;
+                if packet.id == SET_TIME.0 {
+                    return Ok::<_, Box<dyn std::error::Error>>(packet.payload);
+                }
+            }
+        })
+        .await??;
+        // The clock rate is the last field: 0 while time is frozen.
+        assert_eq!(clock[clock.len() - 4..], 0f32.to_be_bytes());
+        server.shutdown().await;
+        Ok(())
     }
 }

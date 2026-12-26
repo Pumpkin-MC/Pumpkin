@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use async_trait::async_trait;
-use pumpkin_data::{BlockState, BlockStateId, dye_color::DyeColor, item::Item};
+use pumpkin_data::{BlockDirection, BlockState, BlockStateId, dye_color::DyeColor, item::Item};
 use pumpkin_data::{item_stack::ItemStack, translation::java};
 use pumpkin_gametest::{
     BlockBasedTest, GameTestContext, GameTestEntity, GameTestError, GameTestManager,
@@ -1330,8 +1330,13 @@ impl GameTestSimulatedPlayer for ServerGameTestSimulatedPlayer {
         )
     }
 
-    fn use_block(&self, position: &BlockPos, hand: Hand) -> GameTestResult<()> {
-        simulated_player_result(self.simulated_player.use_block(position, hand))
+    fn use_block_face(
+        &self,
+        position: &BlockPos,
+        face: BlockDirection,
+        hand: Hand,
+    ) -> GameTestResult<()> {
+        simulated_player_result(self.simulated_player.use_block_face(position, face, hand))
     }
 
     fn break_block(&self, position: &BlockPos) -> GameTestResult<bool> {

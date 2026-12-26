@@ -3,7 +3,7 @@ use pumpkin_data::data_component_impl::DispenseBehaviorImpl;
 use pumpkin_data::dispense_behavior::{
     DEFAULT_PROJECTILE, DispenseBehaviorKind, ShootProjectile, behavior_kinds, shoot_projectile,
 };
-use pumpkin_util::random::{RandomGenerator, get_seed, xoroshiro128::Xoroshiro};
+use pumpkin_util::random::{RandomGenerator, RandomImpl, get_seed, xoroshiro128::Xoroshiro};
 use rand::{Rng, RngExt, rng};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -1522,13 +1522,18 @@ impl DispenserBlock {
         if !can_spawn(&entity, &stack) {
             return false;
         }
-        let rd = rng().random::<f64>().mul_add(0.1, 0.2);
-
-        let velocity = Vector3::new(
-            triangle(&mut rng(), facing.x * rd, deviation),
-            triangle(&mut rng(), 0.2, deviation),
-            triangle(&mut rng(), facing.z * rd, deviation),
-        );
+        let velocity = {
+            let mut random = world
+                .random
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let power = random.next_f64() * 0.1 + 0.2;
+            Vector3::new(
+                random.next_triangular(facing.x * power, deviation),
+                random.next_triangular(0.2, deviation),
+                random.next_triangular(facing.z * power, deviation),
+            )
+        };
 
         let item_entity = Arc::new(ItemEntity::new_with_velocity(
             entity,
@@ -1552,6 +1557,7 @@ mod tests {
     use crate::entity::passive::donkey::DonkeyEntity;
     use crate::entity::passive::snow_golem::SnowGolemEntity;
     use crate::entity::shearable::Shearable;
+    use crate::test_support::TestWorld;
     use pumpkin_data::data_component_impl::SulfurCubeContentImpl;
 
     #[tokio::test]
@@ -1651,8 +1657,7 @@ mod tests {
         use pumpkin_util::Difficulty;
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let target = BlockPos::new(6, 64, 6);
         world
             .level

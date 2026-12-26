@@ -908,14 +908,13 @@ impl ItemBehaviour for MilkBucketItem {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support;
+    use crate::test_support::TestServer;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_world::chunk::ChunkData;
 
     #[tokio::test]
     async fn sign_bucket_pickup_rechecks_support() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(5, 64, 5);
         world

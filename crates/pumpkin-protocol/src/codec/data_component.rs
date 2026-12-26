@@ -3265,17 +3265,19 @@ impl DataComponentCodec<Self> for PotDecorationsImpl {
 
 impl DataComponentCodec<Self> for ContainerImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        seq.write_var_int(&VarInt::from(self.items.len() as i32))?;
-        for (_slot, stack) in &self.items {
-            seq.write_bool(true)?;
-            serialize_item_stack_template(stack, seq)?;
+        let slots = self.slots();
+        seq.write_var_int(&VarInt::from(slots.len() as i32))?;
+        for stack in slots {
+            seq.write_bool(stack.is_some())?;
+            if let Some(stack) = stack {
+                serialize_item_stack_template(stack, seq)?;
+            }
         }
         Ok(())
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        const MAX_SIZE: usize = 256;
-        let len = read_count(seq, MAX_SIZE)?;
+        let len = read_count(seq, Self::MAX_SIZE)?;
         let mut items = Vec::with_capacity(len);
         for slot in 0..len {
             if seq.get_bool()? {
@@ -3775,6 +3777,21 @@ impl DataComponentCodec<Self> for WaxedImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn container_preserves_empty_slots_before_the_last_item() {
+        let contents = ContainerImpl {
+            items: vec![(
+                2,
+                pumpkin_data::item_stack::ItemStack::new(5, &pumpkin_data::item::Item::STONE),
+            )],
+        };
+        let mut bytes = Vec::new();
+        contents.serialize(&mut bytes).unwrap();
+        assert_eq!(&bytes[..4], &[3, 0, 0, 1]);
+        let decoded = ContainerImpl::deserialize(&mut bytes.as_slice()).unwrap();
+        assert_eq!(decoded.write_data(), contents.write_data());
+    }
 
     #[test]
     fn sign_components_keep_styled_and_filtered_lines() {

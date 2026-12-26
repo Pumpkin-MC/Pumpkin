@@ -1,34 +1,39 @@
-use pumpkin_data::Block;
-use pumpkin_data::block_properties::ChiseledBookshelfLikeProperties;
-use pumpkin_data::item_stack::ItemStack;
-use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::math::position::BlockPos;
-use std::any::Any;
-use std::sync::RwLock;
 use std::{
+    any::Any,
     array::from_fn,
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicI8, Ordering},
+        Arc, OnceLock, RwLock, Weak,
+        atomic::{AtomicBool, AtomicI32, Ordering},
     },
 };
-use tracing::warn;
+
+use pumpkin_data::{
+    Block,
+    block_properties::ChiseledBookshelfLikeProperties,
+    game_event::GameEvent,
+    item_stack::ItemStack,
+    tag::{self, Taggable},
+};
+use pumpkin_inventory::{Clearable, Inventory, sync_read_items_from_nbt, sync_write_items_to_nbt};
+use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_util::math::position::BlockPos;
+use tracing::error;
 
 use crate::{
     block::entities::BlockEntity,
-    world::{BlockFlags, World},
+    world::{BlockFlags, World, game_event::GameEventContext},
 };
-use pumpkin_inventory::{Clearable, Inventory, sync_write_items_to_nbt};
 
 pub struct ChiseledBookshelfBlockEntity {
     pub position: BlockPos,
-    world: std::sync::OnceLock<std::sync::Weak<World>>,
-    pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
-    pub last_interacted_slot: AtomicI8,
-    pub dirty: AtomicBool,
-    pub comparator_dirty: AtomicBool,
+    world: OnceLock<Weak<World>>,
+    items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
+    pub last_interacted_slot: AtomicI32,
+    dirty: AtomicBool,
+    comparator_dirty: AtomicBool,
 }
 
+const DEFAULT_LAST_INTERACTED_SLOT: i32 = -1;
 const LAST_INTERACTED_SLOT: &str = "last_interacted_slot";
 
 impl BlockEntity for ChiseledBookshelfBlockEntity {
@@ -44,27 +49,17 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
     where
         Self: Sized,
     {
-        let mut bookshelf = Self {
-            position,
-            world: std::sync::OnceLock::new(),
-            items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
-            last_interacted_slot: AtomicI8::new(-1),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
-        };
-        pumpkin_inventory::sync_read_items_from_nbt(
+        let mut bookshelf = Self::new(position);
+        sync_read_items_from_nbt(
             nbt,
             bookshelf
                 .items
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        if let Some(slot) = nbt.get_int(LAST_INTERACTED_SLOT) {
-            bookshelf
-                .last_interacted_slot
-                .store(slot as i8, Ordering::Relaxed);
-        }
-
+        *bookshelf.last_interacted_slot.get_mut() = nbt
+            .get_numeric_int(LAST_INTERACTED_SLOT)
+            .unwrap_or(DEFAULT_LAST_INTERACTED_SLOT);
         bookshelf
     }
 
@@ -73,10 +68,14 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sync_write_items_to_nbt(items.as_slice(), nbt);
+        if items.iter().all(ItemStack::is_empty) {
+            nbt.put_list("Items", Vec::new());
+        } else {
+            sync_write_items_to_nbt(items.as_slice(), nbt);
+        }
         nbt.put_int(
             LAST_INTERACTED_SLOT,
-            i32::from(self.last_interacted_slot.load(Ordering::Relaxed)),
+            self.last_interacted_slot.load(Ordering::Relaxed),
         );
     }
 
@@ -113,17 +112,17 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
                 )
                 .put_int(
                     "LastInteractedSlot",
-                    i32::from(self.last_interacted_slot.load(Ordering::Relaxed)),
+                    self.last_interacted_slot.load(Ordering::Relaxed),
                 )
                 .finish(),
         )
     }
 
-    fn set_world(&self, world: std::sync::Weak<World>) {
+    fn set_world(&self, world: Weak<World>) {
         let _ = self.world.set(world);
     }
 
-    fn as_any(&self) -> &dyn std::any::Any {
+    fn as_any(&self) -> &dyn Any {
         self
     }
 
@@ -132,7 +131,13 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        items.fill_with(|| ItemStack::EMPTY.clone());
         super::apply_container_items_to_slice(stack, &mut *items);
+        self.mark_dirty();
+    }
+
+    fn remove_components_from_tag(&self, nbt: &mut NbtCompound) {
+        nbt.child_tags.remove("Items");
     }
 
     fn collect_pick_item_components(&self, stack: &mut ItemStack) {
@@ -152,18 +157,33 @@ impl ChiseledBookshelfBlockEntity {
     pub fn new(position: BlockPos) -> Self {
         Self {
             position,
-            world: std::sync::OnceLock::new(),
+            world: OnceLock::new(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
-            last_interacted_slot: AtomicI8::new(-1),
+            last_interacted_slot: AtomicI32::new(DEFAULT_LAST_INTERACTED_SLOT),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
         }
     }
 
-    fn sync_state_if_attached(&self, slot: usize) {
-        let Some(world) = self.world.get().and_then(std::sync::Weak::upgrade) else {
+    pub(crate) fn accepts_item_type(stack: &ItemStack) -> bool {
+        stack
+            .get_item()
+            .has_tag(&tag::Item::MINECRAFT_BOOKSHELF_BOOKS)
+    }
+
+    fn update_state(&self, slot: usize) {
+        self.last_interacted_slot
+            .store(slot as i32, Ordering::Relaxed);
+        self.dirty.store(true, Ordering::Relaxed);
+        let Some(world) = self.world.get().and_then(Weak::upgrade) else {
             return;
         };
+        let Some(entity) = world.get_live_block_entity(&self.position) else {
+            return;
+        };
+        if !std::ptr::addr_eq(entity.as_any(), self) {
+            return;
+        }
         let (block, state) = world.get_block_and_state(&self.position);
         if block != &Block::CHISELED_BOOKSHELF {
             return;
@@ -181,86 +201,14 @@ impl ChiseledBookshelfBlockEntity {
             properties.slot_4_occupied = !items[4].is_empty();
             properties.slot_5_occupied = !items[5].is_empty();
         };
-        self.last_interacted_slot
-            .store(slot as i8, Ordering::Relaxed);
-        world.set_block_state(
-            &self.position,
-            properties.to_state_id(&Block::CHISELED_BOOKSHELF),
-            BlockFlags::NOTIFY_ALL,
-        );
-        world.emit_game_event(
-            pumpkin_data::game_event::GameEvent::BlockChange.name(),
+        let updated = properties.to_state_id(block);
+        world.set_block_state(&self.position, updated, BlockFlags::NOTIFY_ALL);
+        world.emit_game_event_with_context(
+            GameEvent::BlockChange.name(),
             self.position.to_centered_f64(),
+            &GameEventContext::new(None, Some(updated.to_state())),
         );
-    }
-
-    pub fn update_state(
-        &self,
-        mut properties: ChiseledBookshelfLikeProperties,
-        world: &Arc<World>,
-        slot: usize,
-    ) {
-        if (0..Self::INVENTORY_SIZE).contains(&slot) {
-            self.last_interacted_slot
-                .store(slot as i8, Ordering::Relaxed);
-            self.mark_dirty();
-
-            let occupied = !self
-                .items
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)[slot]
-                .is_empty();
-            match slot {
-                0 => properties.slot_0_occupied = occupied,
-                1 => properties.slot_1_occupied = occupied,
-                2 => properties.slot_2_occupied = occupied,
-                3 => properties.slot_3_occupied = occupied,
-                4 => properties.slot_4_occupied = occupied,
-                5 => properties.slot_5_occupied = occupied,
-                _ => {}
-            }
-
-            world.set_block_state(
-                &self.position,
-                properties.to_state_id(&Block::CHISELED_BOOKSHELF),
-                BlockFlags::NOTIFY_ALL,
-            );
-            world.emit_game_event(
-                pumpkin_data::game_event::GameEvent::BlockChange.name(),
-                self.position.to_centered_f64(),
-            );
-            if let Some(be) = world.get_block_entity(&self.position) {
-                world.update_block_entity(&be);
-            }
-        } else {
-            warn!(
-                "Invalid interacted slot: {} for chiseled bookshelf at position {:?}",
-                slot, self.position
-            );
-        }
-    }
-
-    pub fn set_book(&self, slot: usize, stack: ItemStack) {
-        let mut items = self
-            .items
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        items[slot] = stack;
-        self.mark_dirty();
-    }
-
-    pub fn remove_book(&self, slot: usize, amount: u8) -> ItemStack {
-        let mut items = self
-            .items
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let res = if !items[slot].is_empty() && amount > 0 {
-            items[slot].split(amount)
-        } else {
-            ItemStack::EMPTY.clone()
-        };
-        self.mark_dirty();
-        res
+        world.update_block_entity(&entity);
     }
 }
 
@@ -282,21 +230,18 @@ impl Inventory for ChiseledBookshelfBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        items[slot].clone()
+        items
+            .get(slot)
+            .cloned()
+            .unwrap_or_else(|| ItemStack::EMPTY.clone())
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
-        let removed = {
-            let mut items = self
-                .items
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::replace(&mut items[slot], ItemStack::EMPTY.clone())
-        };
-        if !removed.is_empty() {
-            self.sync_state_if_attached(slot);
-        }
-        self.mark_dirty();
+        let mut removed = ItemStack::EMPTY.clone();
+        self.update_stack(slot, &mut |current| {
+            removed = std::mem::replace(current, ItemStack::EMPTY.clone());
+            !removed.is_empty()
+        });
         removed
     }
 
@@ -305,16 +250,12 @@ impl Inventory for ChiseledBookshelfBlockEntity {
     }
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
-        use pumpkin_data::tag::Taggable;
-        if stack
-            .item
-            .has_tag(&pumpkin_data::tag::Item::MINECRAFT_BOOKSHELF_BOOKS)
-        {
-            self.items
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)[slot] = stack;
-            self.sync_state_if_attached(slot);
-            self.mark_dirty();
+        if Self::accepts_item_type(&stack) {
+            let mut book = stack;
+            self.update_stack(slot, &mut |current| {
+                std::mem::swap(current, &mut book);
+                true
+            });
         } else if stack.is_empty() {
             self.remove_stack(slot);
         }
@@ -325,11 +266,8 @@ impl Inventory for ChiseledBookshelfBlockEntity {
     }
 
     fn is_valid_slot_for(&self, slot: usize, stack: &ItemStack) -> bool {
-        use pumpkin_data::tag::Taggable;
         slot < Self::INVENTORY_SIZE
-            && stack
-                .item
-                .has_tag(&pumpkin_data::tag::Item::MINECRAFT_BOOKSHELF_BOOKS)
+            && Self::accepts_item_type(stack)
             && self.get_stack(slot).is_empty()
     }
 
@@ -351,10 +289,13 @@ impl Inventory for ChiseledBookshelfBlockEntity {
     }
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        if slot >= Self::INVENTORY_SIZE {
+            error!("Expected bookshelf slot 0-5, got {slot}");
+            return false;
+        }
         let changed = pumpkin_inventory::update_locked_stack(&self.items, slot, update);
-        // The lock is released, like `set_stack` the block state follows the slot.
         if changed {
-            self.sync_state_if_attached(slot);
+            self.update_state(slot);
         }
         changed
     }
@@ -376,6 +317,6 @@ impl Clearable for ChiseledBookshelfBlockEntity {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         items.fill_with(|| ItemStack::EMPTY.clone());
-        self.mark_dirty();
+        self.dirty.store(true, Ordering::Relaxed);
     }
 }

@@ -10,19 +10,21 @@ use std::{sync::Arc, time::Instant};
 use pumpkin_data::{Block, entity::EntityType};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
 
+use crate::test_support::{TestServer, TestWorld};
 use crate::world::{BlockFlags, ExplosionInteraction, World};
 
 /// Half-width, in chunks, of the empty area loaded around the cube.
 const CHUNK_RADIUS: i32 = 5;
 const MAX_TICKS: u32 = 600;
 
-pub(super) async fn test_server(world_dir: &std::path::Path) -> Arc<crate::server::Server> {
+pub(super) fn test_server() -> TestServer {
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
     use pumpkin_util::world_seed::Seed;
 
+    let directory = tempfile::tempdir().expect("test server directory");
     let basic_config = BasicConfiguration {
         seed: Seed(123),
-        default_level_name: world_dir.to_string_lossy().into_owned(),
+        default_level_name: directory.path().to_string_lossy().into_owned(),
         allow_nether: false,
         allow_end: false,
         ..BasicConfiguration::default()
@@ -43,14 +45,16 @@ pub(super) async fn test_server(world_dir: &std::path::Path) -> Arc<crate::serve
         enabled: false,
         ..TelemetryConfig::default()
     };
-    crate::server::Server::new(
-        basic_config,
-        advanced_config,
-        telemetry_config,
-        vanilla_data,
-        Vec::new(),
+    TestServer::configured(
+        directory,
+        crate::server::Server::new(
+            basic_config,
+            advanced_config,
+            telemetry_config,
+            vanilla_data,
+            Vec::new(),
+        ),
     )
-    .await
     .expect("the test server must start")
 }
 
@@ -123,10 +127,8 @@ async fn tnt_chain_bench() -> Result<(), Box<dyn std::error::Error>> {
         side >= 2,
         "PUMPKIN_TNT_BENCH_SIDE must be at least 2, got {side}"
     );
-    let server_dir = tempfile::tempdir()?;
-    let server = test_server(server_dir.path()).await;
-    let folder = tempfile::tempdir()?;
-    let world = crate::entity::ai::test_support::world(&folder);
+    let server = test_server();
+    let world = TestWorld::new();
 
     let setup = Instant::now();
     let center = build_tnt_cube(&world, side);
@@ -155,7 +157,6 @@ async fn tnt_chain_bench() -> Result<(), Box<dyn std::error::Error>> {
     let total = start.elapsed();
     if tick_ms.is_empty() {
         eprintln!("[tnt-bench] first explosion {first:.2?}; no primed TNT left to tick");
-        world.level.shutdown().await;
         return Ok(());
     }
     let mut sorted = tick_ms.clone();
@@ -175,7 +176,6 @@ async fn tnt_chain_bench() -> Result<(), Box<dyn std::error::Error>> {
         p(1.0),
         world.entities.load().len(),
     );
-    world.level.shutdown().await;
     Ok(())
 }
 
@@ -184,10 +184,8 @@ async fn tnt_chain_bench() -> Result<(), Box<dyn std::error::Error>> {
 #[tokio::test(flavor = "multi_thread")]
 async fn tnt_cube_chain_reaction_clears_every_block() -> Result<(), Box<dyn std::error::Error>> {
     let side = 6;
-    let server_dir = tempfile::tempdir()?;
-    let server = test_server(server_dir.path()).await;
-    let folder = tempfile::tempdir()?;
-    let world = crate::entity::ai::test_support::world(&folder);
+    let server = test_server();
+    let world = TestWorld::new();
     let center = build_tnt_cube(&world, side);
     world.explode(center, 4.0, ExplosionInteraction::Tnt);
     assert!(live_tnt(&world) > 0, "the blast must prime the cube");
@@ -215,6 +213,5 @@ async fn tnt_cube_chain_reaction_clears_every_block() -> Result<(), Box<dyn std:
             .iter()
             .all(|e| e.get_entity().entity_type != &EntityType::TNT)
     );
-    world.level.shutdown().await;
     Ok(())
 }

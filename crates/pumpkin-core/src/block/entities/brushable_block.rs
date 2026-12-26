@@ -21,7 +21,7 @@ use crate::entity::item::ItemEntity;
 use crate::entity::player::Player;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::world::World;
-use crate::world::loot::{LootContextParameters, generate_archaeology_loot};
+use crate::world::loot::{LootContextParameters, generate_loot_with_optional_seed};
 
 const REQUIRED_BRUSHES_TO_BREAK: u8 = 10;
 const BRUSH_RESET_TICKS: i64 = 40;
@@ -135,7 +135,7 @@ impl BrushableBlockBlockEntity {
             luck: player.living_entity.get_attribute_value(&Attributes::LUCK) as f32,
             ..Default::default()
         };
-        let items = generate_archaeology_loot(world, key, &table, seed, &params);
+        let items = generate_loot_with_optional_seed(world, key, &table, seed, &params, false);
         if items.len() > 1 {
             tracing::warn!("Expected at most one item from {key}, got {}", items.len());
         }
@@ -362,6 +362,7 @@ impl BlockEntity for BrushableBlockBlockEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestServer;
     use pumpkin_data::item::Item;
 
     #[test]
@@ -404,8 +405,7 @@ mod tests {
         use crate::entity::ai::test_support;
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Brusher")?;
         let pos = BlockPos::new(8, 65, 8);

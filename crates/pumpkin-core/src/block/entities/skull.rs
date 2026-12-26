@@ -212,6 +212,7 @@ impl BlockEntity for SkullBlockEntity {
 mod tests {
     use super::*;
     use crate::entity::{EntityBase, ai::test_support};
+    use crate::test_support::TestServer;
     use pumpkin_data::{Block, dimension::Dimension};
     use pumpkin_protocol::java::server::play::SPickItemFromBlock;
     use pumpkin_util::{GameMode, PermissionLvl, math::vector3::Vector3};
@@ -220,8 +221,7 @@ mod tests {
     #[tokio::test]
     async fn player_wall_head_keeps_components_across_reload_pick_and_drop()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Skull")?;
         let pos = BlockPos::new(4, 64, 4);

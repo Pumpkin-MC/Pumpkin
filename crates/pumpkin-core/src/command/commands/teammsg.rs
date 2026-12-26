@@ -1,14 +1,16 @@
 use crate::command::argument_builder::{ArgumentBuilder, argument, command};
 use crate::command::argument_types::client_parsed::MessageArgumentType;
 use crate::command::argument_types::core::string::StringArgumentType;
+use crate::command::argument_types::entity_selector::resolve_message;
 use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::Redirection;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use pumpkin_data::translation;
+use pumpkin_data::world::{TEAM_MSG_COMMAND_INCOMING, TEAM_MSG_COMMAND_OUTGOING};
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
-use pumpkin_util::text::TextComponent;
+use pumpkin_util::text::{TextComponent, click::ClickEvent, hover::HoverEvent};
 
 const DESCRIPTION: &str = "Sends a message to your team.";
 const PERMISSION: &str = "minecraft:command.teammsg";
@@ -23,60 +25,60 @@ struct TeamMsgCommandExecutor;
 
 impl CommandExecutor for TeamMsgCommandExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let player = context.source.player_or_err()?;
-        let sender_name = player.gameprofile.name.clone();
-        let world = context.world().clone();
-        let message_text = StringArgumentType::get(context, ARG_MESSAGE)?.to_string();
-        let sender_display_name = context.source.display_name.clone();
+        let entity = context.source.entity_or_err()?;
+        let team = entity
+            .get_shared_team()
+            .ok_or_else(|| NO_TEAM_ERROR.create_without_context())?;
+        let sender_display_name = &context.source.display_name;
+        let team_display_name = team
+            .formatted_display_name()
+            .hover_event(HoverEvent::show_text(TextComponent::translate(
+                translation::java::CHAT_TYPE_TEAM_HOVER,
+                [],
+            )))
+            .click_event(ClickEvent::SuggestCommand {
+                command: "/teammsg ".into(),
+            });
+        let message_component = resolve_message(
+            StringArgumentType::get(context, ARG_MESSAGE)?,
+            &context.source,
+        )?;
 
-        let scoreboard = world
-            .scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        let mut sender_team = None;
-        for team in scoreboard.get_teams().values() {
-            if team.players.contains(&sender_name) {
-                sender_team = Some(team.clone());
-                break;
-            }
-        }
-
-        let Some(team) = sender_team else {
-            return Err(NO_TEAM_ERROR.create_without_context());
-        };
-
-        let team_display_name = team.display_name.clone().color_named(team.color);
-        let message_component = TextComponent::text(message_text);
-
-        let online_players = world.players.load();
         let mut recipients = 0;
 
-        for player in online_players.iter() {
-            if team.players.contains(&player.gameprofile.name) {
-                let msg = if player.gameprofile.name == sender_name {
-                    TextComponent::translate_cross(
+        for player in context.server().get_all_players() {
+            let is_sender = player.gameprofile.id == entity.get_entity().entity_uuid;
+            if is_sender || team.players.contains(&player.gameprofile.name) {
+                let (chat_type, key) = if is_sender {
+                    (
+                        TEAM_MSG_COMMAND_OUTGOING,
                         translation::java::CHAT_TYPE_TEAM_SENT,
-                        translation::java::CHAT_TYPE_TEAM_SENT,
-                        [
-                            team_display_name.clone(),
-                            sender_display_name.clone(),
-                            message_component.clone(),
-                        ],
                     )
                 } else {
-                    TextComponent::translate_cross(
+                    (
+                        TEAM_MSG_COMMAND_INCOMING,
                         translation::java::CHAT_TYPE_TEAM_TEXT,
-                        translation::java::CHAT_TYPE_TEAM_TEXT,
+                    )
+                };
+                if player.client.java().is_some() {
+                    player.send_message(
+                        &message_component,
+                        chat_type,
+                        sender_display_name,
+                        Some(&team_display_name),
+                    );
+                } else {
+                    // Bedrock has no chat types, so it gets the decorated text.
+                    player.send_system_message(&TextComponent::translate_cross(
+                        key,
+                        key,
                         [
                             team_display_name.clone(),
                             sender_display_name.clone(),
                             message_component.clone(),
                         ],
-                    )
-                };
-
-                player.send_system_message(&msg);
+                    ));
+                }
                 recipients += 1;
             }
         }

@@ -653,6 +653,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if let Some(player) = self.get_player() {
             return player.get_team();
         }
+        self.get_shared_team()
+    }
+
+    /// The team on the server's scoreboard, ignoring any scoreboard a plugin gave the player.
+    fn get_shared_team(&self) -> Option<crate::world::scoreboard::Team> {
         let world = self.get_entity().world.load();
         let scoreboard = world
             .scoreboard
@@ -673,6 +678,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if let Some(player) = self.get_player() {
             return player.get_team_name();
         }
+        self.get_shared_team_name()
+    }
+
+    fn get_shared_team_name(&self) -> Option<String> {
         let world = self.get_entity().world.load();
         let scoreboard = world
             .scoreboard
@@ -1535,32 +1544,33 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             .load()
             .as_ref()
             .clone()
-            .unwrap_or(TextComponent::translate_cross(
-                format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                [],
-            ))
+            .unwrap_or_else(|| self.get_type_name())
+    }
+
+    /// The name of an entity without a custom name.
+    fn get_type_name(&self) -> TextComponent {
+        let key = format!(
+            "entity.minecraft.{}",
+            self.get_entity().entity_type.resource_name
+        );
+        TextComponent::translate_cross(key.clone(), key, [])
     }
 
     fn get_display_name(&self) -> TextComponent {
-        // TODO: team color
+        self.get_display_name_with_team(self.get_team().as_ref())
+    }
+
+    fn get_display_name_with_team(
+        &self,
+        team: Option<&crate::world::scoreboard::Team>,
+    ) -> TextComponent {
         let entity = self.get_entity();
-        let mut name =
-            entity
-                .custom_name
-                .load()
-                .as_ref()
-                .clone()
-                .unwrap_or(TextComponent::translate_cross(
-                    format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                    format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                    [],
-                ));
-        let name_clone = name.clone();
+        let raw_name = self.get_name();
+        let mut name = crate::world::scoreboard::Team::format_member_name(team, raw_name.clone());
         name = name.hover_event(HoverEvent::show_entity(
             entity.entity_uuid.to_string(),
             entity.entity_type.resource_name.into(),
-            Some(name_clone),
+            Some(raw_name),
         ));
         name = name.insertion(entity.entity_uuid.to_string());
         name
@@ -1948,8 +1958,11 @@ pub struct Entity {
     // The passengers that entity has
     pub passengers: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
     pub(crate) tracking_pairing_lock: std::sync::Mutex<()>,
-    /// The vehicle that entity is in
-    pub vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
+    /// The vehicle that entity is in. Write it through `set_vehicle`, which keeps `riding` in step.
+    vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
+    /// Whether `vehicle` is set. Sits with the other flags each tick reads, so an entity without
+    /// a vehicle never loads the cache line of the mutex.
+    riding: AtomicBool,
     /// The entity this entity is attached/leashed to (if any)
     pub leashed_to: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
     // Saving can happen after the weak holder expires. Read this UUID under `leashed_to`.
@@ -2328,6 +2341,7 @@ impl Entity {
             passengers: std::sync::Mutex::new(Vec::new()),
             tracking_pairing_lock: std::sync::Mutex::new(()),
             vehicle: std::sync::Mutex::new(None),
+            riding: AtomicBool::new(false),
             leashed_to: std::sync::Mutex::new(None),
             saved_leash_holder: std::sync::Mutex::new(None),
             delayed_leash: std::sync::Mutex::new(None),
@@ -6827,15 +6841,33 @@ impl Entity {
             .any(|passenger| passenger.get_entity().entity_id == id)
     }
 
-    pub fn has_vehicle(&self) -> bool {
-        self.vehicle
+    /// Replaces the vehicle and returns the previous one.
+    pub(crate) fn set_vehicle(
+        &self,
+        vehicle: Option<Weak<dyn EntityBase>>,
+    ) -> Option<Weak<dyn EntityBase>> {
+        let mut current = self
+            .vehicle
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|v| v.strong_count() > 0)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.riding.store(vehicle.is_some(), Ordering::Release);
+        std::mem::replace(&mut *current, vehicle)
+    }
+
+    pub fn has_vehicle(&self) -> bool {
+        self.riding.load(Ordering::Acquire)
+            && self
+                .vehicle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|v| v.strong_count() > 0)
     }
 
     pub fn get_vehicle(&self) -> Option<Arc<dyn EntityBase>> {
+        if !self.riding.load(Ordering::Acquire) {
+            return None;
+        }
         self.vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -7004,10 +7036,7 @@ impl Entity {
         }
 
         passenger.on_started_riding();
-        *passenger_entity
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
+        passenger_entity.set_vehicle(Some(Arc::downgrade(&vehicle)));
 
         if let Some(player) = passenger.get_player() {
             let other_passenger_type = passengers
@@ -7128,10 +7157,7 @@ impl Entity {
                 .remove_passenger_sync(passenger_entity.entity_id);
         }
         passenger.on_started_riding();
-        *passenger_entity
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
+        passenger_entity.set_vehicle(Some(Arc::downgrade(&vehicle)));
         let mut passengers = self
             .passengers
             .lock()
@@ -7178,11 +7204,7 @@ impl Entity {
             .position(|passenger| passenger.get_entity().entity_id == passenger_id)
             .map(|index| {
                 let passenger = passengers.remove(index);
-                *passenger
-                    .get_entity()
-                    .vehicle
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                passenger.get_entity().set_vehicle(None);
                 passenger
             });
         let is_last_passenger = passengers.is_empty();
@@ -7260,12 +7282,7 @@ impl Entity {
                 .position(|p| p.get_entity().entity_id == passenger_id)
                 .map(|idx| {
                     let passenger = passengers.remove(idx);
-                    let vehicle = passenger
-                        .get_entity()
-                        .vehicle
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take();
+                    let vehicle = passenger.get_entity().set_vehicle(None);
                     (passenger, vehicle)
                 });
             let is_last_passenger = passengers.is_empty();

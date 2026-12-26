@@ -882,6 +882,7 @@ pub fn resolve_map_post_processing(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestServer;
     use crate::{block::registry::BlockActionResult, entity::ai::test_support};
     use pumpkin_data::{Block, BlockDirection};
     use pumpkin_util::math::vector3::Vector3;
@@ -890,8 +891,7 @@ mod tests {
     #[tokio::test]
     async fn banner_marker_tracks_the_named_block_across_reload()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Mapper")?;
         let pos = BlockPos::new(3, 64, 5);
@@ -1000,8 +1000,7 @@ mod tests {
         };
         use pumpkin_data::entity::EntityType;
         use pumpkin_nbt::compound::NbtCompound;
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let id = server.next_map_id();
         let map = server

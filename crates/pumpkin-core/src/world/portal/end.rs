@@ -226,7 +226,7 @@ impl EndPortal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support;
+    use crate::test_support::TestServer;
     use pumpkin_data::block_properties::HorizontalFacing::{East, North, South, West};
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::game_rules::{GameRule, GameRuleValue};
@@ -235,8 +235,7 @@ mod tests {
     #[tokio::test]
     async fn portal_search_includes_corner_and_rejects_a_reversed_frame()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let corner = BlockPos::new(4, 64, 4);
         world
@@ -271,8 +270,7 @@ mod tests {
     #[tokio::test]
     async fn end_portal_return_searches_for_a_dry_floor_inside_respawn_radius()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let spawn = BlockPos::new(8, 70, 8);
         world

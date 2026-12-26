@@ -51,42 +51,44 @@ impl TrialSpawnerFlameParticle {
     }
 }
 
-/// Player detector strategies for the trial spawner.
+/// Player detector strategies for trial spawners and vaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PlayerDetector {
     #[default]
     NoCreativePlayers,
+    IncludingCreativePlayers,
     Sheep,
 }
 
 impl PlayerDetector {
     #[must_use]
     pub fn detect(&self, world: &World, spawner_pos: BlockPos, range: i32) -> Vec<Uuid> {
-        self.detect_players(world, spawner_pos, range, false)
+        self.detect_players(world, spawner_pos, f64::from(range), false)
     }
 
-    fn detect_players(
+    pub(super) fn detect_players(
         self,
         world: &World,
         spawner_pos: BlockPos,
-        range: i32,
+        range: f64,
         require_line_of_sight: bool,
     ) -> Vec<Uuid> {
         let center = spawner_pos.to_centered_f64();
-        let max_dist_sq = f64::from(range).powi(2);
+        let max_dist_sq = range.powi(2);
         let can_see_spawner = |eye_pos| {
             !require_line_of_sight || TrialSpawner::in_line_of_sight(world, center, eye_pos)
         };
 
         match self {
-            Self::NoCreativePlayers => {
+            Self::NoCreativePlayers | Self::IncludingCreativePlayers => {
                 let players = world.players.load();
                 players
                     .iter()
                     .filter_map(|player| {
                         let mode = player.gamemode.load();
-                        if mode == pumpkin_util::GameMode::Creative
-                            || mode == pumpkin_util::GameMode::Spectator
+                        if mode == pumpkin_util::GameMode::Spectator
+                            || (self == Self::NoCreativePlayers
+                                && mode == pumpkin_util::GameMode::Creative)
                         {
                             return None;
                         }
@@ -801,9 +803,9 @@ impl TrialSpawner {
         }
 
         let range = self.config.required_player_range;
-        let visible_players = self
-            .player_detector
-            .detect_players(world, spawner_pos, range, true);
+        let visible_players =
+            self.player_detector
+                .detect_players(world, spawner_pos, f64::from(range), true);
         let mut became_ominous = false;
 
         if !self.is_ominous {
@@ -1704,6 +1706,7 @@ mod tests {
         ai::test_support,
         mob::{Mob, MobEntity},
     };
+    use crate::test_support::TestServer;
     use crate::world::game_event::GameEventListener;
     use pumpkin_data::{Block, dimension::Dimension};
     use pumpkin_world::chunk::ChunkData;
@@ -1857,10 +1860,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn trial_spawner_resumes_ejection_from_cooldown_start()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+    async fn trial_spawner_resumes_ejection_from_cooldown_start() {
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         world
@@ -1913,14 +1914,11 @@ mod tests {
                 .count(),
             2
         );
-        server.shutdown().await;
-        Ok(())
     }
 
     #[tokio::test]
     async fn trial_spawner_activation_and_omen() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         world
@@ -1987,7 +1985,6 @@ mod tests {
         be.write_nbt(&mut saved);
         assert_eq!(saved.get_long("cooldown_ends_at"), Some(start + 180));
         assert!(saved.get_compound("spawn_data").is_none());
-        server.shutdown().await;
         Ok(())
     }
 

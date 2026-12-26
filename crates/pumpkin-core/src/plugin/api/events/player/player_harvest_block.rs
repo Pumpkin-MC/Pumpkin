@@ -9,6 +9,7 @@ use crate::entity::player::Player;
 /// An event that occurs when a player harvests a block (e.g. sweet berry bush, bee hive).
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PlayerHarvestBlockEvent {
     /// The player harvesting the block.
     pub player: Arc<Player>,
