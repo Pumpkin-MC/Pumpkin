@@ -2041,6 +2041,9 @@ pub struct Entity {
     pub last_sent_head_yaw: AtomicU8,
     /// Velocity last put on the wire. Vanilla `ServerEntity.lastSentMovement`.
     pub last_sent_velocity: AtomicCell<Vector3<f64>>,
+    /// Set by plugins to slow a mob's own movement, from 0 to 1. Never above 1: entity islands bound
+    /// how far a mob moves in a tick.
+    pub movement_input_scale: AtomicCell<f64>,
     /// Persistent custom data container for plugins
     pub custom_data: std::sync::Mutex<NbtCompound>,
 }
@@ -2383,6 +2386,7 @@ impl Entity {
             last_sent_head_yaw: AtomicU8::new(0),
             last_sent_pos: AtomicCell::new(position),
             last_sent_velocity: AtomicCell::new(Vector3::default()),
+            movement_input_scale: AtomicCell::new(1.0),
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
         }
     }
@@ -3728,6 +3732,7 @@ impl Entity {
     // Entity.updateVelocity in yarn
 
     fn update_velocity_from_input(&self, movement_input: Vector3<f64>, speed: f64) {
+        let speed = speed * self.movement_input_scale.load();
         let final_input = self.movement_input_to_velocity(movement_input, speed);
 
         self.velocity.store(self.velocity.load() + final_input);

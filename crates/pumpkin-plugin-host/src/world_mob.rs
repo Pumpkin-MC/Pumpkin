@@ -584,6 +584,20 @@ impl MobHandle {
         }
     }
 
+    /// Scales the input the mob moves with each tick, from 0 (its AI can't move it) to 1 (unchanged).
+    /// The movement speed attribute stays as it is. Knockback, gravity and jumps still move the mob,
+    /// and so do mobs that push themselves, like ghasts.
+    /// Other values are clamped, and one that is not finite is ignored. It lasts until the mob unloads.
+    #[api(since = "0.3.0")]
+    pub fn set_movement_input_scale(&self, scale: f64) {
+        if scale.is_finite() {
+            self.0
+                .get_entity()
+                .movement_input_scale
+                .store(scale.clamp(0.0, 1.0));
+        }
+    }
+
     /// Returns the specialized mob-specific data for this mob.
     #[allow(clippy::too_many_lines)]
     #[must_use]
