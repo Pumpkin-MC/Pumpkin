@@ -8,11 +8,12 @@ use crate::{entity::player::Player, world::World};
 /// An event that occurs when a block drops items into the world.
 #[cancellable]
 #[derive(Event, Clone)]
-#[event(cancel_only)]
+#[event(writeback = "selective")]
 pub struct BlockDropItemEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,
     pub player: Option<Arc<Player>>,
+    #[event(writable)]
     pub items: Vec<ItemStack>,
 }
 
