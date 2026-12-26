@@ -3,6 +3,7 @@ use std::sync::Arc;
 use pumpkin_data::{
     damage::DamageType,
     data_component_impl::EquipmentSlot,
+    item::Item,
     tag::{self, RegistryKey, Taggable, get_tag_values},
 };
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -15,6 +16,182 @@ use crate::entity::player::Player;
 
 pub type ItemEnchantment<'a> = (&'a str, u32);
 pub type InventoryItemSnapshot<'a> = (&'a str, u32, &'a [ItemEnchantment<'a>]);
+
+/// An inventory item snapshot carrying its vanilla `Item::id`.
+#[derive(Clone, Copy)]
+pub(crate) struct IndexedInventoryItem<'a> {
+    pub(crate) item_id: u16,
+    pub(crate) key: &'a str,
+    pub(crate) count: u32,
+    pub(crate) enchantments: &'a [ItemEnchantment<'a>],
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum ResolvedItemIds {
+    Any,
+    Ids(Box<[u16]>),
+    Unresolved,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct CompiledItemPredicate {
+    resolved_ids: ResolvedItemIds,
+    has_extra_checks: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum InventoryIndexKey {
+    Unsatisfiable,
+    Items(Box<[u16]>),
+    Wildcard,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct CompiledInventoryPredicate {
+    pub(super) index_key: InventoryIndexKey,
+    items: Box<[CompiledItemPredicate]>,
+}
+
+#[inline]
+fn ids_contains(ids: &[u16], target: u16) -> bool {
+    if ids.len() <= 8 {
+        ids.contains(&target)
+    } else {
+        ids.binary_search(&target).is_ok()
+    }
+}
+
+fn resolve_item_ids(matcher: Option<&TagOrIdMatcher>) -> ResolvedItemIds {
+    let Some(matcher) = matcher else {
+        return ResolvedItemIds::Any;
+    };
+    if matcher.patterns.is_empty() {
+        return ResolvedItemIds::Any;
+    }
+
+    let mut ids = Vec::new();
+    for pattern in &matcher.patterns {
+        if let Some(tag_name) = pattern.strip_prefix('#') {
+            let values = get_tag_values(RegistryKey::Item, tag_name).or_else(|| {
+                (!tag_name.contains(':')).then(|| {
+                    let full_tag = format!("minecraft:{tag_name}");
+                    get_tag_values(RegistryKey::Item, &full_tag)
+                })?
+            });
+            if let Some(values) = values {
+                for v in values {
+                    if let Some(item) = Item::from_registry_key(v) {
+                        ids.push(item.id);
+                    } else {
+                        return ResolvedItemIds::Unresolved;
+                    }
+                }
+            }
+        } else if let Some(item) = Item::from_registry_key(pattern) {
+            ids.push(item.id);
+        } else {
+            return ResolvedItemIds::Unresolved;
+        }
+    }
+
+    ids.sort_unstable();
+    ids.dedup();
+    ResolvedItemIds::Ids(ids.into_boxed_slice())
+}
+
+impl CompiledInventoryPredicate {
+    #[must_use]
+    pub(super) fn compile(cond: &CriterionConditions) -> Self {
+        match cond {
+            CriterionConditions::InventoryChanged(pred) => {
+                let items: Box<[CompiledItemPredicate]> = pred
+                    .items
+                    .iter()
+                    .map(|item_pred| CompiledItemPredicate {
+                        resolved_ids: resolve_item_ids(item_pred.items.as_ref()),
+                        has_extra_checks: item_pred.count.is_some()
+                            || !item_pred.enchantments.is_empty(),
+                    })
+                    .collect();
+
+                let mut smallest_ids: Option<&[u16]> = None;
+                for item in &items {
+                    if let ResolvedItemIds::Ids(ids) = &item.resolved_ids {
+                        if ids.is_empty() {
+                            return Self {
+                                index_key: InventoryIndexKey::Unsatisfiable,
+                                items,
+                            };
+                        }
+                        if smallest_ids.is_none_or(|best| ids.len() < best.len()) {
+                            smallest_ids = Some(ids);
+                        }
+                    }
+                }
+
+                let index_key = smallest_ids.map_or(InventoryIndexKey::Wildcard, |ids| {
+                    InventoryIndexKey::Items(ids.into())
+                });
+                Self { index_key, items }
+            }
+            CriterionConditions::Custom { .. } => Self {
+                index_key: InventoryIndexKey::Wildcard,
+                items: Box::new([]),
+            },
+            _ => Self {
+                index_key: InventoryIndexKey::Unsatisfiable,
+                items: Box::new([]),
+            },
+        }
+    }
+
+    #[must_use]
+    pub(super) fn matches(
+        &self,
+        cond: &CriterionConditions,
+        held_item_ids: &[u16],
+        inventory: &[IndexedInventoryItem<'_>],
+        slots_full: usize,
+        slots_empty: usize,
+        slots_occupied: usize,
+    ) -> bool {
+        match cond {
+            CriterionConditions::InventoryChanged(pred) => {
+                if let Some(slots) = &pred.slots
+                    && !slots.matches(slots_full, slots_empty, slots_occupied)
+                {
+                    return false;
+                }
+
+                for (item_pred, compiled_item) in pred.items.iter().zip(&self.items) {
+                    let matched = match &compiled_item.resolved_ids {
+                        ResolvedItemIds::Ids(ids) if !compiled_item.has_extra_checks => {
+                            if ids.len() == 1 {
+                                held_item_ids.contains(&ids[0])
+                            } else {
+                                held_item_ids.iter().any(|&id| ids_contains(ids, id))
+                            }
+                        }
+                        ResolvedItemIds::Ids(ids) => inventory.iter().any(|slot| {
+                            ids_contains(ids, slot.item_id)
+                                && item_pred
+                                    .matches_without_item_filter(slot.count, slot.enchantments)
+                        }),
+                        ResolvedItemIds::Any | ResolvedItemIds::Unresolved => inventory
+                            .iter()
+                            .any(|slot| item_pred.matches(slot.key, slot.count, slot.enchantments)),
+                    };
+                    if !matched {
+                        return false;
+                    }
+                }
+                true
+            }
+            CriterionConditions::Custom { .. } => true,
+            _ => false,
+        }
+    }
+}
 
 /// Checks if an expected identifier equals the actual identifier, ignoring "minecraft:" prefix.
 #[must_use]
@@ -188,13 +365,8 @@ pub struct ItemPredicate {
 }
 
 impl ItemPredicate {
-    #[must_use]
-    pub fn matches(&self, item_key: &str, count: u32, enchantments: &[(&str, u32)]) -> bool {
-        if let Some(items) = &self.items
-            && !items.matches(RegistryKey::Item, item_key)
-        {
-            return false;
-        }
+    #[inline]
+    fn matches_without_item_filter(&self, count: u32, enchantments: &[(&str, u32)]) -> bool {
         if let Some(count_bounds) = &self.count
             && !count_bounds.matches(i64::from(count))
         {
@@ -215,6 +387,16 @@ impl ItemPredicate {
             }
         }
         true
+    }
+
+    #[must_use]
+    pub fn matches(&self, item_key: &str, count: u32, enchantments: &[(&str, u32)]) -> bool {
+        if let Some(items) = &self.items
+            && !items.matches(RegistryKey::Item, item_key)
+        {
+            return false;
+        }
+        self.matches_without_item_filter(count, enchantments)
     }
 
     #[must_use]
@@ -267,6 +449,28 @@ pub struct InventorySlotsPredicate {
     pub occupied: Option<IntBounds>,
 }
 
+impl InventorySlotsPredicate {
+    #[must_use]
+    pub fn matches(&self, slots_full: usize, slots_empty: usize, slots_occupied: usize) -> bool {
+        if let Some(empty) = &self.empty
+            && !empty.matches(slots_empty as i64)
+        {
+            return false;
+        }
+        if let Some(full) = &self.full
+            && !full.matches(slots_full as i64)
+        {
+            return false;
+        }
+        if let Some(occupied) = &self.occupied
+            && !occupied.matches(slots_occupied as i64)
+        {
+            return false;
+        }
+        true
+    }
+}
+
 /// Strongly-typed condition for `minecraft:inventory_changed`.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct InventoryChangedPredicate {
@@ -283,22 +487,10 @@ impl InventoryChangedPredicate {
         slots_empty: usize,
         slots_occupied: usize,
     ) -> bool {
-        if let Some(slots) = &self.slots {
-            if let Some(empty) = &slots.empty
-                && !empty.matches(slots_empty as i64)
-            {
-                return false;
-            }
-            if let Some(full) = &slots.full
-                && !full.matches(slots_full as i64)
-            {
-                return false;
-            }
-            if let Some(occupied) = &slots.occupied
-                && !occupied.matches(slots_occupied as i64)
-            {
-                return false;
-            }
+        if let Some(slots) = &self.slots
+            && !slots.matches(slots_full, slots_empty, slots_occupied)
+        {
+            return false;
         }
 
         for item_pred in &self.items {

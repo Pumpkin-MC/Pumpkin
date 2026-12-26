@@ -18,6 +18,7 @@ use pumpkin_protocol::java::client::play::{
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::translation::Locale;
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::read;
@@ -217,18 +218,279 @@ impl std::fmt::Debug for ActiveCriterionListener {
     }
 }
 
-static VANILLA_CONDITIONS_CACHE: std::sync::LazyLock<
-    HashMap<(&'static Advancement, &'static str), Arc<predicate::CriterionConditions>>,
+#[derive(Clone)]
+enum RecipeIndexKey {
+    Unsatisfiable,
+    Recipes(Box<[Arc<str>]>),
+    Wildcard,
+}
+
+impl RecipeIndexKey {
+    fn from_conditions(cond: &predicate::CriterionConditions) -> Self {
+        match cond {
+            predicate::CriterionConditions::RecipeUnlocked(pred) => {
+                if pred.recipes.is_empty() {
+                    Self::Wildcard
+                } else {
+                    let mut keys: Vec<Arc<str>> = pred
+                        .recipes
+                        .iter()
+                        .map(|r| Arc::<str>::from(r.strip_prefix("minecraft:").unwrap_or(r)))
+                        .collect();
+                    keys.sort_unstable();
+                    keys.dedup();
+                    Self::Recipes(keys.into_boxed_slice())
+                }
+            }
+            predicate::CriterionConditions::Custom { .. } => Self::Wildcard,
+            _ => Self::Unsatisfiable,
+        }
+    }
+}
+
+struct CachedVanillaCriterion {
+    conditions: Arc<predicate::CriterionConditions>,
+    inventory_compiled: Option<Arc<predicate::CompiledInventoryPredicate>>,
+    recipe_key: Option<RecipeIndexKey>,
+}
+
+const INVENTORY_CHANGED_TRIGGER: &str = "minecraft:inventory_changed";
+const RECIPE_UNLOCKED_TRIGGER: &str = "minecraft:recipe_unlocked";
+
+static VANILLA_CRITERIA_CACHE: std::sync::LazyLock<
+    FxHashMap<(&'static Advancement, &'static str), CachedVanillaCriterion>,
 > = std::sync::LazyLock::new(|| {
-    let mut map = HashMap::new();
+    let mut map = FxHashMap::default();
     for node in &ADVANCEMENT_TREE.nodes_vector {
         for crit in node.value.criteria_definitions {
-            let parsed = Arc::new(predicate::CriterionConditions::from(crit.conditions));
-            map.insert((node.value, crit.name), parsed);
+            let conditions = Arc::new(predicate::CriterionConditions::from(crit.conditions));
+            let inventory_compiled = (crit.trigger == INVENTORY_CHANGED_TRIGGER)
+                .then(|| Arc::new(predicate::CompiledInventoryPredicate::compile(&conditions)));
+            let recipe_key = (crit.trigger == RECIPE_UNLOCKED_TRIGGER)
+                .then(|| RecipeIndexKey::from_conditions(&conditions));
+            map.insert(
+                (node.value, crit.name),
+                CachedVanillaCriterion {
+                    conditions,
+                    inventory_compiled,
+                    recipe_key,
+                },
+            );
         }
     }
     map
 });
+
+#[derive(Default)]
+struct TriggerSlotIndex {
+    key_to_slot: FxHashMap<(&'static Advancement, &'static str), u32>,
+    pos_by_slot: Vec<u32>,
+    slot_by_pos: Vec<u32>,
+}
+
+#[derive(Default)]
+struct InventoryListenerIndex {
+    by_item: FxHashMap<u16, Vec<u32>>,
+    wildcards: Vec<u32>,
+    compiled_by_slot: Vec<Arc<predicate::CompiledInventoryPredicate>>,
+    visited: Vec<u32>,
+    visit_gen: u32,
+}
+
+impl InventoryListenerIndex {
+    fn clear(&mut self) {
+        self.by_item.clear();
+        self.wildcards.clear();
+        self.compiled_by_slot.clear();
+        self.visited.clear();
+        self.visit_gen = 0;
+    }
+
+    fn insert(&mut self, slot_id: u32, compiled: Arc<predicate::CompiledInventoryPredicate>) {
+        debug_assert_eq!(self.compiled_by_slot.len(), slot_id as usize);
+        match &compiled.index_key {
+            predicate::InventoryIndexKey::Unsatisfiable => {}
+            predicate::InventoryIndexKey::Items(ids) => {
+                for &id in ids {
+                    self.by_item.entry(id).or_default().push(slot_id);
+                }
+            }
+            predicate::InventoryIndexKey::Wildcard => {
+                self.wildcards.push(slot_id);
+            }
+        }
+        self.compiled_by_slot.push(compiled);
+    }
+
+    fn next_generation(&mut self, slot_count: usize) -> u32 {
+        if self.visited.len() < slot_count {
+            self.visited.resize(slot_count, 0);
+        }
+        self.visit_gen = self.visit_gen.wrapping_add(1);
+        if self.visit_gen == 0 {
+            self.visited.fill(0);
+            self.visit_gen = 1;
+        }
+        self.visit_gen
+    }
+}
+
+#[derive(Default)]
+struct RecipeListenerIndex {
+    by_recipe: FxHashMap<Arc<str>, Vec<u32>>,
+    wildcards: Vec<u32>,
+}
+
+impl RecipeListenerIndex {
+    fn clear(&mut self) {
+        self.by_recipe.clear();
+        self.wildcards.clear();
+    }
+
+    fn insert(&mut self, slot_id: u32, key: &RecipeIndexKey) {
+        match key {
+            RecipeIndexKey::Unsatisfiable => {}
+            RecipeIndexKey::Recipes(recipes) => {
+                for recipe in recipes {
+                    self.by_recipe
+                        .entry(recipe.clone())
+                        .or_default()
+                        .push(slot_id);
+                }
+            }
+            RecipeIndexKey::Wildcard => {
+                self.wildcards.push(slot_id);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct ListenerIndices {
+    positions: FxHashMap<&'static str, TriggerSlotIndex>,
+    inventory: InventoryListenerIndex,
+    recipe_unlocked: RecipeListenerIndex,
+}
+
+impl ListenerIndices {
+    fn clear(&mut self) {
+        self.positions.clear();
+        self.inventory.clear();
+        self.recipe_unlocked.clear();
+    }
+
+    fn register(
+        &mut self,
+        active_listeners: &mut HashMap<&'static str, Vec<ActiveCriterionListener>>,
+        advancement: &'static Advancement,
+        criterion_def: &'static pumpkin_data::advancement_data::AdvancementCriterion,
+    ) {
+        let trigger = criterion_def.trigger;
+        let slot_index = self.positions.entry(trigger).or_default();
+        if let Some(&slot_id) = slot_index
+            .key_to_slot
+            .get(&(advancement, criterion_def.name))
+        {
+            if slot_index.pos_by_slot[slot_id as usize] != u32::MAX {
+                return;
+            }
+            let conditions = VANILLA_CRITERIA_CACHE
+                .get(&(advancement, criterion_def.name))
+                .map_or_else(
+                    || {
+                        Arc::new(predicate::CriterionConditions::from(
+                            criterion_def.conditions,
+                        ))
+                    },
+                    |cached| cached.conditions.clone(),
+                );
+            let list = active_listeners.entry(trigger).or_default();
+            let pos = list.len() as u32;
+            list.push(ActiveCriterionListener {
+                advancement,
+                criterion: criterion_def.name,
+                conditions,
+            });
+            slot_index.pos_by_slot[slot_id as usize] = pos;
+            slot_index.slot_by_pos.push(slot_id);
+            return;
+        }
+
+        let (conditions, inventory_compiled, recipe_key) = VANILLA_CRITERIA_CACHE
+            .get(&(advancement, criterion_def.name))
+            .map_or_else(
+                || {
+                    let cond = Arc::new(predicate::CriterionConditions::from(
+                        criterion_def.conditions,
+                    ));
+                    let inv = (trigger == INVENTORY_CHANGED_TRIGGER)
+                        .then(|| Arc::new(predicate::CompiledInventoryPredicate::compile(&cond)));
+                    let rec = (trigger == RECIPE_UNLOCKED_TRIGGER)
+                        .then(|| RecipeIndexKey::from_conditions(&cond));
+                    (cond, inv, rec)
+                },
+                |cached| {
+                    (
+                        cached.conditions.clone(),
+                        cached.inventory_compiled.clone(),
+                        cached.recipe_key.clone(),
+                    )
+                },
+            );
+
+        let list = active_listeners.entry(trigger).or_default();
+        let pos = list.len() as u32;
+        list.push(ActiveCriterionListener {
+            advancement,
+            criterion: criterion_def.name,
+            conditions,
+        });
+
+        let slot_id = slot_index.pos_by_slot.len() as u32;
+        slot_index.pos_by_slot.push(pos);
+        slot_index.slot_by_pos.push(slot_id);
+        slot_index
+            .key_to_slot
+            .insert((advancement, criterion_def.name), slot_id);
+
+        if let Some(compiled) = inventory_compiled {
+            self.inventory.insert(slot_id, compiled);
+        }
+        if let Some(key) = recipe_key {
+            self.recipe_unlocked.insert(slot_id, &key);
+        }
+    }
+
+    fn unregister(
+        &mut self,
+        active_listeners: &mut HashMap<&'static str, Vec<ActiveCriterionListener>>,
+        trigger: &'static str,
+        advancement: &'static Advancement,
+        criterion: &'static str,
+    ) {
+        let Some(slot_index) = self.positions.get_mut(trigger) else {
+            return;
+        };
+        let Some(&slot_id) = slot_index.key_to_slot.get(&(advancement, criterion)) else {
+            return;
+        };
+        let pos = slot_index.pos_by_slot[slot_id as usize];
+        if pos == u32::MAX {
+            return;
+        }
+        slot_index.pos_by_slot[slot_id as usize] = u32::MAX;
+
+        if let Some(list) = active_listeners.get_mut(trigger) {
+            let pos = pos as usize;
+            list.swap_remove(pos);
+            slot_index.slot_by_pos.swap_remove(pos);
+            if pos < list.len() {
+                let moved_slot = slot_index.slot_by_pos[pos];
+                slot_index.pos_by_slot[moved_slot as usize] = pos as u32;
+            }
+        }
+    }
+}
 
 /// Manages a player's collection of advancements.
 ///
@@ -247,7 +509,9 @@ pub struct PlayerAdvancement {
     /// A weak reference to the player who owns these advancements.
     pub player: Weak<Player>,
     /// Active criteria listeners keyed by trigger identifier (e.g. `minecraft:inventory_changed`).
+    /// Mutate only through `PlayerAdvancement` methods so `listener_indices` stays in sync.
     pub active_listeners: HashMap<&'static str, Vec<ActiveCriterionListener>>,
+    listener_indices: ListenerIndices,
 }
 
 /// The state changes produced by awarding an advancement criterion.
@@ -303,6 +567,7 @@ impl PlayerAdvancement {
             progress_changed: HashSet::default(),
             last_selected_tab: None,
             active_listeners: HashMap::default(),
+            listener_indices: ListenerIndices::default(),
         };
         pa.register_all_listeners();
         pa
@@ -313,9 +578,14 @@ impl PlayerAdvancement {
         self.player = Arc::downgrade(player);
     }
 
+    fn clear_listener_indices(&mut self) {
+        self.active_listeners.clear();
+        self.listener_indices.clear();
+    }
+
     /// Registers active listeners for all incomplete criteria across all advancements.
     pub fn register_all_listeners(&mut self) {
-        self.active_listeners.clear();
+        self.clear_listener_indices();
         for node in &ADVANCEMENT_TREE.nodes_vector {
             self.register_listeners(node.value);
         }
@@ -327,47 +597,25 @@ impl PlayerAdvancement {
             return;
         }
         if let Some(progress) = self.progress.map.get(advancement) {
-            if !progress.is_done() {
-                for criterion_def in advancement.criteria_definitions {
-                    if !progress.is_criterion_done(criterion_def.name) {
-                        let conditions = VANILLA_CONDITIONS_CACHE
-                            .get(&(advancement, criterion_def.name))
-                            .cloned()
-                            .unwrap_or_else(|| {
-                                Arc::new(predicate::CriterionConditions::from(
-                                    criterion_def.conditions,
-                                ))
-                            });
-                        self.active_listeners
-                            .entry(criterion_def.trigger)
-                            .or_default()
-                            .push(ActiveCriterionListener {
-                                advancement,
-                                criterion: criterion_def.name,
-                                conditions,
-                            });
-                    }
+            if progress.is_done() {
+                return;
+            }
+            for criterion_def in advancement.criteria_definitions {
+                if !progress.is_criterion_done(criterion_def.name) {
+                    self.listener_indices.register(
+                        &mut self.active_listeners,
+                        advancement,
+                        criterion_def,
+                    );
                 }
             }
         } else {
-            // Not in progress map means 0 criteria completed: register all criteria
             for criterion_def in advancement.criteria_definitions {
-                let conditions = VANILLA_CONDITIONS_CACHE
-                    .get(&(advancement, criterion_def.name))
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        Arc::new(predicate::CriterionConditions::from(
-                            criterion_def.conditions,
-                        ))
-                    });
-                self.active_listeners
-                    .entry(criterion_def.trigger)
-                    .or_default()
-                    .push(ActiveCriterionListener {
-                        advancement,
-                        criterion: criterion_def.name,
-                        conditions,
-                    });
+                self.listener_indices.register(
+                    &mut self.active_listeners,
+                    advancement,
+                    criterion_def,
+                );
             }
         }
     }
@@ -379,12 +627,13 @@ impl PlayerAdvancement {
         };
         let adv_done = progress.is_done();
         for criterion_def in advancement.criteria_definitions {
-            if (adv_done || progress.is_criterion_done(criterion_def.name))
-                && let Some(listeners) = self.active_listeners.get_mut(criterion_def.trigger)
-            {
-                listeners.retain(|l| {
-                    !(l.advancement == advancement && l.criterion == criterion_def.name)
-                });
+            if adv_done || progress.is_criterion_done(criterion_def.name) {
+                self.listener_indices.unregister(
+                    &mut self.active_listeners,
+                    criterion_def.trigger,
+                    advancement,
+                    criterion_def.name,
+                );
             }
         }
     }
@@ -396,14 +645,133 @@ impl PlayerAdvancement {
         criterion: &str,
     ) {
         if let Some(criterion_def) = advancement.get_criterion(criterion) {
-            if let Some(listeners) = self.active_listeners.get_mut(criterion_def.trigger) {
-                listeners.retain(|l| !(l.advancement == advancement && l.criterion == criterion));
-            }
-        } else {
-            for listeners in self.active_listeners.values_mut() {
-                listeners.retain(|l| !(l.advancement == advancement && l.criterion == criterion));
+            self.listener_indices.unregister(
+                &mut self.active_listeners,
+                criterion_def.trigger,
+                advancement,
+                criterion_def.name,
+            );
+        }
+    }
+
+    pub(crate) fn match_inventory_changed(
+        &mut self,
+        held_item_ids: &[u16],
+        inventory: &[predicate::IndexedInventoryItem<'_>],
+        slots_full: usize,
+        slots_empty: usize,
+        slots_occupied: usize,
+    ) -> Vec<(&'static Advancement, &'static str)> {
+        let Some(listeners) = self.active_listeners.get(INVENTORY_CHANGED_TRIGGER) else {
+            return Vec::new();
+        };
+        if listeners.is_empty() {
+            return Vec::new();
+        }
+        let Some(slot_index) = self
+            .listener_indices
+            .positions
+            .get(INVENTORY_CHANGED_TRIGGER)
+        else {
+            return Vec::new();
+        };
+
+        let generation = self
+            .listener_indices
+            .inventory
+            .next_generation(slot_index.pos_by_slot.len());
+        let mut matched = Vec::new();
+
+        let eval_bucket =
+            |bucket: &[u32],
+             visited: &mut [u32],
+             compiled_by_slot: &[Arc<predicate::CompiledInventoryPredicate>],
+             matched: &mut Vec<(&'static Advancement, &'static str)>| {
+                for &slot_id in bucket {
+                    let slot_id = slot_id as usize;
+                    let pos = slot_index.pos_by_slot[slot_id];
+                    if pos == u32::MAX || visited[slot_id] == generation {
+                        continue;
+                    }
+                    visited[slot_id] = generation;
+                    let listener = &listeners[pos as usize];
+                    if compiled_by_slot[slot_id].matches(
+                        &listener.conditions,
+                        held_item_ids,
+                        inventory,
+                        slots_full,
+                        slots_empty,
+                        slots_occupied,
+                    ) {
+                        matched.push((listener.advancement, listener.criterion));
+                    }
+                }
+            };
+
+        let index = &mut self.listener_indices.inventory;
+        eval_bucket(
+            &index.wildcards,
+            &mut index.visited,
+            &index.compiled_by_slot,
+            &mut matched,
+        );
+        for &item_id in held_item_ids {
+            if let Some(bucket) = index.by_item.get(&item_id) {
+                eval_bucket(
+                    bucket,
+                    &mut index.visited,
+                    &index.compiled_by_slot,
+                    &mut matched,
+                );
             }
         }
+        matched
+    }
+
+    pub(crate) fn match_recipe_unlocked(
+        &self,
+        recipe_id: &str,
+    ) -> Vec<(&'static Advancement, &'static str)> {
+        let Some(listeners) = self.active_listeners.get(RECIPE_UNLOCKED_TRIGGER) else {
+            return Vec::new();
+        };
+        if listeners.is_empty() {
+            return Vec::new();
+        }
+        let Some(slot_index) = self.listener_indices.positions.get(RECIPE_UNLOCKED_TRIGGER) else {
+            return Vec::new();
+        };
+
+        let mut matched = Vec::new();
+        let clean_recipe = recipe_id.strip_prefix("minecraft:").unwrap_or(recipe_id);
+
+        let eval_bucket =
+            |bucket: &[u32], matched: &mut Vec<(&'static Advancement, &'static str)>| {
+                for &slot_id in bucket {
+                    let pos = slot_index.pos_by_slot[slot_id as usize];
+                    if pos == u32::MAX {
+                        continue;
+                    }
+                    let listener = &listeners[pos as usize];
+                    let ok = match listener.conditions.as_ref() {
+                        predicate::CriterionConditions::RecipeUnlocked(pred) => {
+                            pred.matches(recipe_id)
+                        }
+                        predicate::CriterionConditions::Custom { .. } => true,
+                        _ => false,
+                    };
+                    if ok {
+                        matched.push((listener.advancement, listener.criterion));
+                    }
+                }
+            };
+
+        let index = &self.listener_indices.recipe_unlocked;
+        eval_bucket(&index.wildcards, &mut matched);
+        if let Some(bucket) = index.by_recipe.get(clean_recipe) {
+            eval_bucket(bucket, &mut matched);
+        }
+        matched
     }
 
     /// Returns whether advancement saving is enabled for this player.
@@ -415,7 +783,7 @@ impl PlayerAdvancement {
 
     ///reload the advancements from the file
     pub fn reload(&mut self) -> Result<(), AdvancementDataError> {
-        self.active_listeners.clear();
+        self.clear_listener_indices();
         self.progress.clear();
         self.visible.clear();
         self.roots_to_update.clear();
@@ -1197,5 +1565,168 @@ mod tests {
             .iter()
             .any(|l| l.advancement == Advancement::STORY_ROOT && l.criterion == "crafting_table");
         assert!(has_crafting_table_again);
+    }
+
+    fn assert_inventory_parity(
+        pa: &mut PlayerAdvancement,
+        items: &[(&pumpkin_data::item::Item, u32)],
+    ) {
+        let mut held_ids = Vec::new();
+        let mut indexed = Vec::new();
+        let mut raw = Vec::new();
+        let mut slots_full = 0usize;
+        for &(item, count) in items {
+            if !held_ids.contains(&item.id) {
+                held_ids.push(item.id);
+            }
+            if count >= 64 {
+                slots_full += 1;
+            }
+            indexed.push(predicate::IndexedInventoryItem {
+                item_id: item.id,
+                key: item.registry_key,
+                count,
+                enchantments: &[],
+            });
+            raw.push((item.registry_key, count, &[][..]));
+        }
+        let slots_occupied = items.len();
+        let slots_empty = 36usize.saturating_sub(slots_occupied);
+
+        let mut expected: Vec<_> = pa
+            .active_listeners
+            .get(INVENTORY_CHANGED_TRIGGER)
+            .unwrap()
+            .iter()
+            .filter(|l| match l.conditions.as_ref() {
+                predicate::CriterionConditions::InventoryChanged(p) => {
+                    p.matches(&raw, slots_full, slots_empty, slots_occupied)
+                }
+                predicate::CriterionConditions::Custom { .. } => true,
+                _ => false,
+            })
+            .map(|l| (l.advancement.id.to_string(), l.criterion))
+            .collect();
+        expected.sort();
+
+        let mut actual: Vec<_> = pa
+            .match_inventory_changed(&held_ids, &indexed, slots_full, slots_empty, slots_occupied)
+            .into_iter()
+            .map(|(adv, crit)| (adv.id.to_string(), crit))
+            .collect();
+        let actual_len = actual.len();
+        actual.sort();
+        actual.dedup();
+        assert_eq!(actual.len(), actual_len, "duplicate inventory matches");
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn indexed_inventory_matching_matches_linear_scan() {
+        use pumpkin_data::item::Item;
+
+        let temp_dir = tempdir().unwrap();
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true));
+        let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
+
+        assert_inventory_parity(&mut pa, &[]);
+        assert_inventory_parity(&mut pa, &[(&Item::COBBLESTONE, 1)]);
+        assert_inventory_parity(
+            &mut pa,
+            &[
+                (&Item::OAK_LOG, 1),
+                (&Item::OAK_PLANKS, 4),
+                (&Item::SPRUCE_PLANKS, 4),
+            ],
+        );
+        assert_inventory_parity(
+            &mut pa,
+            &[
+                (&Item::DIAMOND, 64),
+                (&Item::IRON_INGOT, 12),
+                (&Item::CRAFTING_TABLE, 1),
+                (&Item::WHITE_WOOL, 3),
+                (&Item::BLACKSTONE, 16),
+                (&Item::GOLD_INGOT, 5),
+                (&Item::WHEAT, 20),
+                (&Item::STICK, 32),
+            ],
+        );
+
+        let matched = pa.match_inventory_changed(
+            &[Item::COBBLESTONE.id],
+            &[predicate::IndexedInventoryItem {
+                item_id: Item::COBBLESTONE.id,
+                key: Item::COBBLESTONE.registry_key,
+                count: 1,
+                enchantments: &[],
+            }],
+            0,
+            35,
+            1,
+        );
+        assert!(!matched.is_empty());
+        let initial_slots = pa
+            .listener_indices
+            .positions
+            .get(INVENTORY_CHANGED_TRIGGER)
+            .unwrap()
+            .pos_by_slot
+            .len();
+        for (adv, crit) in &matched {
+            let _ = pa.award(adv, crit);
+        }
+        assert_inventory_parity(&mut pa, &[(&Item::COBBLESTONE, 1)]);
+
+        for (adv, crit) in &matched {
+            let _ = pa.revoke(adv, crit);
+        }
+        assert_eq!(
+            pa.listener_indices
+                .positions
+                .get(INVENTORY_CHANGED_TRIGGER)
+                .unwrap()
+                .pos_by_slot
+                .len(),
+            initial_slots,
+            "re-registering revoked criteria must reuse existing slot ids"
+        );
+        assert_inventory_parity(&mut pa, &[(&Item::COBBLESTONE, 1)]);
+    }
+
+    #[test]
+    fn indexed_recipe_matching_matches_linear_scan() {
+        let temp_dir = tempdir().unwrap();
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true));
+        let pa = PlayerAdvancement::new(manager, Uuid::new_v4());
+
+        for recipe in [
+            "minecraft:oak_planks",
+            "oak_planks",
+            "minecraft:stick",
+            "minecraft:nonexistent_recipe",
+        ] {
+            let mut expected: Vec<_> = pa
+                .active_listeners
+                .get(RECIPE_UNLOCKED_TRIGGER)
+                .unwrap()
+                .iter()
+                .filter(|l| match l.conditions.as_ref() {
+                    predicate::CriterionConditions::RecipeUnlocked(p) => p.matches(recipe),
+                    predicate::CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                })
+                .map(|l| (l.advancement.id.to_string(), l.criterion))
+                .collect();
+            expected.sort();
+
+            let mut actual: Vec<_> = pa
+                .match_recipe_unlocked(recipe)
+                .into_iter()
+                .map(|(adv, crit)| (adv.id.to_string(), crit))
+                .collect();
+            actual.sort();
+            assert_eq!(actual, expected, "recipe mismatch for {recipe}");
+        }
     }
 }
