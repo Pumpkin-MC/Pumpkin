@@ -5009,7 +5009,7 @@ impl World {
         position: &BlockPos,
         block_state_id: BlockStateId,
         flags: BlockFlags,
-        condition: impl Fn(BlockStateId) -> bool,
+        condition: impl FnOnce(BlockStateId) -> bool,
     ) -> Option<BlockStateId> {
         if !self.is_in_build_limit(*position) {
             return None;
@@ -5050,7 +5050,7 @@ impl World {
         &self,
         position: &BlockPos,
         block_state_id: BlockStateId,
-        condition: impl Fn(BlockStateId) -> bool,
+        condition: impl FnOnce(BlockStateId) -> bool,
     ) -> Option<BlockChange> {
         self.write_block_state_checked(position, block_state_id, condition, |_| true)
     }
@@ -5059,7 +5059,7 @@ impl World {
         &self,
         position: &BlockPos,
         block_state_id: BlockStateId,
-        condition: impl Fn(BlockStateId) -> bool,
+        condition: impl FnOnce(BlockStateId) -> bool,
         matches_heart: impl Fn(Option<&Arc<dyn BlockEntity>>) -> bool,
     ) -> Option<BlockChange> {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
@@ -6541,11 +6541,12 @@ impl World {
         chunk_data_nbt: Option<&NbtCompound>,
     ) -> Option<NbtCompound> {
         let chunk_data_nbt = chunk_data_nbt?;
-        // Spawner client tags omit the potentials and other persistent configuration.
+        // Spawner and vault client tags omit persistent server data.
         if matches!(
             block_entity.resource_location(),
             crate::block::entities::mob_spawner::MobSpawnerBlockEntity::ID
                 | crate::block::entities::trial_spawner::TrialSpawnerBlockEntity::ID
+                | crate::block::entities::vault::VaultBlockEntity::ID
         ) {
             return Some(block_entity_nbt(block_entity));
         }
