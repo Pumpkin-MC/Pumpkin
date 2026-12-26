@@ -731,6 +731,183 @@ mod tests {
         Ok(())
     }
 
+    fn place_vault(player: &Arc<Player>, ominous: bool) -> BlockPos {
+        use pumpkin_data::block_properties::VaultLikeProperties;
+        let world = player.world();
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        let mut props = VaultLikeProperties::default(&Block::VAULT);
+        props.ominous = ominous;
+        world.set_block_state(
+            &pos,
+            props.to_state_id(&Block::VAULT),
+            BlockFlags::NOTIFY_ALL,
+        );
+        player.set_client_loaded(true);
+        player.permission_lvl.store(PermissionLvl::Four);
+        player.teleport(Vector3::new(8.5, 64.0, 10.5), None, None, player.world());
+        pos
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn vault_preview_does_not_replace_the_reward_table()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::{VaultLikeProperties, VaultState};
+        use pumpkin_nbt::NbtCompound;
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "VaultPreview")?;
+        let pos = place_vault(&player, true);
+        let client = player.client.java().ok_or("missing Java client")?;
+        let mut packet = use_on_top(pos);
+        packet.hand = VarInt(1);
+        let key = ItemStack::new(1, &Item::OMINOUS_TRIAL_KEY);
+        player.inventory.set_stack_in_hand(Hand::Left, key.clone());
+        let mut config = NbtCompound::new();
+        config.put_compound("key_item", key.to_nbt().ok_or("missing key")?);
+        config.put_string(
+            "override_loot_table_to_display",
+            "minecraft:blocks/poppy".into(),
+        );
+        let mut nbt = NbtCompound::new();
+        for (table, mode, expected) in [
+            (
+                "minecraft:blocks/vault",
+                pumpkin_util::GameMode::Survival,
+                VaultState::Active,
+            ),
+            (
+                "minecraft:chests/trial_chambers/reward_ominous",
+                pumpkin_util::GameMode::Creative,
+                VaultState::Unlocking,
+            ),
+        ] {
+            player.gamemode.store(mode);
+            config.put_string("loot_table", table.into());
+            nbt.put_compound("config", config.clone());
+            world.load_block_entity_nbt(pos, &nbt).ok_or("load vault")?;
+            let vault = world.get_block_entity(&pos).ok_or("vault")?;
+            world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .world_age = 20;
+            vault.tick(&world);
+            let update = vault.chunk_data_nbt().ok_or("missing update")?;
+            assert_eq!(
+                update
+                    .get_compound("shared_data")
+                    .and_then(|data| data.get_compound("display_item"))
+                    .and_then(|item| item.get_string("id")),
+                Some("minecraft:poppy")
+            );
+            client.handle_use_item_on(&player, &packet, &server)?;
+            assert_eq!(
+                VaultLikeProperties::from_state_id(world.get_block_state_id(&pos)).vault_state,
+                expected
+            );
+            assert!(player.inventory.off_hand_item().are_equal(&key));
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn vault_fail_sound_cooldown_and_successful_key_statistics()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{packet::clientbound::play::SOUND, sound::Sound};
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "VaultUser")?;
+        let (other, _peer) = test_support::java_sound_recipient(&server, &world, "NextUser")?;
+        let pos = place_vault(&player, false);
+        other.get_entity().set_pos(Vector3::new(10.5, 64.0, 8.5));
+        let client = player.client.java().ok_or("missing Java client")?;
+        let vault = world.get_block_entity(&pos).ok_or("missing vault")?;
+        let age = |time| {
+            world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .world_age = time;
+        };
+        age(20);
+        vault.tick(&world);
+        let use_item = || client.handle_use_item_on(&player, &use_on_top(pos), &server);
+        player
+            .inventory()
+            .set_stack(0, ItemStack::new(1, &Item::EMERALD));
+        for time in [20, 34, 35] {
+            age(time);
+            use_item()?;
+        }
+        assert_eq!(
+            player.get_stat(StatisticCategory::Used, i32::from(Item::EMERALD.id)),
+            0
+        );
+        player
+            .inventory()
+            .set_stack(0, ItemStack::new(2, &Item::TRIAL_KEY));
+        use_item()?;
+        assert_eq!(player.inventory().held_item().item_count, 1);
+        let saved = world.get_block_entity_nbt(&pos).ok_or("vault save")?;
+        let count = saved
+            .get_compound("server_data")
+            .and_then(|data| data.get_list("items_to_eject"))
+            .ok_or("no rewards")?
+            .len();
+        for i in 0..=count + 1 {
+            age(49 + 20 * i as i64);
+            vault.tick(&world);
+        }
+        let saved = world.get_block_entity_nbt(&pos).ok_or("completed vault")?;
+        world.load_block_entity_nbt(pos, &saved).ok_or("reload")?;
+        use_item()?;
+        assert_eq!(player.inventory().held_item().item_count, 1);
+        assert_eq!(
+            player.get_stat(StatisticCategory::Used, i32::from(Item::TRIAL_KEY.id)),
+            1
+        );
+
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        assert!(client.try_send_packet(&CKeepAlive::new(42)));
+        let packets =
+            test_support::read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 42)
+                .await?;
+        let mut sounds = Vec::new();
+        for packet in packets.iter().filter(|packet| packet.id == SOUND.0) {
+            let mut payload = packet.payload.as_ref();
+            let id = payload.get_var_int()?.0 - 1;
+            payload.get_var_int()?;
+            sounds.push((id, (&payload[16..]).get_f32_be()?));
+        }
+        let fail = (Sound::BlockVaultInsertItemFail as i32, 1.0);
+        assert_eq!(sounds.len(), count + 6);
+        assert_eq!(&sounds[..2], &[fail, fail]);
+        assert_eq!(sounds[2], (Sound::BlockVaultInsertItem as i32, 1.0));
+        assert_eq!(sounds[3], (Sound::BlockVaultOpenShutter as i32, 1.0));
+        let ejections = &sounds[4..4 + count];
+        assert!(
+            ejections
+                .iter()
+                .all(|(id, _)| *id == Sound::BlockVaultEjectItem as i32)
+        );
+        assert_eq!(ejections.first().map(|s| s.1), Some(0.8));
+        assert!(ejections.windows(2).all(|pair| pair[0].1 < pair[1].1));
+        assert_eq!(ejections.last().map(|s| s.1), Some(1.2));
+        assert_eq!(
+            sounds[4 + count],
+            (Sound::BlockVaultCloseShutter as i32, 1.0)
+        );
+        assert_eq!(
+            sounds[5 + count],
+            (Sound::BlockVaultRejectRewardedPlayer as i32, 1.0)
+        );
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pot_insertion_counts_only_accepted_items_and_never_breaks_tools()
     -> Result<(), Box<dyn std::error::Error>> {
