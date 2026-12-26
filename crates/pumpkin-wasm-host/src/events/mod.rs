@@ -69,8 +69,8 @@ fn take_event_resource<T: crate::state::FromResource>(
         return Err(wasmtime::Error::msg("expected an owned event resource"));
     }
     // ResourceTable::delete removes the entry before checking its type.
-    state.get(&resource)?;
-    state.take(resource)
+    state.get_unchecked(&resource)?;
+    state.take_unchecked(resource)
 }
 
 fn take_event(

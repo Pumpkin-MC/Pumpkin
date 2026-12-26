@@ -1,14 +1,18 @@
 use crate::LockIgnorePoison;
 use crate::plugin::WasmPlugin;
 use crate::pumpkin;
+use crate::pumpkin::plugin::common::Position as WitPosition;
 use crate::pumpkin::plugin::game_rules::{
     GameRule as WitGameRule, GameRuleValue as WitGameRuleValue,
 };
 use crate::state::ChunkBuffer;
+use crate::state::PluginHostState;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 use pumpkin_plugin_host::world::{BiomeIndex, GeneratorBackend, World};
+use pumpkin_util::math::position::BlockPos;
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
+use wasmtime::component::Resource;
 
 impl From<WitGameRule> for GameRule {
     fn from(rule: WitGameRule) -> Self {
@@ -258,6 +262,35 @@ impl GeneratorBackend for WasmPlugin {
         )
         .map_err(|err| err.to_string())?;
         Ok(Arc::new(worker))
+    }
+}
+
+pub(crate) const fn position_block(pos: WitPosition) -> BlockPos {
+    BlockPos::new(
+        pos.0.floor() as i32,
+        pos.1.floor() as i32,
+        pos.2.floor() as i32,
+    )
+}
+
+pub(crate) fn explosion_bounds(pos: WitPosition, power: f32) -> (BlockPos, BlockPos) {
+    let radius = f64::from(power.max(0.0)) * 2.0 + 17.0;
+    (
+        position_block((pos.0 - radius, pos.1 - radius, pos.2 - radius)),
+        position_block((pos.0 + radius, pos.1 + radius, pos.2 + radius)),
+    )
+}
+
+pub(crate) fn add_spawned_entity(
+    state: &mut PluginHostState,
+    entity: Arc<dyn pumpkin_core::entity::EntityBase>,
+    registered: bool,
+) -> wasmtime::Result<Resource<pumpkin::plugin::world::Entity>> {
+    if registered && state.regional() {
+        let owner = crate::ownership::ResourceOwner::spawned_entity(&entity);
+        state.add_with_owner(entity, owner)
+    } else {
+        state.add(entity)
     }
 }
 

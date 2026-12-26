@@ -12,7 +12,6 @@ use pumpkin_core::{
         item::ItemEntity,
         mob::spawn::{EntitySpawnReason, finalize_spawn},
     },
-    plugin::player::player_teleport::TeleportCause,
     server::Server,
     world::{World as CoreWorld, explosion::ExplosionInteraction as InternalExplosionInteraction},
 };
@@ -391,11 +390,14 @@ impl EntityHandle {
         }
     }
 
+    /// Requests a teleport. A move to another region may run after this callback
+    /// returns. A plugin can cancel the move before the entity changes position.
     #[api(blocking)]
-    pub fn teleport(&self, pos: Position, world_ref: World) -> HostResult<()> {
+    pub fn teleport(&self, pos: Position, world_ref: World) -> HostResult<(), String> {
         self.teleport_inner(pos, None, None, world_ref)
     }
 
+    /// Requests the same move as `teleport`, with a new yaw and pitch.
     #[api(blocking)]
     pub fn teleport_with_rotation(
         &self,
@@ -403,7 +405,7 @@ impl EntityHandle {
         yaw: f32,
         pitch: f32,
         world_ref: World,
-    ) -> HostResult<()> {
+    ) -> HostResult<(), String> {
         self.teleport_inner(pos, Some(yaw), Some(pitch), world_ref)
     }
 
@@ -655,14 +657,18 @@ impl EntityHandle {
         self.0.get_eye_pos().into()
     }
 
-    #[must_use]
-    pub fn get_nearby_entities(&self, x: f64, y: f64, z: f64) -> Vec<Entity> {
+    pub fn get_nearby_entities(&self, x: f64, y: f64, z: f64) -> HostResult<Vec<Entity>, String> {
         let pos = self.0.get_entity().pos.load();
         let box_range = InternalBoundingBox::new(
             Vector3::new(pos.x - x, pos.y - y, pos.z - z),
             Vector3::new(pos.x + x, pos.y + y, pos.z + z),
         );
         let world = self.0.get_entity().world.load_full();
+        crate::routing::check_area(
+            &world,
+            InternalBlockPos::floored_v(box_range.min),
+            InternalBlockPos::floored_v(box_range.max),
+        )?;
         let mut added = HashSet::from([self.0.get_entity().entity_id]);
 
         let mut result = Vec::new();
@@ -677,7 +683,7 @@ impl EntityHandle {
                 result.push(player);
             }
         }
-        result
+        Ok(result)
     }
 
     #[must_use]
@@ -685,17 +691,24 @@ impl EntityHandle {
         self.0.get_entity().get_vehicle()
     }
 
+    /// In regional mode, a task changing a mount needs access to both vehicles
+    /// and the affected passengers. Otherwise the host skips the change.
     #[api(blocking)]
     pub fn set_vehicle(&self, vehicle: Option<Entity>) {
+        let regional = crate::routing::regional(&self.0.get_entity().world.load());
         if let Some(current_vehicle) = self.0.get_entity().get_vehicle() {
+            if regional
+                && !can_change_vehicle(self.0.as_ref(), Some(&current_vehicle), vehicle.as_ref())
+            {
+                return;
+            }
             current_vehicle
                 .get_entity()
                 .remove_passenger(self.0.get_entity().entity_id);
         }
         if let Some(vehicle) = vehicle {
-            vehicle
-                .get_entity()
-                .add_passenger(Arc::clone(&vehicle), Arc::clone(&self.0));
+            // Dismount listeners can change the rider and the new vehicle's passengers.
+            Self(vehicle).add_passenger(Arc::clone(&self.0));
         }
     }
 
@@ -710,8 +723,19 @@ impl EntityHandle {
         passengers.iter().map(Arc::clone).collect()
     }
 
+    /// Also requires access to the passenger's current vehicle and any riders
+    /// affected by the mount.
     #[api(blocking)]
     pub fn add_passenger(&self, passenger: Entity) {
+        if crate::routing::regional(&self.0.get_entity().world.load())
+            && !can_change_vehicle(
+                passenger.as_ref(),
+                passenger.get_entity().get_vehicle().as_ref(),
+                Some(&self.0),
+            )
+        {
+            return;
+        }
         self.0
             .get_entity()
             .add_passenger(Arc::clone(&self.0), passenger);
@@ -727,19 +751,19 @@ impl EntityHandle {
         self.0.get_entity().remove_passenger(passenger_id);
     }
 
+    /// In regional mode, the host checks access to every rider before ejecting any.
     #[api(blocking)]
     pub fn eject_passengers(&self) {
-        let passenger_ids: Vec<i32> = self
-            .0
-            .get_entity()
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .map(|passenger| passenger.get_entity().entity_id)
-            .collect();
-        for passenger_id in passenger_ids {
-            self.0.get_entity().remove_passenger(passenger_id);
+        let passengers = self.get_passengers();
+        if crate::routing::regional(&self.0.get_entity().world.load())
+            && !passengers.iter().all(can_access_mount_entity)
+        {
+            return;
+        }
+        for passenger in passengers {
+            self.0
+                .get_entity()
+                .remove_passenger(passenger.get_entity().entity_id);
         }
     }
 
@@ -847,58 +871,64 @@ impl EntityHandle {
     }
 
     /// Performs a raycast from the entity's eye position in its looking direction.
-    #[must_use]
-    pub fn raycast(&self, max_distance: f64, fluid_handling: bool) -> Option<RaycastResult> {
+    pub fn raycast(
+        &self,
+        max_distance: f64,
+        fluid_handling: bool,
+    ) -> HostResult<Option<RaycastResult>, String> {
         let start = self.0.get_eye_pos();
         let direction = self.0.get_looking_vector();
         let end = start + direction * max_distance;
         let world = self.0.get_entity().world.load_full();
 
-        world
+        crate::routing::check_trace(&world, start, end)?;
+        Ok(world
             .ray_trace_block(start, end, fluid_handling)
             .map(|(pos, face, _)| RaycastResult {
                 pos: pos.into(),
                 face: face.into(),
-            })
+            }))
     }
 
     /// Performs a ray-trace from the entity's eye position in its looking direction to find the targeted block.
-    #[must_use]
     pub fn ray_trace_block(
         &self,
         max_distance: f64,
         include_fluids: bool,
-    ) -> Option<RayTraceBlockResult> {
+    ) -> HostResult<Option<RayTraceBlockResult>, String> {
         let start = self.0.get_eye_pos();
         let direction = self.0.get_looking_vector();
         let end = start + direction * max_distance;
         let world = self.0.get_entity().world.load_full();
 
-        world
+        crate::routing::check_trace(&world, start, end)?;
+        Ok(world
             .ray_trace_block(start, end, include_fluids)
-            .map(Into::into)
+            .map(Into::into))
     }
 
     /// Performs a ray-trace from the entity's eye position in its looking direction to find the targeted entity.
-    #[must_use]
-    pub fn ray_trace_entity(&self, max_distance: f64) -> Option<RayTraceEntityResult> {
+    pub fn ray_trace_entity(
+        &self,
+        max_distance: f64,
+    ) -> HostResult<Option<RayTraceEntityResult>, String> {
         let start = self.0.get_eye_pos();
         let direction = self.0.get_looking_vector();
         let end = start + direction * max_distance;
         let world = self.0.get_entity().world.load_full();
         let self_id = self.0.get_entity().entity_id;
 
-        world
+        crate::routing::check_trace(&world, start, end)?;
+        Ok(world
             .ray_trace_entities(start, end)
             .into_iter()
             .find(|(entity, _, _)| entity.get_entity().entity_id != self_id)
-            .map(Into::into)
+            .map(Into::into))
     }
 
     /// Returns the entity currently targeted in the looking direction within the specified distance.
-    #[must_use]
-    pub fn get_target_entity(&self, max_distance: f64) -> Option<Entity> {
-        self.ray_trace_entity(max_distance).map(|r| r.entity)
+    pub fn get_target_entity(&self, max_distance: f64) -> HostResult<Option<Entity>, String> {
+        Ok(self.ray_trace_entity(max_distance)?.map(|r| r.entity))
     }
 
     /// Sets a namespaced custom data value on this entity.
@@ -998,21 +1028,65 @@ impl EntityHandle {
     }
 }
 
+fn can_access_mount_entity(entity: &Entity) -> bool {
+    if let Err(error) = crate::routing::enter_entity(entity.get_entity()) {
+        tracing::warn!(
+            "Ignoring a mount change for entity {} ({error})",
+            entity.get_entity().entity_id
+        );
+        return false;
+    }
+    true
+}
+
+fn can_change_vehicle(
+    passenger: &dyn EntityBase,
+    previous: Option<&Entity>,
+    vehicle: Option<&Entity>,
+) -> bool {
+    if previous.is_some_and(|entity| !can_access_mount_entity(entity)) {
+        return false;
+    }
+    let Some(vehicle) = vehicle else {
+        return true;
+    };
+    // A baby piglin can ride a passenger on top of the requested hoglin.
+    let target = passenger.get_mob().map_or_else(
+        || Arc::clone(vehicle),
+        |mob| mob.resolve_ride_target(Arc::clone(vehicle)),
+    );
+    if !Arc::ptr_eq(vehicle, &target) && !can_access_mount_entity(&target) {
+        return false;
+    }
+    EntityHandle(target)
+        .get_passengers()
+        .iter()
+        .all(can_access_mount_entity)
+}
+
 impl EntityHandle {
-    fn teleport_inner(
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the WIT signature takes ownership"
+    )]
+    pub(crate) fn teleport_inner(
         &self,
         pos: Position,
         yaw: Option<f32>,
         pitch: Option<f32>,
         world: World,
-    ) -> HostResult<()> {
+    ) -> HostResult<(), String> {
         if self.0.get_player().is_none() && !Arc::ptr_eq(&self.0.get_entity().world.load(), &world)
         {
-            return Err("Cross-world teleport is not supported for non-player entities");
+            return Err("Cross-world teleport is not supported for non-player entities".into());
         }
-        self.0
-            .teleport_with_cause(pos.into(), yaw, pitch, world, TeleportCause::Plugin);
-        Ok(())
+        let pos = Vector3::from(pos);
+        if !pos.is_finite() {
+            return Err("Teleport position must be finite".into());
+        }
+        world
+            .request_plugin_teleport(self.0.clone(), pos, yaw, pitch)
+            .map_err(|err| err.to_string())
     }
 }
 
@@ -1121,8 +1195,8 @@ impl WorldHandle {
         Ok((Arc::clone(&self.0), Arc::downgrade(&chunk)))
     }
 
-    /// Deletes an unloaded chunk at the specified chunk coordinates from region storage on disk.
-    /// Returns `false` if the chunk is currently loaded or did not exist on disk.
+    /// Deletes an unloaded chunk and its saved entities. Returns `false` if the chunk
+    /// is missing, still in use, or the world shuts down before accepting the request.
     pub async fn delete_chunk(&self, x: i32, z: i32) -> bool {
         self.0.level.delete_chunk(Vector2::new(x, z)).await
     }
@@ -1139,36 +1213,36 @@ impl WorldHandle {
     }
 
     /// Sets whether the chunk at the specified chunk coordinates is force-loaded.
-    pub fn set_chunk_force_loaded(&self, x: i32, z: i32, forced: bool) {
-        let pos = Vector2::new(x, z);
-        let changed = {
-            let mut forced_chunks = self
-                .0
-                .forced_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if forced {
-                forced_chunks.insert(pos)
-            } else {
-                forced_chunks.remove(&pos)
+    pub fn set_chunk_force_loaded(&self, x: i32, z: i32, forced: bool) -> HostResult<(), String> {
+        self.0.level.coordinate_world_sync(|| {
+            let pos = Vector2::new(x, z);
+            let changed = {
+                let mut forced_chunks = self
+                    .0
+                    .forced_chunks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if forced {
+                    forced_chunks.insert(pos)
+                } else {
+                    forced_chunks.remove(&pos)
+                }
+            };
+            if changed {
+                let mut loading = self
+                    .0
+                    .level
+                    .chunk_loading
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if forced {
+                    loading.add_force_ticket(pos);
+                } else {
+                    loading.remove_force_ticket(pos);
+                }
+                loading.send_change();
             }
-        };
-        if changed {
-            let mut loading = self
-                .0
-                .level
-                .chunk_loading
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if forced {
-                loading.add_force_ticket(pos);
-            } else {
-                loading.remove_force_ticket(pos);
-            }
-            loading.send_change();
-            drop(loading);
-            self.0.update_active_chunks();
-        }
+        })
     }
 
     /// Returns the coordinates `(x, z)` of all force-loaded chunks in this world.
@@ -1376,16 +1450,18 @@ impl WorldHandle {
     }
 
     /// Sets the shared spawn location for this world.
-    pub fn set_spawn_location(&self, location: WorldSpawnLocation) {
-        let current_info = self.0.level_info.load();
-        let mut new_info = (**current_info).clone();
-        new_info.spawn_dimension = self.0.dimension.minecraft_name.to_string();
-        new_info.spawn_x = location.pos.x;
-        new_info.spawn_y = location.pos.y;
-        new_info.spawn_z = location.pos.z;
-        new_info.spawn_yaw = location.yaw;
-        new_info.spawn_pitch = location.pitch;
-        self.0.level_info.store(Arc::new(new_info));
+    pub fn set_spawn_location(&self, location: WorldSpawnLocation) -> HostResult<(), String> {
+        self.0.level.coordinate_world_sync(|| {
+            let current_info = self.0.level_info.load();
+            let mut new_info = (**current_info).clone();
+            new_info.spawn_dimension = self.0.dimension.minecraft_name.to_string();
+            new_info.spawn_x = location.pos.x;
+            new_info.spawn_y = location.pos.y;
+            new_info.spawn_z = location.pos.z;
+            new_info.spawn_yaw = location.yaw;
+            new_info.spawn_pitch = location.pitch;
+            self.0.level_info.store(Arc::new(new_info));
+        })
     }
 
     /// Gets the highest non-air block Y coordinate at the specified X and Z.
@@ -1436,12 +1512,14 @@ impl WorldHandle {
     }
 
     /// Sets the remaining duration of the current rain/weather state in ticks.
-    pub fn set_weather_duration(&self, duration: i32) {
-        self.0
-            .weather
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .rain_time = duration;
+    pub fn set_weather_duration(&self, duration: i32) -> HostResult<(), String> {
+        self.0.level.coordinate_world_sync(|| {
+            self.0
+                .weather
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .rain_time = duration;
+        })
     }
 
     /// Returns the remaining duration of the current thunder state in ticks.
@@ -1455,12 +1533,14 @@ impl WorldHandle {
     }
 
     /// Sets the remaining duration of the current thunder state in ticks.
-    pub fn set_thunder_duration(&self, duration: i32) {
-        self.0
-            .weather
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .thunder_time = duration;
+    pub fn set_thunder_duration(&self, duration: i32) -> HostResult<(), String> {
+        self.0.level.coordinate_world_sync(|| {
+            self.0
+                .weather
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .thunder_time = duration;
+        })
     }
 
     /// Returns the remaining duration of clear weather in ticks.
@@ -1474,12 +1554,14 @@ impl WorldHandle {
     }
 
     /// Sets the remaining duration of clear weather in ticks.
-    pub fn set_clear_weather_duration(&self, duration: i32) {
-        self.0
-            .weather
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear_weather_time = duration;
+    pub fn set_clear_weather_duration(&self, duration: i32) -> HostResult<(), String> {
+        self.0.level.coordinate_world_sync(|| {
+            self.0
+                .weather
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear_weather_time = duration;
+        })
     }
 
     /// Broadcasts a system message to all players in this world.
@@ -1780,44 +1862,63 @@ impl WorldHandle {
     }
 
     /// Performs a raycast from start position to end position to hit blocks.
-    #[must_use]
-    pub fn ray_trace_blocks(&self, start: Position, end: Position) -> Option<Position> {
-        self.0
-            .raycast(start.into(), end.into(), |pos, w| {
-                !w.get_block_state(pos).is_air()
-            })
-            .map(|(p, _)| (f64::from(p.0.x), f64::from(p.0.y), f64::from(p.0.z)))
+    pub fn ray_trace_blocks(
+        &self,
+        start: Position,
+        end: Position,
+    ) -> HostResult<Option<Position>, String> {
+        let start = Vector3::from(start);
+        let end = Vector3::from(end);
+        crate::routing::check_trace(&self.0, start, end)?;
+        Ok(self
+            .0
+            .raycast(start, end, |pos, w| !w.get_block_state(pos).is_air())
+            .map(|(p, _)| (f64::from(p.0.x), f64::from(p.0.y), f64::from(p.0.z))))
     }
 
     /// Performs a raycast from start position to end position to hit blocks, with optional fluid handling.
-    #[must_use]
     pub fn ray_trace_block(
         &self,
         start: Position,
         end: Position,
         include_fluids: bool,
-    ) -> Option<RayTraceBlockResult> {
-        self.0
-            .ray_trace_block(start.into(), end.into(), include_fluids)
-            .map(Into::into)
+    ) -> HostResult<Option<RayTraceBlockResult>, String> {
+        let start = Vector3::from(start);
+        let end = Vector3::from(end);
+        crate::routing::check_trace(&self.0, start, end)?;
+        Ok(self
+            .0
+            .ray_trace_block(start, end, include_fluids)
+            .map(Into::into))
     }
 
     /// Performs a raycast from start position to end position to find the closest entity hit.
-    #[must_use]
-    pub fn ray_trace_entity(&self, start: Position, end: Position) -> Option<RayTraceEntityResult> {
-        self.0
-            .ray_trace_entity(start.into(), end.into())
-            .map(Into::into)
+    pub fn ray_trace_entity(
+        &self,
+        start: Position,
+        end: Position,
+    ) -> HostResult<Option<RayTraceEntityResult>, String> {
+        let start = Vector3::from(start);
+        let end = Vector3::from(end);
+        crate::routing::check_trace(&self.0, start, end)?;
+        Ok(self.0.ray_trace_entity(start, end).map(Into::into))
     }
 
     /// Performs a raycast from start position to end position to find all entities hit along the ray.
-    #[must_use]
-    pub fn ray_trace_entities(&self, start: Position, end: Position) -> Vec<RayTraceEntityResult> {
-        self.0
-            .ray_trace_entities(start.into(), end.into())
+    pub fn ray_trace_entities(
+        &self,
+        start: Position,
+        end: Position,
+    ) -> HostResult<Vec<RayTraceEntityResult>, String> {
+        let start = Vector3::from(start);
+        let end = Vector3::from(end);
+        crate::routing::check_trace(&self.0, start, end)?;
+        Ok(self
+            .0
+            .ray_trace_entities(start, end)
             .into_iter()
             .map(Into::into)
-            .collect()
+            .collect())
     }
 
     /// Returns the block entity at the specified position, if any.
@@ -2131,8 +2232,9 @@ impl WorldHandle {
         value: NbtInput,
     ) -> HostResult<(), String> {
         let tag = value?;
-        self.0.set_custom_data(namespace, key, tag);
-        Ok(())
+        self.0
+            .level
+            .coordinate_world_sync(|| self.0.set_custom_data(namespace, key, tag))
     }
 
     /// Returns a namespaced custom data value from this world, if set.
@@ -2142,8 +2244,10 @@ impl WorldHandle {
     }
 
     /// Removes a namespaced custom data value from this world.
-    pub fn remove_custom_data(&self, namespace: &str, key: &str) {
-        self.0.remove_custom_data(namespace, key);
+    pub fn remove_custom_data(&self, namespace: &str, key: &str) -> HostResult<(), String> {
+        self.0.level.coordinate_world_sync(|| {
+            self.0.remove_custom_data(namespace, key);
+        })
     }
 
     /// Returns whether this world has a namespaced custom data value.
@@ -2172,8 +2276,8 @@ impl WorldHandle {
     }
 
     /// Sets the total age of the world in ticks.
-    pub fn set_world_age(&self, age: i64) {
-        let level_time = {
+    pub fn set_world_age(&self, age: i64) -> HostResult<(), String> {
+        let level_time = self.0.level.coordinate_world_sync(|| {
             let mut lt = self
                 .0
                 .level_time
@@ -2181,8 +2285,9 @@ impl WorldHandle {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             lt.world_age = age.max(0);
             lt.clone()
-        };
+        })?;
         level_time.send_time(&self.0);
+        Ok(())
     }
 
     /// Returns this world's difficulty level.
