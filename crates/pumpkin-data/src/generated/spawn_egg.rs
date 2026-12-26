@@ -141,3 +141,116 @@ pub fn spawn_egg_ids() -> Box<[u16]> {
     ]
     .into()
 }
+#[doc = r" The spawn egg item ID for an entity type, or `None` when it has no spawn egg."]
+#[must_use]
+pub fn egg_from_entity(entity: &EntityType) -> Option<u16> {
+    let id = entity.id;
+    match id {
+        id if id == EntityType::CHICKEN.id => Some(1304u16),
+        id if id == EntityType::COW.id => Some(1305u16),
+        id if id == EntityType::PIG.id => Some(1306u16),
+        id if id == EntityType::SHEEP.id => Some(1307u16),
+        id if id == EntityType::CAMEL.id => Some(1308u16),
+        id if id == EntityType::DONKEY.id => Some(1309u16),
+        id if id == EntityType::HORSE.id => Some(1310u16),
+        id if id == EntityType::MULE.id => Some(1311u16),
+        id if id == EntityType::CAT.id => Some(1312u16),
+        id if id == EntityType::PARROT.id => Some(1313u16),
+        id if id == EntityType::WOLF.id => Some(1314u16),
+        id if id == EntityType::ARMADILLO.id => Some(1315u16),
+        id if id == EntityType::BAT.id => Some(1316u16),
+        id if id == EntityType::BEE.id => Some(1317u16),
+        id if id == EntityType::FOX.id => Some(1318u16),
+        id if id == EntityType::GOAT.id => Some(1319u16),
+        id if id == EntityType::LLAMA.id => Some(1320u16),
+        id if id == EntityType::OCELOT.id => Some(1321u16),
+        id if id == EntityType::PANDA.id => Some(1322u16),
+        id if id == EntityType::POLAR_BEAR.id => Some(1323u16),
+        id if id == EntityType::RABBIT.id => Some(1324u16),
+        id if id == EntityType::AXOLOTL.id => Some(1325u16),
+        id if id == EntityType::COD.id => Some(1326u16),
+        id if id == EntityType::DOLPHIN.id => Some(1327u16),
+        id if id == EntityType::FROG.id => Some(1328u16),
+        id if id == EntityType::GLOW_SQUID.id => Some(1329u16),
+        id if id == EntityType::NAUTILUS.id => Some(1330u16),
+        id if id == EntityType::PUFFERFISH.id => Some(1331u16),
+        id if id == EntityType::SALMON.id => Some(1332u16),
+        id if id == EntityType::SQUID.id => Some(1333u16),
+        id if id == EntityType::TADPOLE.id => Some(1334u16),
+        id if id == EntityType::TROPICAL_FISH.id => Some(1335u16),
+        id if id == EntityType::TURTLE.id => Some(1336u16),
+        id if id == EntityType::ALLAY.id => Some(1337u16),
+        id if id == EntityType::MOOSHROOM.id => Some(1338u16),
+        id if id == EntityType::SNIFFER.id => Some(1339u16),
+        id if id == EntityType::SULFUR_CUBE.id => Some(1340u16),
+        id if id == EntityType::COPPER_GOLEM.id => Some(1341u16),
+        id if id == EntityType::IRON_GOLEM.id => Some(1342u16),
+        id if id == EntityType::SNOW_GOLEM.id => Some(1343u16),
+        id if id == EntityType::TRADER_LLAMA.id => Some(1344u16),
+        id if id == EntityType::VILLAGER.id => Some(1345u16),
+        id if id == EntityType::WANDERING_TRADER.id => Some(1346u16),
+        id if id == EntityType::BOGGED.id => Some(1347u16),
+        id if id == EntityType::CAMEL_HUSK.id => Some(1348u16),
+        id if id == EntityType::DROWNED.id => Some(1349u16),
+        id if id == EntityType::FROSTBITE.id => Some(1350u16),
+        id if id == EntityType::HUSK.id => Some(1351u16),
+        id if id == EntityType::PARCHED.id => Some(1352u16),
+        id if id == EntityType::SKELETON.id => Some(1353u16),
+        id if id == EntityType::SKELETON_HORSE.id => Some(1354u16),
+        id if id == EntityType::STRAY.id => Some(1355u16),
+        id if id == EntityType::WITHER.id => Some(1356u16),
+        id if id == EntityType::WITHER_SKELETON.id => Some(1357u16),
+        id if id == EntityType::ZOMBIE.id => Some(1358u16),
+        id if id == EntityType::ZOMBIE_HORSE.id => Some(1359u16),
+        id if id == EntityType::ZOMBIE_NAUTILUS.id => Some(1360u16),
+        id if id == EntityType::ZOMBIE_VILLAGER.id => Some(1361u16),
+        id if id == EntityType::CAVE_SPIDER.id => Some(1362u16),
+        id if id == EntityType::SPIDER.id => Some(1363u16),
+        id if id == EntityType::BREEZE.id => Some(1364u16),
+        id if id == EntityType::CREAKING.id => Some(1365u16),
+        id if id == EntityType::CREEPER.id => Some(1366u16),
+        id if id == EntityType::ELDER_GUARDIAN.id => Some(1367u16),
+        id if id == EntityType::GUARDIAN.id => Some(1368u16),
+        id if id == EntityType::PHANTOM.id => Some(1369u16),
+        id if id == EntityType::SILVERFISH.id => Some(1370u16),
+        id if id == EntityType::SLIME.id => Some(1371u16),
+        id if id == EntityType::WARDEN.id => Some(1372u16),
+        id if id == EntityType::WITCH.id => Some(1373u16),
+        id if id == EntityType::EVOKER.id => Some(1374u16),
+        id if id == EntityType::PILLAGER.id => Some(1375u16),
+        id if id == EntityType::RAVAGER.id => Some(1376u16),
+        id if id == EntityType::VINDICATOR.id => Some(1377u16),
+        id if id == EntityType::VEX.id => Some(1378u16),
+        id if id == EntityType::BLAZE.id => Some(1379u16),
+        id if id == EntityType::GHAST.id => Some(1380u16),
+        id if id == EntityType::HAPPY_GHAST.id => Some(1381u16),
+        id if id == EntityType::HOGLIN.id => Some(1382u16),
+        id if id == EntityType::MAGMA_CUBE.id => Some(1383u16),
+        id if id == EntityType::PIGLIN.id => Some(1384u16),
+        id if id == EntityType::PIGLIN_BRUTE.id => Some(1385u16),
+        id if id == EntityType::STRIDER.id => Some(1386u16),
+        id if id == EntityType::ZOGLIN.id => Some(1387u16),
+        id if id == EntityType::ZOMBIFIED_PIGLIN.id => Some(1388u16),
+        id if id == EntityType::ENDER_DRAGON.id => Some(1389u16),
+        id if id == EntityType::ENDERMAN.id => Some(1390u16),
+        id if id == EntityType::ENDERMITE.id => Some(1391u16),
+        id if id == EntityType::SHULKER.id => Some(1392u16),
+        _ => None,
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn egg_from_entity_maps_zombie() {
+        assert_eq!(
+            egg_from_entity(&EntityType::ZOMBIE),
+            Some(crate::item::Item::ZOMBIE_SPAWN_EGG.id)
+        );
+    }
+    #[test]
+    fn egg_from_entity_ignores_vehicles() {
+        assert_eq!(egg_from_entity(&EntityType::MINECART), None);
+        assert_eq!(egg_from_entity(&EntityType::OAK_BOAT), None);
+    }
+}

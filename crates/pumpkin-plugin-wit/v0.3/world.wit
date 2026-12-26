@@ -1181,4 +1181,8 @@ interface %world {
 
     /// Returns all entity type tags that `entity-type-name` belongs to.
     get-entity-type-tags: func(entity-type-name: string) -> list<string>;
+
+    /// Returns the namespaced registry key of the spawn egg item for `entity-type-name` (for example
+    /// `minecraft:zombie_spawn_egg`), or `None` when the entity type has no spawn egg.
+    get-spawn-egg-item: func(entity-type-name: string) -> option<string>;
 }

@@ -661,3 +661,16 @@ pub fn get_entity_type_tags(entity_type_name: &str) -> Vec<String> {
         .map(|(tag_name, _)| (*tag_name).to_string())
         .collect()
 }
+
+/// Returns the namespaced registry key of the spawn egg item for `entity-type-name` (for example
+/// `minecraft:zombie_spawn_egg`), or `None` when the entity type has no spawn egg.
+#[api]
+#[must_use]
+pub fn get_spawn_egg_item(entity_type_name: &str) -> Option<String> {
+    let name = entity_type_name
+        .strip_prefix("minecraft:")
+        .unwrap_or(entity_type_name);
+    let entity_type = pumpkin_data::entity::EntityType::from_name(name)?;
+    let egg = pumpkin_data::entity::egg_from_entity(entity_type)?;
+    pumpkin_data::item::Item::from_id(egg).map(|item| item.registry_key.to_string())
+}
