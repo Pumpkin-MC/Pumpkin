@@ -4752,6 +4752,156 @@ mod navigation_update_tests {
         assert_eq!(index, Some(1));
         Ok(())
     }
+
+    fn activate_chunk(world: &World, chunk: pumpkin_util::math::vector2::Vector2<i32>) {
+        let mut active = world
+            .active_chunks
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut set = (**active).clone();
+        set.insert(chunk);
+        *active = Arc::new(set);
+    }
+
+    #[tokio::test]
+    async fn send_block_updated_notifies_only_nearby_navigating_mobs() -> TestResult {
+        use pumpkin_data::Block;
+        use pumpkin_util::math::vector2::Vector2;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        activate_chunk(&world, Vector2::new(0, 0));
+
+        let near = Arc::new(Probe(mob(world.clone())));
+        let far = Arc::new(Probe(mob(world.clone())));
+        far.0
+            .living_entity
+            .entity
+            .set_pos(Vector3::new(500.5, 64.0, 500.5));
+        far.0
+            .navigator
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .move_to_path(
+                Some({
+                    let mut path = Path::new(
+                        (0..=8)
+                            .map(|x| Node::new(BlockPos::new(500 + x, 64, 500)))
+                            .collect(),
+                        BlockPos::new(508, 64, 500),
+                        true,
+                    );
+                    path.set_next_node_index(1);
+                    path
+                }),
+                1.0,
+                &far.0.living_entity,
+            );
+
+        let idle = Arc::new(Probe(mob(world.clone())));
+        idle.0
+            .navigator
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stop();
+
+        assert!(world.add_entity_silent(near.clone()));
+        assert!(world.add_entity_silent(far.clone()));
+        assert!(world.add_entity_silent(idle.clone()));
+
+        // Hold locks on far and idle mobs so any spurious notification would queue up.
+        let near_index = {
+            let _far_lock = far
+                .0
+                .navigator
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _idle_lock = idle
+                .0
+                .navigator
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+            world.send_block_updated(
+                &BlockPos::new(4, 64, 0),
+                Block::AIR.default_state.id,
+                Block::STONE.default_state.id,
+            );
+
+            assert!(
+                far.0.pending_navigation_updates.is_empty(),
+                "far navigating mob should not be notified for distant chunk update"
+            );
+            assert!(
+                idle.0.pending_navigation_updates.is_empty(),
+                "idle mob with no active path should not be notified"
+            );
+            near.0
+                .navigator
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_path()
+                .map(Path::get_next_node_index)
+        };
+        assert_eq!(near_index, Some(0));
+
+        near.0
+            .navigator
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stop();
+        world.remove_entity(far.as_ref());
+        assert!(world.navigation_index.is_empty());
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn distant_block_updates_do_not_falsely_invalidate_cached_or_equivalent_paths()
+    -> TestResult {
+        use pumpkin_data::Block;
+        use pumpkin_util::math::vector2::Vector2;
+
+        let folder = tempfile::tempdir()?;
+        let first = world(&folder);
+        activate_chunk(&first, Vector2::new(30, 30));
+
+        let actor = Arc::new(Probe(mob(first.clone())));
+        assert!(first.add_entity_silent(actor.clone()));
+
+        // Fire distant collision-shape updates far from the mob's route at (0..=8, 64, 0).
+        for step in 0..10 {
+            first.send_block_updated(
+                &BlockPos::new(480 + step, 64, 480),
+                Block::AIR.default_state.id,
+                Block::STONE.default_state.id,
+            );
+        }
+
+        // Re-installing an equivalent route must preserve progress and stay registered.
+        let preserved_index = {
+            let mut navigator = actor
+                .0
+                .navigator
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(navigator.move_to_path(Some(route(8)), 1.0, &actor.0.living_entity));
+            navigator.get_path().map(Path::get_next_node_index)
+        };
+        assert_eq!(preserved_index, Some(1));
+        assert!(!first.navigation_index.is_empty());
+
+        // Switching worlds removes the entity from the old world's navigation index.
+        let second_folder = tempfile::tempdir()?;
+        let second = world(&second_folder);
+        actor.0.living_entity.entity.set_world(second.clone());
+        assert!(first.navigation_index.is_empty());
+
+        first.level.shutdown().await;
+        second.level.shutdown().await;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

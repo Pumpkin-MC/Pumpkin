@@ -33,7 +33,7 @@ use tracing::{debug, error, info, trace, warn};
 pub mod chunks;
 pub use chunks::{chunker, generation_cache};
 pub mod entities;
-pub(crate) use entities::EntityIndex;
+pub(crate) use entities::{EntityIndex, NavigationBlockIndex};
 pub use entities::{entity_islands, entity_tracker};
 mod block_update;
 mod broadcast;
@@ -425,6 +425,7 @@ pub struct World {
     /// Scheduled and random tick buffers, reused every tick.
     tick_data: std::sync::Mutex<pumpkin_world::level::TickData>,
     pub(crate) navigation_change_sequence: std::sync::atomic::AtomicU64,
+    pub(crate) navigation_index: NavigationBlockIndex,
     /// Entities spawned by ticking entities, with their sequential order.
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
@@ -628,6 +629,7 @@ impl World {
             active_chunks: RwLock::new(Arc::default()),
             tick_data: std::sync::Mutex::default(),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
+            navigation_index: NavigationBlockIndex::default(),
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
@@ -2068,7 +2070,7 @@ impl World {
         }
     }
 
-    fn send_block_updated(
+    pub(crate) fn send_block_updated(
         &self,
         position: &BlockPos,
         old_state: BlockStateId,
@@ -2091,11 +2093,24 @@ impl World {
         }
         let sequence = self
             .navigation_change_sequence
-            .fetch_add(1, Ordering::AcqRel)
+            .fetch_add(1, Ordering::SeqCst)
             + 1;
+        self.navigation_index
+            .record_recent_change(sequence, *position);
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if self.navigation_index.is_empty() {
+            return;
+        }
+        let candidates = self.navigation_index.collect_candidates(*position);
+        let ids = candidates.as_slice();
+        if ids.is_empty() {
+            return;
+        }
         let entities = self.entities.load_full();
-        for entity in entities.iter() {
-            if let Some(mob) = entity.get_mob() {
+        for &entity_id in ids {
+            if let Some(entity) = self.entity_index.by_id(&entities, entity_id)
+                && let Some(mob) = entity.get_mob()
+            {
                 mob.get_mob_entity()
                     .on_navigation_block_changed(*position, self.uuid, sequence);
             }
@@ -4773,6 +4788,8 @@ impl World {
 
         self.spawn_state.load().remove_entity(self, entity);
         self.entity_tracker.remove_entity(entity, self);
+        self.navigation_index
+            .unregister(base_entity.entity_id, Some(&base_entity.nav_watching));
         self.entities.rcu(|current_entities| {
             let mut new_entities = (**current_entities).clone();
             new_entities.retain(|e| e.get_entity().entity_id != base_entity.entity_id);
@@ -4873,6 +4890,8 @@ impl World {
             }
             self.entity_tracker.remove_entity(entity.as_ref(), self);
             self.spawn_state.load().remove_entity(self, entity.as_ref());
+            self.navigation_index
+                .unregister(base.entity_id, Some(&base.nav_watching));
             if let Some(mob) = entity.get_mob() {
                 mob.get_mob_entity().finish_removal(mob);
             }
