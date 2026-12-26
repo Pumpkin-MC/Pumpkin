@@ -28,6 +28,10 @@ pub struct LevelConfig {
     #[serde(default)]
     #[toml(default = Self::default().chunk_io_threads)]
     pub chunk_io_threads: usize,
+    /// Enables regional scheduling in gameplay tests.
+    #[serde(skip)]
+    #[toml(skip)]
+    pub region_tick_scheduler: bool,
     // TODO: More options
 }
 
@@ -95,6 +99,7 @@ impl Default for LevelConfig {
             autosave_ticks: default_autosave_ticks(),
             entity_islands: EntityIslandsConfig::default(),
             chunk_io_threads: 0,
+            region_tick_scheduler: false,
         }
     }
 }

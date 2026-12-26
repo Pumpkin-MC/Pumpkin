@@ -1562,23 +1562,9 @@ impl MobEntity {
 
         let world = entity.world.load();
         let pos = entity.pos.load();
-        let players = world.players.load();
-
-        let nearest_dist_sq = players
-            .iter()
-            .filter(|p| p.gamemode.load() != pumpkin_util::GameMode::Spectator)
-            .map(|p| {
-                let pp = p.get_entity().pos.load();
-                let dx = pp.x - pos.x;
-                let dy = pp.y - pos.y;
-                let dz = pp.z - pos.z;
-                dx * dx + dy * dy + dz * dz
-            })
-            .fold(f64::MAX, f64::min);
-
-        if nearest_dist_sq == f64::MAX {
+        let Some(nearest_dist_sq) = world.nearest_player_distance_sq(pos) else {
             return;
-        }
+        };
 
         let no_despawn_distance = f64::from(pumpkin_data::entity::MobCategory::NO_DESPAWN_DISTANCE);
         if nearest_dist_sq < no_despawn_distance * no_despawn_distance {
