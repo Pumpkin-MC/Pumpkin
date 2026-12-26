@@ -3210,12 +3210,87 @@ async fn bedrock_link_repair_skips_a_viewer_leaving_range_during_send() -> TestR
     check_link_retry(LinkRetry::LeaveRange).await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_link_repair_keeps_a_replacement_unlink() -> TestResult {
+    check_link_retry(LinkRetry::ReplaceUnlink).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_mount_link_does_not_publish_a_newer_cancelled_ride() -> TestResult {
+    use crate::plugin::server::packet::PacketSentEvent;
+    use pumpkin_protocol::{Packet, bedrock::client::CSetActorLink};
+    use std::sync::atomic::AtomicUsize;
+
+    struct Remount(Arc<BoatEntity>, i32, Arc<PigEntity>, AtomicUsize);
+    impl EventRwHandler<PacketSentEvent> for Remount {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id != CSetActorLink::PACKET_ID {
+                    return;
+                }
+                match self.3.fetch_add(1, Ordering::Relaxed) {
+                    // The new ride takes the front seat, so its role differs from the old link.
+                    0 => {
+                        let boat = self.0.get_entity();
+                        boat.remove_passenger_sync(self.1);
+                        boat.remove_passenger_sync(self.2.get_entity().entity_id);
+                        assert!(Entity::start_riding(self.2.clone(), self.0.clone(), true));
+                    }
+                    // Both unlinks pass, the new ride's own link does not.
+                    3 => event.cancelled = true,
+                    _ => {}
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let viewer = link_watcher(&server, &world).await?;
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    assert!(world.spawn_entity(boat.clone()));
+    let carrier: Arc<dyn EntityBase> = boat.clone();
+    let front = mount_pig(&world, &carrier).get_entity().entity_id;
+    let rear = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+    assert!(world.spawn_entity(rear.clone()));
+    let listener = Arc::new(Remount(
+        boat.clone(),
+        front,
+        rear.clone(),
+        AtomicUsize::new(0),
+    ));
+    bedrock_links(&viewer).await?;
+    server
+        .plugin_manager
+        .register_blocking(listener.clone(), EventPriority::Normal, None);
+    assert!(!Entity::start_riding(rear.clone(), boat.clone(), true));
+    assert_mounted(boat.get_entity(), rear.get_entity());
+    assert_eq!(listener.3.load(Ordering::Relaxed), 4);
+    let vehicle = i64::from(boat.get_entity().entity_id);
+    let unlink = |rider: i32| (vehicle, i64::from(rider), 0);
+    assert_eq!(
+        bedrock_links(&viewer).await?,
+        [unlink(front), unlink(rear.get_entity().entity_id)]
+    );
+    shutdown_vehicle_world(&world).await;
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LinkRetry {
     Repair,
     Cancel,
     Remount,
     LeaveRange,
+    ReplaceUnlink,
 }
 
 async fn link_watcher(
@@ -3254,11 +3329,33 @@ fn leave_range_with_extra_links(
     }
 }
 
-async fn check_link_retry(action: LinkRetry) -> TestResult {
-    use crate::plugin::server::packet::PacketSentEvent;
+fn push_extra_unlink(
+    event: &mut crate::plugin::server::packet::PacketSentEvent,
+    boat: &Entity,
+    rider: i32,
+) {
+    use pumpkin_protocol::serial::PacketWrite;
+
+    let mut payload = Vec::new();
+    boat.bedrock_passenger_link(rider, 0, false)
+        .write(&mut payload)
+        .unwrap();
+    event.extra_packets.push((event.packet_id, payload.into()));
+}
+
+fn links_rider(event: &crate::plugin::server::packet::PacketSentEvent, rider: i32) -> bool {
     use pumpkin_protocol::{
         Packet, bedrock::client::CSetActorLink, codec::var_long::VarLong, serial::PacketRead,
     };
+
+    let mut data = event.payload.as_ref();
+    event.packet_id == CSetActorLink::PACKET_ID
+        && VarLong::read(&mut data).is_ok()
+        && VarLong::read(&mut data).is_ok_and(|id| id.0 == i64::from(rider))
+}
+
+async fn check_link_retry(action: LinkRetry) -> TestResult {
+    use crate::plugin::server::packet::PacketSentEvent;
     use std::sync::atomic::AtomicUsize;
     struct Shuffle {
         boat: Arc<dyn EntityBase>,
@@ -3274,20 +3371,19 @@ async fn check_link_retry(action: LinkRetry) -> TestResult {
             event: &'a mut PacketSentEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if event.packet_id != CSetActorLink::PACKET_ID {
-                    return;
-                }
                 let rear = self.rear.get_entity().entity_id;
-                let mut data = event.payload.as_ref();
-                if VarLong::read(&mut data).is_err()
-                    || VarLong::read(&mut data).ok().map(|id| id.0) != Some(i64::from(rear))
-                {
+                if !links_rider(event, rear) {
                     return;
                 }
                 let board = |rider: Arc<dyn EntityBase>| {
                     assert!(Entity::start_riding(rider, self.boat.clone(), true));
                 };
                 match self.attempts.fetch_add(1, Ordering::Relaxed) {
+                    2 if self.action == LinkRetry::ReplaceUnlink => {
+                        self.boat.get_entity().remove_passenger_sync(rear);
+                        push_extra_unlink(event, self.boat.get_entity(), rear);
+                    }
+                    3 if self.action == LinkRetry::ReplaceUnlink => event.cancelled = true,
                     0 => self.boat.get_entity().remove_passenger_sync(self.front),
                     1 => {
                         event.cancelled = self.action == LinkRetry::Cancel;
@@ -3345,6 +3441,7 @@ async fn check_link_retry(action: LinkRetry) -> TestResult {
         LinkRetry::Cancel => (2, None),
         LinkRetry::Remount => (5, Some(0)), // Only the dismount may reach the viewer.
         LinkRetry::LeaveRange => (3, None),
+        LinkRetry::ReplaceUnlink => (4, Some(0)),
     };
     assert_eq!(listener.attempts.load(Ordering::Relaxed), attempts);
     let expected = role.map(|role| (i64::from(boat.get_entity().entity_id), id, role));

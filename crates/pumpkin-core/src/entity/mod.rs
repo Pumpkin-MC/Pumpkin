@@ -7722,7 +7722,8 @@ impl Entity {
         };
         let be_link =
             self.bedrock_passenger_link(rider.entity_id, if index == 0 { 1 } else { 2 }, true);
-        self.broadcast_riding_link(world, None, &passenger_ids, &be_link);
+        let mount = Some((rider.entity_id, revision));
+        self.broadcast_riding_link(world, None, &passenger_ids, &be_link, mount);
         still_boarded()
     }
 
@@ -8023,7 +8024,7 @@ impl Entity {
             return;
         }
         let unlink = self.bedrock_passenger_link(passenger_id, 0, false);
-        self.broadcast_riding_link(world, player, &passenger_ids, &unlink);
+        self.broadcast_riding_link(world, player, &passenger_ids, &unlink, None);
     }
 
     fn broadcast_riding_link(
@@ -8032,6 +8033,7 @@ impl Entity {
         direct: Option<&Player>,
         ids: &[VarInt],
         link: &CSetActorLink,
+        mount: Option<(i32, u64)>,
     ) {
         let packet = CSetPassengers::new(VarInt(self.entity_id), ids);
         let chunk = self.chunk_pos.load();
@@ -8051,10 +8053,16 @@ impl Entity {
             if let Some(client) = player.client.bedrock() {
                 crate::world::entity_tracker::TrackedEntity::send_live_link(
                     client,
-                    player.entity_id(),
                     self,
                     link,
-                    None,
+                    mount.map(
+                        |(rider, revision)| crate::world::entity_tracker::PendingLink {
+                            viewer: player.entity_id(),
+                            vehicle: self.entity_id,
+                            rider,
+                            revision,
+                        },
+                    ),
                     || true,
                 );
             }

@@ -1141,12 +1141,12 @@ impl TrackedEntity {
 
     /// Live links also reach chunk watchers without a tracker pairing. Validate
     /// the role after packet observers and keep the seat list stable through enqueue.
+    /// `mount` names the ride a mount link belongs to, `None` sends an unlink.
     pub(crate) fn send_live_link(
         client: &crate::net::bedrock::BedrockClient,
-        viewer: i32,
         carrier: &dyn EntityBase,
         packet: &pumpkin_protocol::bedrock::client::CSetActorLink,
-        repair: Option<&PendingLink>,
+        mount: Option<PendingLink>,
         eligible: impl Fn() -> bool,
     ) {
         let vehicle = carrier.get_entity();
@@ -1154,7 +1154,6 @@ impl TrackedEntity {
         let mut packet = pumpkin_protocol::bedrock::client::CSetActorLink {
             link: packet.link.clone(),
         };
-        let mut revision = None;
         let stale = Self::send_rider_role(packet.link.link_type, |role| {
             packet.link.link_type = role;
             let data = client.serialize_packet(&packet).ok()?;
@@ -1169,15 +1168,14 @@ impl TrackedEntity {
                         .passengers
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
-                    let current = repair.map_or_else(
-                        || {
-                            // A rider that switched vehicles still needs an unlink.
-                            let ids = passengers.iter().map(|p| p.get_entity().entity_id);
-                            Some(Self::rider_role(ids, rider).unwrap_or(0))
-                        },
+                    let ids = passengers.iter().map(|p| p.get_entity().entity_id);
+                    let current = match (Self::rider_role(ids, rider), mount) {
+                        // A rider that switched vehicles still needs an unlink.
+                        (None, _) => Some(0),
                         // A remount can reuse both the rider ID and the seat.
-                        |link| link.role(&passengers),
-                    );
+                        (Some(_), Some(link)) => link.role(&passengers),
+                        (role, None) => role,
+                    };
                     state.get_or_init(|| (passengers, current, primary.is_some()));
                     (current == Some(role)).then_some(())
                 },
@@ -1195,23 +1193,13 @@ impl TrackedEntity {
                     (!update.overlaps(vehicle.entity_id, &extra)).then_some(extra)
                 },
             );
-            let (passengers, current, accepted) = state.into_inner()?;
+            let (_passengers, current, accepted) = state.into_inner()?;
             let current = current?;
-            if accepted && current != role && current != 0 && role != 0 {
-                revision = passengers
-                    .iter()
-                    .map(|p| p.get_entity())
-                    .find(|p| i64::from(p.entity_id) == rider)
-                    .map(Entity::riding_revision);
-            }
             // Only retry a changed seat, never turn an obsolete mount into an
             // unlink or vice versa. The nested transition publishes its own link.
             (role != 0 && current != 0).then_some((current, accepted))
         });
-        if stale
-            && let Some(revision) = revision
-            && let Ok(rider) = i32::try_from(rider)
-        {
+        if stale && let Some(link) = mount {
             vehicle
                 .world
                 .load()
@@ -1219,12 +1207,7 @@ impl TrackedEntity {
                 .pending_links
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(PendingLink {
-                    viewer,
-                    vehicle: vehicle.entity_id,
-                    rider,
-                    revision,
-                });
+                .insert(link);
         }
     }
 
@@ -2034,12 +2017,12 @@ impl TrackedEntity {
     }
 }
 
-#[derive(Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(crate) struct PendingLink {
-    viewer: i32,
-    vehicle: i32,
-    rider: i32,
-    revision: u64,
+    pub(crate) viewer: i32,
+    pub(crate) vehicle: i32,
+    pub(crate) rider: i32,
+    pub(crate) revision: u64,
 }
 
 impl PendingLink {
@@ -2259,14 +2242,7 @@ impl EntityTracker {
             };
             drop(passengers);
             let packet = vehicle.bedrock_passenger_link(link.rider, role, false);
-            TrackedEntity::send_live_link(
-                client,
-                link.viewer,
-                carrier.as_ref(),
-                &packet,
-                Some(&link),
-                eligible,
-            );
+            TrackedEntity::send_live_link(client, carrier.as_ref(), &packet, Some(link), eligible);
         }
     }
 
