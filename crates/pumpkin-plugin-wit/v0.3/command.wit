@@ -222,6 +222,9 @@ interface command {
         execute-with-handler-id: func(handler-id: u32);
         suggest-with-handler-id: func(handler-id: u32);
         require-with-handler-id: func(handler-id: u32);
+        /// Requires the given permission to use this node or see it in command suggestions.
+        @since(version = 0.3.0)
+        require-permission: func(permission: string);
     }
 
     resource command-sender {

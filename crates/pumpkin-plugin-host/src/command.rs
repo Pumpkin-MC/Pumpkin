@@ -178,6 +178,12 @@ impl CommandNode {
         let _ = handler_id;
         Err("require_with_handler_id not implemented")
     }
+
+    /// Requires the given permission to use this node or see it in command suggestions.
+    #[api(since = "0.3.0")]
+    pub fn require_permission(&mut self, permission: String) {
+        self.0 = self.take().requires(permission);
+    }
 }
 
 impl CommandNode {
@@ -192,6 +198,14 @@ enum Node {
 }
 
 impl Node {
+    #[must_use]
+    fn requires(self, permission: String) -> Self {
+        match self {
+            Self::Literal(b) => Self::Literal(b.requires(permission)),
+            Self::Argument(b) => Self::Argument(b.requires(permission)),
+        }
+    }
+
     #[must_use]
     fn then(self, child: Self) -> Self {
         match self {

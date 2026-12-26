@@ -672,11 +672,17 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .redirect()
             .and_then(|redirect| self.tree.resolve(redirect))
             .unwrap_or(parent);
+        if !self.tree.can_use(suggestion_parent, &context.source) {
+            return Suggestions::empty();
+        }
         let children = self.tree.get_children(suggestion_parent);
         let context = context.build(truncated_input);
         let mut suggestions = Vec::with_capacity(children.len());
 
         for child in children {
+            if !self.tree.can_use(child, &context.source) {
+                continue;
+            }
             let builder = SuggestionsBuilder::new(truncated_input, start);
 
             match self.tree.classify_id(child) {
@@ -999,6 +1005,11 @@ impl<S: CommandSource> CommandDispatcher<S> {
 
 #[cfg(test)]
 mod test {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
     use pumpkin_util::text::TextComponent;
 
     use crate::argument_builder::{
@@ -1010,6 +1021,10 @@ mod test {
     use crate::node::dispatcher::CommandDispatcher;
     use crate::node::{CommandExecutor, CommandExecutorResult};
     use crate::source::{CommandSource, DummySource};
+    use crate::suggestion::{
+        provider::SuggestionProvider,
+        suggestions::{Suggestions, SuggestionsBuilder},
+    };
 
     #[test]
     fn unknown_command() {
@@ -1245,6 +1260,71 @@ mod test {
         let source = DummySource::dummy();
         assert_eq!(dispatcher.execute_input("a 5", &source), Ok(5));
         assert_eq!(dispatcher.execute_input("b 7", &source), Ok(7));
+    }
+
+    #[test]
+    fn completion_respects_child_permissions() {
+        #[derive(Clone)]
+        struct PermissionSource(bool);
+
+        impl CommandSource for PermissionSource {
+            fn send_message(&self, _message: TextComponent) {}
+
+            fn has_permission(&self, permission: &str) -> bool {
+                permission == "test.manage" && self.0
+            }
+        }
+
+        struct CountingProvider(Arc<AtomicUsize>);
+
+        impl SuggestionProvider<PermissionSource> for CountingProvider {
+            fn suggest(
+                &self,
+                _context: &CommandContext<PermissionSource>,
+                builder: SuggestionsBuilder,
+            ) -> Suggestions {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                builder.suggest("123").build()
+            }
+        }
+
+        let mut dispatcher = CommandDispatcher::<PermissionSource>::new();
+        let executor: fn(&CommandContext<PermissionSource>) -> CommandExecutorResult = |_| Ok(1);
+        let calls = Arc::new(AtomicUsize::new(0));
+        dispatcher.register(
+            CommandArgumentBuilder::new("warp", "Warp commands")
+                .then(LiteralArgumentBuilder::new("list").executes(executor))
+                .then(
+                    LiteralArgumentBuilder::new("set")
+                        .requires("test.manage")
+                        .executes(executor),
+                )
+                .then(
+                    RequiredArgumentBuilder::new("warp-id", IntegerArgumentType::any())
+                        .requires("test.manage")
+                        .suggests(CountingProvider(calls.clone()))
+                        .executes(executor),
+                ),
+        );
+
+        let denied = dispatcher.suggest("warp ", &PermissionSource(false));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert!(!denied.iter().any(|entry| entry.suggestion == "123"));
+        let allowed = dispatcher.suggest("warp ", &PermissionSource(true));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(allowed.iter().any(|entry| entry.suggestion == "123"));
+        assert!(denied.iter().any(|entry| entry.suggestion == "list"));
+        assert!(!denied.iter().any(|entry| entry.suggestion == "set"));
+        assert!(allowed.iter().any(|entry| entry.suggestion == "set"));
+        assert!(
+            dispatcher
+                .execute_input("warp set", &PermissionSource(false))
+                .is_err()
+        );
+        assert_eq!(
+            dispatcher.execute_input("warp set", &PermissionSource(true)),
+            Ok(1)
+        );
     }
 
     #[test]

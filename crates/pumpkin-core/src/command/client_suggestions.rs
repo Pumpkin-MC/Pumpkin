@@ -7,12 +7,13 @@ use pumpkin_protocol::{
 };
 use std::sync::Arc;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::command::CommandSource;
 use crate::command::node::{
     attached::{AttachedNode, NodeId},
     dispatcher::CommandDispatcher,
-    tree::ROOT_NODE_ID,
+    tree::{ROOT_NODE_ID, Tree},
 };
 use crate::entity::player::Player;
 use crate::plugin::player::player_command_send::PlayerCommandSendEvent;
@@ -55,143 +56,161 @@ fn is_enabled_unshadowed_root_literal(
         && (!literal.starts_with("//") || dispatcher.tree.get(&literal[1..]).is_none())
 }
 
-#[allow(clippy::too_many_lines)]
+fn visible_root_children<'a>(
+    player: &Arc<Player>,
+    server: &Arc<Server>,
+    dispatcher: &'a CommandDispatcher,
+    source: &CommandSource,
+) -> Vec<(NodeId, Option<&'a str>)> {
+    let tree = &dispatcher.tree;
+    let mut usable: Vec<_> = tree[ROOT_NODE_ID]
+        .children_ref()
+        .values()
+        .copied()
+        .filter(|&id| tree.can_use(id, source))
+        .filter_map(|id| {
+            let (lowercase, literal) = match &tree[id] {
+                AttachedNode::Literal(child) => (
+                    child.meta.literal_lowercase.as_str(),
+                    child.meta.literal.as_ref(),
+                ),
+                AttachedNode::Command(child) => (
+                    child.meta.literal_lowercase.as_str(),
+                    child.meta.literal.as_ref(),
+                ),
+                _ => return Some((id, None)),
+            };
+            is_enabled_unshadowed_root_literal(dispatcher, lowercase, literal)
+                .then(|| (id, Some(wire_literal_name(literal))))
+        })
+        .collect();
+
+    let allowed = filter_sent_commands(player, server, usable.iter().filter_map(|(_, name)| *name));
+    if let Some(allowed) = allowed {
+        usable.retain(|(_, name)| name.is_none_or(|name| allowed.contains(name)));
+    }
+    usable
+}
+
 pub fn send_c_commands_packet(
     player: &Arc<Player>,
     server: &Arc<Server>,
     dispatcher: &CommandDispatcher,
 ) {
-    let mut proto_nodes: Vec<ProtoNode> = Vec::with_capacity(dispatcher.tree.len());
-    let source = &super::CommandSender::Player(player.clone()).into_source(server);
-    for node in &dispatcher.tree {
-        let children: Box<[VarInt]> = match node {
-            AttachedNode::Root(_) => {
-                // Drop disabled, unpermitted, and plugin-filtered commands from the
-                // root's child list so they disappear from the client's command graph
-                // (and tab-completion) entirely.
-                let usable: Vec<(NodeId, Option<&str>)> = node
-                    .children_ref()
-                    .values()
-                    .copied()
-                    .filter_map(|id| {
-                        let (lowercase, requirement, literal) = match &dispatcher.tree[id] {
-                            AttachedNode::Literal(child) => (
-                                child.meta.literal_lowercase.as_str(),
-                                child.owned.requirements.evaluate(source),
-                                child.meta.literal.as_ref(),
-                            ),
-                            AttachedNode::Command(child) => (
-                                child.meta.literal_lowercase.as_str(),
-                                child.owned.requirements.evaluate(source),
-                                child.meta.literal.as_ref(),
-                            ),
-                            _ => return Some((id, None)),
-                        };
-                        (requirement
-                            && is_enabled_unshadowed_root_literal(dispatcher, lowercase, literal))
-                        .then(|| (id, Some(wire_literal_name(literal))))
-                    })
-                    .collect();
+    player.try_send_client_packet(&build_java_commands_packet(player, server, dispatcher));
+}
 
-                let allowed = filter_sent_commands(
-                    player,
-                    server,
-                    usable.iter().filter_map(|(_, name)| *name),
-                );
+fn build_java_commands_packet<'a>(
+    player: &Arc<Player>,
+    server: &Arc<Server>,
+    dispatcher: &'a CommandDispatcher,
+) -> CCommands<'a> {
+    let tree = &dispatcher.tree;
+    let source = player.get_command_source(server);
+    let visible_roots: FxHashSet<_> = visible_root_children(player, server, dispatcher, &source)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
 
-                usable
-                    .into_iter()
-                    .filter(|(_, name)| match (&allowed, name) {
-                        (Some(allowed), Some(name)) => allowed.contains(*name),
-                        _ => true,
-                    })
-                    .map(|(id, _)| VarInt((id.0.get() - 1) as i32))
-                    .collect()
+    // Keep hidden root commands hidden even when an advertised command redirects to them.
+    let mut indices: FxHashMap<NodeId, Option<usize>> = tree[ROOT_NODE_ID]
+        .children_ref()
+        .values()
+        .filter(|id| !visible_roots.contains(*id))
+        .map(|&id| (id, None))
+        .collect();
+    let mut nodes: Vec<(NodeId, Option<usize>)> = Vec::new();
+    let mut pending = vec![ROOT_NODE_ID];
+    while let Some(id) = pending.pop() {
+        let first_in_chain = nodes.len();
+        let mut previous: Option<usize> = None;
+        let mut next = Some(id);
+        while let Some(id) = next {
+            if let Some(&index) = indices.get(&id) {
+                // The Java client accepts redirects back to an ancestor, but rejects
+                // cycles made entirely of redirect edges.
+                if let (Some(previous), Some(index)) = (previous, index)
+                    && index < first_in_chain
+                {
+                    nodes[previous].1 = Some(index);
+                }
+                break;
             }
-            _ => node
-                .children_ref()
-                .values()
-                .copied()
-                .filter(|id| dispatcher.tree[*id].requirements().evaluate(source))
-                .map(|id| VarInt((id.0.get() - 1) as i32))
-                .collect(),
-        };
-
-        let redirect_target = node
-            .redirect()
-            .and_then(|redirection| dispatcher.tree.resolve(redirection))
-            .map(|id| (id.0.get() - 1) as i32);
-
-        let satisfies_requirements = node.requirements().evaluate(source);
-
-        match node {
-            AttachedNode::Root(_) => {
-                proto_nodes.push(ProtoNode {
-                    children,
-                    node_type: ProtoNodeType::Root,
-                });
+            if id != ROOT_NODE_ID && !visible_roots.contains(&id) && !tree.can_use(id, &source) {
+                indices.insert(id, None);
+                break;
             }
-            AttachedNode::Literal(literal_attached_node) => {
-                let name = wire_literal_name(&literal_attached_node.meta.literal);
-                let node = ProtoNode {
-                    children,
-                    node_type: ProtoNodeType::Literal {
-                        name,
-                        is_executable: literal_attached_node.owned.command.is_some(),
-                        redirect_target,
-                        restricted: !satisfies_requirements,
-                    },
-                };
-                proto_nodes.push(node);
-            }
-            AttachedNode::Command(command_attached_node) => {
-                let name = wire_literal_name(&command_attached_node.meta.literal);
-                let node = ProtoNode {
-                    children,
-                    node_type: ProtoNodeType::Literal {
-                        name,
-                        is_executable: command_attached_node.owned.command.is_some(),
-                        redirect_target,
-                        restricted: !satisfies_requirements,
-                    },
-                };
-                proto_nodes.push(node);
-            }
-            AttachedNode::Argument(argument_attached_node) => {
-                let arg_type = &argument_attached_node.meta.argument_type;
 
-                let node = ProtoNode {
-                    children,
-                    node_type: ProtoNodeType::Argument {
-                        name: &argument_attached_node.meta.name,
-                        is_executable: argument_attached_node.owned.command.is_some(),
-                        parser: arg_type.client_side_parser(),
-                        override_suggestion_type: if argument_attached_node
-                            .meta
-                            .suggestion_provider
-                            .is_some()
-                        {
-                            Some(SuggestionProviders::AskServer)
-                        } else {
-                            arg_type.override_suggestion_providers()
-                        },
-                        redirect_target,
-                        restricted: !satisfies_requirements,
-                    },
-                };
-                proto_nodes.push(node);
+            let index = nodes.len();
+            indices.insert(id, Some(index));
+            nodes.push((id, None));
+            if let Some(previous) = previous {
+                nodes[previous].1 = Some(index);
             }
+            previous = Some(index);
+            let node = &tree[id];
+            pending.extend(node.children_ref().values().copied());
+            next = node.redirect().and_then(|redirect| tree.resolve(redirect));
         }
     }
 
-    let root_node_index = ROOT_NODE_ID.0.get() - 1;
-    let packet = CCommands::new(proto_nodes.into(), VarInt(root_node_index as i32));
-    player.try_send_client_packet(&packet);
+    let proto_nodes = nodes
+        .into_iter()
+        .map(|(id, redirect)| {
+            let node = &tree[id];
+            let children = node
+                .children_ref()
+                .values()
+                .filter_map(|id| indices.get(id).copied().flatten())
+                .map(|index| VarInt(index as i32))
+                .collect();
+            ProtoNode {
+                children,
+                node_type: java_node_type(node, redirect.map(|index| index as i32)),
+            }
+        })
+        .collect();
+    CCommands::new(proto_nodes, VarInt(0))
+}
+
+fn java_node_type(node: &AttachedNode, redirect_target: Option<i32>) -> ProtoNodeType<'_> {
+    let is_executable = node.command().is_some();
+    match node {
+        AttachedNode::Root(_) => ProtoNodeType::Root,
+        AttachedNode::Literal(literal) => ProtoNodeType::Literal {
+            name: wire_literal_name(&literal.meta.literal),
+            is_executable,
+            redirect_target,
+            restricted: false,
+        },
+        AttachedNode::Command(command) => ProtoNodeType::Literal {
+            name: wire_literal_name(&command.meta.literal),
+            is_executable,
+            redirect_target,
+            restricted: false,
+        },
+        AttachedNode::Argument(argument) => {
+            let arg_type = &argument.meta.argument_type;
+            ProtoNodeType::Argument {
+                name: &argument.meta.name,
+                is_executable,
+                parser: arg_type.client_side_parser(),
+                override_suggestion_type: if argument.meta.suggestion_provider.is_some() {
+                    Some(SuggestionProviders::AskServer)
+                } else {
+                    arg_type.override_suggestion_providers()
+                },
+                redirect_target,
+                restricted: false,
+            }
+        }
+    }
 }
 
 struct BuilderContext<'a> {
     enum_values: &'a mut Vec<String>,
     enums: &'a mut Vec<EnumData>,
+    source: &'a CommandSource,
 }
 
 pub fn send_bedrock_commands_packet(
@@ -199,29 +218,32 @@ pub fn send_bedrock_commands_packet(
     server: &Arc<Server>,
     dispatcher: &CommandDispatcher,
 ) {
+    let packet = build_bedrock_commands_packet(player, server, dispatcher);
+    if let crate::net::ClientPlatform::Bedrock(bedrock_client) = player.client.as_ref()
+        && let Ok(data) = bedrock_client.serialize_packet(&packet)
+    {
+        bedrock_client.try_enqueue_packet(data);
+    }
+}
+
+fn build_bedrock_commands_packet(
+    player: &Arc<Player>,
+    server: &Arc<Server>,
+    dispatcher: &CommandDispatcher,
+) -> CAvailableCommands {
     let mut enum_values: Vec<String> = Vec::new();
     let mut enums: Vec<EnumData> = Vec::new();
     let mut commands: Vec<CommandData> = Vec::new();
+    let source = player.get_command_source(server);
+    let tree = &dispatcher.tree;
+    let root_children = tree[ROOT_NODE_ID].children_ref();
 
-    let tree_nodes: Vec<&AttachedNode> = dispatcher.tree.iter().collect();
-
-    let root_child_ids: Vec<NodeId> = tree_nodes
-        .first()
-        .and_then(|n| {
-            if let AttachedNode::Root(_) = n {
-                Some(n.children_ref().values().copied().collect())
-            } else {
-                None
-            }
-        })
-        .unwrap_or_default();
-
-    let mut usable_commands = Vec::with_capacity(root_child_ids.len());
-    for child_id in root_child_ids {
-        let idx = child_id.0.get() - 1;
-        let Some(node) = tree_nodes.get(idx) else {
+    let mut usable_commands = Vec::with_capacity(root_children.len());
+    for &child_id in root_children.values() {
+        if !tree.can_use(child_id, &source) {
             continue;
-        };
+        }
+        let node = &tree[child_id];
 
         let (name, lowercase, is_executable, child_ids) = match node {
             AttachedNode::Literal(lit) => (
@@ -260,10 +282,11 @@ pub fn send_bedrock_commands_packet(
         let mut ctx = BuilderContext {
             enum_values: &mut enum_values,
             enums: &mut enums,
+            source: &source,
         };
 
         let overloads =
-            build_overloads_from_attached_nodes(&tree_nodes, &child_ids, is_executable, &mut ctx);
+            build_overloads_from_attached_nodes(tree, &child_ids, is_executable, &mut ctx);
 
         commands.push(CommandData {
             name: name.to_string(),
@@ -276,7 +299,7 @@ pub fn send_bedrock_commands_packet(
         });
     }
 
-    let packet = CAvailableCommands {
+    CAvailableCommands {
         enum_values,
         chained_subcommand_values: Vec::new(),
         post_fixes: Vec::new(),
@@ -285,17 +308,11 @@ pub fn send_bedrock_commands_packet(
         commands,
         soft_enums: Vec::new(),
         constraints: Vec::new(),
-    };
-
-    if let crate::net::ClientPlatform::Bedrock(bedrock_client) = player.client.as_ref()
-        && let Ok(data) = bedrock_client.serialize_packet(&packet)
-    {
-        bedrock_client.try_enqueue_packet(data);
     }
 }
 
 fn build_overloads_from_attached_nodes(
-    tree: &[&AttachedNode],
+    tree: &Tree,
     child_ids: &[NodeId],
     is_root_executable: bool,
     ctx: &mut BuilderContext,
@@ -307,7 +324,7 @@ fn build_overloads_from_attached_nodes(
             parameter_data: Vec::new(),
         });
     }
-    collect_overloads_from_attached(tree, child_ids, &Vec::new(), &mut overloads, ctx);
+    collect_overloads_from_attached(tree, child_ids, &[], &mut overloads, ctx);
     if overloads.is_empty() {
         overloads.push(OverloadData {
             is_chaining: false,
@@ -318,15 +335,17 @@ fn build_overloads_from_attached_nodes(
 }
 
 fn collect_overloads_from_attached(
-    tree: &[&AttachedNode],
+    tree: &Tree,
     child_ids: &[NodeId],
     current_params: &[ParamData],
     overloads: &mut Vec<OverloadData>,
     ctx: &mut BuilderContext,
 ) {
     for &child_id in child_ids {
-        let idx = child_id.0.get() - 1;
-        let Some(node) = tree.get(idx) else { continue };
+        if !tree.can_use(child_id, ctx.source) {
+            continue;
+        }
+        let node = &tree[child_id];
 
         match node {
             AttachedNode::Literal(lit) => {
@@ -483,6 +502,7 @@ mod tests {
     use pumpkin_data::packet::CURRENT_MC_VERSION;
     use pumpkin_protocol::{
         ConnectionState,
+        codec::var_int::VarInt,
         java::{
             client::play::CCommands, packet_decoder::TCPNetworkDecoder, server::play::SChatCommand,
         },
@@ -492,12 +512,18 @@ mod tests {
     use pumpkin_util::GameMode;
     use uuid::Uuid;
 
-    use super::send_c_commands_packet;
+    use super::{
+        ProtoNodeType, build_bedrock_commands_packet, build_java_commands_packet,
+        send_c_commands_packet,
+    };
     use crate::{
         command::{
-            argument_builder::{ArgumentBuilder, command},
+            argument_builder::{ArgumentBuilder, argument, command, literal},
+            argument_types::core::string::StringArgumentType,
             context::command_context::CommandContext,
-            node::{CommandExecutor, CommandExecutorResult, dispatcher::CommandDispatcher},
+            node::{
+                CommandExecutor, CommandExecutorResult, Redirection, dispatcher::CommandDispatcher,
+            },
         },
         data::VanillaData,
         entity::player::Player,
@@ -597,6 +623,13 @@ mod tests {
                 vec![],
             ),
         )?;
+        let (player, peer) = test_player(&server)?;
+        Ok((server, player, peer))
+    }
+
+    fn test_player(
+        server: &Arc<Server>,
+    ) -> Result<(Arc<Player>, tokio::io::DuplexStream), Box<dyn std::error::Error>> {
         let world = server.worlds.load().first().cloned().ok_or("No world")?;
         let (transport, peer) = tokio::io::duplex(65536);
         let (read, write) = tokio::io::split(transport);
@@ -606,7 +639,7 @@ mod tests {
             "127.0.0.1:25565".parse()?,
             0,
             PacketRateLimiter::new(false, 0.0, 0.0),
-            Arc::downgrade(&server),
+            Arc::downgrade(server),
         );
         let profile = GameProfile {
             id: Uuid::new_v4(),
@@ -625,7 +658,7 @@ mod tests {
             &world,
             GameMode::Survival,
         ));
-        Ok((server, player, peer))
+        Ok((player, peer))
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -664,15 +697,176 @@ mod tests {
 
         let mut cursor = &packet.payload[..];
         let node_count = cursor.get_var_int()?.0;
-        assert_eq!(node_count, 4);
+        assert_eq!(node_count, 2);
         let root_flags = cursor.get_u8()?;
         assert_eq!(root_flags, 0);
         let root_children_len = cursor.get_var_int()?.0;
         assert_eq!(root_children_len, 1);
         let only_child_idx = cursor.get_var_int()?.0;
         assert_eq!(only_child_idx, 1);
+        assert_eq!(cursor.get_u8()?, 5);
+        assert_eq!(cursor.get_var_int()?.0, 0);
+        assert_eq!(&*cursor.get_str()?, "allowed_cmd");
+        assert_eq!(cursor.get_var_int()?.0, 0);
+        assert!(cursor.is_empty());
 
         if let Some(client) = player.client.java() {
+            client.close();
+            client.await_tasks().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn java_command_packet_omits_denied_nodes_and_remaps_redirects()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (server, denied, _denied_peer) = test_server_and_player()?;
+        let (allowed, _allowed_peer) = test_player(&server)?;
+        server
+            .permission_manager
+            .set_permission(allowed.gameprofile.id, "test:manage", true);
+
+        let mut dispatcher = CommandDispatcher::default();
+        let warp = dispatcher.register_with_aliases(
+            command("warp", "Warp commands")
+                .then(literal("list").executes(NoopExecutor))
+                .then(
+                    literal("set")
+                        .requires("test:manage")
+                        .then(literal("destination").executes(NoopExecutor)),
+                )
+                .then(literal("run").redirect(Redirection::Root))
+                .build(),
+            &["w"],
+        );
+        let set = *dispatcher.tree[warp].children.get("set").ok_or("No set")?;
+        dispatcher.register(command("shortcut", "Set a warp").redirect(Redirection::Local(set)));
+        let only = dispatcher.register(command("only", "Redirect-only target"));
+        let cycle = dispatcher.register(command("cycle", "Cyclic redirect"));
+        dispatcher.tree[cycle].redirect = Some(Redirection::Local(cycle.into()));
+
+        let target = dispatcher.tree.add_child(
+            warp.into(),
+            literal("target")
+                .then(argument("value", StringArgumentType::SingleWord).executes(NoopExecutor)),
+        );
+        assert_eq!(
+            dispatcher.tree[warp].children.remove("target"),
+            Some(target)
+        );
+        dispatcher.tree[only].redirect = Some(Redirection::Local(target));
+
+        for (player, permitted) in [(&denied, false), (&allowed, true)] {
+            let packet = build_java_commands_packet(player, &server, &dispatcher);
+            let root = usize::try_from(packet.root_node_index.0)?;
+            assert!(matches!(packet.nodes[root].node_type, ProtoNodeType::Root));
+            let mut named_nodes = std::collections::HashMap::new();
+            for (index, node) in packet.nodes.iter().enumerate() {
+                for child in &node.children {
+                    assert!(usize::try_from(child.0)? < packet.nodes.len());
+                }
+                if let ProtoNodeType::Literal {
+                    name,
+                    redirect_target,
+                    restricted,
+                    ..
+                }
+                | ProtoNodeType::Argument {
+                    name,
+                    redirect_target,
+                    restricted,
+                    ..
+                } = node.node_type
+                {
+                    assert!(!restricted);
+                    let redirect = redirect_target.map(usize::try_from).transpose()?;
+                    assert!(redirect.is_none_or(|target| target < packet.nodes.len()));
+                    named_nodes.insert(name, (index, redirect));
+                }
+            }
+            let (warp, _) = named_nodes["warp"];
+            let warp_has_child = |name: &str| {
+                named_nodes.get(name).is_some_and(|&(index, _)| {
+                    packet.nodes[warp].children.contains(&VarInt(index as i32))
+                })
+            };
+            assert!(warp_has_child("list"));
+            assert_eq!(warp_has_child("set"), permitted);
+            assert_eq!(named_nodes.contains_key("set"), permitted);
+            assert_eq!(named_nodes.contains_key("destination"), permitted);
+            assert_eq!(named_nodes["w"].1, Some(warp));
+            assert_eq!(named_nodes["run"].1, Some(root));
+            assert_eq!(named_nodes["cycle"].1, None);
+            let (target, _) = named_nodes["target"];
+            assert_eq!(named_nodes["only"].1, Some(target));
+            assert_eq!(
+                packet.nodes[target].children.as_ref(),
+                &[VarInt(named_nodes["value"].0 as i32)]
+            );
+            assert!(!warp_has_child("target"));
+            assert_eq!(
+                named_nodes["shortcut"].1,
+                named_nodes.get("set").map(|node| node.0)
+            );
+
+            let client = player.client.java().ok_or("No Java client")?;
+            client.close();
+            client.await_tasks().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bedrock_command_packet_omits_denied_overloads_and_enums()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (server, denied, _denied_peer) = test_server_and_player()?;
+        let (allowed, _allowed_peer) = test_player(&server)?;
+        server
+            .permission_manager
+            .set_permission(allowed.gameprofile.id, "test:manage", true);
+        let mut dispatcher = CommandDispatcher::default();
+        dispatcher.register(
+            command("warp", "Warp commands")
+                .then(literal("list").executes(NoopExecutor))
+                .then(
+                    literal("set")
+                        .requires("test:manage")
+                        .then(literal("destination").executes(NoopExecutor)),
+                ),
+        );
+
+        for (player, permitted) in [(&denied, false), (&allowed, true)] {
+            let packet = build_bedrock_commands_packet(player, &server, &dispatcher);
+            let [warp] = packet.commands.as_slice() else {
+                return Err("Expected just one command".into());
+            };
+            assert_eq!(warp.name, "warp");
+            let mut overloads: Vec<Vec<_>> = warp
+                .overloads
+                .iter()
+                .map(|overload| {
+                    overload
+                        .parameter_data
+                        .iter()
+                        .map(|param| param.name.as_str())
+                        .collect()
+                })
+                .collect();
+            overloads.sort_unstable();
+            let expected = if permitted {
+                vec![vec!["list"], vec!["set", "destination"]]
+            } else {
+                vec![vec!["list"]]
+            };
+            assert_eq!(overloads, expected);
+            for name in ["set", "destination"] {
+                assert_eq!(
+                    packet.enum_values.iter().any(|value| value == name),
+                    permitted
+                );
+            }
+
+            let client = player.client.java().ok_or("No Java client")?;
             client.close();
             client.await_tasks().await;
         }
