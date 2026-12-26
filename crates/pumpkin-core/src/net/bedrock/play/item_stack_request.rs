@@ -58,6 +58,64 @@ fn take_crafted_output(
     crafted
 }
 
+fn take_smithing_result(
+    handler: &SmithingTableScreenHandler,
+    player: &dyn pumpkin_inventory::screen_handler::InventoryPlayer,
+    source: &ItemStackRequestSlotInfo,
+    stack: &ItemStack,
+    count: u8,
+    updates: &mut Vec<SlotUpdate>,
+) -> bool {
+    if !handler.can_use(player) {
+        return false;
+    }
+    handler.update_output();
+    let slot = &handler.get_behaviour().slots[3];
+    let current = slot.get_cloned_stack();
+    if current.is_empty()
+        || count != current.item_count
+        || stack.item_count != count
+        || !current.are_items_and_components_equal(stack)
+        || !slot.can_take_items(player)
+    {
+        return false;
+    }
+    slot.on_take_item(player, &current);
+    record_specialized_container_input_updates(handler, updates);
+    let preview = slot.get_cloned_stack();
+    let remaining = if source.container_name.container_name == ContainerName::CreatedOutput {
+        ItemStack::EMPTY
+    } else {
+        &preview
+    };
+    record_update(
+        updates,
+        source.container_name.clone(),
+        source.slot_id,
+        remaining,
+    );
+    record_preview_update(
+        updates,
+        ContainerName::SmithingTableResultPreview,
+        3,
+        &preview,
+    );
+    true
+}
+
+fn smithing_result_handler<'a>(
+    handler: &'a dyn ScreenHandler,
+    source: &ItemStackRequestSlotInfo,
+) -> Option<&'a SmithingTableScreenHandler> {
+    if get_output_screen_slot(handler, source) == Some(3) {
+        handler
+            .as_any()
+            .downcast_ref::<SmithingTableScreenHandler>()
+    } else {
+        None
+    }
+}
+
 impl BedrockClient {
     #[allow(clippy::too_many_lines)]
     pub fn handle_item_stack_request(
@@ -71,7 +129,7 @@ impl BedrockClient {
         };
         use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction;
 
-        let (responses, inventory_updated) = {
+        let (responses, inventory_updated, crafted) = {
             let current_screen_handler = player
                 .current_screen_handler
                 .lock()
@@ -87,6 +145,7 @@ impl BedrockClient {
                 let mut created_item: Option<ItemStack> = None;
                 let mut crafting_inputs_consumed = false;
                 let mut updates = Vec::new();
+                let mut smithing_consumed = Vec::new();
                 let mut result = 0u8; // 0 = Success, 1 = Error
 
                 if request
@@ -273,6 +332,37 @@ impl BedrockClient {
                                     continue;
                                 }
 
+                                if let Some(smithing) =
+                                    smithing_result_handler(&*screen_handler, &source)
+                                {
+                                    if created_item.is_some()
+                                        || !take_smithing_result(
+                                            smithing,
+                                            player.as_ref(),
+                                            &source,
+                                            &source_stack,
+                                            count,
+                                            &mut updates,
+                                        )
+                                    {
+                                        result = 1;
+                                        break;
+                                    }
+                                    update_slot_stack(
+                                        player,
+                                        &mut *screen_handler,
+                                        &destination,
+                                        dest_stack.clone(),
+                                    );
+                                    record_update(
+                                        &mut updates,
+                                        destination.container_name.clone(),
+                                        destination.slot_id,
+                                        &dest_stack,
+                                    );
+                                    continue;
+                                }
+
                                 if let Some(out_slot) =
                                     get_output_screen_slot(&*screen_handler, &source)
                                     && !crafting_inputs_consumed
@@ -380,6 +470,26 @@ impl BedrockClient {
                                 result = 1;
                                 break;
                             }
+                            if let Some(smithing) =
+                                smithing_result_handler(&*screen_handler, &source)
+                            {
+                                let count = count.min(source_stack.item_count);
+                                if created_item.is_some()
+                                    || !take_smithing_result(
+                                        smithing,
+                                        player.as_ref(),
+                                        &source,
+                                        &source_stack,
+                                        count,
+                                        &mut updates,
+                                    )
+                                {
+                                    result = 1;
+                                    break;
+                                }
+                                player.drop_item(source_stack.copy_with_count(count));
+                                continue;
+                            }
                             if let Some(out_slot) =
                                 get_output_screen_slot(&*screen_handler, &source)
                                 && !crafting_inputs_consumed
@@ -422,8 +532,22 @@ impl BedrockClient {
                                 );
                             }
                         }
+                        // Bedrock consumes the inputs before it takes the result, but the
+                        // smithing take consumes them itself.
+                        ItemStackRequestAction::CraftRecipe { .. }
+                        | ItemStackRequestAction::CraftRecipeAuto { .. }
+                            if screen_handler.as_any().is::<SmithingTableScreenHandler>() => {}
+                        ItemStackRequestAction::Consume { source, .. }
+                            if screen_handler.as_any().is::<SmithingTableScreenHandler>() =>
+                        {
+                            smithing_consumed.push(source);
+                        }
                         ItemStackRequestAction::Destroy { count, source }
                         | ItemStackRequestAction::Consume { count, source } => {
+                            if smithing_result_handler(&*screen_handler, &source).is_some() {
+                                result = 1;
+                                break;
+                            }
                             if screen_handler.window_type()
                                 == Some(pumpkin_data::screen::WindowType::Merchant)
                                 && matches!(
@@ -867,6 +991,11 @@ impl BedrockClient {
                 }
 
                 if result == 0 {
+                    // The client expects these under the slot numbers it consumed from.
+                    for source in smithing_consumed {
+                        let stack = get_slot_stack(&*screen_handler, &source, None);
+                        record_update(&mut updates, source.container_name, source.slot_id, &stack);
+                    }
                     refresh_specialized_screen_results(
                         player.as_ref(),
                         &mut *screen_handler,
@@ -931,11 +1060,21 @@ impl BedrockClient {
                 }
             }
 
-            (responses, inventory_updated)
+            let crafted = screen_handler
+                .as_any()
+                .downcast_ref::<SmithingTableScreenHandler>()
+                .map_or_else(Vec::new, SmithingTableScreenHandler::take_crafted_recipes);
+            (responses, inventory_updated, crafted)
         };
 
         // Send Bedrock specific responses and updates
         self.try_enqueue_client_packet(&CItemStackResponse { responses });
+        for recipe in crafted {
+            pumpkin_inventory::screen_handler::InventoryPlayer::on_recipe_crafted_by_id(
+                player.as_ref(),
+                recipe,
+            );
+        }
 
         if inventory_updated {
             player.update_bedrock_shield_sneaking();
@@ -960,13 +1099,44 @@ impl BedrockClient {
     }
 }
 
-/// Whether an equipment or beacon payment slot is unavailable on the open screen.
-/// Such requests are rejected whole, before any stack changes.
+/// Reject unavailable slots and disallowed smithing result references before
+/// applying any actions in the request.
 fn touches_unroutable_slot(
     screen_handler: &dyn ScreenHandler,
     action: &pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction,
 ) -> bool {
     use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction as A;
+    let smithing = screen_handler.as_any().is::<SmithingTableScreenHandler>();
+    if smithing {
+        let is_result = |slot| get_output_screen_slot(screen_handler, slot).is_some();
+        let invalid_result = match action {
+            A::Take {
+                source,
+                destination,
+                ..
+            }
+            | A::Place {
+                source,
+                destination,
+                ..
+            } => {
+                // The destination is read before the take consumes the inputs.
+                let into_input = map_bedrock_container_slot(
+                    screen_handler,
+                    destination.container_name.container_name,
+                    destination.slot_id,
+                )
+                .is_some_and(|index| index < 3);
+                is_result(destination) || (is_result(source) && into_input)
+            }
+            A::Swap { slot1, slot2 } => is_result(slot1) || is_result(slot2),
+            A::Destroy { source, .. } | A::Consume { source, .. } => is_result(source),
+            _ => false,
+        };
+        if invalid_result {
+            return true;
+        }
+    }
     let slots = match action {
         A::Take {
             source,
@@ -986,6 +1156,10 @@ fn touches_unroutable_slot(
     };
     slots.into_iter().flatten().any(|slot| {
         let name = slot.container_name.container_name;
+        if smithing && name != ContainerName::Cursor {
+            return map_bedrock_container_slot(screen_handler, name, slot.slot_id)
+                .is_none_or(|index| index >= screen_handler.get_behaviour().slots.len());
+        }
         matches!(
             name,
             ContainerName::Armor | ContainerName::Offhand | ContainerName::BeaconPayment
@@ -1376,6 +1550,14 @@ fn get_output_screen_slot(
     screen_handler: &dyn ScreenHandler,
     source: &ItemStackRequestSlotInfo,
 ) -> Option<usize> {
+    if screen_handler.as_any().is::<SmithingTableScreenHandler>() {
+        return map_bedrock_container_slot(
+            screen_handler,
+            source.container_name.container_name,
+            source.slot_id,
+        )
+        .filter(|&index| index == 3);
+    }
     match source.container_name.container_name {
         ContainerName::CreatedOutput | ContainerName::CraftingOutputPreview => {
             map_bedrock_container_slot(
@@ -1804,21 +1986,319 @@ mod tests {
         assert_eq!(updates[0].stack_id, VarInt(0));
     }
 
-    #[tokio::test]
-    async fn specialized_containers_map_output_slots_correctly() {
-        let inventory = Arc::new(PlayerInventory::new(
-            Arc::new(Mutex::new(EntityEquipment::new())),
-            Arc::new(build_equipment_slots()),
-        ));
-
-        let make_slot = |container_name: ContainerName, slot_id: u8| ItemStackRequestSlotInfo {
+    fn make_slot(container_name: ContainerName, slot_id: u8) -> ItemStackRequestSlotInfo {
+        ItemStackRequestSlotInfo {
             container_name: FullContainerName {
                 container_name,
                 dynamic_id: None,
             },
             slot_id,
             stack_id: 0,
+        }
+    }
+
+    fn smithing_preview_recipes() -> [pumpkin_protocol::codec::recipe::DynamicRecipe; 2] {
+        use pumpkin_protocol::codec::recipe::{
+            DynamicRecipe, OwnedRecipeIngredient, OwnedSmithingTransformRecipe,
         };
+        let ingredient = |id: &str| OwnedRecipeIngredient::Simple(format!("minecraft:{id}"));
+        [
+            (
+                "test:with_addition",
+                Some(ingredient("gold_ingot")),
+                ItemStack::new(4, &Item::OAK_PLANKS),
+            ),
+            (
+                "test:without_addition",
+                None,
+                ItemStack::new(1, &Item::EMERALD),
+            ),
+        ]
+        .map(|(id, addition, result)| {
+            DynamicRecipe::SmithingTransform(OwnedSmithingTransformRecipe {
+                recipe_id: id.into(),
+                template: None,
+                base: ingredient("stick"),
+                addition,
+                result,
+            })
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn smithing_result_take_keeps_the_next_recipe_preview()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "smithing")?;
+        for recipe in smithing_preview_recipes() {
+            server.recipe_manager.add_recipe(recipe);
+        }
+        let mut handler = SmithingTableScreenHandler::new(
+            1,
+            player.inventory(),
+            Some(server.recipe_manager.clone()),
+        );
+        handler
+            .input_inventory
+            .set_stack(1, ItemStack::new(2, &Item::STICK));
+        handler
+            .input_inventory
+            .set_stack(2, ItemStack::new(1, &Item::GOLD_INGOT));
+        handler.update_output();
+
+        let created = make_slot(ContainerName::CreatedOutput, 0);
+        let direct = make_slot(ContainerName::SmithingTableResultPreview, 3);
+        let original = handler.output_inventory.get_stack(0);
+        let mut updates = Vec::new();
+        assert!(!take_smithing_result(
+            &handler,
+            player.as_ref(),
+            &created,
+            &original,
+            1,
+            &mut updates
+        ));
+        assert_eq!(handler.input_inventory.get_stack(1).item_count, 2);
+        assert!(updates.is_empty());
+        assert!(take_smithing_result(
+            &handler,
+            player.as_ref(),
+            &created,
+            &original,
+            4,
+            &mut updates
+        ));
+        let next = handler.output_inventory.get_stack(0);
+        assert_eq!(next.item, &Item::EMERALD);
+        assert_eq!(
+            handler.recipe_used().as_deref(),
+            Some("test:without_addition")
+        );
+        for (accessible, stack, count, accepted) in [
+            (true, &original, 4, false),
+            (false, &next, 1, false),
+            (true, &next, 1, true),
+        ] {
+            handler = handler.with_access_check(move || accessible);
+            assert_eq!(
+                take_smithing_result(
+                    &handler,
+                    player.as_ref(),
+                    &direct,
+                    stack,
+                    count,
+                    &mut updates
+                ),
+                accepted
+            );
+            assert_eq!(
+                handler.input_inventory.get_stack(1).item_count,
+                u8::from(!accepted)
+            );
+        }
+        assert_eq!(
+            handler.take_crafted_recipes(),
+            ["test:with_addition", "test:without_addition"]
+        );
+        assert!(handler.input_inventory.is_empty());
+        assert!(handler.output_inventory.get_stack(0).is_empty());
+        server.stop();
+        server.shutdown().await;
+        Ok(())
+    }
+
+    fn acknowledges_empty_input(
+        sent: &[bytes::Bytes],
+        container_name: ContainerName,
+        slot: u8,
+    ) -> std::io::Result<bool> {
+        use pumpkin_protocol::{
+            bedrock::client::item_stack_response::{
+                ItemStackResponseContainerInfo, ItemStackResponseSlotInfo,
+            },
+            serial::PacketWrite,
+        };
+
+        let mut info = Vec::new();
+        ItemStackResponseContainerInfo {
+            full_container_name: FullContainerName {
+                container_name,
+                dynamic_id: None,
+            },
+            slots: [0, 1, 2, slot]
+                .map(|slot| ItemStackResponseSlotInfo {
+                    requested_slot: slot,
+                    slot,
+                    amount: 0,
+                    item_stack_net_id: VarInt(0),
+                    custom_name: String::new(),
+                    filtered_custom_name: String::new(),
+                    durability_correction: VarInt(0),
+                })
+                .into(),
+        }
+        .write(&mut info)?;
+        Ok(sent
+            .iter()
+            .any(|packet| packet.windows(info.len()).any(|bytes| bytes == info)))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn smithing_request_consumes_inputs_once() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            entity::{ai::test_support, player::Player},
+            net::{ClientPlatform, GameProfile, PlayerConfig, bedrock::nethernet::test_client},
+        };
+        use pumpkin_protocol::bedrock::server::item_stack_request::{
+            ItemStackRequest, ItemStackRequestAction as A, SItemStackRequest,
+        };
+        use pumpkin_protocol::codec::var_uint::VarUInt;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let client = test_client(&server).await?;
+        let player = Arc::new(Player::new(
+            Arc::new(ClientPlatform::Bedrock(client.clone())),
+            GameProfile {
+                id: uuid::Uuid::from_u128(1),
+                name: "smithing".to_owned(),
+                properties: arc_swap::ArcSwap::default(),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            &world,
+            GameMode::Survival,
+        ));
+        client.set_player(player.clone());
+        let handler = SmithingTableScreenHandler::new(
+            1,
+            player.inventory(),
+            Some(server.recipe_manager.clone()),
+        );
+        let inputs = handler.input_inventory.clone();
+        inputs.set_stack(
+            0,
+            ItemStack::new(1, &Item::NETHERITE_UPGRADE_SMITHING_TEMPLATE),
+        );
+        inputs.set_stack(1, ItemStack::new(1, &Item::DIAMOND_SWORD));
+        inputs.set_stack(2, ItemStack::new(1, &Item::NETHERITE_INGOT));
+        handler.update_output();
+        let handler = Arc::new(std::sync::Mutex::new(handler));
+        *player
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = handler.clone();
+
+        let consume = |name, slot_id| A::Consume {
+            count: 1,
+            source: make_slot(name, slot_id),
+        };
+        // The order a Bedrock client crafts in.
+        let actions = vec![
+            A::CraftRecipe {
+                recipe_id: VarUInt(1),
+                repetitions: 1,
+            },
+            consume(ContainerName::SmithingTableTemplate, 53),
+            consume(ContainerName::SmithingTableInput, 51),
+            consume(ContainerName::SmithingTableMaterial, 52),
+            A::Place {
+                count: 1,
+                source: make_slot(ContainerName::CreatedOutput, 50),
+                destination: make_slot(ContainerName::Cursor, 0),
+            },
+        ];
+        client.handle_item_stack_request(
+            &player,
+            SItemStackRequest {
+                requests: vec![ItemStackRequest {
+                    request_id: VarInt(1),
+                    actions,
+                    filter_strings: Vec::new(),
+                    filter_cause: 0,
+                }],
+            },
+        );
+
+        let cursor = handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert!(inputs.is_empty());
+        assert_eq!(cursor.item, &Item::NETHERITE_SWORD);
+
+        // The emptied inputs are acknowledged under the slot numbers Bedrock consumed from.
+        let sent = crate::net::bedrock::nethernet::test_packets(&client).await;
+        for (name, slot) in [
+            (ContainerName::SmithingTableTemplate, 53),
+            (ContainerName::SmithingTableInput, 51),
+            (ContainerName::SmithingTableMaterial, 52),
+        ] {
+            assert!(acknowledges_empty_input(&sent, name, slot)?, "slot {slot}");
+        }
+        server.stop();
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn smithing_result_aliases_and_invalid_destinations() {
+        use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction as A;
+        let inventory = Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(build_equipment_slots()),
+        ));
+        let handler = SmithingTableScreenHandler::new(1, &inventory, None);
+        assert_eq!(
+            get_output_screen_slot(&handler, &make_slot(ContainerName::LevelEntity, 3)),
+            Some(3)
+        );
+        for (name, slot_id, rejected) in [
+            (ContainerName::Inventory, 255, true),
+            (ContainerName::HotBar, 255, true),
+            (ContainerName::LevelEntity, 3, true),
+            // Writing into an input would overwrite what taking the result consumed.
+            (ContainerName::SmithingTableTemplate, 0, true),
+            (ContainerName::SmithingTableInput, 1, true),
+            (ContainerName::SmithingTableMaterial, 2, true),
+            (ContainerName::LevelEntity, 1, true),
+            (ContainerName::Cursor, 0, false),
+            (ContainerName::Inventory, 9, false),
+        ] {
+            let action = A::Take {
+                count: 1,
+                source: make_slot(ContainerName::LevelEntity, 3),
+                destination: make_slot(name, slot_id),
+            };
+            assert_eq!(touches_unroutable_slot(&handler, &action), rejected);
+        }
+        let swap = A::Swap {
+            slot1: make_slot(ContainerName::LevelEntity, 3),
+            slot2: make_slot(ContainerName::Inventory, 9),
+        };
+        assert!(touches_unroutable_slot(&handler, &swap));
+        let refill = A::Place {
+            count: 1,
+            source: make_slot(ContainerName::Inventory, 9),
+            destination: make_slot(ContainerName::SmithingTableInput, 1),
+        };
+        assert!(!touches_unroutable_slot(&handler, &refill));
+    }
+
+    #[tokio::test]
+    async fn specialized_containers_map_output_slots_correctly() {
+        let inventory = Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(build_equipment_slots()),
+        ));
 
         // Stonecutter
         let stonecutter = StonecutterScreenHandler::new(1, &inventory, None);

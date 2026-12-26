@@ -75,6 +75,11 @@ pub trait Slot: Send + Sync {
         true
     }
 
+    /// Whether a double-click can collect matching stacks from this slot.
+    fn can_take_for_pick_all(&self) -> bool {
+        true
+    }
+
     /// Gets the stack in this slot.
     fn get_stack(&self) -> ItemStack {
         self.get_inventory().get_stack(self.get_index())

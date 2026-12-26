@@ -1077,7 +1077,10 @@ impl Server {
             .execute_function(server, &source, "#minecraft:load");
 
         let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
-        for player in self.get_all_players() {
+        let players = self.player_list();
+        self.recipe_manager
+            .send_smithing_property_sets(players.iter().filter_map(|player| player.client.java()));
+        for player in players {
             if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
                 let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
                     true,
