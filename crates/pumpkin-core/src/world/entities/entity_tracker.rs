@@ -1,3 +1,29 @@
+//! Keeps each player up to date with the entities they can see.
+//!
+//! A player can walk into range of a stationary mob just as easily as the
+//! mob can walk into range of the player. The tracker checks both kinds of
+//! movement. It checks each moving entity against all players in the batch,
+//! then checks stationary entities against just the players who moved.
+//!
+//! # Pairing an entity with a player
+//!
+//! A pairing starts when the tracker sends the entity's spawn data to a
+//! player. The player's chunk packet must come first, even when the entity
+//! is already close enough to see. While the pairing lasts, the player
+//! receives changes to the entity, such as movement and equipment updates.
+//! When the entity leaves view, the tracker sends a removal.
+//!
+//! # Tracking across regions
+//!
+//! A player can see into several regions. After a move, the tracker also
+//! needs the regions of entities the player used to see, so it can remove
+//! them from the client. The world groups these updates by the regions they
+//! share.
+//!
+//! Even in a region that nobody is watching, the tracker still records
+//! movement and counts ticks between updates. The region can do this work
+//! on its own until a player comes into view.
+
 use std::cell::OnceCell;
 use std::sync::atomic::{
     AtomicBool, AtomicU32,
@@ -34,6 +60,7 @@ use pumpkin_protocol::java::client::play::{
 use pumpkin_protocol::ser::NetworkReadExt;
 use pumpkin_protocol::serial::{PacketRead, PacketWrite};
 use pumpkin_protocol::{BClientPacket, ClientPacket, Packet, packet::MultiVersionJavaPacket};
+use pumpkin_scheduler::{RegionContext, RegionRoute, RegionScheduler, SchedulerError};
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
@@ -260,12 +287,18 @@ impl PendingActorData {
     }
 }
 
+/// Identifies one pairing. A player can start tracking the same entity again
+/// while packets from an earlier pairing are still waiting to be sent.
 struct TrackingViewer {
     bedrock_spawn_queued: AtomicBool,
     forgotten: AtomicBool,
     player: Arc<Player>,
 }
 
+/// Tracks one entity's viewers and the state used to compute its next update.
+///
+/// Changes in visibility go through [`Self::update_player`] or [`Self::update_players`]
+/// so each new viewer receives the entity's initial state before later changes.
 pub struct TrackedEntity {
     pub entity: Arc<dyn EntityBase>,
     pub entity_id: i32,
@@ -335,6 +368,12 @@ impl TrackedEntity {
     #[must_use]
     pub fn has_bedrock_watchers(&self) -> bool {
         self.bedrock_watchers.load(Relaxed) > 0
+    }
+
+    fn entered_chunk(&self) -> Option<Vector2<i32>> {
+        let old = self.last_section_pos.load();
+        let current = self.entity.get_entity().chunk_pos.load();
+        (old.x != current.x || old.z != current.y).then_some(current)
     }
 
     #[must_use]
@@ -1943,8 +1982,240 @@ impl TrackedEntity {
     }
 }
 
+fn watched_chunk_bounds(player: &Player) -> (Vector2<i32>, Vector2<i32>) {
+    let view = player.watched_section.load();
+    // Cylindrical includes an extra two chunks along each axis.
+    let distance = i32::from(view.view_distance.get()) + 2;
+    let center = view.center;
+    (
+        Vector2::new(
+            center.x.saturating_sub(distance),
+            center.y.saturating_sub(distance),
+        ),
+        Vector2::new(
+            center.x.saturating_add(distance),
+            center.y.saturating_add(distance),
+        ),
+    )
+}
+
+/// A set of players or entities waiting for a visibility update.
+///
+/// The world combines batches that need any of the same regions before
+/// comparing player positions with the entities they might see.
+#[derive(Default)]
+pub(in crate::world) struct TrackingBatch {
+    pub(in crate::world) players: Vec<Arc<Player>>,
+    pub(in crate::world) entities: Vec<Arc<TrackedEntity>>,
+}
+
+impl TrackingBatch {
+    pub(in crate::world) fn routes(&self, world: &World) -> Option<Vec<RegionRoute>> {
+        Self::routes_for(world, &self.players, &self.entities)
+    }
+
+    fn current_player(world: &World, player: &Arc<Player>) -> bool {
+        std::ptr::eq(player.world().as_ref(), world)
+            && world
+                .get_player_by_id(player.entity_id())
+                .is_some_and(|p| Arc::ptr_eq(&p, player))
+    }
+
+    // The independent plan predates entity movement. A stationary player in
+    // another batch can see the arrival without having seen the departure.
+    fn destination_viewers(world: &World, entities: &[Arc<TrackedEntity>]) -> Vec<Arc<Player>> {
+        let destinations: FxHashSet<_> =
+            entities.iter().filter_map(|t| t.entered_chunk()).collect();
+        if destinations.is_empty() {
+            return Vec::new();
+        }
+        world
+            .players
+            .load()
+            .iter()
+            .filter(|player| {
+                let view = player.watched_section.load();
+                destinations
+                    .iter()
+                    .any(|pos| view.is_within_distance(pos.x, pos.y))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Include current viewers as well as players who can see into the region.
+    /// A player who just walked out of range still needs the removal packet.
+    pub(in crate::world) fn routes_for(
+        world: &World,
+        players: &[Arc<Player>],
+        entities: &[Arc<TrackedEntity>],
+    ) -> Option<Vec<RegionRoute>> {
+        let directory = world.regions();
+        let mut routes = FxHashSet::default();
+        for player in players {
+            if !Self::current_player(world, player) {
+                return None;
+            }
+            let member = player.get_entity().region_member();
+            let route = directory.published_region_for_member(member)?;
+            routes.insert(route);
+            let (min, max) = watched_chunk_bounds(player);
+            if !directory.covers_member_area(route, member, min, max) {
+                routes.extend(directory.routes_in_area(min, max));
+            }
+        }
+        if players.len() < world.players.load().len() {
+            for viewer in Self::destination_viewers(world, entities) {
+                routes.insert(
+                    directory.published_region_for_member(viewer.get_entity().region_member())?,
+                );
+            }
+        }
+        for tracked in entities {
+            let entity = tracked.entity.get_entity();
+            routes.insert(directory.published_region_for_member(entity.region_member())?);
+            routes.extend(directory.region_at(entity.chunk_pos.load()));
+            for viewer in tracked
+                .seen_by
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
+            {
+                routes.insert(
+                    directory
+                        .published_region_for_member(viewer.player.get_entity().region_member())?,
+                );
+            }
+        }
+        Some(routes.into_iter().collect())
+    }
+
+    pub(in crate::world) fn apply(world: &World, batches: Vec<Self>) {
+        if let [batch] = batches.as_slice() {
+            Self::apply_in_region(world, &batch.players, &batch.entities);
+            return;
+        }
+        let mut players = Vec::new();
+        let mut entities = Vec::new();
+        for batch in batches {
+            players.extend(batch.players);
+            entities.extend(batch.entities);
+        }
+        Self::apply_in_region(world, &players, &entities);
+    }
+
+    /// Updates visibility while the caller holds the regions returned by [`Self::routes_for`].
+    pub(in crate::world) fn apply_in_region(
+        world: &World,
+        players: &[Arc<Player>],
+        entities: &[Arc<TrackedEntity>],
+    ) {
+        // A fallback may own all of this world after a player has moved to
+        // another one. Its velocity and tracker now belong to the destination.
+        let mut viewers = Vec::with_capacity(players.len());
+        for player in players {
+            if Self::current_player(world, player) {
+                player.send_velocity_changes();
+                viewers.push(player.clone());
+            }
+        }
+        let current = |tracked: &Arc<TrackedEntity>| {
+            let entity = tracked.entity.get_entity();
+            !tracked.retired.load(Relaxed)
+                && !entity.is_removed()
+                && std::ptr::eq(entity.world.load().as_ref(), world)
+                && world
+                    .entity_tracker
+                    .entity_map
+                    .get(&tracked.entity_id)
+                    .is_some_and(|entry| Arc::ptr_eq(entry.value(), tracked))
+        };
+        let live;
+        let entities = if entities.iter().all(current) {
+            entities
+        } else {
+            live = entities
+                .iter()
+                .filter(|tracked| current(tracked))
+                .cloned()
+                .collect::<Vec<_>>();
+            &live
+        };
+        // Late viewers need visibility updates, but their own velocity waits
+        // for the turn that owns them.
+        if viewers.len() < world.players.load().len() {
+            let mut seen: FxHashSet<_> = viewers.iter().map(|p| p.gameprofile.id).collect();
+            for player in Self::destination_viewers(world, entities) {
+                if seen.insert(player.gameprofile.id) && Self::current_player(world, &player) {
+                    viewers.push(player);
+                }
+            }
+            for tracked in entities {
+                for (id, viewer) in tracked
+                    .seen_by
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                {
+                    if seen.insert(*id) && Self::current_player(world, &viewer.player) {
+                        viewers.push(viewer.player.clone());
+                    }
+                }
+            }
+        }
+        EntityTracker::update_tracked(world, entities, &viewers);
+    }
+}
+
+/// Groups tracked entities by the region responsible for their updates.
+/// Viewers can change between ticks, so check them again before updating
+/// this group on its own.
+pub(in crate::world) struct TrackingRegion {
+    pub(in crate::world) scheduler: Arc<RegionScheduler<()>>,
+    pub(in crate::world) entities: Vec<Arc<TrackedEntity>>,
+}
+
+impl TrackingRegion {
+    pub(in crate::world) fn unwatched(&self) -> bool {
+        self.entities.iter().all(|tracked| {
+            !tracked.retired.load(Relaxed)
+                && tracked.entity.get_player().is_none()
+                && (tracked.entered_chunk().is_none()
+                    || tracked
+                        .entity
+                        .get_entity()
+                        .world
+                        .load()
+                        .players
+                        .load()
+                        .is_empty())
+                && !tracked.has_viewers()
+        })
+    }
+
+    pub(in crate::world) fn update_unwatched(&self, world: &World) {
+        for tracked in &self.entities {
+            let pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
+            tracked.last_section_pos.store(pos);
+            tracked.pos_dirty.swap(false, Relaxed);
+            tracked.send_changes(world);
+        }
+    }
+}
+
+pub(in crate::world) struct TrackingGroups {
+    pub(in crate::world) revision: u64,
+    pub(in crate::world) regions: Vec<TrackingRegion>,
+}
+
+/// Maintains a world's tracked entities and their pairings with players.
+///
+/// The tracker rebuilds its regional lists when entities enter or leave
+/// the world or change regions. If only the viewers change, it can reuse
+/// the same lists.
 pub struct EntityTracker {
-    pub entity_map: DashMap<i32, Arc<TrackedEntity>>,
+    groups: Mutex<Option<Arc<TrackingGroups>>>,
+    entity_map: DashMap<i32, Arc<TrackedEntity>>,
 }
 
 impl Default for EntityTracker {
@@ -1957,6 +2228,7 @@ impl EntityTracker {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            groups: Mutex::default(),
             entity_map: DashMap::new(),
         }
     }
@@ -2019,6 +2291,7 @@ impl EntityTracker {
             track_deltas,
         ));
         self.entity_map.insert(entity_id, tracked.clone());
+        self.invalidate_groups();
 
         let players = world.players.load();
         tracked.update_players(players.as_ref(), world);
@@ -2035,6 +2308,7 @@ impl EntityTracker {
     /// Vanilla `PlayerList.respawn` -> viewers drop the dead entity, then spawn it fresh.
     pub fn respawn_entity(&self, entity: &Arc<dyn EntityBase>, world: &World) {
         if let Some((_, tracked)) = self.entity_map.remove(&entity.get_entity().entity_id) {
+            self.invalidate_groups();
             tracked.broadcast_removed(world);
         }
         self.add_entity(entity, world);
@@ -2080,6 +2354,7 @@ impl EntityTracker {
         }
 
         if let Some((_, tracked)) = self.entity_map.remove(&entity_id) {
+            self.invalidate_groups();
             tracked.broadcast_removed(world);
         }
     }
@@ -2100,8 +2375,131 @@ impl EntityTracker {
         }
     }
 
+    fn invalidate_groups(&self) {
+        *self.groups.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Returns `None` if an entity has no published region or the region map
+    /// changes while the tracker is building the lists.
+    pub(in crate::world) fn tracking_groups(&self, world: &World) -> Option<Arc<TrackingGroups>> {
+        let mut cache = self.groups.lock().unwrap_or_else(PoisonError::into_inner);
+        let directory = world.regions();
+        let revision = directory.revision();
+        if let Some(groups) = &*cache
+            && groups.revision == revision
+        {
+            return Some(groups.clone());
+        }
+        let mut groups = FxHashMap::default();
+        for entry in &self.entity_map {
+            let member = entry.entity.get_entity().region_member();
+            let route = directory.published_region_for_member(member)?;
+            groups
+                .entry(route)
+                .or_insert_with(Vec::new)
+                .push(entry.value().clone());
+        }
+        let regions = groups
+            .into_iter()
+            .map(|(route, entities)| {
+                Some(TrackingRegion {
+                    scheduler: directory.scheduler(route).ok()?,
+                    entities,
+                })
+            })
+            .collect::<Option<_>>()?;
+        if revision != directory.revision() {
+            return None;
+        }
+        let groups = Arc::new(TrackingGroups { revision, regions });
+        *cache = Some(groups.clone());
+        Some(groups)
+    }
+
+    /// Updates regions with no viewers and returns the batches still waiting
+    /// for a region or a visibility check.
+    ///
+    /// `Ok(None)` means the tracker could not group the entities. No updates
+    /// have run, so the caller can process the whole list together.
+    pub(in crate::world) fn update_regions(
+        &self,
+        world: &World,
+        deferred: &pumpkin_world::region::DeferredRegions,
+    ) -> Result<Option<Vec<TrackingBatch>>, SchedulerError> {
+        let Some(groups) = self.tracking_groups(world) else {
+            return Ok(None);
+        };
+        let players = world.ticking_players(deferred);
+        let watched: FxHashSet<_> = players
+            .iter()
+            .flat_map(|player| {
+                let (min, max) = watched_chunk_bounds(player);
+                world.regions().routes_in_area(min, max)
+            })
+            .collect();
+        let pending: Vec<_> = groups
+            .regions
+            .par_iter()
+            .map(|region| {
+                if deferred.contains(region.scheduler.route()) {
+                    return Ok(None);
+                }
+                if watched.contains(&region.scheduler.route()) {
+                    return Ok(Some(region));
+                }
+                let done = region.scheduler.owner().try_run(|_| {
+                    if groups.revision != world.regions().revision() || !region.unwatched() {
+                        return false;
+                    }
+                    region.update_unwatched(world);
+                    true
+                });
+                match done {
+                    Ok(Some(true)) => Ok(None),
+                    Ok(_) | Err(SchedulerError::Stopped) => Ok(Some(region)),
+                    Err(error) => Err(error),
+                }
+            })
+            .collect::<Result<_, _>>()?;
+        let mut batches = Vec::new();
+        for region in pending.into_iter().flatten() {
+            batches.push(TrackingBatch {
+                players: Vec::new(),
+                entities: region.entities.clone(),
+            });
+        }
+        batches.extend(players.iter().map(|player| TrackingBatch {
+            players: vec![player.clone()],
+            entities: Vec::new(),
+        }));
+        Ok(Some(batches))
+    }
+
     pub fn update_all(&self, world: &World) {
-        let players = world.players.load();
+        self.update_all_except(world, &pumpkin_world::region::DeferredRegions::default());
+    }
+
+    pub(in crate::world) fn update_all_except(
+        &self,
+        world: &World,
+        deferred: &pumpkin_world::region::DeferredRegions,
+    ) {
+        Self::update_tracked(
+            world,
+            &self.tracking_snapshot(|tracked| {
+                deferred.is_empty()
+                    || !deferred.contains_chunk(tracked.entity.get_entity().chunk_pos.load())
+            }),
+            &world.players.load(),
+        );
+    }
+
+    fn update_tracked(
+        world: &World,
+        tracked_entities: &[Arc<TrackedEntity>],
+        players: &[Arc<Player>],
+    ) {
+        let regional = RegionContext::current().is_some();
         let all_snapshots: Vec<PlayerViewSnapshot<'_>> = players
             .iter()
             .map(|player| {
@@ -2116,30 +2514,39 @@ impl EntityTracker {
             })
             .collect();
 
-        let tracked_entities = self.tracking_snapshot(|_| true);
-
         let mut entity_moved = vec![false; tracked_entities.len()];
-        let moved_player_ids: FxHashSet<i32> = tracked_entities
-            .par_iter()
-            .zip(entity_moved.par_iter_mut())
-            .filter_map(|(tracked, moved_slot)| {
-                let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
-                let old_pos = tracked.last_section_pos.load();
-                let section_changed = old_pos != new_pos;
-                let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
-                if !section_changed && !sub_section_moved {
-                    None
-                } else {
-                    *moved_slot = true;
-                    let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
-                    tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
-                    if section_changed {
-                        tracked.last_section_pos.store(new_pos);
-                    }
-                    tracked.entity.get_player().map(|_| tracked.entity_id)
+        let update_position = |(tracked, moved_slot): (&Arc<TrackedEntity>, &mut bool)| {
+            let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
+            let old_pos = tracked.last_section_pos.load();
+            let section_changed = old_pos != new_pos;
+            let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
+            if !section_changed && !sub_section_moved {
+                None
+            } else {
+                *moved_slot = true;
+                let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
+                tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
+                if section_changed {
+                    tracked.last_section_pos.store(new_pos);
                 }
-            })
-            .collect();
+                tracked.entity.get_player().map(|_| tracked.entity_id)
+            }
+        };
+        // Pairing can invoke plugins. Keep callbacks in the current region
+        // on the same worker so they run in order.
+        let moved_player_ids: FxHashSet<i32> = if regional {
+            tracked_entities
+                .iter()
+                .zip(entity_moved.iter_mut())
+                .filter_map(update_position)
+                .collect()
+        } else {
+            tracked_entities
+                .par_iter()
+                .zip(entity_moved.par_iter_mut())
+                .filter_map(|entry| RegionContext::with_optional(None, || update_position(entry)))
+                .collect()
+        };
 
         if !moved_player_ids.is_empty() {
             let moved_snapshots: Vec<PlayerViewSnapshot<'_>> = all_snapshots
@@ -2147,23 +2554,38 @@ impl EntityTracker {
                 .copied()
                 .filter(|snap| moved_player_ids.contains(&snap.entity_id))
                 .collect();
-            tracked_entities
-                .par_iter()
-                .zip(entity_moved.par_iter())
-                .for_each(|(tracked, &moved)| {
-                    if !moved {
-                        tracked.update_players_from_snapshots(&moved_snapshots, false);
-                    }
-                });
+            let update_player = |(tracked, &moved): (&Arc<TrackedEntity>, &bool)| {
+                if !moved {
+                    tracked.update_players_from_snapshots(&moved_snapshots, false);
+                }
+            };
+            if regional {
+                tracked_entities
+                    .iter()
+                    .zip(entity_moved.iter())
+                    .for_each(update_player);
+            } else {
+                tracked_entities
+                    .par_iter()
+                    .zip(entity_moved.par_iter())
+                    .for_each(|entry| RegionContext::with_optional(None, || update_player(entry)));
+            }
         }
 
-        tracked_entities.par_iter().for_each(|tracked| {
+        let send_changes = |tracked: &Arc<TrackedEntity>| {
             if tracked.entity.get_player().is_none() {
                 tracked.send_changes(world);
             } else if tracked.entity.get_entity().synched_data.is_dirty() {
                 tracked.entity.get_entity().send_dirty_entity_data();
             }
-        });
+        };
+        if regional {
+            tracked_entities.iter().for_each(send_changes);
+        } else {
+            tracked_entities.par_iter().for_each(|tracked| {
+                RegionContext::with_optional(None, || send_changes(tracked));
+            });
+        }
     }
 }
 
@@ -2197,6 +2619,170 @@ mod tests {
                     .await?
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_deferred_viewer_loses_sight_of_a_moving_entity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{Entity, ai::test_support, passive::cow::CowEntity};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "Viewer")?;
+        player.get_entity().set_pos(Vector3::new(8., 64., 8.));
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(4., 64., 8.),
+            &EntityType::COW,
+        ));
+        assert!(world.add_entity_silent(cow.clone()));
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(cow.get_entity().entity_id)
+            .ok_or("Missing cow tracker")?;
+        tracked.insert_viewer(&player).ok_or("Missing viewer")?;
+        player.get_entity().velocity_dirty.store(true, Relaxed);
+        cow.get_entity().set_pos(Vector3::new(4104., 64., 8.));
+        world.maintain_regions().await?;
+
+        let batch = TrackingBatch {
+            players: Vec::new(),
+            entities: vec![tracked.clone()],
+        };
+        let routes = batch.routes(&world).ok_or("Missing tracking regions")?;
+        assert_eq!(routes.len(), 2);
+        let pending = world
+            .run_region_groups(vec![(routes, batch)], |world, _, batches| {
+                TrackingBatch::apply(world, batches);
+                Ok(Vec::new())
+            })
+            .await?;
+        assert!(pending.is_empty());
+        assert!(!tracked.is_seen_by(&player.gameprofile.id));
+        assert!(player.get_entity().velocity_dirty.load(Relaxed));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unwatched_arrival_pairs_with_a_stationary_viewer_in_another_batch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{Entity, ai::test_support, passive::cow::CowEntity};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "Destination")?;
+        let destination = Vector2::new(0, 0);
+        player.get_entity().set_pos(Vector3::new(8., 64., 8.));
+        player.watched_section.store(Cylindrical::new(
+            destination,
+            std::num::NonZeroU8::new(4).unwrap(),
+        ));
+        player
+            .chunk_sender
+            .lock()
+            .unwrap()
+            .mark_sent_out_of_band(destination);
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(4104., 64., 8.),
+            &EntityType::COW,
+        ));
+        assert!(world.add_entity_silent(cow.clone()));
+        world.maintain_regions().await?;
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(cow.get_entity().entity_id)
+            .ok_or("missing tracker")?;
+        let route = world.published_member_route(cow.get_entity().region_member())?;
+        let group = TrackingRegion {
+            scheduler: world.regions().scheduler(route)?,
+            entities: vec![tracked.clone()],
+        };
+        assert!(group.unwatched());
+        cow.get_entity().set_pos(Vector3::new(4., 64., 8.));
+        assert!(!group.unwatched());
+        player.get_entity().velocity_dirty.store(true, Relaxed);
+        let batch = TrackingBatch {
+            players: Vec::new(),
+            entities: group.entities,
+        };
+        let routes = batch.routes(&world).ok_or("missing owner")?;
+        assert!(
+            routes.contains(&world.published_member_route(player.get_entity().region_member())?)
+        );
+        world
+            .run_region_groups(vec![(routes, batch)], |world, _, batches| {
+                TrackingBatch::apply(world, batches);
+                Ok(Vec::new())
+            })
+            .await?;
+        assert!(tracked.is_seen_by(&player.gameprofile.id));
+        assert!(player.get_entity().velocity_dirty.load(Relaxed));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tracking_retries_only_busy_regions_and_drops_removed_entities()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{Entity, ai::test_support, passive::cow::CowEntity};
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let chunks = [Vector2::new(0, 0), Vector2::new(256, 0)];
+        let cows = chunks.map(|chunk| {
+            world
+                .level
+                .loaded_chunks
+                .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+            let cow = CowEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(f64::from(chunk.x * 16 + 4), 64.0, 8.0),
+                &EntityType::COW,
+            ));
+            assert!(world.add_entity_silent(cow.clone()));
+            cow
+        });
+        world.level.maintain_regions_for(chunks).await?;
+        let tracker = &world.entity_tracker;
+        let tracked = cows.each_ref().map(|cow| {
+            tracker
+                .get_tracked_entity(cow.get_entity().entity_id)
+                .unwrap()
+        });
+        let owner = world
+            .regions()
+            .owner(world.regions().region_at(chunks[1]).unwrap())?;
+        let held = owner.begin(owner.route()).await?;
+        let pending = tracker
+            .update_regions(&world, &pumpkin_world::region::DeferredRegions::default())?
+            .unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(tracked[0].tick_count.load(Relaxed), 1);
+        assert_eq!(tracked[1].tick_count.load(Relaxed), 0);
+        drop(held);
+        owner
+            .try_run(|_| TrackingBatch::apply(&world, pending))?
+            .unwrap();
+        assert_eq!(tracked[0].tick_count.load(Relaxed), 1);
+        assert_eq!(tracked[1].tick_count.load(Relaxed), 1);
+        world.remove_entity(cows[1].as_ref());
+        world.maintain_regions().await?;
+        assert!(
+            tracker
+                .update_regions(&world, &pumpkin_world::region::DeferredRegions::default())?
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(tracked[0].tick_count.load(Relaxed), 2);
+        assert_eq!(tracked[1].tick_count.load(Relaxed), 1);
+        server.shutdown().await;
         Ok(())
     }
 
