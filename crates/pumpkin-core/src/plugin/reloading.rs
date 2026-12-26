@@ -170,6 +170,8 @@ impl PluginManager {
                     let reload = server_clone.spawn_task(async move {
                         manager.hot_reload(&server, &path).await;
                     });
+                    // TODO: a reload waiting on an on_load that never returns holds up every later
+                    // change. Other files should reload meanwhile
                     reload.await.ok();
                 }
             }
@@ -259,24 +261,21 @@ impl PluginManager {
                             error!("Failed to reload plugin {child} after its loader's owner: {e}");
                         }
                     }
-                    // A retry may have taken a blocked child too, after its check
-                    let mut still_blocked = Vec::new();
-                    for (child, child_path, e) in blocked {
-                        if self.wait_for_initialization(&child).await.is_ok()
-                            && self.is_plugin_active(&child)
-                        {
-                            loaded = true;
-                        } else {
-                            still_blocked.push((child, child_path, e));
-                        }
+                    // A retry may have taken a blocked child too, after its check. Checked once
+                    // all waits are over: one can become active during the wait for another
+                    for (child, _, _) in &blocked {
+                        self.wait_for_initialization(child).await.ok();
                     }
-                    if !loaded || still_blocked.is_empty() {
-                        for (child, _, e) in still_blocked {
+                    let checked = blocked.len();
+                    blocked.retain(|(child, _, _)| !self.is_plugin_active(child));
+                    loaded |= blocked.len() < checked;
+                    if !loaded || blocked.is_empty() {
+                        for (child, _, e) in blocked {
                             error!("Failed to reload plugin {child} after its loader's owner: {e}");
                         }
                         break;
                     }
-                    pending = still_blocked
+                    pending = blocked
                         .into_iter()
                         .map(|(child, child_path, _)| (child, child_path))
                         .collect();
