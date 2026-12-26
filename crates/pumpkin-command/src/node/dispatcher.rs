@@ -726,7 +726,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// Results from a different dispatcher snapshot yield no suggestions.
     ///
     /// # Panics
-    /// Panics if `cursor` falls inside a UTF-8 character.
+    /// Panics if `cursor` precedes the start of the parse or falls inside a UTF-8 character.
     #[must_use]
     pub fn get_completion_suggestions(
         &self,
@@ -745,13 +745,17 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .starting_position
             .min(truncated_input.len());
 
-        // A trailing space after a redirect can leave the parser without a child context.
-        let (via, suggestion_parent) =
+        // If parsing already entered the target's context, its root supplies the
+        // children directly. Follow a redirect only where parsing stopped.
+        let (via, suggestion_parent) = if start > context.last_child().range.end {
             match self.redirect_access(parent, |id| self.tree.can_use(id, &context.source)) {
                 NodeAccess::Redirect { via, target } => (Some(via), target),
                 NodeAccess::Direct => (None, parent),
                 NodeAccess::Hidden | NodeAccess::ExecuteOnly => return Suggestions::empty(),
-            };
+            }
+        } else {
+            (None, parent)
+        };
         let context = context.build(truncated_input);
         if self.retired_path(&context, via) || !self.tree.branch_available(suggestion_parent) {
             return Suggestions::empty();
@@ -951,10 +955,8 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// Returns the usage of the given command node.
     #[must_use]
     pub fn get_usage_of_command(&self, command_node: CommandNodeId, source: &S) -> Option<String> {
-        // We know the root DOES NOT have an executor, so we pass false to `is_optional`.
-        self.get_usage_recursive(command_node.into(), source, false, false, None)
+        self.node_usage(command_node.into(), source, false)
             .map(|mut usage| {
-                // We add a slash as the prefix.
                 usage.insert(0, '/');
                 usage
             })
@@ -967,7 +969,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
 
         let is_optional = self.tree[node].command().is_some();
         for &child in self.tree[node].children_ref().values() {
-            if let Some(usage) = self.get_usage_recursive(child, source, is_optional, false, None) {
+            if let Some(usage) = self.node_usage(child, source, is_optional) {
                 map.insert(child, usage);
             }
         }
@@ -989,108 +991,64 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .collect()
     }
 
-    /// Internal function to recurse usages.
-    fn get_usage_recursive(
-        &self,
-        node: NodeId,
-        source: &S,
-        is_optional: bool,
-        deep: bool,
-        redirector_usage_text: Option<String>,
-    ) -> Option<String> {
-        let access = if redirector_usage_text.is_some() {
-            // The redirect already checked this path. Follow only one edge per token.
-            NodeAccess::Direct
-        } else {
-            self.node_access(node, source)
-        };
+    fn node_usage(&self, node: NodeId, source: &S, optional: bool) -> Option<String> {
+        let access = self.node_access(node, source);
         if !access.is_visible() {
             return None;
         }
-
-        let usage_text = redirector_usage_text.unwrap_or_else(|| {
-            let mut text = self.tree[node].usage_text();
-            if is_optional {
-                text = format!("{USAGE_OPTIONAL_OPEN}{text}{USAGE_OPTIONAL_CLOSE}");
+        let label = |id: NodeId, optional| {
+            let text = self.tree[id].usage_text();
+            if optional {
+                format!("{USAGE_OPTIONAL_OPEN}{text}{USAGE_OPTIONAL_CLOSE}")
+            } else {
+                text
             }
-            text
-        });
+        };
+        let usage = label(node, optional);
+        if access == NodeAccess::ExecuteOnly {
+            return Some(usage);
+        }
+        let parent = if let Some(target) = access.redirect_target() {
+            if target == node {
+                return Some(format!("{usage}{ARG_SEPARATOR}..."));
+            }
+            if !self.tree.is_command_node(node) || !self.tree.is_command_node(target) {
+                return Some(format!(
+                    "{usage}{ARG_SEPARATOR}-> {}",
+                    self.tree[target].usage_text()
+                ));
+            }
+            target
+        } else {
+            node
+        };
+
+        // A redirect supplies the arguments. Only the original command can run without them.
         let child_optional = self.tree[node].command().is_some();
-
-        if !deep && access != NodeAccess::ExecuteOnly {
-            if let Some(target) = access.redirect_target() {
-                let target_usage = if target == node {
-                    "...".to_string()
-                } else if self.tree.is_command_node(node) && self.tree.is_command_node(target) {
-                    // Keep the name the user typed when showing the target's arguments.
-                    return self.get_usage_recursive(
-                        target,
-                        source,
-                        is_optional,
-                        deep,
-                        Some(usage_text),
-                    );
-                } else {
-                    format!("-> {}", self.tree[target].usage_text())
-                };
-                return Some(format!("{usage_text}{ARG_SEPARATOR}{target_usage}"));
-            }
-            let mut children = Vec::new();
-            for &child in self.tree[node].children_ref().values() {
-                if self.node_access(child, source).is_visible() {
-                    children.push(child);
-                }
-            }
-
-            if children.len() == 1 {
-                let child = children[0];
-                if let Some(child_usage_text) =
-                    self.get_usage_recursive(child, source, child_optional, true, None)
-                {
-                    return Some(format!("{usage_text}{ARG_SEPARATOR}{child_usage_text}"));
-                }
-            } else if !children.is_empty() {
-                let mut child_usages = Vec::new();
-                for child in children {
-                    if let Some(child_usage_text) =
-                        self.get_usage_recursive(child, source, child_optional, true, None)
-                        && !child_usages.contains(&child_usage_text)
-                    {
-                        child_usages.push(child_usage_text);
-                    }
-                }
-                if child_usages.len() == 1 {
-                    let mut child_usage = child_usages.pop().unwrap_or_default();
-                    if is_optional {
-                        child_usage =
-                            format!("{USAGE_OPTIONAL_OPEN}{child_usage}{USAGE_OPTIONAL_CLOSE}");
-                    }
-                    return Some(format!("{usage_text}{ARG_SEPARATOR}{child_usage}"));
-                } else if !child_usages.is_empty() {
-                    let (open, close) = if child_optional {
-                        (USAGE_OPTIONAL_OPEN, USAGE_OPTIONAL_CLOSE)
-                    } else {
-                        (USAGE_REQUIRED_OPEN, USAGE_REQUIRED_CLOSE)
-                    };
-
-                    let mut result_usage = usage_text;
-                    result_usage += ARG_SEPARATOR;
-                    result_usage += open;
-                    let mut first = true;
-                    for child_usage in child_usages {
-                        if !first {
-                            result_usage += USAGE_OR;
-                        }
-                        result_usage += &*child_usage;
-                        first = false;
-                    }
-                    result_usage += close;
-                    return Some(result_usage);
+        let mut children = Vec::new();
+        for &child in self.tree[parent].children_ref().values() {
+            if self.node_access(child, source).is_visible() {
+                let text = label(child, child_optional);
+                if !children.contains(&text) {
+                    children.push(text);
                 }
             }
         }
-
-        Some(usage_text)
+        Some(match children.as_slice() {
+            [] => usage,
+            [child] => format!("{usage}{ARG_SEPARATOR}{child}"),
+            _ => {
+                let (open, close) = if child_optional {
+                    (USAGE_OPTIONAL_OPEN, USAGE_OPTIONAL_CLOSE)
+                } else {
+                    (USAGE_REQUIRED_OPEN, USAGE_REQUIRED_CLOSE)
+                };
+                format!(
+                    "{usage}{ARG_SEPARATOR}{open}{}{close}",
+                    children.join(USAGE_OR)
+                )
+            }
+        })
     }
 }
 
@@ -1315,7 +1273,9 @@ mod test {
         let disabled =
             dispatcher.register(command("disabled", "").then(literal("run").executes(run)));
         dispatcher.register(command("direct", "").executes(run).redirect(disabled));
+        dispatcher.register(command("direct", "").then(literal("local").executes(run)));
         dispatcher.disable_command("disabled");
+        assert!(dispatcher.suggest("direct l", &source).is_empty());
         for name in ["via", "alias", "direct"] {
             assert!(
                 dispatcher
@@ -1349,15 +1309,32 @@ mod test {
     }
 
     #[test]
-    fn usage_of_cyclic_redirects_terminates() {
-        use crate::argument_builder::command;
+    fn usage_and_completion_follow_one_redirect_per_token() {
+        use crate::argument_builder::{command, literal};
         let mut dispatcher = CommandDispatcher::new();
+        let source = DummySource::dummy();
         let first = command("first", "");
         let second = dispatcher.register(command("second", "").redirect(first.id()));
         dispatcher.register(first.redirect(second));
-        let usage = dispatcher.get_all_permitted_commands_usage(&DummySource::dummy());
+        dispatcher.register(
+            command("first", "").then(literal("run").executes(|_: &CommandContext| Ok(1))),
+        );
+        let usage = dispatcher.get_all_permitted_commands_usage(&source);
         assert_eq!(usage["first"].1.as_ref(), "/first");
-        assert_eq!(usage["second"].1.as_ref(), "/second");
+        assert_eq!(usage["second"].1.as_ref(), "/second run");
+        assert!(dispatcher.execute_input("first run", &source).is_err());
+        assert_eq!(dispatcher.execute_input("second run", &source), Ok(1));
+        for suffix in ["", "r"] {
+            assert!(
+                dispatcher
+                    .suggest(&format!("first {suffix}"), &source)
+                    .is_empty()
+            );
+            assert_eq!(
+                dispatcher.suggest(&format!("second {suffix}"), &source)[0].suggestion,
+                "run"
+            );
+        }
     }
 
     #[test]

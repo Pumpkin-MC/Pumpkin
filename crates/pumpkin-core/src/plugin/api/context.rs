@@ -230,9 +230,9 @@ impl Context {
     /// Put branch-specific checks on the child node.
     /// Unqualified permissions use the plugin's namespace.
     ///
-    /// Extend literal paths only. Declare an argument and its children together.
-    /// Redirect to `Redirection::Root` or a global ID from `builder.id()` or
-    /// `tree.command_global_id(name)`. Local IDs can change when commands are removed.
+    /// Only literal paths can be extended. Declare an argument and its children together.
+    /// Redirect to `Redirection::Root`, a detached node's `owned.global_id`, or an
+    /// existing command's ID from `tree.command_global_id(name)`. Local IDs are rejected.
     ///
     /// # Errors
     /// Returns [`RegistrationError`] if the context is closed, the primary name is

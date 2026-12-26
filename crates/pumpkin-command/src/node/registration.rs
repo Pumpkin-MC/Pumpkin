@@ -333,7 +333,9 @@ mod tests {
         let scope = Arc::new(CommandScope::default());
         let source = DummySource::dummy();
         old.register(
-            command("target", "").then(literal("run").executes(|_: &CommandContext| Ok(7))),
+            command("target", "")
+                .executes(|_: &CommandContext| Ok(1))
+                .then(literal("run").executes(|_: &CommandContext| Ok(7))),
         );
         let target = old.tree.command_global_id("target").unwrap();
         let hits = Arc::new(AtomicUsize::new(0));
@@ -346,6 +348,7 @@ mod tests {
         old.register_owned(&scope, redirect.build(), &["d".into()], None)
             .unwrap();
         for name in ["demo", "d"] {
+            assert!(old.execute_input(name, &source).is_err());
             assert_eq!(old.execute_input(&format!("{name} run"), &source), Ok(7));
             assert_eq!(
                 old.suggest(&format!("{name} "), &source)[0].suggestion,

@@ -583,10 +583,7 @@ pub struct PluginManager {
     id: u64,
 }
 
-/// Represents a successfully loaded plugin
-///
-/// OS specific issues
-/// - Windows: Plugin cannot be unloaded, it can be only active or not
+/// Reserves a plugin name from initialization through teardown.
 struct LoadedPlugin {
     token: u64,
     // The supplying load's token keeps a same-named replacement from inheriting children.
