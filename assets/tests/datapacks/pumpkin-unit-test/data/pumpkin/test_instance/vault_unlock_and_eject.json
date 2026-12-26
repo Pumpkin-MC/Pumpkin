@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:vault_unlock_and_eject",
+  "max_ticks": 120,
+  "setup_ticks": 0
+}

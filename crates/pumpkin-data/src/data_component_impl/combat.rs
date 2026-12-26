@@ -1,5 +1,4 @@
 use super::Digest;
-use crate::Block;
 use crate::Enchantment;
 use crate::attributes::Attributes;
 use crate::damage::DamageType;
@@ -13,9 +12,11 @@ use crate::item::Item;
 use crate::item_stack::ItemStack;
 use crate::sound::Sound;
 use crate::tag::Taggable;
+use crate::{Block, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::hash::Hash;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -362,34 +363,67 @@ fn state_matcher_is_valid(matcher: &NbtTag) -> bool {
     }
 }
 
-fn block_predicate_matches(predicate: &NbtTag, block: &Block) -> bool {
-    match predicate {
-        NbtTag::Compound(c) => {
-            if let Some(list) = c.get_list("predicates") {
-                return list.iter().any(|p| block_predicate_matches(p, block));
-            }
-            // TODO: evaluate property and NBT constraints; until then a predicate that has
-            // any matches nothing instead of matching every state of the block.
-            // An empty state predicate matches every state, like vanilla.
-            let has_state = c.get("state").is_some_and(|s| {
-                s.extract_compound()
-                    .is_none_or(|s| !s.child_tags.is_empty())
-            });
-            if has_state || c.get("nbt").is_some() {
-                return false;
-            }
-            if let Some(blocks_tag) = c.get("blocks") {
-                IDSet::<Block>::read(blocks_tag).is_some_and(|idset| match &idset {
-                    IDSet::Tag(tag) => block.is_tagged_with(tag).unwrap_or(false),
-                    IDSet::IDs(blocks) => blocks.iter().any(|b| b.id == block.id),
-                })
-            } else {
-                true
-            }
+fn block_predicate_matches(
+    predicate: &NbtTag,
+    block: &Block,
+    state: Option<BlockStateId>,
+    block_entity: impl Fn() -> Option<NbtCompound>,
+) -> bool {
+    let nbt = OnceCell::new();
+    adventure_predicates(predicate).into_iter().any(|p| {
+        if let Some(blocks) = p.get("blocks")
+            && !IDSet::<Block>::read(blocks).is_some_and(|set| match set {
+                IDSet::Tag(tag) => block.is_tagged_with(&tag).unwrap_or(false),
+                IDSet::IDs(blocks) => blocks.iter().any(|b| b.id == block.id),
+            })
+        {
+            return false;
         }
-        NbtTag::List(list) => list.iter().any(|p| block_predicate_matches(p, block)),
-        _ => false,
+        if let Some(properties) = p.get("state")
+            && !properties.extract_compound().is_some_and(|props| {
+                props.child_tags.iter().all(|(key, matcher)| {
+                    state.is_some_and(|id| matches_property(id, key, matcher))
+                })
+            })
+        {
+            return false;
+        }
+        p.get("nbt").is_none_or(|tag| {
+            tag.extract_compound().is_some_and(|expected| {
+                nbt.get_or_init(&block_entity)
+                    .as_ref()
+                    .is_some_and(|actual| pumpkin_nbt::tag::compare_compound(expected, actual))
+            })
+        })
+    })
+}
+
+fn matches_property(id: BlockStateId, key: &str, matcher: &NbtTag) -> bool {
+    let block = id.to_block();
+    let Some(actual) = block.property_values(id).find(|p| p.key_str() == key) else {
+        return false;
+    };
+    if let Some(value) = matcher.extract_string() {
+        return actual.value_str() == value;
     }
+    let Some(range) = matcher.extract_compound() else {
+        return false;
+    };
+    let compare = |bound: &str| {
+        let value = block.parse_property(key, bound).ok()?;
+        // BooleanProperty lists true first, but Boolean.compare orders false first.
+        if let Ok(current) = actual.value_str().parse::<bool>() {
+            return Some(current.cmp(&bound.parse().ok()?));
+        }
+        let slot = block.property_slot(actual.key())?;
+        Some(slot.index_of(actual)?.cmp(&slot.index_of(value)?))
+    };
+    range
+        .get_string("min")
+        .is_none_or(|min| compare(min).is_some_and(|c| c.is_ge()))
+        && range
+            .get_string("max")
+            .is_none_or(|max| compare(max).is_some_and(|c| c.is_le()))
 }
 
 /// An adventure-mode block predicate, kept as its raw NBT (a compound or list)
@@ -408,7 +442,7 @@ impl CanPlaceOnImpl {
 
     #[must_use]
     pub fn matches_block(&self, block: &Block) -> bool {
-        block_predicate_matches(&self.predicate, block)
+        block_predicate_matches(&self.predicate, block, None, || None)
     }
 }
 impl DataComponentImpl for CanPlaceOnImpl {
@@ -434,7 +468,16 @@ impl CanBreakImpl {
 
     #[must_use]
     pub fn matches_block(&self, block: &Block) -> bool {
-        block_predicate_matches(&self.predicate, block)
+        block_predicate_matches(&self.predicate, block, None, || None)
+    }
+
+    #[must_use]
+    pub fn matches_state(
+        &self,
+        state: BlockStateId,
+        block_entity: impl Fn() -> Option<NbtCompound>,
+    ) -> bool {
+        block_predicate_matches(&self.predicate, state.to_block(), Some(state), block_entity)
     }
 }
 impl DataComponentImpl for CanBreakImpl {

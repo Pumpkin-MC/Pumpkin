@@ -168,6 +168,18 @@ impl CChunkData<'_> {
                     });
                     continue;
                 }
+                if matches!(
+                    nbt.get_string("id"),
+                    Some("vault" | crate::block::entities::vault::VaultBlockEntity::ID)
+                ) {
+                    let mut tag = NbtCompound::new();
+                    tag.put_compound(
+                        "shared_data",
+                        nbt.get_compound("shared_data").cloned().unwrap_or_default(),
+                    );
+                    write_entry(&mut write, version, pos, id, &tag)?;
+                    continue;
+                }
                 // Command text and output are sent only when a game master opens the editor.
                 if matches!(
                     nbt.get_string("id"),
@@ -298,6 +310,33 @@ mod tests {
                 "Serialized buffer must not be empty for version {version:?}"
             );
         }
+    }
+
+    #[test]
+    fn vault_chunk_only_exposes_shared_data() -> Result<(), Box<dyn std::error::Error>> {
+        let chunk = ChunkData::empty(0, 0);
+        let mut saved = NbtCompound::new();
+        saved.put_string("id", "minecraft:vault".into());
+        saved.put_compound("config", NbtCompound::new());
+        saved.put_compound("server_data", NbtCompound::new());
+        let mut shared = NbtCompound::new();
+        shared.put_double("connected_particles_range", 7.0);
+        saved.put_compound("shared_data", shared);
+        chunk
+            .pending_block_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(BlockPos::new(1, 64, 1), saved);
+        let biomes = test_biomes(&chunk);
+        let packet = CChunkData::new(&chunk, &biomes, true);
+        let mut buf = Vec::new();
+        packet.write_block_entities(&mut buf, JavaMinecraftVersion::V_26_4_1)?;
+        let contains = |key: &[u8]| buf.windows(key.len()).any(|bytes| bytes == key);
+        assert!(contains(b"shared_data"));
+        assert!(contains(b"connected_particles_range"));
+        assert!(!contains(b"server_data"));
+        assert!(!contains(b"config"));
+        Ok(())
     }
 
     #[test]

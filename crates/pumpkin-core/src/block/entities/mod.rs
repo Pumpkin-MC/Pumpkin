@@ -79,6 +79,9 @@ pub trait BlockEntity: Any + Send + Sync {
         false
     }
     fn tick(&self, _world: &Arc<World>) {}
+    fn requires_serial_tick(&self) -> bool {
+        self.game_event_listener().is_some()
+    }
     fn game_event_listener(&self) -> Option<&dyn crate::world::game_event::GameEventListener> {
         None
     }
@@ -911,6 +914,7 @@ mod test {
             "jukebox",
             "mob_spawner",
             "trial_spawner",
+            "vault",
             "potent_sulfur",
             "sculk_sensor",
             "calibrated_sculk_sensor",

@@ -1,15 +1,21 @@
-use pumpkin_data::{Block, BlockState, tag};
+use pumpkin_data::{Block, fluid::Fluid};
 use pumpkin_util::{
     math::position::BlockPos,
     random::{RandomGenerator, RandomImpl},
 };
 
-use crate::generation::{block_state_provider::BlockStateProvider, proto_chunk::GenerationCache};
+use crate::generation::{
+    block_predicate::BlockPredicate, block_state_provider::BlockStateProvider,
+    proto_chunk::GenerationCache,
+};
 use crate::world::WorldPortalExt;
 
 pub struct LakeFeature {
     pub fluid: BlockStateProvider,
     pub barrier: BlockStateProvider,
+    pub can_place_feature: BlockPredicate,
+    pub can_replace_with_air_or_fluid: BlockPredicate,
+    pub can_replace_with_barrier: BlockPredicate,
 }
 
 impl LakeFeature {
@@ -72,11 +78,18 @@ impl LakeFeature {
                         let block_state =
                             GenerationCache::get_block_state(chunk, &check_pos.0).to_state();
 
-                        if yyx >= 4 && block_state.is_liquid() {
+                        if yyx >= 4
+                            && Fluid::from_state_id(block_state.id)
+                                .is_some_and(|fluid| fluid.id != Fluid::EMPTY.id)
+                        {
                             return false;
                         }
 
-                        if yyx < 4 && !block_state.is_solid() && block_state != fluid_state {
+                        if (yyx < 4 && !block_state.is_solid() && block_state != fluid_state)
+                            || !self
+                                .can_place_feature
+                                .test(block_registry, chunk, &check_pos)
+                        {
                             return false;
                         }
                     }
@@ -91,14 +104,20 @@ impl LakeFeature {
                 for yyx in 0..8 {
                     if grid[(xx * 16 + zz) * 8 + yyx] {
                         let place_pos = origin.add(xx as i32, yyx as i32, zz as i32);
-                        let current_state =
-                            GenerationCache::get_block_state(chunk, &place_pos.0).to_state();
-                        if Self::can_replace_block(current_state) {
+                        if self.can_replace_with_air_or_fluid.test(
+                            block_registry,
+                            chunk,
+                            &place_pos,
+                        ) {
                             let place_air = yyx >= 4;
                             chunk.set_block_state(
                                 &place_pos.0,
                                 if place_air { air_state } else { fluid_state },
                             );
+                            if place_air {
+                                chunk.schedule_block_tick(place_pos, &Block::CAVE_AIR);
+                                chunk.mark_above_for_post_processing(place_pos);
+                            }
                         }
                     }
                 }
@@ -125,12 +144,14 @@ impl LakeFeature {
                             let block_state =
                                 GenerationCache::get_block_state(chunk, &barrier_pos.0).to_state();
                             if block_state.is_solid()
-                                && !block_state
-                                    .id
-                                    .to_block_id()
-                                    .has_tag(tag::Block::MINECRAFT_LAVA_POOL_STONE_CANNOT_REPLACE)
+                                && self.can_replace_with_barrier.test(
+                                    block_registry,
+                                    chunk,
+                                    &barrier_pos,
+                                )
                             {
                                 chunk.set_block_state(&barrier_pos.0, barrier_state);
+                                chunk.mark_above_for_post_processing(barrier_pos);
                             }
                         }
                     }
@@ -148,30 +169,26 @@ impl LakeFeature {
                         freeze_pos.0.y,
                         freeze_pos.0.z,
                     );
-                    if biome.weather.compute_temperature(
-                        freeze_pos.0.x as f64,
+                    if !biome.weather.warm_enough_to_rain(
+                        freeze_pos.0.x,
                         freeze_pos.0.y,
-                        freeze_pos.0.z as f64,
-                        63,
-                    ) < 0.15
+                        freeze_pos.0.z,
+                        chunk.get_sea_level(),
+                    ) && GenerationCache::get_block_state(chunk, &freeze_pos.0).to_block()
+                        == &Block::WATER
+                        && chunk.get_block_light_level(&freeze_pos) < 10
+                        && self.can_replace_with_air_or_fluid.test(
+                            block_registry,
+                            chunk,
+                            &freeze_pos,
+                        )
                     {
-                        let current_state =
-                            GenerationCache::get_block_state(chunk, &freeze_pos.0).to_state();
-                        if Self::can_replace_block(current_state) {
-                            chunk.set_block_state(&freeze_pos.0, Block::ICE.default_state);
-                        }
+                        chunk.set_block_state(&freeze_pos.0, Block::ICE.default_state);
                     }
                 }
             }
         }
 
         true
-    }
-
-    fn can_replace_block(state: &BlockState) -> bool {
-        !state
-            .id
-            .to_block_id()
-            .has_tag(tag::Block::MINECRAFT_FEATURES_CANNOT_REPLACE)
     }
 }

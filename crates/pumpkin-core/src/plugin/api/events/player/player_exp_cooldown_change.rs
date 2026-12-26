@@ -7,11 +7,13 @@ use crate::entity::player::Player;
 /// An event that occurs when a player's experience cooldown changes.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerExpCooldownChangeEvent {
     /// The player involved.
     pub player: Arc<Player>,
 
     /// The new cooldown ticks.
+    #[event(writable)]
     pub new_cooldown: i32,
 }
 

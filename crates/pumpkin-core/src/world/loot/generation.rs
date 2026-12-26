@@ -897,7 +897,7 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
                         }
                         let enc =
                             candidates[self.rng.next_bounded_i32(candidates.len() as i32) as usize];
-                        let level = 1 + self.rng.next_bounded_i32(enc.max_level.max(1));
+                        let level = self.between(1, enc.max_level);
                         apply_loot_enchantment(&mut stack, enc, level, false);
                     }
                     LootFunctionKind::EnchantWithLevels { levels, options } => {
@@ -924,7 +924,7 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
                         let mut available: Vec<(&'static pumpkin_data::Enchantment, i32)> =
                             resolve_enchantment_options(&options)
                                 .into_iter()
-                                .filter(|enc| is_book || enc.can_enchant(stack.item))
+                                .filter(|enc| is_book || enc.is_primary_item(stack.item))
                                 .filter_map(|enc| {
                                     (1..=enc.max_level)
                                         .rev()

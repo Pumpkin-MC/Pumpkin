@@ -571,6 +571,46 @@ fn read_pump_light(
         Ok(LightContainer::Empty(0))
     }
 }
+fn parse_chunk_status(status: &str) -> ChunkStatus {
+    match status {
+        "minecraft:structure_starts" => ChunkStatus::StructureStarts,
+        "minecraft:structure_references" => ChunkStatus::StructureReferences,
+        "minecraft:noise_biomes" => ChunkStatus::NoiseBiomes,
+        "minecraft:biomes" => ChunkStatus::Biomes,
+        "minecraft:terrain" | "minecraft:noise" | "minecraft:surface" | "minecraft:carvers" => {
+            ChunkStatus::Terrain
+        }
+        "minecraft:features" => ChunkStatus::Features,
+        "minecraft:initialize_light" => ChunkStatus::InitializeLight,
+        "minecraft:light" => ChunkStatus::Light,
+        "minecraft:spawn" => ChunkStatus::Spawn,
+        "minecraft:full" => ChunkStatus::Full,
+        _ => ChunkStatus::Empty,
+    }
+}
+
+fn parse_nbt_to_chunk_status(nbt: &NbtCompound) -> ChunkStatus {
+    let read_status = |key: &str| {
+        let mut status = nbt.get_string(key).unwrap_or("minecraft:empty");
+        if status == "minecraft:noise_biomes"
+            && let Some(target) = nbt
+                .get_compound("retrogen")
+                .and_then(|r| r.get_string("target_status"))
+        {
+            status = target;
+        }
+        parse_chunk_status(status)
+    };
+
+    // Older Pumpkin builds could save partial progress alongside a completed vanilla chunk.
+    let legacy = read_status("Status");
+    let current = read_status("status");
+    if legacy == ChunkStatus::Empty || current == ChunkStatus::Full {
+        current
+    } else {
+        legacy
+    }
+}
 
 fn check_chunk_data_version(data_version: i32) -> Result<(), ChunkParsingError> {
     if (MINIMUM_SUPPORTED_WORLD_DATA_VERSION..=MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
@@ -612,16 +652,13 @@ impl ChunkData {
             ChunkParsingError::ErrorDeserializingChunk("Missing DataVersion".to_string())
         })?;
         check_chunk_data_version(data_version)?;
-        let upgraded = if data_version < WORLD_DATA_VERSION {
-            pumpkin_datafix::update_to_current(
+        let upgraded = data_version < WORLD_DATA_VERSION
+            && pumpkin_datafix::update_to_current(
                 pumpkin_datafix::DataFixType::Chunk,
                 &mut root_tag,
                 data_version,
                 &pumpkin_datafix::FixContext::default(),
-            )
-        } else {
-            false
-        };
+            );
 
         let x_pos = root_tag.get_int("xPos").ok_or_else(|| {
             ChunkParsingError::ErrorDeserializingChunk("Missing xPos".to_string())
@@ -841,34 +878,7 @@ impl ChunkData {
         }
 
         let light_correct = root_tag.get_bool("isLightOn").unwrap_or(false);
-
-        let mut status_str = root_tag
-            .get_string("status")
-            .or_else(|| root_tag.get_string("Status"))
-            .unwrap_or("minecraft:empty");
-        if status_str == "minecraft:noise_biomes"
-            && let Some(target_status) = root_tag
-                .get_compound("retrogen")
-                .and_then(|r| r.get_string("target_status"))
-        {
-            status_str = target_status;
-        }
-        let status = match status_str {
-            "minecraft:structure_starts" => ChunkStatus::StructureStarts,
-            "minecraft:structure_references" => ChunkStatus::StructureReferences,
-            "minecraft:noise_biomes" => ChunkStatus::NoiseBiomes,
-            "minecraft:biomes" => ChunkStatus::Biomes,
-            "minecraft:terrain" | "minecraft:noise" | "minecraft:surface" | "minecraft:carvers" => {
-                ChunkStatus::Terrain
-            }
-            "minecraft:features" => ChunkStatus::Features,
-            "minecraft:initialize_light" => ChunkStatus::InitializeLight,
-            "minecraft:light" => ChunkStatus::Light,
-            "minecraft:spawn" => ChunkStatus::Spawn,
-            "minecraft:full" => ChunkStatus::Full,
-            _ => ChunkStatus::Empty,
-        };
-
+        let status = parse_nbt_to_chunk_status(&root_tag);
         let custom_data = root_tag
             .get_compound("PumpkinCustomData")
             .or_else(|| root_tag.get_compound("BukkitValues"))
@@ -983,6 +993,7 @@ impl ChunkData {
             ChunkStatus::Spawn => "minecraft:spawn",
             ChunkStatus::Full => "minecraft:full",
         };
+        root_compound.put_string("status", status_str.to_string());
         root_compound.put_string("Status", status_str.to_string());
 
         let mut heightmaps_compound = NbtCompound::new();
@@ -1843,6 +1854,12 @@ impl ChunkData {
             NbtCompound::default()
         };
 
+        let status = if status == ChunkStatus::Empty {
+            parse_nbt_to_chunk_status(&preserved_tags)
+        } else {
+            status
+        };
+
         Ok(Self {
             section,
             heightmap: std::sync::Mutex::new(heightmaps),
@@ -2009,16 +2026,13 @@ impl ChunkEntityData {
             ChunkParsingError::ErrorDeserializingChunk("Missing DataVersion".to_string())
         })?;
         check_chunk_data_version(data_version)?;
-        let upgraded = if data_version < WORLD_DATA_VERSION {
-            pumpkin_datafix::update_to_current(
+        let upgraded = data_version < WORLD_DATA_VERSION
+            && pumpkin_datafix::update_to_current(
                 pumpkin_datafix::DataFixType::EntityChunk,
                 &mut root_tag,
                 data_version,
                 &pumpkin_datafix::FixContext::default(),
-            )
-        } else {
-            false
-        };
+            );
 
         let pos_array = match (
             root_tag.get_int("Position-X"),
@@ -2268,6 +2282,120 @@ mod tests {
             NbtTag::List(sections.into_iter().map(NbtTag::Compound).collect()),
         );
         pumpkin_nbt::Nbt::new(String::new(), root)
+    }
+
+    fn saved_root_tag(bytes: &Bytes) -> NbtCompound {
+        let mut cursor = std::io::Cursor::new(bytes.as_ref());
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+        pumpkin_nbt::Nbt::read(&mut reader)
+            .expect("saved chunk parses")
+            .root_tag
+    }
+    fn pump_chunk_with_leftover_status(stage: ChunkStatus, leftover: &str) -> Bytes {
+        let nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        let mut chunk =
+            ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        chunk.status = stage;
+        chunk
+            .preserved_tags
+            .lock()
+            .unwrap()
+            .put_string("status", leftover.to_string());
+        chunk.to_pump_bytes().expect("chunk serializes")
+    }
+
+    #[test]
+    fn pump_chunk_recorded_as_empty_recovers_its_leftover_status() {
+        let bytes = pump_chunk_with_leftover_status(ChunkStatus::Empty, "minecraft:full");
+
+        let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("pump chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+
+        let converted =
+            ChunkData::pump_to_anvil_bytes(&bytes, Vector2::new(0, 0)).expect("chunk converts");
+        let root = saved_root_tag(&converted);
+        assert_eq!(root.get_string("status"), Some("minecraft:full"));
+        assert_eq!(root.get_string("Status"), Some("minecraft:full"));
+    }
+
+    /// An older converter could export `Status` as empty next to the original `status`.
+    #[test]
+    fn empty_uppercase_status_falls_back_to_the_lowercase_one() {
+        let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        nbt.root_tag
+            .put_string("Status", "minecraft:empty".to_string());
+        nbt.root_tag
+            .put_string("status", "minecraft:full".to_string());
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+    }
+
+    /// A `Status` this server can't read says no more about the chunk than an empty one.
+    #[test]
+    fn unknown_uppercase_status_falls_back_to_the_lowercase_one() {
+        let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        nbt.root_tag
+            .put_string("Status", "minecraft:not_a_stage".to_string());
+        nbt.root_tag
+            .put_string("status", "minecraft:full".to_string());
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+    }
+
+    #[test]
+    fn full_lowercase_status_survives_partial_uppercase_progress() {
+        let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        nbt.root_tag
+            .put_string("Status", "minecraft:structure_starts".to_string());
+        nbt.root_tag
+            .put_string("status", "minecraft:full".to_string());
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+    }
+
+    /// A recorded stage past empty means the server has worked on the chunk since.
+    #[test]
+    fn pump_chunk_with_a_recorded_stage_ignores_its_leftover_status() {
+        let bytes = pump_chunk_with_leftover_status(ChunkStatus::Features, "minecraft:full");
+
+        let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("pump chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Features);
+    }
+
+    /// Vanilla 26.4 only writes the lowercase label.
+    #[test]
+    fn chunk_with_only_the_lowercase_status_keeps_its_stage() {
+        let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        nbt.root_tag.child_tags.remove("Status");
+        nbt.root_tag
+            .put_string("status", "minecraft:full".to_string());
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+    }
+
+    /// Older builds wrote `Status` and carried an outdated `status` along with it.
+    #[test]
+    fn uppercase_status_wins_over_a_stale_lowercase_one() {
+        let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        nbt.root_tag
+            .put_string("status", "minecraft:empty".to_string());
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+    }
+
+    #[test]
+    fn saving_writes_the_same_stage_under_both_status_labels() {
+        let nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+
+        let root = saved_root_tag(&chunk.to_bytes().expect("chunk serializes"));
+        assert_eq!(root.get_string("status"), Some("minecraft:full"));
+        assert_eq!(root.get_string("Status"), Some("minecraft:full"));
     }
 
     #[test]
@@ -2628,6 +2756,25 @@ mod tests {
         let bytes = chunk.to_pump_bytes().expect("serializes");
         let reloaded = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("deserializes");
         assert_eq!(sky_levels(&reloaded), before);
+    }
+
+    /// An upgraded chunk keeps its real stage in `retrogen` until it is saved again.
+    #[test]
+    fn pump_chunk_recovers_its_leftover_retrogen_status() {
+        let nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        let mut chunk =
+            ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        chunk.status = ChunkStatus::Empty;
+        let mut retrogen = NbtCompound::new();
+        retrogen.put_string("target_status", "minecraft:full".to_string());
+        let mut preserved = chunk.preserved_tags.lock().unwrap();
+        preserved.put_string("status", "minecraft:noise_biomes".to_string());
+        preserved.put_compound("retrogen", retrogen);
+        drop(preserved);
+
+        let bytes = chunk.to_pump_bytes().expect("chunk serializes");
+        let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("pump chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
     }
 
     #[test]

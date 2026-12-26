@@ -8,6 +8,7 @@ use crate::world::World;
 /// An event that occurs when a block dispenses loot (e.g. vault, trial spawner).
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct BlockDispenseLootEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,

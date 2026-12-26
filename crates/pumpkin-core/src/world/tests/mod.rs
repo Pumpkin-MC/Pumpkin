@@ -142,6 +142,54 @@ use pumpkin_data::{packet::clientbound::play::SOUND, sound::Sound};
 use pumpkin_protocol::ser::NetworkReadExt;
 use std::sync::{Arc, Mutex};
 
+#[tokio::test]
+async fn interrupted_join_transfer_releases_both_worlds_during_a_save()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_world::chunk::ChunkData;
+    use std::{sync::atomic::Ordering, time::Duration};
+
+    let server = TestServer::new();
+    let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let destination = {
+        let _runtime = server.runtime.enter();
+        server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None)?
+    };
+    let pos = BlockPos::new(2, 64, 2);
+    destination
+        .level
+        .loaded_chunks
+        .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+    let (player, _peer) = test_support::java_sound_recipient(&server, &source, "Transfer")?;
+    let client = player.client.java().ok_or("expected Java client")?;
+    client.spawn_pending.store(true, Ordering::Release);
+    super::chunker::update_position(&player);
+    let center = player.watched_section.load().center;
+    assert!(source.level.is_chunk_watched(&center));
+
+    let _save = source.dimension_data_save_lock.lock().await;
+    let spawn = async {
+        client.close();
+        player
+            .teleport_world(destination.clone(), pos.to_f64(), None, None)
+            .await;
+        false
+    };
+    tokio::time::timeout(Duration::from_secs(7), async {
+        client.progress_with_spawn(&player, &server, spawn).await;
+        player.remove().await;
+    })
+    .await?;
+    assert!(Arc::ptr_eq(&player.world(), &destination));
+    assert!(!source.level.is_chunk_watched(&center));
+    let id = player.gameprofile.id;
+    for world in [source.as_ref(), destination.as_ref()] {
+        assert!(world.get_online_player_by_uuid(id).is_none());
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn java_login_skips_a_departed_player_from_its_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -371,12 +419,13 @@ impl EventRwHandler<PacketSentEvent> for TogglePitches {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wind_burst_block_toggles_draw_from_the_world_random()
 -> Result<(), Box<dyn std::error::Error>> {
-    use super::{BlockFlags, BlockInteraction, Explosion, LegacyRand, RandomImpl};
+    use super::{BlockFlags, BlockInteraction, Explosion, LegacyRand};
     use crate::{
         entity::{EntityBase, ai::test_support},
         plugin::EventPriority,
     };
     use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::random::RandomImpl;
 
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
@@ -1005,13 +1054,13 @@ async fn generated_wet_vein_retries_an_owner_reserved_as_a_neighbor()
     world.finish_chunk_veins(&owner, |_| {
         // The last neighbor arrives while the first flow has north reserved.
         world.level.loaded_chunks.insert(loaded, outlet.clone());
-        world.finish_sculk_veins(&FxHashSet::from_iter([loaded]));
+        world.finish_generated_blocks(&FxHashSet::from_iter([loaded]));
         assert_eq!(
             world.get_block_state_id(&second.down()),
             Block::AIR.default_state.id
         );
     });
-    world.finish_sculk_veins(&FxHashSet::default());
+    world.finish_generated_blocks(&FxHashSet::default());
     let falling = WaterLikeProperties { level: 8 }.to_state_id(&Block::WATER);
     assert_eq!(world.get_block_state_id(&second.down()), falling);
     assert!(
@@ -1022,7 +1071,7 @@ async fn generated_wet_vein_retries_an_owner_reserved_as_a_neighbor()
             .get_long_array(VeinRules::PENDING_VEINS)
             .is_none()
     );
-    assert!(world.wet_vein_retries.is_empty());
+    assert!(world.generation_retries.is_empty());
     world.level.shutdown().await;
     Ok(())
 }
@@ -1086,7 +1135,7 @@ async fn generated_wet_vein_rechecks_discharged_water_after_reload()
     let saved = chunk.internal_to_pump_bytes()?;
     let resumed = Arc::new(ChunkData::internal_from_bytes(&saved, owner)?);
     world.level.loaded_chunks.insert(owner, resumed.clone());
-    world.finish_sculk_veins(&FxHashSet::from_iter([owner]));
+    world.finish_generated_blocks(&FxHashSet::from_iter([owner]));
     for (y, _, _, expected, outlet) in cases {
         let pos = BlockPos::new(8, y, 8);
         assert_eq!(world.get_block_state_id(&pos), expected);
@@ -1227,7 +1276,7 @@ async fn generated_wet_vein_handles_partial_face_removal_and_discharge()
             VeinRules::PENDING_VEINS,
             NbtTag::LongArray(vec![pos.as_long()]),
         );
-        world.finish_sculk_veins(&FxHashSet::from_iter([owner]));
+        world.finish_generated_blocks(&FxHashSet::from_iter([owner]));
         assert_eq!(world.get_block_state_id(&pos.down()), falling);
         assert_eq!(world.get_block_state_id(&pos), expected);
     }
@@ -1408,7 +1457,7 @@ async fn generated_wet_vein_ticks_before_shape_update_after_neighbor_load()
                 NbtTag::LongArray(vec![pos.as_long()]),
             );
             world.level.loaded_chunks.insert(owner, chunk.clone());
-            world.finish_sculk_veins(&FxHashSet::from_iter([owner]));
+            world.finish_generated_blocks(&FxHashSet::from_iter([owner]));
             assert_eq!(world.get_block_state_id(&pos), initial);
             assert_eq!(world.get_block_state_id(&pos.east()), air);
 
@@ -1465,7 +1514,7 @@ async fn generated_wet_vein_ticks_before_shape_update_after_neighbor_load()
                     .is_none()
             );
             resumed.set_block_absolute_y(8, 64, 0, initial);
-            world.finish_sculk_veins(&FxHashSet::from_iter([owner]));
+            world.finish_generated_blocks(&FxHashSet::from_iter([owner]));
             assert_eq!(world.get_block_state_id(&pos), initial);
             world.forced_chunks.lock().unwrap().remove(&neighbor);
             world.update_active_chunks();
@@ -2021,6 +2070,15 @@ async fn observer_pulse_survives_a_save_and_reload_mid_tick()
     Ok(())
 }
 
+fn activate_heart_chunk(world: &Arc<super::World>, chunk_pos: Vector2<i32>) {
+    world
+        .forced_chunks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(chunk_pos);
+    world.update_active_chunks();
+}
+
 #[tokio::test]
 async fn reloaded_heart_retry_runs_without_another_neighbor_update()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -2107,13 +2165,10 @@ async fn reloaded_heart_retry_runs_without_another_neighbor_update()
             .level
             .loaded_chunks
             .insert(chunk_pos, std::sync::Arc::new(chunk));
-        world
-            .forced_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(chunk_pos);
-        world.update_active_chunks();
+        activate_heart_chunk(&world, chunk_pos);
         load_entities(&world, chunk_pos);
+        let active = rustc_hash::FxHashSet::from_iter([chunk_pos]);
+        assert!(world.block_entities_to_tick(&active).is_empty());
         let neighbor = ChunkData::empty_sync(1, 0);
         neighbor.set_block_absolute_y(0, 64, 8, log);
         world
@@ -2125,6 +2180,9 @@ async fn reloaded_heart_retry_runs_without_another_neighbor_update()
         }
         let state = CreakingHeartLikeProperties::from_state_id(world.get_block_state_id(&pos));
         assert_eq!(state.creaking_heart_state, CreakingHeartState::Dormant);
+        let ticking = world.block_entities_to_tick(&active);
+        assert_eq!(ticking.len(), 1);
+        assert_eq!(ticking[0].get_position(), pos);
         world.level.shutdown().await;
     }
     Ok(())
@@ -2175,19 +2233,17 @@ async fn recovered_natural_heart_ticks_without_a_block_entity_lookup()
     assert_eq!(world.get_block(&position.up()), &Block::AIR);
     assert_eq!(world.get_block(&position.down()), &Block::AIR);
 
-    world
-        .forced_chunks
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(chunk_pos);
-    world.update_active_chunks();
+    activate_heart_chunk(&world, chunk_pos);
     let heart = world
         .block_entities
         .get(&chunk_pos)
         .and_then(|entities| entities.get(&position).cloned())
         .ok_or("migration must register the heart before any lookup")?;
+    let active = rustc_hash::FxHashSet::from_iter([chunk_pos]);
+    assert_eq!(world.block_entities_to_tick(&active).len(), 1);
     heart.tick(&world);
     heart.tick(&world);
+    assert!(world.block_entities_to_tick(&active).is_empty());
     let updated = world.get_block_state_id(&position);
     assert_eq!(
         CreakingHeartLikeProperties::from_state_id(updated).creaking_heart_state,
@@ -2489,6 +2545,81 @@ async fn unwatched_worldgen_entity_survives_unload() -> Result<(), Box<dyn std::
     let loaded = reopened.activate_entity_chunk(&chunk).unwrap_or_default();
     assert!(matches!(&loaded[..], [entity] if entity.get_entity().entity_uuid == uuid));
     reopened.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn removed_entity_leaves_its_team_and_scores() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::command::argument_types::entity_selector::EntitySelectorPredicate;
+    use crate::entity::{
+        Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+    };
+    use crate::world::scoreboard::{CollisionRule, NameTagVisibility, ScoreboardObjective, Team};
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_protocol::java::client::play::RenderType;
+    use pumpkin_util::{
+        math::{bounds::IntBounds, vector3::Vector3},
+        text::{TextComponent, color::NamedColor},
+    };
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let cow = CowEntity::new(Entity::new(
+        world.clone(),
+        Vector3::new(0.5, 64.0, 0.5),
+        &EntityType::COW,
+    ));
+    world.spawn_entity_non_save(cow.clone());
+    let name = cow.get_scoreboard_name();
+    let scoreboard = || {
+        world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    scoreboard().add_team(
+        &*world,
+        Team {
+            name: "red".to_string(),
+            display_name: TextComponent::text("red"),
+            options: 0,
+            nametag_visibility: NameTagVisibility::Always,
+            collision_rule: CollisionRule::Always,
+            color: Some(NamedColor::Red),
+            death_message_visibility: NameTagVisibility::Always,
+            player_prefix: TextComponent::empty(),
+            player_suffix: TextComponent::empty(),
+            players: vec![name.clone()],
+        },
+    );
+    scoreboard().add_objective(
+        &*world,
+        ScoreboardObjective::new(
+            "points",
+            TextComponent::text("points"),
+            RenderType::Integer,
+            None,
+            crate::world::scoreboard::ObjectiveCriterion::Dummy,
+        ),
+    );
+    scoreboard().set_score_value(&*world, name.clone(), "points", 3);
+    let matches_score = |objective: &str, value| {
+        EntitySelectorPredicate::Scores(
+            [(objective.to_owned(), IntBounds::new(value, value))].into(),
+        )
+        .test(cow.as_ref())
+    };
+    assert!(matches_score("points", 3));
+    assert!(!matches_score("missing", 0));
+    assert!(EntitySelectorPredicate::Team("red".to_owned(), false).test(cow.as_ref()));
+    assert!(!EntitySelectorPredicate::Team(String::new(), false).test(cow.as_ref()));
+    let score_before = scoreboard().get_score_value(&name, "points");
+    world.remove_entity(cow.as_ref());
+    let in_team = scoreboard().get_entity_team(&name).is_some();
+    let score = scoreboard().get_score_value(&name, "points");
+    world.level.shutdown().await;
+    assert!(!in_team);
+    assert_eq!((score_before, score), (Some(3), None));
     Ok(())
 }
 
@@ -3321,5 +3452,181 @@ async fn player_disconnect_releases_tickets_and_persists_chest_on_unload()
     for w in server.worlds.load().iter() {
         w.shutdown().await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn generated_sulfur_rechecks_support_once_on_activation()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_data::block_properties::{PotentSulfurLikeProperties, PotentSulfurState};
+    use pumpkin_nbt::tag::NbtTag;
+    use pumpkin_world::{ProtoChunk, chunk::ChunkData};
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let chunk = ChunkData::empty_sync(0, 0);
+    let pos = BlockPos::new(8, 64, 8);
+    let wet = PotentSulfurLikeProperties {
+        potent_sulfur_state: PotentSulfurState::Wet,
+    }
+    .to_state_id(&Block::POTENT_SULFUR);
+    chunk.set_block_absolute_y(8, 63, 8, Block::MAGMA_BLOCK.default_state.id);
+    chunk.set_block_absolute_y(8, 64, 8, wet);
+    chunk.set_block_absolute_y(8, 65, 8, Block::WATER.default_state.id);
+    chunk.custom_data.lock().unwrap().put(
+        ProtoChunk::POST_PROCESSING,
+        NbtTag::LongArray(vec![pos.as_long()]),
+    );
+    world
+        .level
+        .loaded_chunks
+        .insert(pos.chunk_position(), chunk.clone());
+    let loaded = std::iter::once(pos.chunk_position()).collect();
+    world.finish_generated_blocks(&loaded);
+    assert_eq!(world.get_block_state_id(&pos), wet);
+    for x in -1..=1 {
+        for z in -1..=1 {
+            if (x, z) != (0, 0) {
+                world
+                    .level
+                    .loaded_chunks
+                    .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+            }
+        }
+    }
+    world.finish_generated_blocks(&std::iter::once(Vector2::new(1, 1)).collect());
+    let state = PotentSulfurLikeProperties::from_state_id(world.get_block_state_id(&pos));
+    assert_eq!(state.potent_sulfur_state, PotentSulfurState::Dormant);
+    chunk.set_block_absolute_y(8, 63, 8, Block::STONE.default_state.id);
+    world.finish_generated_blocks(&loaded);
+    assert_eq!(
+        world.get_block_state_id(&pos),
+        state.to_state_id(&Block::POTENT_SULFUR)
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+fn assert_saved_post_processing_contains(world: &super::World, pending: BlockPos) {
+    use pumpkin_world::{ProtoChunk, chunk::ChunkData};
+
+    let owner = pending.chunk_position();
+    let saved = world
+        .level
+        .read_chunk_sync(&owner, |chunk| chunk.internal_to_bytes())
+        .unwrap()
+        .unwrap();
+    let restored = ChunkData::internal_from_bytes(&saved, owner).unwrap();
+    assert!(
+        restored
+            .custom_data
+            .lock()
+            .unwrap()
+            .get_long_array(ProtoChunk::POST_PROCESSING)
+            .is_some_and(|positions| positions.contains(&pending.as_long()))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn generated_shape_removal_respects_cancellation_and_retries_replacements()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::plugin::api::events::{EventPriority, block::block_destroy::BlockDestroyEvent};
+    use pumpkin_nbt::tag::NbtTag;
+    use pumpkin_world::{ProtoChunk, chunk::ChunkData, world::BlockFlags};
+    use rustc_hash::FxHashSet;
+
+    struct Protect {
+        protected: BlockPos,
+        pending: BlockPos,
+    }
+    impl EventRwHandler<BlockDestroyEvent> for Protect {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut BlockDestroyEvent,
+        ) -> BoxFuture<'a, ()> {
+            if event.block_pos == self.protected {
+                // A save during the first callback must retain the unvisited position.
+                assert_saved_post_processing_contains(&event.world, self.pending);
+                event.cancelled = true;
+            } else {
+                event.world.set_block_state(
+                    &event.block_pos,
+                    Block::STONE.default_state.id,
+                    BlockFlags::UPDATE_KNOWN_SHAPE,
+                );
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    for x in -1..=1 {
+        for z in -1..=1 {
+            world
+                .level
+                .loaded_chunks
+                .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+        }
+    }
+    let protected = BlockPos::new(4, 64, 4);
+    let replaced = BlockPos::new(8, 64, 8);
+    let owner = protected.chunk_position();
+    let chunk = world
+        .level
+        .loaded_chunks
+        .get(&owner)
+        .ok_or("missing chunk")?
+        .clone();
+    for pos in [protected, replaced] {
+        chunk.set_block_absolute_y(
+            pos.0.x as usize,
+            64,
+            pos.0.z as usize,
+            Block::TORCH.default_state.id,
+        );
+    }
+    chunk.custom_data.lock().unwrap().put(
+        ProtoChunk::POST_PROCESSING,
+        NbtTag::LongArray(vec![protected.as_long(), replaced.as_long()]),
+    );
+    server.plugin_manager.register_blocking(
+        Arc::new(Protect {
+            protected,
+            pending: replaced,
+        }),
+        EventPriority::Normal,
+        None,
+    );
+    world.finish_generated_blocks(&FxHashSet::from_iter([owner]));
+    assert_eq!(
+        world.get_block_state_id(&protected),
+        Block::TORCH.default_state.id
+    );
+    assert_eq!(
+        world.get_block_state_id(&replaced),
+        Block::STONE.default_state.id
+    );
+    assert_eq!(
+        chunk
+            .custom_data
+            .lock()
+            .unwrap()
+            .child_tags
+            .get(ProtoChunk::POST_PROCESSING),
+        Some(&NbtTag::LongArray(vec![replaced.as_long()]))
+    );
+    world.finish_generated_blocks(&FxHashSet::default());
+    assert!(
+        !chunk
+            .custom_data
+            .lock()
+            .unwrap()
+            .child_tags
+            .contains_key(ProtoChunk::POST_PROCESSING)
+    );
+    server.shutdown().await;
     Ok(())
 }

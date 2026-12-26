@@ -11,14 +11,12 @@ use pumpkin_core::{
     command::{
         context::command_context::CommandContext,
         errors::error_types::DISPATCHER_PARSE_EXCEPTION,
-        node::{CommandExecutor, CommandExecutorResult},
-        suggestion::{
-            provider::SuggestionProvider,
-            suggestions::{Suggestions, SuggestionsBuilder},
-        },
+        node::CommandExecutorResult,
+        suggestion::suggestions::{Suggestions, SuggestionsBuilder},
     },
     server::Server,
 };
+use pumpkin_plugin_host::command::{CommandCallbacks, ConsumedArgs};
 
 fn map_command_result(
     state: &mut PluginHostState,
@@ -43,24 +41,26 @@ fn map_command_result(
     }
 }
 
-pub struct WasmCommandExecutor {
-    pub handler_id: u32,
-    pub plugin: Arc<WasmPlugin>,
-    pub server: Arc<Server>,
-}
-
-impl CommandExecutor for WasmCommandExecutor {
-    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+impl CommandCallbacks for WasmPlugin {
+    fn execute(
+        self: Arc<Self>,
+        handler_id: u32,
+        server: Arc<Server>,
+        context: &CommandContext,
+    ) -> CommandExecutorResult {
         let sender = context.source.output.clone();
-        let server = self.server.clone();
-        let consumed_args = build_consumed_args_from_context(context);
-        let handler_id = self.handler_id;
-        let plugin = Arc::clone(&self.plugin);
+        let consumed_args = ConsumedArgs(
+            build_consumed_args_from_context(context)
+                .into_iter()
+                .map(|(k, v)| (k, v.into()))
+                .collect(),
+        );
+        let plugin = Arc::clone(&self);
+        let runtime = server.runtime.clone();
 
         tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async {
-                self.plugin
-                    .store
+            runtime.block_on(async {
+                self.store
                     .call_guest(move |mut guest| {
                         Box::pin(async move {
                             let (sender_resource, server_resource, args_resource) =
@@ -116,18 +116,15 @@ impl CommandExecutor for WasmCommandExecutor {
             })
         })
     }
-}
 
-pub struct WasmCommandSuggestionProvider {
-    pub handler_id: u32,
-    pub plugin: Arc<WasmPlugin>,
-    pub server: Arc<Server>,
-}
-
-impl SuggestionProvider for WasmCommandSuggestionProvider {
-    fn suggest(&self, context: &CommandContext, builder: SuggestionsBuilder) -> Suggestions {
+    fn suggest(
+        self: Arc<Self>,
+        handler_id: u32,
+        server: Arc<Server>,
+        context: &CommandContext,
+        builder: SuggestionsBuilder,
+    ) -> Suggestions {
         let sender = context.source.output.clone();
-        let server = self.server.clone();
         let input = context.input.clone();
         let request = SuggestionRequest {
             input: input.clone(),
@@ -135,14 +132,13 @@ impl SuggestionProvider for WasmCommandSuggestionProvider {
             start: builder.start.try_into().unwrap_or(u32::MAX),
             remaining: builder.remaining().to_string(),
         };
-        let handler_id = self.handler_id;
-        let plugin = Arc::clone(&self.plugin);
+        let plugin = Arc::clone(&self);
+        let runtime = server.runtime.clone();
 
         // The console asks for suggestions from its own thread, outside Tokio
         tokio::task::block_in_place(|| {
-            self.server.runtime.block_on(async {
+            runtime.block_on(async {
                 match self
-                    .plugin
                     .store
                     .call_guest(move |mut guest| {
                         Box::pin(async move {

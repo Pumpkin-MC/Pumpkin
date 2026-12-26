@@ -8,6 +8,7 @@ use crate::entity::{EntityBase, player::Player};
 /// An event that occurs when a hanging entity is placed.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct HangingPlaceEvent {
     /// The hanging entity being placed.
     pub entity: Arc<dyn EntityBase>,

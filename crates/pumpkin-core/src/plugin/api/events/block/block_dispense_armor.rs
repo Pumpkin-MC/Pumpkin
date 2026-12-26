@@ -8,6 +8,7 @@ use crate::{entity::EntityBase, world::World};
 /// An event that occurs when a dispenser equips armor on an entity.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct BlockDispenseArmorEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,
