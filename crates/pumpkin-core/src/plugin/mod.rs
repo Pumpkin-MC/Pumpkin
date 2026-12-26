@@ -2,6 +2,7 @@ use arc_swap::ArcSwap;
 use futures::{FutureExt, future::join_all};
 use loader::{HashedPluginData, LoaderError, PluginLoader, native::NativePluginLoader};
 use pumpkin_config::PluginsConfig;
+use pumpkin_scheduler::RegionContext;
 use std::{
     any::Any,
     borrow::Cow,
@@ -64,7 +65,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 25;
+pub const PLUGIN_API_VERSION: u32 = 26;
 
 const PLUGIN_DIR: &str = "./plugins";
 // Older decisions were keyed by a declared name or a separate read of the path.
@@ -2491,12 +2492,21 @@ impl PluginManager {
     }
 
     fn block_on_dispatch(server: &Arc<Server>, dispatch: Pin<&mut dyn Future<Output = ()>>) {
-        let dispatch = || server.runtime.block_on(dispatch);
-        if tokio::runtime::Handle::try_current().is_ok() {
-            tokio::task::block_in_place(dispatch);
-        } else {
-            dispatch();
-        }
+        let region = RegionContext::current();
+        let dispatch = || {
+            RegionContext::with_optional(None, || {
+                server
+                    .runtime
+                    .block_on(RegionContext::scope_optional(region, dispatch));
+            });
+        };
+        RegionContext::suspend_execution(|| {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                tokio::task::block_in_place(dispatch);
+            } else {
+                dispatch();
+            }
+        });
     }
 
     #[expect(clippy::result_unit_err)]

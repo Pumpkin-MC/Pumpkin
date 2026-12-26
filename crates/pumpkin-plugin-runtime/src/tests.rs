@@ -1,7 +1,7 @@
 use std::{
     ops::Deref,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
@@ -24,7 +24,7 @@ use wasmtime::{
 
 use super::{
     DriverError, DriverState, LegacyStore, LegacySyncReentry, MAX_SYNC_REENTRY_DEPTH,
-    RuntimeSpawner, SpawnError, SpawnFuture,
+    ReentryPolicy, RuntimeSpawner, SpawnError, SpawnFuture,
     chain::{ReentryContext, RootAdmission, before_root_release, scope},
 };
 
@@ -757,11 +757,14 @@ fn nested_active_context_call(
                         let runtime = tokio::runtime::Handle::current();
                         nested_driver
                             .spawn_blocking_in_active_context(move || {
-                                runtime.block_on(nested_active_context_call(
-                                    child,
-                                    remaining - 1,
-                                    blocking,
-                                ))
+                                super::block_on_with_region(
+                                    &runtime,
+                                    timeout(
+                                        Duration::from_secs(5),
+                                        nested_active_context_call(child, remaining - 1, blocking),
+                                    ),
+                                )
+                                .expect("nested guest must be able to poll its region")
                             })
                             .await?
                     } else {
@@ -1600,7 +1603,17 @@ async fn active_context_recursion_is_bounded_and_releases_admission() {
                 let policy = LegacySyncReentry::new();
                 let driver = legacy_store(test_store(), &policy).await;
                 let unrelated = legacy_store(test_store(), &policy).await;
-                nested_active_context_call(driver.clone(), 2, blocking)
+                let owner = pumpkin_scheduler::RegionOwner::new(
+                    pumpkin_scheduler::RegionRoute {
+                        id: pumpkin_scheduler::RegionDomainId::new(37),
+                        generation: 1,
+                    },
+                    (),
+                );
+                let session = owner.begin(owner.route()).await.expect("reserve region");
+                session
+                    .context()
+                    .scope(nested_active_context_call(driver.clone(), 2, blocking))
                     .await
                     .expect("bounded callbacks should complete");
                 let error = nested_active_context_call(
@@ -1954,4 +1967,745 @@ fn driver_failure(state: DriverState) -> Option<Arc<DriverError>> {
         DriverState::Failed(error) => Some(error),
         _ => None,
     }
+}
+
+#[tokio::test]
+async fn concurrent_calls_keep_separate_leases() -> wasmtime::Result<()> {
+    let admission = RootAdmission::concurrent();
+    let first = admission.acquire_root().await?;
+    let second = admission.acquire_root().await?;
+    let context = first.context();
+    let callback = admission.lease(context).expect("first callback");
+
+    drop(first);
+    assert!(callback.is_current());
+    assert!(second.is_current());
+    drop(callback);
+    assert!(admission.lease(context).is_none());
+    assert!(admission.lease(second.context()).is_some());
+    Ok(())
+}
+
+#[allow(clippy::unwrap_used, clippy::panic)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guest_and_host_calls_preserve_the_origin_region() {
+    use pumpkin_scheduler::{RegionContext, RegionDomainId, RegionOwner, RegionRoute};
+
+    timeout(Duration::from_secs(10), async {
+        let driver = TestStore::new(test_store()).await;
+        let other = TestStore::new(test_store()).await;
+        let route = RegionRoute {
+            id: RegionDomainId::new(42),
+            generation: 3,
+        };
+        let owner = RegionOwner::new(route, 0u32);
+        let session = owner.begin(route).await.unwrap();
+        let context = session.context();
+        let callback_owner = owner.clone();
+        let callback_driver = driver.clone();
+        let unrelated = other.handle();
+        context
+            .clone()
+            .scope(driver.call_guest(move |_| {
+                assert!(unrelated.active_region_context().is_none());
+                assert_eq!(RegionContext::current().unwrap().route(), route);
+                Box::pin(async move {
+                    tokio::task::yield_now().await;
+                    assert_eq!(RegionContext::current().unwrap().route(), route);
+                    callback_driver
+                        .in_active_context(async {
+                            let current = RegionContext::current().unwrap();
+                            callback_owner
+                                .step_in(&current, None, |state, _| *state += 1)
+                                .unwrap();
+                        })
+                        .await?;
+                    let blocking_owner = callback_owner.clone();
+                    callback_driver
+                        .spawn_blocking_in_active_context(move || {
+                            let current = RegionContext::current().unwrap();
+                            blocking_owner
+                                .step_in(&current, None, |state, _| *state += 1)
+                                .unwrap();
+                        })
+                        .await?;
+                    Ok(())
+                })
+            }))
+            .await
+            .unwrap();
+        other
+            .shutdown(|_| Box::pin(async { Ok(()) }))
+            .await
+            .unwrap();
+        assert!(RegionContext::current().is_none());
+        assert_eq!(session.step(None, |state, _| *state).unwrap(), 2);
+        // A later Store operation must not inherit the previous call's owner.
+        driver
+            .call(|_| assert!(RegionContext::current().is_none()))
+            .await
+            .unwrap();
+        driver
+            .call_guest(|_| {
+                Box::pin(async {
+                    assert!(RegionContext::current().is_none());
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
+        let callback_owner = owner.clone();
+        context
+            .clone()
+            .scope(driver.call(move |_| {
+                callback_owner
+                    .step_in(&RegionContext::current().unwrap(), None, |state, _| {
+                        *state += 1;
+                    })
+                    .unwrap();
+            }))
+            .await
+            .unwrap();
+        assert_eq!(session.step(None, |state, _| *state).unwrap(), 3);
+        drop(session);
+        let error = context
+            .scope(driver.call_guest::<(), _>(|_| panic!("expired region ran a guest call")))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<pumpkin_scheduler::SchedulerError>(),
+            Some(pumpkin_scheduler::SchedulerError::InactiveRegionContext)
+        ));
+        driver
+            .shutdown(|_| Box::pin(async { Ok(()) }))
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("region context propagation timed out");
+}
+
+#[allow(clippy::unwrap_used, clippy::panic)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interleaved_component_calls_keep_their_own_region_origins() {
+    use pumpkin_scheduler::{RegionContext, RegionDomainId, RegionOwner, RegionRoute};
+    timeout(Duration::from_secs(10), async {
+        let engine = test_engine();
+        let component = Component::new(&engine, host_call_component(true)).unwrap();
+        let mut store = Store::new(&engine, TestHostState);
+        let driver_slot = Arc::new(OnceLock::<TestStore>::new());
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let mut sessions = Vec::new();
+        let mut functions = Vec::new();
+        for id in 1..=2 {
+            let route = RegionRoute {
+                id: RegionDomainId::new(id),
+                generation: 1,
+            };
+            let owner = RegionOwner::new(route, 0u32);
+            sessions.push(owner.begin(route).await.unwrap());
+            let mut linker = Linker::<TestHostState>::new(&engine);
+            let driver_slot = driver_slot.clone();
+            let barrier = barrier.clone();
+            linker
+                .root()
+                .func_wrap_concurrent("host", move |_, ()| {
+                    let driver = driver_slot.get().unwrap().clone();
+                    let barrier = barrier.clone();
+                    let owner = owner.clone();
+                    Box::pin(async move {
+                        std::thread::scope(|threads| {
+                            threads.spawn(|| assert!(driver.active_region_context().is_none()));
+                        });
+                        barrier.wait().await;
+                        driver
+                            .in_active_context(async {
+                                tokio::task::yield_now().await;
+                                let context = RegionContext::current().unwrap();
+                                assert_eq!(context.route(), route);
+                                owner
+                                    .step_in(&context, None, |state, _| *state += 1)
+                                    .unwrap();
+                            })
+                            .await?;
+                        driver
+                            .spawn_blocking_in_active_context(move || {
+                                let context = RegionContext::current().unwrap();
+                                assert_eq!(context.route(), route);
+                                owner
+                                    .step_in(&context, None, |state, _| *state += 1)
+                                    .unwrap();
+                            })
+                            .await?;
+                        Ok(())
+                    })
+                })
+                .unwrap();
+            let instance = linker
+                .instantiate_async(&mut store, &component)
+                .await
+                .unwrap();
+            functions.push(
+                instance
+                    .get_typed_func::<(), ()>(&mut store, "run")
+                    .unwrap(),
+            );
+        }
+        let driver = TestStore::new(store).await;
+        assert!(driver_slot.set(driver.clone()).is_ok());
+        let contexts: Vec<_> = sessions
+            .iter()
+            .map(pumpkin_scheduler::RegionSession::context)
+            .collect();
+        driver
+            .call_guest(move |scope| {
+                let accessor = scope.accessor();
+                Box::pin(async move {
+                    let first = contexts[0]
+                        .clone()
+                        .scope(functions[0].call_concurrent(accessor, ()));
+                    let second = contexts[1]
+                        .clone()
+                        .scope(functions[1].call_concurrent(accessor, ()));
+                    futures::try_join!(first, second)
+                        .map_err(|error| wasmtime::Error::msg(format!("{error:#}")))?;
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
+        for session in sessions {
+            assert_eq!(session.step(None, |state, _| *state).unwrap(), 2);
+        }
+        driver
+            .shutdown(|_| Box::pin(async { Ok(()) }))
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("interleaved region origins timed out");
+}
+
+#[tokio::test]
+async fn expired_region_is_rejected_while_guest_admission_is_busy() -> wasmtime::Result<()> {
+    use pumpkin_scheduler::{RegionDomainId, RegionOwner, RegionRoute, SchedulerError};
+
+    let policy = ReentryPolicy::new();
+    let driver = TestStore::with_policy(test_store(), policy.clone()).await;
+    let owner = RegionOwner::new(
+        RegionRoute {
+            id: RegionDomainId::new(9403),
+            generation: 1,
+        },
+        (),
+    );
+    let context = owner.begin(owner.route()).await?.context();
+    let busy = policy.acquire_root().await?;
+    let event = context.scope(driver.call_guest(|_| Box::pin(async { Ok(()) })));
+    let error = timeout(Duration::from_secs(2), event)
+        .await?
+        .expect_err("expired region entered the guest");
+    assert!(matches!(
+        error.downcast_ref::<SchedulerError>(),
+        Some(SchedulerError::InactiveRegionContext)
+    ));
+    drop(busy);
+    driver.shutdown(|_| Box::pin(async { Ok(()) })).await
+}
+
+#[tokio::test]
+async fn stopping_a_region_releases_callbacks_waiting_for_guest_admission() -> wasmtime::Result<()>
+{
+    use pumpkin_scheduler::{RegionDomainId, RegionOwner, RegionRoute};
+    let policy = ReentryPolicy::new();
+    let driver = TestStore::with_policy(test_store(), policy.clone()).await;
+    let unloading = policy.acquire_root().await?;
+    let owner = RegionOwner::new(
+        RegionRoute {
+            id: RegionDomainId::new(9402),
+            generation: 1,
+        },
+        (),
+    );
+    let session = owner.begin(owner.route()).await?;
+    let context = session.context();
+    let invocation = context.retain()?;
+    let mut event = Box::pin(context.scope(driver.call_guest(|_| Box::pin(async { Ok(()) }))));
+    assert!(futures::poll!(&mut event).is_pending());
+    owner.stop();
+    let mut drain = Box::pin(owner.join());
+    assert!(futures::poll!(&mut drain).is_pending());
+    let err = timeout(Duration::from_secs(2), event)
+        .await?
+        .expect_err("stopped callback entered the guest");
+    assert!(err.to_string().contains("waiting for plugin admission"));
+    drop(invocation);
+    timeout(Duration::from_secs(2), drain).await??;
+    drop(unloading);
+    driver.call_guest(|_| Box::pin(async { Ok(()) })).await?;
+    driver.shutdown(|_| Box::pin(async { Ok(()) })).await
+}
+
+#[allow(clippy::unwrap_used, clippy::panic)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_roots_do_not_deadlock_on_region_admission() {
+    use pumpkin_scheduler::{RegionDomainId, RegionOwner, RegionRoute};
+    let policy = ReentryPolicy::concurrent();
+    let global_store = TestStore::with_policy(test_store(), policy.clone()).await;
+    let event_store = TestStore::with_policy(test_store(), policy).await;
+    let owner = RegionOwner::new(
+        RegionRoute {
+            id: RegionDomainId::new(9401),
+            generation: 1,
+        },
+        (),
+    );
+    let session = owner.begin(owner.route()).await.unwrap();
+    let context = session.context();
+    let (entered, ready) = tokio::sync::oneshot::channel();
+    let global_driver = global_store.clone();
+    let mut global = tokio::spawn(async move {
+        global_driver
+            .call_guest(move |_| {
+                Box::pin(async move {
+                    entered.send(()).unwrap();
+                    owner
+                        .run(owner.route(), |_| async { Ok(()) })
+                        .await
+                        .map_err(wasmtime::Error::msg)
+                })
+            })
+            .await
+    });
+    ready.await.unwrap();
+    let event_driver = event_store.clone();
+    let mut event = tokio::spawn(async move {
+        let result = context
+            .scope(event_driver.call_guest(|_| Box::pin(async { Ok(()) })))
+            .await;
+        drop(session);
+        result
+    });
+    let result = timeout(Duration::from_secs(5), async {
+        let (global, event) = futures::join!(&mut global, &mut event);
+        global.unwrap()?;
+        event.unwrap()?;
+        Ok::<_, wasmtime::Error>(())
+    })
+    .await;
+    if result.is_err() {
+        global.abort();
+        event.abort();
+    }
+    global_store
+        .shutdown(|_| Box::pin(async { Ok(()) }))
+        .await
+        .unwrap();
+    event_store
+        .shutdown(|_| Box::pin(async { Ok(()) }))
+        .await
+        .unwrap();
+    assert!(
+        matches!(result, Ok(Ok(()))),
+        "region admission cycle did not finish: {result:?}"
+    );
+}
+
+#[allow(clippy::unwrap_used, clippy::panic)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn independent_component_roots_keep_their_own_region_origins() {
+    use pumpkin_scheduler::{RegionContext, RegionDomainId, RegionOwner, RegionRoute};
+    timeout(Duration::from_secs(10), async {
+        let engine = test_engine();
+        let component = Component::new(&engine, host_call_component(true)).unwrap();
+        let mut store = Store::new(&engine, TestHostState);
+        let driver_slot = Arc::new(OnceLock::<TestStore>::new());
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let mut sessions = Vec::new();
+        let mut functions = Vec::new();
+        for id in 1..=2 {
+            let route = RegionRoute {
+                id: RegionDomainId::new(id),
+                generation: 1,
+            };
+            let owner = RegionOwner::new(route, 0u32);
+            sessions.push(owner.begin(route).await.unwrap());
+            let mut linker = Linker::<TestHostState>::new(&engine);
+            let driver_slot = driver_slot.clone();
+            let barrier = barrier.clone();
+            linker
+                .root()
+                .func_wrap_concurrent("host", move |_, ()| {
+                    let driver = driver_slot.get().unwrap().clone();
+                    let barrier = barrier.clone();
+                    let owner = owner.clone();
+                    Box::pin(async move {
+                        barrier.wait().await;
+                        driver
+                            .in_active_context(async {
+                                tokio::task::yield_now().await;
+                                let context = RegionContext::current().unwrap();
+                                assert_eq!(context.route(), route);
+                                owner
+                                    .step_in(&context, None, |state, _| *state += 1)
+                                    .unwrap();
+                            })
+                            .await?;
+                        driver
+                            .spawn_blocking_in_active_context(move || {
+                                let context = RegionContext::current().unwrap();
+                                assert_eq!(context.route(), route);
+                                owner
+                                    .step_in(&context, None, |state, _| *state += 1)
+                                    .unwrap();
+                            })
+                            .await?;
+                        Ok(())
+                    })
+                })
+                .unwrap();
+            let instance = linker
+                .instantiate_async(&mut store, &component)
+                .await
+                .unwrap();
+            functions.push(
+                instance
+                    .get_typed_func::<(), ()>(&mut store, "run")
+                    .unwrap(),
+            );
+        }
+        let driver = TestStore::with_policy(store, ReentryPolicy::concurrent()).await;
+        assert!(driver_slot.set(driver.clone()).is_ok());
+        let calls = sessions
+            .iter()
+            .map(pumpkin_scheduler::RegionSession::context)
+            .zip(functions)
+            .map(|(context, function)| {
+                let driver = driver.clone();
+                async move {
+                    context
+                        .scope(driver.call_guest(move |scope| {
+                            Box::pin(
+                                async move { function.call_concurrent(scope.accessor(), ()).await },
+                            )
+                        }))
+                        .await
+                }
+            });
+        futures::future::try_join_all(calls).await.unwrap();
+        for session in sessions {
+            assert_eq!(session.step(None, |state, _| *state).unwrap(), 2);
+        }
+        driver
+            .shutdown(|_| Box::pin(async { Ok(()) }))
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("independent region origins timed out");
+}
+
+#[allow(clippy::unwrap_used, clippy::panic)]
+#[tokio::test]
+async fn accepted_guest_keeps_its_region_when_the_caller_is_cancelled() {
+    use pumpkin_scheduler::{RegionContext, RegionDomainId, RegionOwner, RegionRoute};
+    use tokio::sync::oneshot;
+
+    timeout(Duration::from_secs(5), async {
+        let driver = TestStore::with_policy(test_store(), ReentryPolicy::concurrent()).await;
+        let owner = RegionOwner::new(
+            RegionRoute {
+                id: RegionDomainId::new(9202),
+                generation: 1,
+            },
+            0,
+        );
+        let session = owner.begin(owner.route()).await.unwrap();
+        let (started, running) = oneshot::channel();
+        let (release, resume) = oneshot::channel();
+        let callback = owner.clone();
+        let mut call = Box::pin(session.context().scope(driver.call_guest(move |_| {
+            Box::pin(async move {
+                started.send(()).unwrap();
+                resume.await.unwrap();
+                let context = RegionContext::current().unwrap();
+                callback.step_in(&context, None, |state, _| *state += 1)?;
+                Ok(())
+            })
+        })));
+        tokio::select! {
+            result = &mut call => panic!("guest finished before release: {result:?}"),
+            ready = running => ready.unwrap(),
+        }
+        // The Store is busy, but this task is outside the guest's call chain.
+        assert!(driver.active_region_context().is_none());
+        drop(call);
+        drop(session);
+        let mut next = std::pin::pin!(owner.begin(owner.route()));
+        assert!(futures::poll!(&mut next).is_pending());
+        release.send(()).unwrap();
+        let session = next.await.unwrap();
+        assert_eq!(session.step(None, |state, _| *state).unwrap(), 1);
+        driver
+            .shutdown(|_| Box::pin(async { Ok(()) }))
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("guest did not release its region");
+}
+
+#[tokio::test]
+async fn waiting_store_call_preserves_fifo_without_blocking_accessors() -> wasmtime::Result<()> {
+    use pumpkin_scheduler::{RegionDomainId, RegionOwner, RegionRoute};
+    use tokio::sync::oneshot;
+
+    let driver = TestStore::with_policy(test_store(), ReentryPolicy::concurrent()).await;
+    let handle = driver.handle();
+    let (start_import, import) = oneshot::channel();
+    let mut active_guest = Box::pin(driver.call_guest(move |_| {
+        Box::pin(async move {
+            import.await?;
+            handle
+                .run_with_accessor(|_| Box::pin(async { Ok(()) }))
+                .await
+        })
+    }));
+    assert!(futures::poll!(&mut active_guest).is_pending());
+
+    let owner = RegionOwner::new(
+        RegionRoute {
+            id: RegionDomainId::new(9204),
+            generation: 1,
+        },
+        (),
+    );
+    let session = owner.begin(owner.route()).await?;
+    let order = Arc::new(AtomicUsize::new(0));
+    let first = order.clone();
+    let handle = driver.handle();
+    let (queued, ready) = oneshot::channel();
+    let (release, resume) = oneshot::channel();
+    let worker = tokio::task::spawn_blocking(move || {
+        session.context().execute(|| {
+            let call = handle.call(move |_| first.fetch_add(1, Ordering::SeqCst));
+            assert!(call.now_or_never().is_none());
+            let _ = queued.send(());
+            let _ = resume.blocking_recv();
+        });
+    });
+    ready.await?;
+
+    let second = order.clone();
+    let mut call = Box::pin(driver.call(move |_| second.fetch_add(1, Ordering::SeqCst)));
+    assert!(futures::poll!(&mut call).is_pending());
+    let later = order.clone();
+    let mut guest = Box::pin(
+        driver.call_guest(move |_| Box::pin(async move { Ok(later.load(Ordering::SeqCst)) })),
+    );
+    assert!(futures::poll!(&mut guest).is_pending());
+    driver.discard();
+    timeout(Duration::from_secs(2), async {
+        while driver.state() != DriverState::Draining {
+            tokio::task::yield_now().await;
+        }
+        let _ = start_import.send(());
+        active_guest.await
+    })
+    .await??;
+    assert_eq!(order.load(Ordering::SeqCst), 0);
+    assert!(futures::poll!(&mut guest).is_pending());
+    let _ = release.send(());
+    worker.await?;
+    let mut join = driver.driver_join();
+    timeout(Duration::from_secs(2), join.wait())
+        .await?
+        .expect("drain accepted calls");
+    assert_eq!(call.await?, 1);
+    assert_eq!(guest.await?, 2);
+    Ok(())
+}
+
+#[allow(clippy::unwrap_used, clippy::panic)]
+#[tokio::test]
+async fn cancelled_store_and_accessor_calls_keep_their_region_until_completion() {
+    use pumpkin_scheduler::{RegionContext, RegionDomainId, RegionOwner, RegionRoute};
+
+    timeout(Duration::from_secs(5), async {
+        let driver = TestStore::new(test_store()).await;
+        let owner = RegionOwner::new(
+            RegionRoute {
+                id: RegionDomainId::new(9203),
+                generation: 1,
+            },
+            0,
+        );
+        // The single-threaded driver cannot run the accepted call before we cancel.
+        let session = owner.begin(owner.route()).await.unwrap();
+        let callback = owner.clone();
+        let mut call = Box::pin(session.context().scope(driver.call(move |_| {
+            callback
+                .step_in(&RegionContext::current().unwrap(), None, |state, _| {
+                    *state += 1;
+                })
+                .unwrap();
+        })));
+        assert!(futures::poll!(&mut call).is_pending());
+        drop(call);
+        drop(session);
+        let session = owner.begin(owner.route()).await.unwrap();
+        assert_eq!(session.step(None, |state, _| *state).unwrap(), 1);
+
+        let (release, resume) = tokio::sync::oneshot::channel();
+        let callback = owner.clone();
+        let handle = driver.handle();
+        session
+            .context()
+            .scope(driver.call_guest(move |_| {
+                Box::pin(async move {
+                    let nested = handle.clone();
+                    let mut call = Box::pin(handle.run_with_accessor(move |_| {
+                        Box::pin(async move {
+                            resume.await.unwrap();
+                            nested
+                                .in_active_context(async {
+                                    callback
+                                        .step_in(
+                                            &RegionContext::current().unwrap(),
+                                            None,
+                                            |state, _| *state += 1,
+                                        )
+                                        .unwrap();
+                                })
+                                .await
+                        })
+                    }));
+                    assert!(futures::poll!(&mut call).is_pending());
+                    Ok(())
+                })
+            }))
+            .await
+            .unwrap();
+        drop(session);
+        let mut next = std::pin::pin!(owner.begin(owner.route()));
+        assert!(futures::poll!(&mut next).is_pending());
+        release.send(()).unwrap();
+        let session = next.await.unwrap();
+        assert_eq!(session.step(None, |state, _| *state).unwrap(), 2);
+        driver
+            .shutdown(|_| Box::pin(async { Ok(()) }))
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("cancelled calls did not release their region");
+}
+
+#[allow(clippy::unwrap_used, clippy::panic)]
+#[tokio::test]
+async fn concurrent_native_imports_keep_the_callers_region() {
+    use pumpkin_scheduler::{RegionContext, RegionDomainId, RegionOwner, RegionRoute};
+
+    timeout(Duration::from_secs(5), async {
+        let driver = TestStore::with_policy(test_store(), ReentryPolicy::concurrent()).await;
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let calls = (1..=2).map(|id| {
+            let driver = driver.clone();
+            let barrier = barrier.clone();
+            async move {
+                let route = RegionRoute {
+                    id: RegionDomainId::new(id),
+                    generation: 1,
+                };
+                let owner = RegionOwner::new(route, ());
+                let session = owner.begin(route).await.unwrap();
+                let handle = driver.handle();
+                let observed = session
+                    .context()
+                    .scope(driver.call_guest(move |mut guest| {
+                        Box::pin(async move {
+                            guest
+                                .call_native_concurrent(move || {
+                                    let host = handle.clone();
+                                    handle.run_with_accessor_blocking(move |_| {
+                                        Box::pin(async move {
+                                            barrier.wait().await;
+                                            let active = host
+                                                .in_active_context(async {
+                                                    RegionContext::current()
+                                                        .map(|context| context.route())
+                                                })
+                                                .await?;
+                                            barrier.wait().await;
+                                            Ok(active)
+                                        })
+                                    })
+                                })
+                                .await
+                        })
+                    }))
+                    .await
+                    .unwrap();
+                assert_eq!(observed, Some(route));
+            }
+        });
+        futures::future::join_all(calls).await;
+        driver
+            .shutdown(|_| Box::pin(async { Ok(()) }))
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("native calls did not complete");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn store_releases_the_region_before_waking_the_caller() -> wasmtime::Result<()> {
+    use pumpkin_scheduler::{RegionContext, RegionDomainId, RegionOwner, RegionRoute};
+    use std::task::{Context, Wake, Waker};
+
+    struct OnReply(RegionContext, std::sync::mpsc::Sender<bool>);
+    impl Wake for OnReply {
+        fn wake(self: Arc<Self>) {
+            let _ = self.1.send(self.0.retain().is_err());
+        }
+    }
+
+    let driver = TestStore::new(test_store()).await;
+    let route = RegionRoute {
+        id: RegionDomainId::new(42),
+        generation: 3,
+    };
+    let owner = RegionOwner::new(route, ());
+    for accessor in [false, true] {
+        let session = owner.begin(route).await?;
+        let context = session.context();
+        let (release, resume) = std::sync::mpsc::channel();
+        let (reply, received) = std::sync::mpsc::channel();
+        let waker = Waker::from(Arc::new(OnReply(context.clone(), reply)));
+        let call = context.scope(async {
+            if accessor {
+                driver
+                    .run_with_accessor(move |_| {
+                        Box::pin(async move { Ok(resume.recv_timeout(Duration::from_secs(5))?) })
+                    })
+                    .await
+            } else {
+                Ok(driver
+                    .call(move |_| resume.recv_timeout(Duration::from_secs(5)))
+                    .await??)
+            }
+        });
+        let mut call = std::pin::pin!(call);
+        assert!(
+            call.as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        drop(session);
+        release.send(())?;
+        assert!(received.recv_timeout(Duration::from_secs(5))?);
+        call.await?;
+    }
+    driver.shutdown(|_| Box::pin(async { Ok(()) })).await
 }

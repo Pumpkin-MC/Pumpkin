@@ -12,6 +12,7 @@ use std::{
     },
 };
 
+use pumpkin_scheduler::RegionContext;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use wasmtime::{Store, component::Accessor};
 
@@ -19,7 +20,7 @@ use self::{
     driver::{ControlMessage, DriverTaskGuard, StoreMessage, run_concurrent_driver},
     guest_scope::GuestCallFailure,
     jobs::{
-        AccessorCall, AccessorJob, BlockingAccessorCall, GuestStoreCall, GuestStoreJob,
+        AccessorCall, AccessorJob, AccessorReply, GuestStoreCall, GuestStoreJob, JobRegion,
         ShutdownStoreCall, StoreCall,
     },
 };
@@ -30,15 +31,28 @@ use crate::{
         import_scope, import_sync_scope,
     },
     lifecycle::{DriverError, DriverJoin, DriverState, Lifecycle},
-    policy::{LegacySyncReentry, StorePolicy},
+    policy::{ReentryPolicy, StorePolicy},
 };
 
 pub use self::{
-    guest_scope::{LegacyGuestScope, StoreDataMut},
+    guest_scope::{GuestScope, StoreDataMut},
     jobs::StoreFuture,
 };
 
 const STORE_QUEUE_CAPACITY: usize = 64;
+
+/// Waits for host or guest work that can call back into the current region.
+///
+/// Drop state borrows before waiting. The reservation stays with the caller,
+/// but the execution permit is held only while polling the future.
+pub fn block_on_with_region<F: Future>(runtime: &tokio::runtime::Handle, future: F) -> F::Output {
+    let region = RegionContext::current();
+    RegionContext::suspend_execution(|| {
+        RegionContext::with_optional(None, || {
+            runtime.block_on(RegionContext::scope_optional(region, future))
+        })
+    })
+}
 
 struct StoreShared<T, P> {
     sender: mpsc::Sender<StoreMessage<T>>,
@@ -99,7 +113,11 @@ where
             .reserve()
             .await
             .map_err(|_| self.terminal_error("Wasm plugin store driver is not running"))?;
-        permit.send(StoreMessage::Call(Box::new(StoreCall { call, result })));
+        permit.send(StoreMessage::Call(Box::new(StoreCall {
+            call,
+            result,
+            region: JobRegion::capture(RegionContext::current())?,
+        })));
         drop(send_guard);
 
         self.receive_result(receiver, "Wasm plugin store call did not complete")
@@ -122,9 +140,11 @@ where
             .accessor_sender
             .send(Box::new(AccessorCall {
                 call,
-                result,
+                result: AccessorReply::Async(result),
                 context,
                 lease,
+                region: JobRegion::capture(self.shared.reentry.active_region())?,
+                reentry: Arc::clone(&self.shared.reentry),
             }))
             .map_err(|_| self.terminal_error("Wasm plugin store driver is not running"))?;
         self.receive_result(receiver, "Wasm plugin accessor operation did not complete")
@@ -143,14 +163,16 @@ where
         let (context, lease) = self.submitter_chain()?;
         self.shared
             .accessor_sender
-            .send(Box::new(BlockingAccessorCall {
+            .send(Box::new(AccessorCall {
                 call,
-                result,
+                result: AccessorReply::Blocking(result),
                 context,
                 lease,
+                region: JobRegion::capture(self.shared.reentry.active_region())?,
+                reentry: Arc::clone(&self.shared.reentry),
             }))
             .map_err(|_| self.terminal_error("Wasm plugin store driver is not running"))?;
-        receiver.recv().unwrap_or_else(|_| {
+        RegionContext::suspend_execution(|| receiver.recv()).unwrap_or_else(|_| {
             Err(self.terminal_error("Wasm plugin accessor operation did not complete"))
         })
     }
@@ -212,7 +234,7 @@ where
     }
 }
 
-impl<T> StoreHandle<T, LegacySyncReentry>
+impl<T> StoreHandle<T, ReentryPolicy>
 where
     T: Send + 'static,
 {
@@ -220,7 +242,7 @@ where
     /// frame when this Store already appears in the current causal chain.
     pub async fn call_guest<R, F>(&self, call: F) -> wasmtime::Result<R>
     where
-        F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
+        F: for<'a> FnOnce(GuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
         R: Send + 'static,
     {
         self.call_guest_from_packet_writer(None, call).await
@@ -233,7 +255,7 @@ where
         call: F,
     ) -> wasmtime::Result<R>
     where
-        F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
+        F: for<'a> FnOnce(GuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
         R: Send + 'static,
     {
         if let Some(message) = self.shared.guest_call_failure.message() {
@@ -243,19 +265,36 @@ where
         }
         // The writer waits only as long as this call is awaited, not as long as its guest tasks.
         let writer_callback = packet_writer.map(WriterCallback::wait);
+        let region = RegionContext::current();
         let (result, receiver) = oneshot::channel();
         let inherited_context = self.shared.policy.inherited_context()?;
         let (context, root_admission) = if let Some((context, lease)) = inherited_context {
             tracing::trace!(
-                wasm_plugin_admission_id = context.admission_id,
-                wasm_plugin_chain_id = context.chain_id,
-                wasm_plugin_reentry_depth = context.depth,
-                "Inherited legacy Wasm plugin root admission"
+                "Inherited plugin call chain {} at depth {}",
+                context.chain_id,
+                context.depth
             );
             (context, lease)
         } else {
             self.ensure_accepting("Wasm plugin store is shutting down")?;
-            let admission = self.shared.policy.acquire_root().await?;
+            let admission = self.shared.policy.acquire_root();
+            let admission = if let Some(context) = &region
+                && !self.shared.policy.is_concurrent()
+            {
+                // An expired session has no stop signal. Validate it now, then
+                // recheck at submission without pinning the owner while we wait.
+                drop(context.retain()?);
+                // The guest holding admission may be unloading this region.
+                tokio::select! {
+                    biased;
+                    result = admission => result?,
+                    () = context.wait_for_stop() => return Err(wasmtime::Error::msg(
+                        "Region stopped while waiting for plugin admission"
+                    )),
+                }
+            } else {
+                admission.await?
+            };
             (admission.context(), admission)
         };
         let job: Box<dyn GuestStoreJob<T>> = Box::new(GuestStoreCall {
@@ -271,6 +310,7 @@ where
             reentry: Arc::clone(&self.shared.reentry),
             guest_call_failure: Arc::clone(&self.shared.guest_call_failure),
             root_admission,
+            region: JobRegion::capture(region)?,
         });
 
         let send_guard = self.shared.send_gate.lock().await;
@@ -286,6 +326,11 @@ where
 
         self.receive_result(receiver, "Wasm plugin guest call did not complete")
             .await
+    }
+    /// Returns the region of the guest invocation being polled on this thread.
+    #[must_use]
+    pub fn active_region_context(&self) -> Option<RegionContext> {
+        self.shared.reentry.active_region()
     }
 
     /// Awaits host work in the importing guest call's chain with the reentry depth incremented,
@@ -303,16 +348,22 @@ where
         future: impl Future<Output = R>,
     ) -> wasmtime::Result<R> {
         let context = ReentryContext::for_import()?;
-        Ok(match context {
-            Some(context) => import_scope(context, future).await,
-            None => future.await,
-        })
+        Ok(
+            RegionContext::scope_optional(self.active_region_context(), async move {
+                match context {
+                    Some(context) => import_scope(context, future).await,
+                    None => future.await,
+                }
+            })
+            .await,
+        )
     }
 
     /// Runs synchronous host work on Tokio's blocking pool in the importing guest call's chain
     ///
     /// Increments the reentry depth before spawning so callbacks inherit the same chain and
-    /// root admission on the blocking thread. The operation holds a lease on that admission, so
+    /// root admission on the blocking thread. Use [`block_on_with_region`] for any
+    /// synchronous wait on callbacks. The operation holds a lease on that admission, so
     /// its callbacks can still join the chain if the import is cancelled while it runs, until
     /// the chain's grace of five seconds after its root ended runs out
     /// Without an active guest call, the operation runs without adding a reentry context
@@ -328,10 +379,17 @@ where
     {
         // The closure keeps running if the import is cancelled, so it keeps the admission too.
         let (context, lease) = self.submitter_chain()?;
+        let region = self.active_region_context();
+        let ownership = region.as_ref().map(RegionContext::retain).transpose()?;
         tokio::task::spawn_blocking(move || {
-            let output = match context {
+            let _ownership = ownership;
+            let operation = || match context {
                 Some(context) => import_sync_scope(context, operation),
                 None => operation(),
+            };
+            let output = match region {
+                Some(region) => region.execute(operation),
+                None => RegionContext::with_optional(None, operation),
             };
             drop(lease);
             output
@@ -467,7 +525,7 @@ where
     }
 }
 
-impl<T> StoreExecutor<T, LegacySyncReentry>
+impl<T> StoreExecutor<T, ReentryPolicy>
 where
     T: Send + 'static,
 {
@@ -475,7 +533,7 @@ where
     /// drains Wasmtime tasks, and drops the Store.
     pub async fn shutdown<R, F>(&self, call: F) -> wasmtime::Result<R>
     where
-        F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
+        F: for<'a> FnOnce(GuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
         R: Send + 'static,
     {
         let (result, receiver) = oneshot::channel();
@@ -565,4 +623,165 @@ where
     }
 }
 
-pub type LegacyStore<T> = StoreExecutor<T, LegacySyncReentry>;
+pub type PluginStore<T> = StoreExecutor<T, ReentryPolicy>;
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use std::sync::Arc;
+
+    use tokio::{
+        sync::oneshot,
+        time::{Duration, timeout},
+    };
+    use wasmtime::{Config, Engine, Store};
+
+    #[test]
+    fn expired_guest_group_cannot_inherit_a_new_root_call() {
+        use super::{ReentryContext, ReentryState};
+        use crate::origin::TaskOrigin;
+        let state = std::sync::Arc::new(ReentryState::new());
+        let reentry = ReentryContext {
+            admission_id: 1,
+            chain_id: 1,
+            depth: 0,
+            packet_writer: None,
+        };
+        let root = state.enter_active_context(reentry);
+        let group = TaskOrigin {
+            id: root.id,
+            region: None,
+        };
+        assert!(state.context_for_origin(&group).is_some());
+        drop(root);
+        let _other = state.enter_active_context(ReentryContext {
+            chain_id: 2,
+            ..reentry
+        });
+        assert!(state.context_for_origin(&group).is_none());
+    }
+
+    #[test]
+    fn expired_subtask_cannot_borrow_its_parent_or_a_sibling_invocation() {
+        use super::{ReentryContext, ReentryState};
+        use crate::origin::TaskOrigin;
+        let state = std::sync::Arc::new(ReentryState::new());
+        let reentry = ReentryContext {
+            admission_id: 1,
+            chain_id: 1,
+            depth: 0,
+            packet_writer: None,
+        };
+        let parent = state.enter_active_context(reentry);
+        let child = ReentryContext {
+            packet_writer: None,
+            ..reentry.child().expect("first nested call")
+        };
+        let nested = state.enter_active_context(child);
+        let group = TaskOrigin {
+            id: nested.id,
+            region: None,
+        };
+        assert_eq!(
+            state.context_for_origin(&group).expect("nested invocation"),
+            child
+        );
+        drop(nested);
+        let _sibling = state.enter_active_context(child);
+        assert!(state.context_for_origin(&group).is_none());
+        assert_eq!(
+            state
+                .context_for_origin(&TaskOrigin {
+                    id: parent.id,
+                    region: None
+                })
+                .expect("parent invocation"),
+            reentry,
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_guest_calls_retain_ownership_until_blocking_work_finishes() {
+        struct Spawner;
+        impl crate::RuntimeSpawner for Spawner {
+            fn spawn(&self, task: crate::SpawnFuture) -> Result<(), crate::SpawnError> {
+                drop(tokio::spawn(task));
+                Ok(())
+            }
+            fn spawn_blocking(
+                &self,
+                task: Box<dyn FnOnce() + Send + 'static>,
+            ) -> Result<(), crate::SpawnError> {
+                drop(tokio::task::spawn_blocking(task));
+                Ok(())
+            }
+        }
+        let mut config = Config::new();
+        config.wasm_component_model(true);
+        config.wasm_component_model_async(true);
+        config.concurrency_support(true);
+        let engine = Engine::new(&config).expect("test engine");
+        let executor = crate::StoreExecutor::start(
+            Store::new(&engine, ()),
+            crate::ReentryPolicy::new(),
+            Arc::new(Spawner),
+        )
+        .await
+        .expect("test store");
+        let handle = executor.handle();
+        let bridge = handle.clone();
+        let owner = pumpkin_scheduler::RegionOwner::new(
+            pumpkin_scheduler::RegionRoute {
+                id: pumpkin_scheduler::RegionDomainId::new(9201),
+                generation: 1,
+            },
+            (),
+        );
+        let session = owner.begin(owner.route()).await.expect("reserve region");
+        let context = session.context();
+        let (started, ready) = oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let task = tokio::spawn(async move {
+            let _session = session;
+            context
+                .scope(handle.call_guest(move |_| {
+                    Box::pin(async move {
+                        bridge
+                            .spawn_blocking_in_active_context(move || {
+                                started.send(()).expect("report blocking start");
+                                wait.recv_timeout(Duration::from_secs(5))
+                                    .expect("release blocking work");
+                            })
+                            .await
+                    })
+                }))
+                .await
+        });
+        timeout(Duration::from_secs(5), ready)
+            .await
+            .expect("blocking start")
+            .expect("start signal");
+        task.abort();
+        let _ = task.await;
+        assert!(
+            timeout(Duration::from_millis(10), owner.begin(owner.route()))
+                .await
+                .is_err()
+        );
+        owner.stop();
+        assert!(
+            timeout(Duration::from_millis(10), owner.join())
+                .await
+                .is_err()
+        );
+        release.send(()).expect("release blocking work");
+        timeout(Duration::from_secs(5), owner.join())
+            .await
+            .expect("timed out waiting for the owner")
+            .expect("join owner");
+        executor
+            .shutdown(|_| Box::pin(async { Ok(()) }))
+            .await
+            .expect("shutdown store");
+    }
+}
