@@ -2,6 +2,10 @@ use crate::block::registry::BlockActionResult;
 use crate::entity::EntityBase;
 use crate::entity::mob::equipment::equip_on_target;
 use crate::entity::player::Player;
+use crate::item::items::dye::DyeItem;
+use crate::item::items::glowing_ink_sac::GlowingInkSacItem;
+use crate::item::items::honeycomb::HoneyCombItem;
+use crate::item::items::ink_sac::InkSacItem;
 use crate::server::Server;
 use pumpkin_data::Block;
 use pumpkin_data::BlockDirection;
@@ -19,6 +23,21 @@ pub(crate) const fn should_try_block_placement(result: &BlockActionResult) -> bo
     matches!(result, BlockActionResult::Pass)
 }
 
+// Shelves and decorated pots award their own interaction statistics. Only a successful item fallback counts as use.
+pub(crate) fn should_defer_use_on_stat(target: &Block) -> bool {
+    use pumpkin_data::tag::{self, Taggable};
+    target == &Block::DECORATED_POT
+        || target == &Block::CHISELED_BOOKSHELF
+        || target.has_tag(&tag::Block::MINECRAFT_WOODEN_SHELVES)
+}
+
+pub(crate) enum SignApplicator<'a> {
+    Wax(&'a HoneyCombItem),
+    Glow(&'a GlowingInkSacItem),
+    Ink(&'a InkSacItem),
+    Dye(&'a DyeItem),
+}
+
 #[derive(Default)]
 pub struct ItemRegistry {
     items: FxHashMap<u16, Arc<dyn ItemBehaviour>>,
@@ -31,6 +50,26 @@ impl ItemRegistry {
         for i in T::ids() {
             self.items.insert(i, val.clone());
         }
+    }
+
+    pub(crate) fn sign_applicator(&self, item: &Item) -> Option<SignApplicator<'_>> {
+        let behavior = self.get_pumpkin_item(item.id)?.as_any();
+        behavior
+            .downcast_ref()
+            .map(SignApplicator::Dye)
+            .or_else(|| behavior.downcast_ref().map(SignApplicator::Glow))
+            .or_else(|| behavior.downcast_ref().map(SignApplicator::Ink))
+            .or_else(|| behavior.downcast_ref().map(SignApplicator::Wax))
+    }
+
+    // Sign applicators award ITEM_USED only after changing the sign.
+    pub(crate) fn should_record_use_on(
+        &self,
+        item: &Item,
+        target: impl FnOnce() -> &'static Block,
+    ) -> bool {
+        use pumpkin_data::tag::{self, Taggable};
+        self.sign_applicator(item).is_none() || !target().has_tag(&tag::Block::MINECRAFT_ALL_SIGNS)
     }
 
     pub fn on_use(&self, stack: &ItemStack, player: &Player, hand: Hand) {
@@ -139,6 +178,30 @@ impl ItemRegistry {
         block: &Block,
         server: &Server,
     ) -> BlockActionResult {
+        self.use_on_block_with_hand(
+            stack,
+            player,
+            location,
+            face,
+            cursor_pos,
+            block,
+            server,
+            Hand::Right,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn use_on_block_with_hand(
+        &self,
+        stack: &mut ItemStack,
+        player: &Player,
+        location: BlockPos,
+        face: BlockDirection,
+        cursor_pos: Vector3<f32>,
+        block: &Block,
+        server: &Server,
+        hand: Hand,
+    ) -> BlockActionResult {
         let cooldown = stack.get_use_cooldown().cloned();
         let cooldown_group = cooldown
             .as_ref()
@@ -151,7 +214,9 @@ impl ItemRegistry {
 
         let pumpkin_item = self.get_pumpkin_item(stack.item.id);
         let result = if let Some(pumpkin_item) = pumpkin_item {
-            pumpkin_item.use_on_block(stack, player, location, face, cursor_pos, block, server)
+            pumpkin_item.use_on_block_with_hand(
+                stack, player, location, face, cursor_pos, block, server, hand,
+            )
         } else if let Some(bt) = stack
             .get_data_component::<pumpkin_data::data_component_impl::BlockTransformerImpl>()
             .map(|b| b.transformer.clone())

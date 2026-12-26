@@ -409,11 +409,29 @@ pub fn load_entity(
     nbt: &NbtCompound,
     world: &Arc<World>,
 ) -> Arc<dyn EntityBase> {
+    load_entity_with_passengers(entity_type, position, nbt, world, &|_| true)
+}
+
+pub(crate) fn load_entity_with_passengers(
+    entity_type: &'static EntityType,
+    position: Vector3<f64>,
+    nbt: &NbtCompound,
+    world: &Arc<World>,
+    allowed: &impl Fn(&EntityType) -> bool,
+) -> Arc<dyn EntityBase> {
     let entity = create_entity(entity_type, position, nbt, world);
     for passenger in nbt.get_list("Passengers").unwrap_or_default() {
-        if let Some(passenger) = passenger.extract_compound().and_then(|passenger| {
-            load_entity_from_nbt(passenger, entity.get_entity().pos.load(), world)
-        }) {
+        if let Some(tag) = passenger.extract_compound()
+            && let Some(ty) = entity_type_from_nbt(tag)
+            && allowed(ty)
+        {
+            let passenger = load_entity_with_passengers(
+                ty,
+                entity.get_entity().pos.load(),
+                tag,
+                world,
+                allowed,
+            );
             entity
                 .get_entity()
                 .add_passenger_silently(entity.clone(), passenger);

@@ -20,12 +20,14 @@ members = [
     "crates/pumpkin-plugin-api",
     "crates/pumpkin-worldgen-api",
     "crates/pumpkin-worldgen-math",
+    "crates/pumpkin-plugin-host",
     "crates/pumpkin-plugin-runtime",
     "crates/pumpkin-plugin-utils",
     "crates/pumpkin-protocol",
     "crates/pumpkin-util",
     "crates/pumpkin-wasm-host",
     "crates/pumpkin-world",
+    "tools/pumpkin-api-compiler",
     "tools/pumpkin-codegen",
     "tools/pumpkin-fuzzer",
     "tools/pumpkin-headless-client-bot",
@@ -121,7 +123,7 @@ unused_async_trait_impl = "allow"
 assert_is_empty = "allow"
 
 [workspace.package]
-version = "0.3.0+26.4.1-26.70"
+version = "0.3.1+26.4.1-26.70"
 edition = "2024"
 rust-version = "1.97"
 license = "GPL-3.0-only"
@@ -195,6 +197,7 @@ serde = { version = "1.0", default-features = false, features = [
 serde_repr = { version = "0.1", default-features = false }
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
 
+terminal_size = { version = "0.4", default-features = false }
 tempfile = { version = "3.27.0", default-features = false }
 proc-macro-error2 = { version = "2", default-features = false }
 aes = { version = "0.9", default-features = false }
@@ -253,7 +256,9 @@ pumpkin-macros = { path = "crates/pumpkin-macros", default-features = false }
 pumpkin-nbt = { path = "crates/pumpkin-nbt", default-features = false }
 pumpkin-native-wit = { path = "crates/pumpkin-native-wit", default-features = false }
 pumpkin-native-wit-macro = { path = "crates/pumpkin-native-wit-macro", default-features = false }
+pumpkin-api-compiler = { path = "tools/pumpkin-api-compiler" }
 pumpkin-plugin-api = { path = "crates/pumpkin-plugin-api", default-features = false }
+pumpkin-plugin-host = { path = "crates/pumpkin-plugin-host", default-features = false }
 pumpkin-plugin-runtime = { path = "crates/pumpkin-plugin-runtime", default-features = false }
 pumpkin-protocol = { path = "crates/pumpkin-protocol", default-features = false }
 pumpkin-util = { path = "crates/pumpkin-util", default-features = false }
@@ -266,6 +271,7 @@ rand = { version = "0.10.5", default-features = false, features = [
     "std_rng",
     "thread_rng",
 ] }
+ref-cast = "1.0"
 ringmap = { version = "0.2", default-features = false, features = ["std"] }
 rsa = { version = "0.10", default-features = false, features = [
     "std",

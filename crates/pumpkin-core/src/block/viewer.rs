@@ -27,7 +27,7 @@ impl ViewerCountTrackerExt for ViewerCountTracker {
                 (0, n) if n > 0 => {
                     entity.on_container_open(world, position);
                 }
-                _ => {} // Ignore
+                _ => {}
             }
 
             entity.on_viewer_count_update(world, position, old, current);
