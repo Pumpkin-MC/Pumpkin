@@ -31,6 +31,24 @@ pub(super) fn changed_plugin_files(event: &notify::Event) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Whether the directory scan finds the existing file `path`: it lies directly in the plugin
+/// directory, however the path is spelled.
+pub(super) fn in_plugin_dir(path: &Path) -> bool {
+    // A bare file name has an empty parent, the working directory
+    let parent = path
+        .parent()
+        .map(|parent| {
+            if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            }
+        })
+        .map(Path::canonicalize);
+    let dir = Path::new(PLUGIN_DIR).canonicalize();
+    matches!((parent, dir), (Some(Ok(parent)), Ok(dir)) if parent == dir)
+}
+
 impl PluginManager {
     /// Loads the `unloaded` plugins of `order` again, dependencies first. One that is loaded
     /// already is left alone.
@@ -44,6 +62,7 @@ impl PluginManager {
             if !unloaded.contains(name) || self.is_plugin_loaded(name) {
                 continue;
             }
+            // TODO: report a file that declares another name now, it loads in place of `name`
             if let Err(err) = self.try_load_plugin(server, path).await {
                 error!("Failed to restore plugin {name}: {err}");
             }
@@ -54,7 +73,8 @@ impl PluginManager {
     ///
     /// Picks up files added since the last scan, which is what separates it from reloading
     /// plugins one by one. Plugins whose loader can't unload stay loaded, because the rescan
-    /// would skip their retained records and leave them inactive until restart.
+    /// would skip their retained records and leave them inactive until restart. Plugins loaded
+    /// from a file outside the plugin directory are loaded again from that file.
     pub async fn reload_all_plugins(
         self: &Arc<Self>,
         server: &Arc<Server>,
@@ -83,7 +103,45 @@ impl PluginManager {
             self.restore_plugins(server, &unloading, &unloaded).await;
             return Err(e);
         }
+        // The rescan only finds files directly in the plugin directory. One loaded from
+        // elsewhere comes back on its own, unless its file is gone
+        self.restore_after_rescan(server, &unloading, &unloaded, |path| {
+            path.exists() && !in_plugin_dir(path)
+        })
+        .await;
         Ok(())
+    }
+
+    /// Loads the `unloaded` plugins of `order` the rescan could not: those whose file it `missed`,
+    /// and those it refused because they depend on one of these.
+    pub(super) async fn restore_after_rescan(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        order: &[(String, PathBuf)],
+        unloaded: &HashSet<String>,
+        missed: impl Fn(&Path) -> bool,
+    ) {
+        let mut again = HashSet::new();
+        // Dependencies first, so a dependent sees that its dependency is in `again`
+        for (name, path) in order.iter().rev() {
+            if unloaded.contains(name)
+                && !self.is_plugin_loaded(name)
+                && (missed(path) || self.inactive_depends_on(path, &again))
+            {
+                again.insert(name.clone());
+            }
+        }
+        self.restore_plugins(server, order, &again).await;
+    }
+
+    /// Whether the plugin last seen in the file `path`, not running now, depends on one of `names`.
+    fn inactive_depends_on(&self, path: &Path, names: &HashSet<String>) -> bool {
+        self.inactive
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(path)
+            .and_then(|entry| entry.metadata.as_ref())
+            .is_some_and(|metadata| metadata.dependencies.iter().any(|dep| names.contains(dep)))
     }
 
     pub(super) async fn resident_plugins(&self) -> HashSet<String> {
@@ -225,50 +283,71 @@ impl PluginManager {
         if unload_failed {
             return;
         }
-        match self.start_loading_plugin(server, path).await {
+        match self.start_loading_plugin(server, path, None).await {
             Err(e) => error!("Failed to hot-reload plugin {:?}: {}", path, e),
             Ok((_, task)) if !children.is_empty() => {
                 if !matches!(task.await, Ok(Ok(()))) {
                     return;
                 }
-                // Owners come first, but a child may depend on one found after it. Those go
-                // again for as long as a pass still loads something
-                let mut pending = children;
-                loop {
-                    let mut loaded = false;
-                    let mut blocked = Vec::new();
-                    for (child, child_path) in pending {
-                        if self.is_plugin_loaded(&child) {
-                            continue;
-                        }
-                        match self.try_load_plugin(server, &child_path).await {
-                            Ok(_) => loaded = true,
-                            Err(e @ ManagerError::DependencyError(_)) => {
-                                blocked.push((child, child_path, e));
-                            }
-                            Err(e) => error!(
-                                "Failed to reload plugin {child} after its loader's owner: {e}"
-                            ),
-                        }
-                    }
-                    if !loaded || blocked.is_empty() {
-                        for (child, _, e) in blocked {
-                            error!("Failed to reload plugin {child} after its loader's owner: {e}");
-                        }
-                        break;
-                    }
-                    pending = blocked
-                        .into_iter()
-                        .map(|(child, child_path, _)| (child, child_path))
-                        .collect();
-                }
+                // Logged there, nobody to report to
+                self.restore_children(server, children).await;
             }
             Ok(_) => {}
         }
     }
 
+    /// Loads `children` from `loaded_through` again once their owner is back. Returns the ones
+    /// that did not come back, with why.
+    pub async fn restore_children(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        children: Vec<(String, PathBuf)>,
+    ) -> Vec<(String, ManagerError)> {
+        let mut failed = Vec::new();
+        // Owners come first, but a child may depend on one found after it. Those go
+        // again for as long as a pass still loads something
+        let mut pending = children;
+        loop {
+            let mut loaded = false;
+            let mut blocked = Vec::new();
+            for (child, child_path) in pending {
+                // TODO: wait for one still initializing, it can fail after this
+                if self.is_plugin_loaded(&child) {
+                    continue;
+                }
+                match self.try_load_named(server, &child_path, &child).await {
+                    Ok(_) => loaded = true,
+                    Err(e @ ManagerError::DependencyError(_)) => {
+                        blocked.push((child, child_path, e));
+                    }
+                    Err(e) => {
+                        error!("Failed to reload plugin {child} after its loader's owner: {e}");
+                        failed.push((child, e));
+                    }
+                }
+            }
+            if !loaded || blocked.is_empty() {
+                for (child, _, e) in blocked {
+                    error!("Failed to reload plugin {child} after its loader's owner: {e}");
+                    failed.push((child, e));
+                }
+                return failed;
+            }
+            pending = blocked
+                .into_iter()
+                .map(|(child, child_path, _)| (child, child_path))
+                .collect();
+        }
+    }
+
+    /// Whether `name` has to stay loaded: its loader can't unload it, or a plugin loaded through
+    /// its loaders, however deep, can't be unloaded. See `resident_among`.
+    pub async fn is_resident(&self, name: &str) -> bool {
+        self.resident_plugins().await.contains(name)
+    }
+
     /// Active plugins loaded through `owner`'s loaders, or through theirs, owners first.
-    pub(super) async fn loaded_through(&self, owner: &str) -> Vec<(String, PathBuf)> {
+    pub async fn loaded_through(&self, owner: &str) -> Vec<(String, PathBuf)> {
         let loaders = self.owned_loaders().await;
         let plugins = self
             .plugins
@@ -295,6 +374,7 @@ impl PluginManager {
     }
 
     /// Stop watching the plugins directory for changes
+    // TODO: wait for running hot reloads, shutdown's unload can miss a plugin one loads after it
     pub async fn stop_watcher(&self) {
         let mut task_lock = self.hot_reload_task.write().await;
         if let Some(handle) = task_lock.take() {
