@@ -544,6 +544,31 @@ impl LootTableHandle {
     ) -> Vec<ItemStack> {
         generate_loot_from_handle(self, seed, params)
     }
+
+    pub(crate) fn generate_loot_with_random(
+        &self,
+        rng: &mut impl RandomImpl,
+        params: &LootContextParameters,
+    ) -> Vec<ItemStack> {
+        let bound = match self {
+            Self::Snapshot {
+                tables, predicates, ..
+            } => Some(LootContextParameters {
+                loot_tables: Some(tables),
+                predicates: params.predicates.or(Some(predicates)),
+                ..params.clone()
+            }),
+            Self::Static(_) | Self::Dynamic(_) => None,
+        };
+        let params = bound.as_ref().unwrap_or(params);
+        let table = match self {
+            Self::Static(table) => generation::Table::Static(table),
+            Self::Dynamic(table) | Self::Snapshot { table, .. } => {
+                generation::Table::Dynamic(table)
+            }
+        };
+        generation::generate_with_random(table, rng, params)
+    }
 }
 
 #[must_use]
@@ -695,12 +720,12 @@ pub(crate) fn generate_loot_with_optional_seed(
     use pumpkin_util::identifier::Identifier;
     use pumpkin_util::random::legacy_rand::LegacyRand;
     fn roll(
-        table: generation::Table<'_>,
+        handle: &LootTableHandle,
         rng: &mut impl RandomImpl,
         params: &LootContextParameters,
         single_slot: bool,
     ) -> Vec<ItemStack> {
-        let mut items = generation::generate_with_random(table, rng, params);
+        let mut items = handle.generate_loot_with_random(rng, params);
         // LootTable.fill uses the same random stream for the final shuffle.
         if single_slot && items.len() > 1 {
             // Splittable stacks follow the single items. One slot leaves no room to split.
@@ -712,26 +737,9 @@ pub(crate) fn generate_loot_with_optional_seed(
         items
     }
 
-    let bound = match handle {
-        LootTableHandle::Snapshot {
-            tables, predicates, ..
-        } => Some(LootContextParameters {
-            loot_tables: Some(tables),
-            predicates: params.predicates.or(Some(predicates)),
-            ..params.clone()
-        }),
-        LootTableHandle::Static(_) | LootTableHandle::Dynamic(_) => None,
-    };
-    let params = bound.as_ref().unwrap_or(params);
-    let table = match handle {
-        LootTableHandle::Static(table) => generation::Table::Static(table),
-        LootTableHandle::Dynamic(table) | LootTableHandle::Snapshot { table, .. } => {
-            generation::Table::Dynamic(table)
-        }
-    };
     if seed != 0 {
         return roll(
-            table,
+            handle,
             &mut LegacyRand::from_seed(seed as u64),
             params,
             single_slot,
@@ -753,7 +761,7 @@ pub(crate) fn generate_loot_with_optional_seed(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         return roll(
-            table,
+            handle,
             &mut sequences.get_or_create(&sequence, seed).rng,
             params,
             single_slot,
@@ -763,7 +771,7 @@ pub(crate) fn generate_loot_with_optional_seed(
         .random
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    roll(table, &mut *random, params, single_slot)
+    roll(handle, &mut *random, params, single_slot)
 }
 
 /// Places loot into empty slots of `slots`. Occupied slots stay.
