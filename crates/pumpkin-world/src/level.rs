@@ -947,7 +947,9 @@ impl Level {
 
     /// Fills `ticks.fluid_ticks` with the fluid ticks due this level tick. Call it after the
     /// block ticks ran, like vanilla `ServerLevel.tick`: until then fluid ticks still count as
-    /// scheduled, and ones scheduled meanwhile without delay run in this tick.
+    /// scheduled, and ones scheduled meanwhile without delay run in this tick. Takes the `ticks`
+    /// and `active_chunks` of this level's [`Self::get_tick_data`] call, whose chunk lookups it
+    /// reuses.
     pub fn collect_fluid_ticks(
         &self,
         ticks: &mut TickData,

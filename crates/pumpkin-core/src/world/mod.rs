@@ -445,6 +445,9 @@ pub struct World {
     /// Positions of live block entities whose change flags were set; drained after the
     /// block entity tick.
     changed_block_entities: Arc<crate::block::entities::changes::ChangeQueue>,
+    /// Chunks whose block entities are being saved, once per save. Their unsaved flags are
+    /// already clear, but the new NBT is not in the chunk yet.
+    block_entity_saves: std::sync::Mutex<Vec<Vector2<i32>>>,
     /// Moving blocks, for their tick order and collisions.
     pub(crate) moving_blocks: redstone::moving_blocks::MovingBlocks,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
@@ -642,6 +645,7 @@ impl World {
             block_entities: DashMap::default(),
             ticking_block_entities: DashMap::default(),
             changed_block_entities: Arc::default(),
+            block_entity_saves: std::sync::Mutex::default(),
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             generation_retries: crossbeam::queue::SegQueue::new(),
@@ -1397,12 +1401,19 @@ impl World {
         nbt
     }
 
+    fn lock_block_entity_saves(&self) -> std::sync::MutexGuard<'_, Vec<Vector2<i32>>> {
+        self.block_entity_saves
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn write_block_entities_to_chunk(
         &self,
         chunk: &ChunkData,
         block_entities: &[impl AsRef<dyn BlockEntity>],
     ) {
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
+        let _saving = BlockEntitySave::start(self, chunk_pos);
         loop {
             let revision = chunk.block_entity_snapshot_revision.load(Ordering::Acquire);
             let is_live = |live: &FxHashMap<BlockPos, Arc<dyn BlockEntity>>,
@@ -1483,7 +1494,10 @@ impl World {
                     }
                 })
             })
-        };
+        }
+        // Another save may have cleared the flags and drops its NBT if the entities are removed
+        // below. Checked after the flags, because it registers before it clears them.
+        || self.lock_block_entity_saves().contains(&chunk_pos);
         if needs_sync {
             self.write_block_entities_to_chunk(chunk, &block_entities);
         }
@@ -7434,6 +7448,28 @@ fn spawn_list_for_tick(
         spawn_enemies,
         spawn_passives,
     )
+}
+
+/// Keeps a chunk in `World::block_entity_saves` while its block entities are being saved.
+struct BlockEntitySave<'a> {
+    world: &'a World,
+    chunk_pos: Vector2<i32>,
+}
+
+impl<'a> BlockEntitySave<'a> {
+    fn start(world: &'a World, chunk_pos: Vector2<i32>) -> Self {
+        world.lock_block_entity_saves().push(chunk_pos);
+        Self { world, chunk_pos }
+    }
+}
+
+impl Drop for BlockEntitySave<'_> {
+    fn drop(&mut self) {
+        let mut saves = self.world.lock_block_entity_saves();
+        if let Some(index) = saves.iter().position(|pos| *pos == self.chunk_pos) {
+            saves.swap_remove(index);
+        }
+    }
 }
 
 impl ChunkSaveHook for World {
