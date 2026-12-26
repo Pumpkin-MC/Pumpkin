@@ -8695,7 +8695,7 @@ impl Player {
                 container_id: sync_id,
                 container_type: HORSE_CONTAINER_TYPE,
                 size: 0,
-                entity_unique_id: i64::from(mount_id),
+                entity_unique_id: i64::from(mount_id).into(),
                 data: bedrock_slots,
             },
         );
