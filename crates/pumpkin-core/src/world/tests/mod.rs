@@ -3110,6 +3110,98 @@ async fn a_chunk_cleanup_during_a_flush_keeps_the_change() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// Changes and is saved once more right after its chunk data was read, while `race` is set.
+struct ChangedWhileRead {
+    value: std::sync::atomic::AtomicI32,
+    changes: crate::block::entities::BlockEntityChanges,
+    race: std::sync::Mutex<Option<Arc<super::World>>>,
+}
+
+impl crate::block::entities::BlockEntity for ChangedWhileRead {
+    fn write_nbt(&self, nbt: &mut NbtCompound) {
+        nbt.put_int(
+            "value",
+            self.value.load(std::sync::atomic::Ordering::Relaxed),
+        );
+    }
+
+    fn chunk_data_nbt(&self) -> Option<NbtCompound> {
+        let mut nbt = NbtCompound::new();
+        self.write_nbt(&mut nbt);
+        let race = self.race.lock().unwrap().take();
+        if let Some(world) = race {
+            self.value
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.changes.mark_unsaved();
+            world.flush_block_entities();
+        }
+        Some(nbt)
+    }
+
+    fn from_nbt(_: &NbtCompound, _: BlockPos) -> Self {
+        panic!("the snapshot fixture is never loaded")
+    }
+
+    fn resource_location(&self) -> &'static str {
+        crate::block::entities::chest::ChestBlockEntity::ID
+    }
+
+    fn get_position(&self) -> BlockPos {
+        BlockPos::new(1, 64, 1)
+    }
+
+    fn changes(&self) -> Option<&crate::block::entities::BlockEntityChanges> {
+        Some(&self.changes)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+#[tokio::test]
+async fn a_late_snapshot_is_replaced_by_the_next_flush() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::block::entities::{BlockEntity, BlockEntityChanges};
+    use pumpkin_world::chunk::ChunkData;
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let chunk = ChunkData::empty_sync(0, 0);
+    world
+        .level
+        .loaded_chunks
+        .insert(Vector2::new(0, 0), chunk.clone());
+    let entity = Arc::new(ChangedWhileRead {
+        value: std::sync::atomic::AtomicI32::new(1),
+        changes: BlockEntityChanges::new(),
+        race: std::sync::Mutex::default(),
+    });
+    let shared: Arc<dyn BlockEntity> = entity.clone();
+    let saved = || {
+        let pending = chunk.pending_block_entities.lock().unwrap();
+        pending
+            .get(&entity.get_position())
+            .and_then(|nbt| nbt.get_int("value"))
+    };
+    world.add_block_entity(shared.clone());
+    assert_eq!(saved(), Some(1));
+    assert!(!entity.is_dirty(), "nothing else was saved meanwhile");
+
+    *entity.race.lock().unwrap() = Some(world.clone());
+    world.add_block_entity(shared.clone());
+    world.flush_block_entities();
+    assert_eq!(saved(), Some(2));
+
+    *entity.race.lock().unwrap() = Some(world.clone());
+    world.refresh_block_entity_nbt(&shared);
+    world.flush_block_entities();
+    assert_eq!(saved(), Some(3));
+    assert!(!entity.is_dirty());
+
+    world.level.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn stale_block_entity_snapshot_cannot_undo_a_save_or_removal()
 -> Result<(), Box<dyn std::error::Error>> {

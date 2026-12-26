@@ -1502,6 +1502,8 @@ impl World {
             self.write_block_entities_to_chunk(chunk, &block_entities);
         }
         if remove_from_world {
+            // TODO: a change since the check above is lost. Vanilla `ChunkMap.scheduleUnload` saves
+            // and unloads in one server thread task; here removal has to block changes first.
             if let Some(mut live) = self.block_entities.get_mut(&chunk_pos) {
                 // A clean unload also makes saved listeners eligible for promotion again.
                 chunk
@@ -6716,6 +6718,7 @@ impl World {
         }
         let block_pos = block_entity.get_position();
         let chunk_pos = block_pos.chunk_position();
+        let revision = self.block_entity_snapshot_revision(chunk_pos);
         let block_entity_nbt = block_entity.chunk_data_nbt();
         let pending_nbt = Self::pending_block_entity_nbt(
             block_entity.as_ref(),
@@ -6743,6 +6746,7 @@ impl World {
         if let Some(changes) = block_entity.changes() {
             changes.attach(&self.changed_block_entities, block_pos);
         }
+        let source = block_entity.clone();
         live.insert(block_pos, block_entity);
         drop(live);
         if heart {
@@ -6755,7 +6759,7 @@ impl World {
         }
 
         if let Some(full_nbt) = pending_nbt {
-            self.add_block_entity_nbt(block_pos, &full_nbt);
+            self.store_block_entity_nbt(block_pos, &full_nbt, Some((&source, revision)));
         } else {
             self.level.read_chunk_sync(&chunk_pos, |chunk| {
                 chunk.mark_dirty(true);
@@ -6767,11 +6771,19 @@ impl World {
         self.store_block_entity_nbt(block_pos, nbt, None);
     }
 
+    fn block_entity_snapshot_revision(&self, chunk_pos: Vector2<i32>) -> Option<u64> {
+        self.level.read_chunk_sync(&chunk_pos, |chunk| {
+            chunk.block_entity_snapshot_revision.load(Ordering::Acquire)
+        })
+    }
+
+    /// `source` is the live entity that `nbt` was read from, with the chunk's
+    /// [`Self::block_entity_snapshot_revision`] from before the read.
     fn store_block_entity_nbt(
         &self,
         block_pos: BlockPos,
         nbt: &NbtCompound,
-        expected: Option<&Arc<dyn BlockEntity>>,
+        source: Option<(&Arc<dyn BlockEntity>, Option<u64>)>,
     ) {
         let chunk_pos = block_pos.chunk_position();
         self.level.read_chunk_sync(&chunk_pos, |chunk| {
@@ -6780,18 +6792,25 @@ impl World {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // A listener or a concurrent removal can detach the entity during serialization.
-            if let Some(expected) = expected
+            if let Some((entity, _)) = source
                 && !self
                     .get_live_block_entity(&block_pos)
-                    .is_some_and(|live| Arc::ptr_eq(&live, expected))
+                    .is_some_and(|live| Arc::ptr_eq(&live, entity))
             {
                 return;
             }
             pending.insert(block_pos, nbt.clone());
-            chunk
+            let previous = chunk
                 .block_entity_snapshot_revision
                 .fetch_add(1, Ordering::Release);
             chunk.mark_dirty(true);
+            // A save since the read may have written newer NBT and cleared the flag: save again.
+            if let Some((entity, revision)) = source
+                && revision != Some(previous)
+                && let Some(changes) = entity.changes()
+            {
+                changes.mark_unsaved();
+            }
             self.pending_block_entity_migrations.push(chunk_pos);
         });
     }
@@ -6924,13 +6943,14 @@ impl World {
     pub(crate) fn refresh_block_entity_nbt(&self, block_entity: &Arc<dyn BlockEntity>) {
         let block_pos = block_entity.get_position();
         let chunk_pos = block_pos.chunk_position();
+        let revision = self.block_entity_snapshot_revision(chunk_pos);
         let block_entity_nbt = block_entity.chunk_data_nbt();
         if let Some(full_nbt) = Self::pending_block_entity_nbt(
             block_entity.as_ref(),
             block_pos,
             block_entity_nbt.as_ref(),
         ) {
-            self.store_block_entity_nbt(block_pos, &full_nbt, Some(block_entity));
+            self.store_block_entity_nbt(block_pos, &full_nbt, Some((block_entity, revision)));
         } else {
             self.level.read_chunk_sync(&chunk_pos, |chunk| {
                 chunk.mark_dirty(true);
