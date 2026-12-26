@@ -101,7 +101,7 @@ pub struct PendingConnection {
     /// `State::PROTOCOL_SWITCHING`. Login acknowledgement is only valid after it.
     pub login_success_sent: bool,
     /// Packets plugins answered sent ones with, handled after the one that is being handled.
-    replies: Vec<(i32, Bytes)>,
+    pub(super) replies: Vec<(i32, Bytes)>,
     /// The verified stream keys, switched on once the client answers `CApplyOptions`.
     pub pending_stream_keys: Option<StreamKeys>,
     /// Compression announced to the client, switched on at login acknowledgement.

@@ -6,11 +6,13 @@ use pumpkin_protocol::{
     ClientPacket, RawPacket, ServerPacket, VarInt,
     java::{
         client::{
+            config::CFinishConfig,
             login::{CLoginDisconnect, CLoginPluginRequest, CLoginSuccess, CSetCompression},
             status::CStatusResponse,
         },
         packet_decoder::TCPNetworkDecoder,
         server::{
+            config::SAcknowledgeFinishConfig,
             login::{SLoginAcknowledged, SOptionsApplied},
             status::SStatusRequest,
         },
@@ -36,7 +38,10 @@ use crate::{
             player::player_authentication_failed::{
                 LoginDecision, PlayerAuthenticationFailedEvent,
             },
-            server::packet::{JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent},
+            server::packet::{
+                JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent,
+                MAX_EXTRA_RECEIVED_PACKETS,
+            },
         },
     },
 };
@@ -663,10 +668,11 @@ async fn extra_packets_continue_the_login() -> TestResult {
     Ok(())
 }
 
-/// Answers packets with the id `to` with `reply`.
+/// Answers packets with the id `to` in `state` with `replies`.
 struct Reply {
     to: i32,
-    reply: (i32, Bytes),
+    state: ConnectionState,
+    replies: Vec<(i32, Bytes)>,
 }
 
 impl EventRwHandler<JavaConnectionPacketSentEvent> for Reply {
@@ -676,40 +682,79 @@ impl EventRwHandler<JavaConnectionPacketSentEvent> for Reply {
         event: &'a mut JavaConnectionPacketSentEvent,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if event.packet_id == self.to {
-                event.replies.push(self.reply.clone());
+            if event.packet_id == self.to && event.state == self.state {
+                event.replies.extend_from_slice(&self.replies);
             }
         })
     }
 }
 
-/// A plugin can answer the login success for clients that send nothing after it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn replies_to_sent_packets_continue_the_login() -> TestResult {
+/// Logs in a client without a configuration state, whose packets `replies` answer. Also returns
+/// whether it went through the configuration.
+async fn login_with_replies(
+    replies: Vec<Reply>,
+) -> Result<(Option<PacketHandlerResult>, bool), Box<dyn std::error::Error>> {
     let folder = tempfile::tempdir()?;
     let server = login_server(&folder, None, false).await?;
-    server.plugin_manager.register_blocking(
-        Arc::new(Reply {
-            to: CLoginSuccess::to_id(CURRENT_MC_VERSION),
-            reply: (SLoginAcknowledged::to_id(CURRENT_MC_VERSION), Bytes::new()),
-        }),
-        EventPriority::Normal,
-        None,
-    );
+    for reply in replies {
+        server
+            .plugin_manager
+            .register_blocking(Arc::new(reply), EventPriority::Normal, None);
+    }
 
-    let (mut connection, _client) = login_connection(&server, JavaMinecraftVersion::V_26_3);
+    let (mut connection, mut client) = login_connection(&server, JavaMinecraftVersion::V_1_20);
     let start = SLoginStart {
         name: "Steve".into(),
         uuid: Uuid::from_u128(1),
     };
     let start = serverbound(&start, CURRENT_MC_VERSION)?;
-    assert!(connection.handle_packet(&server, &start).await?.is_none());
-    assert!(!connection.is_closed());
-    assert_eq!(connection.connection_state.load(), ConnectionState::Config);
+    let read = tokio::spawn(async move { while client.get_raw_packet().await.is_ok() {} });
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        connection.handle_packet(&server, &start),
+    )
+    .await??;
+    read.abort();
 
     for world in server.worlds.load().iter() {
         world.level.shutdown().await;
     }
+    Ok((result, connection.finish_config_sent))
+}
+
+/// A plugin can go through the configuration for clients that do not have one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replies_to_sent_packets_continue_the_login() -> TestResult {
+    let acknowledged = SLoginAcknowledged::to_id(CURRENT_MC_VERSION);
+    let finished = SAcknowledgeFinishConfig::to_id(CURRENT_MC_VERSION);
+    let (result, configured) = login_with_replies(vec![
+        Reply {
+            to: CLoginSuccess::to_id(CURRENT_MC_VERSION),
+            state: ConnectionState::Login,
+            replies: vec![(acknowledged, Bytes::new())],
+        },
+        Reply {
+            to: CFinishConfig::to_id(CURRENT_MC_VERSION),
+            state: ConnectionState::Config,
+            replies: vec![(finished, Bytes::new())],
+        },
+    ])
+    .await?;
+    assert!(matches!(result, Some(PacketHandlerResult::ReadyToPlay(..))));
+    assert!(configured);
+    Ok(())
+}
+
+/// The limit also holds for the packet that would let the client into play.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn too_many_replies_to_the_login_success_disconnect() -> TestResult {
+    let (result, _) = login_with_replies(vec![Reply {
+        to: CLoginSuccess::to_id(CURRENT_MC_VERSION),
+        state: ConnectionState::Login,
+        replies: vec![(0, Bytes::new()); MAX_EXTRA_RECEIVED_PACKETS + 1],
+    }])
+    .await?;
+    assert!(matches!(result, Some(PacketHandlerResult::Stop)));
     Ok(())
 }
 
@@ -722,7 +767,8 @@ async fn endless_replies_disconnect() -> TestResult {
     server.plugin_manager.register_blocking(
         Arc::new(Reply {
             to: CStatusResponse::to_id(CURRENT_MC_VERSION),
-            reply: (request, Bytes::new()),
+            state: ConnectionState::Status,
+            replies: vec![(request, Bytes::new())],
         }),
         EventPriority::Normal,
         None,
