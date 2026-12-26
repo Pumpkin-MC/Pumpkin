@@ -35,6 +35,7 @@ pub mod text;
 pub mod uuid;
 pub mod world;
 pub mod world_blocks;
+pub mod world_bulk;
 pub mod world_chunks;
 pub mod world_living;
 pub mod world_mob;

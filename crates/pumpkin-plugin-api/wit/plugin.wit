@@ -18584,6 +18584,54 @@ interface %world {
         properties: list<tuple<string, string>>,
     }
 
+    /// Represents a rectangular region of block states and block entity indices.
+    ///
+    /// Block indices are calculated as `index = x + size_x * (z + size_z * y)`.
+    /// Coordinates are relative to the minimum corner of the region.
+    /// Each dimension is calculated as `max - min` along its respective axis.
+    /// `min` must be strictly less than `max` on every axis.
+    ///
+    /// The region must contain at most 1,048,576 blocks and intersect at most 64 chunks.
+    @since(version = 0.3.0)
+    record block-region {
+        /// Inclusive minimum corner in absolute world coordinates.
+        min: block-pos,
+        /// Exclusive maximum corner in absolute world coordinates.
+        max: block-pos,
+        /// Dense array of block state IDs, ordered X fastest, then Z, then Y.
+        /// The length must equal the region volume.
+        states: list<u16>,
+        /// Indices into `states` at which block entities are present.
+        block-entities: list<u32>,
+    }
+
+    /// Represents a single block state change within a region.
+    @since(version = 0.3.0)
+    record block-change {
+        /// Flattened index into the region using the same ordering as `BlockRegion.states`.
+        index: u32,
+        /// New block state ID.
+        state: u16,
+    }
+
+    /// Represents a sparse collection of block state changes within a region.
+    ///
+    /// Indices follow the same ordering as `BlockRegion.states` and must be
+    /// smaller than the region volume. Duplicate indices cause the host to
+    /// reject the entire diff before evaluating any changes.
+    /// The same bounds and size constraints as `BlockRegion` apply.
+    ///
+    /// The region must contain at most 1,048,576 blocks and intersect at most 64 chunks.
+    @since(version = 0.3.0)
+    record block-diff {
+        /// Inclusive minimum corner in absolute world coordinates.
+        min: block-pos,
+        /// Exclusive maximum corner in absolute world coordinates.
+        max: block-pos,
+        /// Sparse list of individual block state changes.
+        changes: list<block-change>,
+    }
+
     /// Controls how a chunk generation stage is executed.
     @since(version = 0.2.1)
     enum phase-mode {
