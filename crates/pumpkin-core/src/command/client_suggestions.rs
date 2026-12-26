@@ -131,20 +131,23 @@ fn java_commands<'a>(
     let wire_id = |id: NodeId| VarInt((id.0.get() - 1) as i32);
     for (id, node) in dispatcher.tree.iter_with_ids() {
         let permitted = access(id);
-        let children = if matches!(node, AttachedNode::Root(_)) {
-            visible_roots(player, server, dispatcher, &access)
-                .into_iter()
-                .map(|(id, _)| wire_id(id))
-                .collect()
-        } else if matches!(permitted, NodeAccess::Hidden | NodeAccess::ExecuteOnly) {
-            Box::default()
-        } else {
-            node.children_ref()
+        let children = match permitted {
+            NodeAccess::Direct if id == ROOT_NODE_ID => {
+                visible_roots(player, server, dispatcher, &access)
+                    .into_iter()
+                    .map(|(id, _)| wire_id(id))
+                    .collect()
+            }
+            NodeAccess::Direct => node
+                .children_ref()
                 .values()
                 .copied()
                 .filter(|&id| access(id).is_visible())
                 .map(wire_id)
-                .collect()
+                .collect(),
+            NodeAccess::Redirect { .. } | NodeAccess::Hidden | NodeAccess::ExecuteOnly => {
+                Box::default()
+            }
         };
 
         let redirect_target = permitted.redirect_target().map(|target| wire_id(target).0);
@@ -798,6 +801,7 @@ mod tests {
         );
         dispatcher.register_with_aliases(command("via", "").redirect(target), &["alias"]);
         dispatcher.register(command("local", "").executes(NoopExecutor).redirect(target));
+        dispatcher.register(command("local", "").then(literal("keep").executes(NoopExecutor)));
 
         for (level, disabled, permitted) in [
             (PermissionLvl::Zero, false, false),
@@ -825,6 +829,7 @@ mod tests {
                 };
                 assert_eq!(!restricted, visible);
                 assert_eq!(redirect_target.is_some(), permitted);
+                assert!(java.nodes[index].children.is_empty());
                 let command = bedrock.commands.iter().find(|c| c.name == name);
                 assert_eq!(command.is_some(), visible);
                 if let Some(command) = command {

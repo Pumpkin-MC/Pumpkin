@@ -44,6 +44,21 @@ pub(super) struct RetiredPlugin {
     children_resident: bool,
 }
 
+struct ReloadSnapshot {
+    active: Vec<u64>,
+    resident: HashSet<u64>,
+}
+
+impl ReloadSnapshot {
+    fn is_current(&self, plugins: &[LoadedPlugin]) -> bool {
+        plugins
+            .iter()
+            .filter(|p| p.is_active)
+            .map(|p| p.token)
+            .eq(self.active.iter().copied())
+    }
+}
+
 /// Ends an unload's claim on its record, however the unload returns.
 pub(super) struct UnloadGuard<'a> {
     pub(super) manager: &'a PluginManager,
@@ -161,20 +176,31 @@ impl PluginManager {
         (unloaded, first_error.map_or(Ok(()), Err))
     }
 
-    /// Keep the owners of active non-unloadable plugins running on reload-all.
-    pub(super) fn resident_among(plugins: &[LoadedPlugin]) -> HashSet<String> {
+    pub(super) fn reload_order(&self) -> Vec<(String, PathBuf)> {
+        let snapshot = self.reload_snapshot();
+        self.unload_order(|p| !snapshot.resident.contains(&p.token))
+    }
+
+    fn reload_snapshot(&self) -> ReloadSnapshot {
+        let loads: Vec<_> = self
+            .plugins
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|p| p.is_active)
+            .map(|p| (p.token, p.loader_owner, Arc::clone(&p.loader)))
+            .collect();
+
+        // Children follow their loader owner. Loader callbacks can re-enter the manager.
+        let active = loads.iter().map(|&(token, _, _)| token).collect();
         let mut resident = HashSet::new();
-        let mut owners = HashSet::new();
-        // Records are appended after their loader owner and removed in place.
-        for plugin in plugins.iter().rev() {
-            if plugin.is_active && (owners.contains(&plugin.token) || !plugin.loader.can_unload()) {
-                resident.insert(plugin.metadata.name.clone());
-                if let Some(owner) = plugin.loader_owner {
-                    owners.insert(owner);
-                }
+        for (token, owner, loader) in loads.into_iter().rev() {
+            if resident.contains(&token) || !loader.can_unload() {
+                resident.insert(token);
+                resident.extend(owner);
             }
         }
-        resident
+        ReloadSnapshot { active, resident }
     }
 
     /// Unload a plugin by name
@@ -204,7 +230,7 @@ impl PluginManager {
     }
 
     /// `load`: only that load of `name`.
-    /// `keep_resident`: does nothing if the plugin turned resident, see `resident_among`.
+    /// `keep_resident`: leave the plugin active if it turned resident.
     pub(super) async fn unload(
         self: &Arc<Self>,
         name: &str,
@@ -222,6 +248,7 @@ impl PluginManager {
                 None => self.wait_for_initialization(name).await?,
             }
 
+            let reload = keep_resident.then(|| self.reload_snapshot());
             let mut states = self.plugin_states.write().await;
             // A load can reserve the name between the wait and the lock
             if matches!(states.get(name), Some(PluginState::Loading)) {
@@ -234,10 +261,12 @@ impl PluginManager {
                 .plugins
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // A child admitted after the caller's snapshot: its owner's unload would leave it
-            // inactive. Checked in the section that claims, which also admits children
-            if keep_resident && Self::resident_among(&plugins).contains(name) {
-                return Ok(());
+            // A new child can make its owner resident while the loaders run.
+            if reload
+                .as_ref()
+                .is_some_and(|snapshot| !snapshot.is_current(&plugins))
+            {
+                continue;
             }
             // An inactive record is already unloaded, or another unload is releasing it
             let plugin = plugins
@@ -248,6 +277,9 @@ impl PluginManager {
                         && load.is_none_or(|token| p.token == token)
                 })
                 .ok_or_else(|| ManagerError::PluginNotFound(name.to_string()))?;
+            if reload.is_some_and(|snapshot| snapshot.resident.contains(&plugin.token)) {
+                return Ok(());
+            }
             let context = plugin
                 .context
                 .clone()

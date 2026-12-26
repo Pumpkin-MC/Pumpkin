@@ -1503,9 +1503,7 @@ mod tests {
                 let level = event.player.permission_lvl.load();
                 assert_eq!(
                     level,
-                    config
-                        .get_entry(&event.player.gameprofile.id)
-                        .map_or(PermissionLvl::Zero, |op| op.level)
+                    server.operator_level(&config, event.player.gameprofile.id)
                 );
                 let can_op = event.commands.iter().any(|name| name == "op");
                 self.0.lock().unwrap().push((level, can_op));
@@ -1516,7 +1514,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn operator_changes_refresh_connected_players_outside_the_config_lock()
     -> Result<(), Box<dyn std::error::Error>> {
-        let server = TestServer::with_plugin_loaders(vec![]);
+        let server = TestServer::start(async |folder| {
+            test_support::server_with(folder, |config| {
+                config.commands.default_op_level = PermissionLvl::One;
+            })
+            .await
+        })?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, mut peer) = test_support::java_sound_recipient(&server, &world, "Alex")?;
         let refreshes = Arc::new(CommandRefreshes::default());
@@ -1540,13 +1543,13 @@ mod tests {
         assert!(world.remove_player(&player, false).await.is_some());
         let by_id = OperatorDto {
             player: PlayerDto::new(Some(player.gameprofile.id), None),
-            ..op(2)
+            ..op(0)
         };
         assert!(apply(OperatorUpdate::Set(entries(vec![op(4), by_id]))));
 
         // An unchanged operator entry must still reset a temporary grant.
         player.permission_lvl.store(PermissionLvl::Four);
-        assert!(!apply(OperatorUpdate::Set(entries(vec![op(2)]))));
+        assert!(!apply(OperatorUpdate::Set(entries(vec![op(0)]))));
         assert!(apply(OperatorUpdate::Remove(
             [player.gameprofile.id].into()
         )));
@@ -1555,9 +1558,9 @@ mod tests {
             *refreshes.0.lock().unwrap(),
             [
                 (PermissionLvl::Four, true),
-                (PermissionLvl::Two, false),
-                (PermissionLvl::Two, false),
                 (PermissionLvl::Zero, false),
+                (PermissionLvl::Zero, false),
+                (PermissionLvl::One, false),
             ]
         );
         test_support::wait_for_java_packets(&player, &mut peer).await?;

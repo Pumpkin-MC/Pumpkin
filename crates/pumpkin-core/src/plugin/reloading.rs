@@ -65,8 +65,7 @@ impl PluginManager {
             )));
         }
 
-        let resident = self.resident_plugins();
-        let unloading = self.unload_order(|p| !resident.contains(&p.metadata.name));
+        let unloading = self.reload_order();
         let names: HashSet<&String> = unloading.iter().map(|(name, _)| name).collect();
         let (unloaded, result) = self
             .unload_active_plugins(true, |p| p.is_active && names.contains(&p.metadata.name))
@@ -84,14 +83,6 @@ impl PluginManager {
             return Err(e);
         }
         Ok(())
-    }
-
-    pub(super) fn resident_plugins(&self) -> HashSet<String> {
-        let plugins = self
-            .plugins
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Self::resident_among(&plugins)
     }
 
     /// Forget plugin files that are gone from disk, so a rescan stops listing them.

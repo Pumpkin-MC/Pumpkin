@@ -10,6 +10,11 @@ use super::Server;
 use crate::data::{SaveJSONConfiguration, op::OperatorConfig};
 
 impl Server {
+    pub(crate) fn operator_level(&self, config: &OperatorConfig, id: Uuid) -> PermissionLvl {
+        let default = self.advanced_config.commands.default_op_level;
+        config.get_entry(&id).map_or(default, |op| op.level)
+    }
+
     /// The edit returns the affected UUIDs. Compare against live levels so an
     /// explicit grant also resets a temporary permission override.
     pub(crate) fn edit_operators<R, I: IntoIterator<Item = Uuid>>(
@@ -33,9 +38,7 @@ impl Server {
                     .cloned()
             });
             let Some(player) = online else { continue };
-            let level = config
-                .get_entry(&id)
-                .map_or(PermissionLvl::Zero, |op| op.level);
+            let level = self.operator_level(&config, id);
             if player.permission_lvl.swap(level) != level {
                 players.push(player);
             }

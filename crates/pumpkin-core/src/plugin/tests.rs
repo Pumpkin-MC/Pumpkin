@@ -48,6 +48,7 @@ struct TestLoader {
     unloaded: AtomicU64,
     /// Without `can_unload`
     resident: bool,
+    manager: std::sync::Weak<PluginManager>,
     managed: bool,
     panic_on_drop: bool,
 }
@@ -124,6 +125,13 @@ impl PluginLoader for TestLoader {
     }
 
     fn can_unload(&self) -> bool {
+        if let Some(manager) = self.manager.upgrade() {
+            assert!(manager.plugins.try_write().is_ok(), "plugin table locked");
+            assert!(
+                manager.plugin_states.try_write().is_ok(),
+                "plugin states locked"
+            );
+        }
         !self.resident
     }
 
@@ -491,23 +499,7 @@ fn owner_of_a_resident_plugin_stays_in_reload_all() {
         ..TestLoader::default()
     });
     let child = child_loader.add("c", ok(), ok());
-    let owner_loader = SyncMutex::new(Some(child_loader));
-    let owner = loader.add(
-        "p",
-        hook(move |context| {
-            let child_loader = owner_loader
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            async move {
-                if let Some(child_loader) = child_loader {
-                    context.register_plugin_loader(child_loader).await;
-                }
-                Ok(())
-            }
-        }),
-        ok(),
-    );
+    let owner = owner_of(&loader, &child_loader);
     let other = loader.add("q", ok(), ok());
     let server = test_server(Arc::clone(&loader));
     server.runtime.block_on(async {
@@ -516,44 +508,29 @@ fn owner_of_a_resident_plugin_stays_in_reload_all() {
             assert!(manager.try_load_plugin(&server, path).await.is_ok());
         }
 
-        let resident = manager.resident_plugins();
-        assert_eq!(resident, HashSet::from(["p".to_string(), "c".to_string()]));
+        assert_eq!(manager.reload_order(), [("q".to_string(), other)]);
     });
 }
 
 #[test]
 fn owner_turned_resident_after_the_snapshot_is_kept() {
     let loader = Arc::new(TestLoader::default());
+    let server = test_server(Arc::clone(&loader));
     let child_loader = Arc::new(TestLoader {
         resident: true,
+        manager: Arc::downgrade(&server.plugin_manager),
         ..TestLoader::default()
     });
     let child = child_loader.add("c", ok(), ok());
-    let owner_loader = SyncMutex::new(Some(child_loader));
-    let owner = loader.add(
-        "p",
-        hook(move |context| {
-            let child_loader = owner_loader
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            async move {
-                if let Some(child_loader) = child_loader {
-                    context.register_plugin_loader(child_loader).await;
-                }
-                Ok(())
-            }
-        }),
-        ok(),
-    );
-    let server = test_server(Arc::clone(&loader));
+    let owner = owner_of(&loader, &child_loader);
     server.runtime.block_on(async {
         let manager = &server.plugin_manager;
         assert!(manager.try_load_plugin(&server, &owner).await.is_ok());
-        assert!(manager.resident_plugins().is_empty());
+        assert_eq!(manager.reload_order(), [("p".to_string(), owner)]);
 
         // The child starts after the snapshot, before the owner is claimed
         assert!(manager.try_load_plugin(&server, &child).await.is_ok());
+        assert!(!manager.plugin_entry("c").await.unwrap().can_unload);
         assert!(manager.unload("p", None, true).await.is_ok());
         assert!(manager.is_plugin_active("p"));
         assert!(manager.is_plugin_active("c"));
@@ -1016,7 +993,9 @@ fn concurrent_extensions_survive_publication_and_unregister_together() {
 }
 
 #[test]
-fn permission_only_reload_refreshes_bedrock_commands() -> Result<(), Box<dyn std::error::Error>> {
+fn permissions_and_late_filters_refresh_bedrock_commands() -> Result<(), Box<dyn std::error::Error>>
+{
+    use super::player::player_command_send::PlayerCommandSendEvent;
     use crate::{
         command::argument_builder::{ArgumentBuilder, command},
         entity::player::Player,
@@ -1033,6 +1012,17 @@ fn permission_only_reload_refreshes_bedrock_commands() -> Result<(), Box<dyn std
         GameMode,
         permission::{Permission, PermissionDefault},
     };
+
+    struct HideShared;
+    impl EventRwHandler<PlayerCommandSendEvent> for HideShared {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerCommandSendEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move { event.commands.retain(|name| name != "shared") })
+        }
+    }
 
     let loader = Arc::new(TestLoader::default());
     let path = loader.add(
@@ -1067,6 +1057,11 @@ fn permission_only_reload_refreshes_bedrock_commands() -> Result<(), Box<dyn std
         server.flush_command_lists();
         manager.try_load_plugin(&server, &path).await?;
         server.flush_command_lists();
+        manager
+            .active_plugin_context("demo")
+            .unwrap()
+            .register_event_blocking(Arc::new(HideShared), EventPriority::Normal);
+        server.flush_command_lists();
         server.flush_command_lists();
 
         let packets = test_packets(&client).await;
@@ -1079,7 +1074,7 @@ fn permission_only_reload_refreshes_bedrock_commands() -> Result<(), Box<dyn std
                     .then(|| payload.windows(6).any(|name| name == b"shared"))
             })
             .collect();
-        assert_eq!(visible, [true, false, true]);
+        assert_eq!(visible, [true, false, true, false]);
         Ok(())
     })
 }

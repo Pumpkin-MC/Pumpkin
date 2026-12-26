@@ -17,6 +17,7 @@ use crate::{
     plugin::{
         DynEventHandler, EventRoHandler, EventRwHandler, PluginManager, PluginMetadata,
         TypedEventRoHandler, TypedEventRwHandler,
+        player::player_command_send::PlayerCommandSendEvent,
     },
     plugin_log,
     server::Server,
@@ -419,8 +420,15 @@ impl Context {
     /// # Constraints
     /// The handler must implement the `DynEventHandler` trait.
     pub fn register_event_dyn(&self, event_type: &'static str, handler: &Arc<dyn DynEventHandler>) {
-        self.plugin_manager
+        let registered = self
+            .plugin_manager
             .register_dyn_if(event_type, handler, || !self.is_closed());
+        if registered
+            && event_type == PlayerCommandSendEvent::get_name_static()
+            && handler.is_blocking()
+        {
+            self.server.command_dispatcher.invalidate();
+        }
     }
 
     /// Registers a custom plugin loader that can load additional plugin types.

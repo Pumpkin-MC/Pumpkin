@@ -1079,6 +1079,14 @@ impl Player {
             ClientPlatform::SimulatedPlayer(_) => false,
         };
         let initially_loaded = !supports_player_loaded;
+        let permission_lvl = {
+            let operators = server
+                .data
+                .operator_config
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            server.operator_level(&operators, player_uuid)
+        };
 
         Self {
             living_entity,
@@ -1155,17 +1163,7 @@ impl Player {
             item_use_start_time: AtomicI32::new(0),
             using_hand: AtomicCell::new(None),
             command_list_revision: Mutex::new(0),
-            // The default permission level for a new player is zero.
-            permission_lvl: server
-                .data
-                .operator_config
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get_entry(&player_uuid)
-                .map_or(
-                    AtomicCell::new(server.advanced_config.commands.default_op_level),
-                    |op| AtomicCell::new(op.level),
-                ),
+            permission_lvl: AtomicCell::new(permission_lvl),
             inventory,
             ender_chest_inventory,
             experience_level: AtomicI32::new(0),

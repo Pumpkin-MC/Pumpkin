@@ -2054,15 +2054,15 @@ impl PluginManager {
     pub async fn plugin_entries(&self) -> Vec<PluginEntry> {
         let states = self.plugin_states.read().await;
 
-        let mut entries: Vec<PluginEntry> = {
+        let loads: Vec<_> = {
             let plugins = self
                 .plugins
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             plugins
                 .iter()
-                .map(|p| PluginEntry {
-                    status: if p.is_active && p.instance.is_some() {
+                .map(|p| {
+                    let status = if p.is_active && p.instance.is_some() {
                         PluginStatus::Active
                     } else {
                         match states.get(&p.metadata.name) {
@@ -2070,14 +2070,26 @@ impl PluginManager {
                             Some(PluginState::Failed(error)) => PluginStatus::Failed(error.clone()),
                             _ => PluginStatus::Unloaded,
                         }
-                    },
-                    metadata: Some(p.metadata.clone()),
-                    path: p.path.clone(),
-                    can_unload: p.loader.can_unload(),
+                    };
+                    (
+                        p.metadata.clone(),
+                        p.path.clone(),
+                        status,
+                        Arc::clone(&p.loader),
+                    )
                 })
                 .collect()
         };
         drop(states);
+        let mut entries: Vec<_> = loads
+            .into_iter()
+            .map(|(metadata, path, status, loader)| PluginEntry {
+                metadata: Some(metadata),
+                path,
+                status,
+                can_unload: loader.can_unload(),
+            })
+            .collect();
 
         {
             let inactive = self
@@ -2347,16 +2359,18 @@ impl PluginManager {
         self.register_dyn_if(event_type, handler, || true);
     }
 
-    /// Like [`Self::register_dyn`], but skipped once `accept` returns `false`.
+    /// Returns whether the handler was installed on the final registration attempt.
     pub(crate) fn register_dyn_if(
         &self,
         event_type: &'static str,
         handler: &Arc<dyn DynEventHandler>,
         accept: impl Fn() -> bool,
-    ) {
+    ) -> bool {
+        let mut registered = false;
         self.handlers.rcu(|handlers| {
             // Checked per attempt: an rcu that lost to the unload sweep sees the change on retry
-            if !accept() {
+            registered = accept();
+            if !registered {
                 return Arc::clone(handlers);
             }
             let mut new_handlers = (**handlers).clone();
@@ -2367,6 +2381,7 @@ impl PluginManager {
             handlers.insert(index, Arc::clone(handler));
             Arc::new(new_handlers)
         });
+        registered
     }
 
     #[must_use]
