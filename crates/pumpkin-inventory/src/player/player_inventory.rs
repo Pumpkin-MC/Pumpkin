@@ -376,30 +376,39 @@ impl PlayerInventory {
         -1
     }
 
-    /// Finds an empty hotbar slot to swap an item to.
-    ///
-    /// First looks for empty slots, then slots without enchantments.
-    fn get_swappable_hotbar_slot(&self) -> usize {
+    /// Finds an empty hotbar slot within the first `max_slots` hotbar slots.
+    fn get_swappable_hotbar_slot_limited(&self, max_slots: usize) -> usize {
+        let max_slots = max_slots.clamp(1, Self::HOTBAR_SIZE);
         let inv = self
             .main_inventory
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let selected_slot = self.get_selected_slot() as usize;
-        for i in 0..Self::HOTBAR_SIZE {
-            let check_index = (i + selected_slot) % 9;
+        let start = if selected_slot < max_slots {
+            selected_slot
+        } else {
+            0
+        };
+        for i in 0..max_slots {
+            let check_index = (i + start) % max_slots;
             if inv[check_index].is_empty() {
                 return check_index;
             }
         }
 
-        selected_slot
+        start
     }
 
     /// Swaps an item stack with an item on the hotbar.
     ///
     /// Finds an empty hotbar slot and places the stack there.
     pub fn swap_stack_with_hotbar(&self, stack: ItemStack) {
-        let swappable = self.get_swappable_hotbar_slot();
+        self.swap_stack_with_hotbar_limited(stack, Self::HOTBAR_SIZE);
+    }
+
+    /// Swaps an item stack with an item in the first `max_slots` hotbar slots.
+    pub fn swap_stack_with_hotbar_limited(&self, stack: ItemStack, max_slots: usize) {
+        let swappable = self.get_swappable_hotbar_slot_limited(max_slots);
         self.set_selected_slot(swappable as u8);
         let selected = self.get_selected_slot() as usize;
         let mut inv = self
@@ -418,7 +427,12 @@ impl PlayerInventory {
 
     /// Swaps the items at two slot indices.
     pub fn swap_slot_with_hotbar(&self, slot: usize) {
-        let swappable = self.get_swappable_hotbar_slot();
+        self.swap_slot_with_hotbar_limited(slot, Self::HOTBAR_SIZE);
+    }
+
+    /// Swaps the item at `slot` with an item in the first `max_slots` hotbar slots.
+    pub fn swap_slot_with_hotbar_limited(&self, slot: usize, max_slots: usize) {
+        let swappable = self.get_swappable_hotbar_slot_limited(max_slots);
         self.set_selected_slot(swappable as u8);
         let selected = self.get_selected_slot() as usize;
         let mut inv = self
@@ -874,5 +888,51 @@ mod tests {
             "6 arrows should remain after filling off-hand to 64"
         );
         assert_eq!(inv.off_hand_item().item_count, 64);
+    }
+
+    #[test]
+    fn swappable_slot_limited_finds_empty_within_limit() {
+        let inv = create_test_inventory();
+        for i in 0..3 {
+            inv.set_slot(i, ItemStack::new(1, &Item::DIRT));
+        }
+        assert_eq!(inv.get_swappable_hotbar_slot_limited(9), 3);
+
+        inv.set_selected_slot(8);
+        let target = inv.get_swappable_hotbar_slot_limited(3);
+        assert!(target < 3, "target {target} must be within max_slots=3");
+    }
+
+    #[test]
+    fn swap_stack_limited_selects_target_and_keeps_displaced_stack() {
+        let inv = create_test_inventory();
+        for i in 0..3 {
+            inv.set_slot(i, ItemStack::new(1, &Item::DIRT));
+        }
+        inv.set_selected_slot(0);
+
+        inv.swap_stack_with_hotbar_limited(ItemStack::new(1, &Item::ARROW), 3);
+
+        assert_eq!(inv.get_selected_slot(), 0);
+        assert_eq!(inv.get_slot(0).item.id, Item::ARROW.id);
+        // The displaced dirt moves to the first empty main-inventory slot.
+        assert_eq!(inv.get_slot(3).item.id, Item::DIRT.id);
+    }
+
+    #[test]
+    fn swap_slot_limited_swaps_source_into_limited_hotbar_slot() {
+        let inv = create_test_inventory();
+        for i in 0..3 {
+            inv.set_slot(i, ItemStack::new(1, &Item::DIRT));
+        }
+        inv.set_slot(9, ItemStack::new(1, &Item::ARROW));
+        inv.set_selected_slot(8);
+
+        inv.swap_slot_with_hotbar_limited(9, 3);
+
+        assert!(inv.get_selected_slot() < 3);
+        assert_eq!(inv.get_selected_slot(), 0);
+        assert_eq!(inv.get_slot(0).item.id, Item::ARROW.id);
+        assert_eq!(inv.get_slot(9).item.id, Item::DIRT.id);
     }
 }
