@@ -1408,6 +1408,8 @@ pub trait ScreenHandlerFactory: Send + Sync {
         player_inventory: &Arc<PlayerInventory>,
         player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler>;
+    /// Called after the open event is accepted and before viewer registration.
+    fn on_opened(&self) {}
     fn get_display_name(&self) -> TextComponent;
 }
 

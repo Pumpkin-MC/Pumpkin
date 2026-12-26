@@ -7,7 +7,6 @@ use crate::server::Server;
 use pumpkin_data::block_properties::BlockProperties;
 use pumpkin_data::block_properties::CaveVinesLikeProperties;
 use pumpkin_data::block_properties::KelpLikeProperties;
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
@@ -77,7 +76,7 @@ fn handle_growing_plant(
 
     let world = player.world();
     world.set_block_state(location, new_state_id, BlockFlags::NOTIFY_ALL);
-    world.emit_game_event(GameEvent::BlockChange.name(), location.to_f64());
+    world.block_change_event(Some(player), location, new_state_id.to_state());
     world.play_sound(
         Sound::BlockGrowingPlantCrop,
         SoundCategory::Blocks,

@@ -171,6 +171,7 @@ impl VeinRules {
             }
             // Place sculk at the support position.
             level.sculk_set(support_pos, Block::SCULK.default_state);
+            level.sculk_spread_sound(support_pos);
             // Spread veins from the new sculk block first, then discharge
             // the surrounding veins.
             Self::spread_all(level, support_pos);

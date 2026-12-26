@@ -60,6 +60,10 @@ pub trait SculkLevel {
     /// Sets the block state at `pos`. No-op if the position is unwritable.
     fn sculk_set(&mut self, pos: BlockPos, state: &'static BlockState);
 
+    fn sculk_spread_sound(&self, _pos: BlockPos) {}
+
+    fn sculk_charge_event(&self, _pos: BlockPos, _data: i32) {}
+
     /// Recheck a spread face once neighboring chunks have finished decoration.
     fn sculk_mark_vein(&mut self, _pos: BlockPos) {}
 
