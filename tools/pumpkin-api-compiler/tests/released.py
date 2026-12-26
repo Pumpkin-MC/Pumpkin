@@ -43,6 +43,9 @@ def check(server, binary):
 def run(work):
     old = work / "old"
     old.mkdir()
+    # A rebase of the v0.3 branch took the baseline out of its history.
+    if subprocess.run(["git", "cat-file", "-e", f"{BASELINE}^{{commit}}"], cwd=ROOT, stderr=subprocess.DEVNULL).returncode:
+        subprocess.run(["git", "fetch", "--no-tags", "origin", BASELINE], cwd=ROOT, check=True)
     with tempfile.TemporaryFile() as archive:
         subprocess.run(
             ["git", "archive", BASELINE, "crates", "tools", "Cargo.toml",
