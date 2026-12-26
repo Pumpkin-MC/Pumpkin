@@ -104,6 +104,14 @@ interface %world {
         east,
     }
 
+    /// The size of an entity, in blocks.
+    @since(version = 0.3.0)
+    record entity-dimensions {
+        width: f32,
+        height: f32,
+        eye-height: f32,
+    }
+
     /// Defines how a block reacts when pushed by a piston.
     enum piston-behavior {
         /// Normal behavior; the block can be pushed and pulled.
@@ -572,6 +580,12 @@ interface %world {
         set-has-gravity: func(gravity: bool);
         get-width: func() -> f32;
         get-height: func() -> f32;
+        /// Keeps this entity at one size on the server, whatever its pose, age and scale, or with none gives it its own
+        /// size back. Java clients are not told and go on using the size of the entity type; Bedrock clients get the new size.
+        /// Not saved with the entity.
+        /// Ignored when a value is not finite or the width or height is negative.
+        @since(version = 0.3.0)
+        set-fixed-dimensions: func(dimensions: option<entity-dimensions>);
         set-rotation: func(yaw: f32, pitch: f32);
         is-on-ground: func() -> bool;
         is-on-fire: func() -> bool;
