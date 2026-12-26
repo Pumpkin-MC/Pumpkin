@@ -22,7 +22,7 @@ pub struct BlockRegion {
     /// Dense array of block state IDs, ordered X fastest, then Z, then Y.
     /// The length must equal the region volume.
     pub states: Vec<u16>,
-    /// Indices into `states` at which block entities are present.
+    /// Indices into `states` at which block entities are present, in strictly increasing order.
     pub block_entities: Vec<u32>,
 }
 
@@ -38,12 +38,10 @@ pub struct BlockChange {
 
 /// Represents a sparse collection of block state changes within a region.
 ///
-/// Indices follow the same ordering as `BlockRegion.states` and must be
-/// smaller than the region volume. Duplicate indices cause the host to
-/// reject the entire diff before evaluating any changes.
 /// The same bounds and size constraints as `BlockRegion` apply.
-///
-/// The region must contain at most 1,048,576 blocks and intersect at most 64 chunks.
+/// A diff may contain at most 65,536 changes. Each index must be unique
+/// and smaller than the region volume. The host rejects the entire diff
+/// before applying any changes if any of these constraints are violated.
 #[api(since = "0.3.0")]
 #[derive(Clone)]
 pub struct BlockDiff {
