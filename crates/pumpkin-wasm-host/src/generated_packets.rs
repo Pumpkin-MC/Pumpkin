@@ -4071,7 +4071,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CSt
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CStonecutterSetRecipe(
             crate::pumpkin::plugin::bedrock_packets::CStonecutterSetRecipe {
-                player_unique_id: self.player_id.0,
+                player_unique_id: self.player_id.0.try_into().unwrap(),
                 container_id: self.container_id.try_into().unwrap(),
                 recipe_index: self.recipe_index,
             },
