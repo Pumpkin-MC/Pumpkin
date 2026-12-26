@@ -1228,6 +1228,10 @@ interface player {
         damage: async func(amount: f32, damage-type: damage-type);
         /// Kills the player instantly.
         kill: async func();
+        /// Attacks `target` with a melee hit, as a click on it would, without checking reach.
+        /// Spectators can't attack.
+        @since(version = 0.3.0)
+        attack: async func(target: borrow<entity>);
         /// Gets the value of a statistic for this player in the given category and ID.
         get-statistic: func(category: statistic-category, stat-id: s32) -> s32;
         /// Sets the value of a statistic for this player in the given category and ID.
