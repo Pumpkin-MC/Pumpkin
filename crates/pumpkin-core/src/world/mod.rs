@@ -518,7 +518,6 @@ pub struct World {
     pub level: Arc<Level>,
     pub level_info: Arc<ArcSwap<LevelData>>,
     pub(crate) metadata_save: Arc<std::sync::Mutex<()>>,
-    pub(crate) unloading: tokio::sync::Mutex<bool>,
     /// Players in this world. Use [`Self::get_player_by_uuid`] to look up one player.
     pub players: ArcSwap<Vec<Arc<Player>>>,
     /// Players watching the end credits after leaving this world through the End's exit
@@ -590,6 +589,7 @@ pub struct World {
     pub(crate) navigation_change_sequence: std::sync::atomic::AtomicU64,
     /// Entities spawned by ticking entities, with their sequential order.
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
+    has_tick_spawns: std::sync::atomic::AtomicBool,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
     pending_forced_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pending_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
@@ -616,10 +616,11 @@ pub struct World {
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Persistent custom data for block entities at specific positions
     pub custom_block_entity_data: DashMap<BlockPos, NbtCompound, FxBuildHasher>,
-    pub(crate) encoded_chunk_cache: DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk>,
+    pub(crate) encoded_chunk_cache: crate::net::chunk_sender::ChunkEncodeCache,
     /// Entity tracker responsible for tracking entity visibility and sending delta/status packets to watchers.
     pub entity_tracker: entity_tracker::EntityTracker,
     entity_regions: std::sync::Mutex<Option<Arc<tick::EntityRegions>>>,
+    regional_ticks: tokio::sync::Mutex<tick::RegionalTicks>,
     chunk_tick_batches: DashMap<Option<pumpkin_scheduler::RegionRoute>, tick::ChunkTickBatch>,
 }
 
@@ -773,7 +774,6 @@ impl World {
             level,
             level_info,
             metadata_save: Arc::default(),
-            unloading: tokio::sync::Mutex::default(),
             players: ArcSwap::new(Arc::new(Vec::new())),
             players_in_credits: ArcSwap::new(Arc::new(Vec::new())),
             entities: ArcSwap::new(Arc::new(Vec::new())),
@@ -823,6 +823,7 @@ impl World {
             active_chunks: RwLock::new(Arc::default()),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
             tick_spawns: std::sync::Mutex::new(Vec::new()),
+            has_tick_spawns: std::sync::atomic::AtomicBool::new(false),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             pending_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
@@ -839,10 +840,11 @@ impl World {
             generation_retries: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::default(),
-            encoded_chunk_cache: DashMap::new(),
+            encoded_chunk_cache: crate::net::chunk_sender::ChunkEncodeCache::default(),
             entity_tracker: entity_tracker::EntityTracker::new(),
             entity_regions: std::sync::Mutex::default(),
             chunk_tick_batches: DashMap::new(),
+            regional_ticks: tokio::sync::Mutex::default(),
         }
     }
 
@@ -1457,14 +1459,39 @@ impl World {
     }
 
     pub async fn shutdown(&self) -> Result<(), String> {
+        let drain = self
+            .regional_ticks
+            .lock()
+            .await
+            .close()
+            .await
+            .map_err(|error| format!("Regional tick failed during shutdown: {error}"));
         let save = self.save_for_shutdown().await;
-        match (self.close_storage().await, save) {
-            (Err(close), Err(save)) => Err(format!("{close}. {save}")),
-            (close, save) => close.and(save),
-        }
+        let close = self.close_storage().await;
+        [drain, close, save]
+            .into_iter()
+            .filter_map(Result::err)
+            .reduce(|first, next| format!("{first}. {next}"))
+            .map_or(Ok(()), Err)
     }
 
-    pub(crate) async fn save_for_shutdown(&self) -> Result<(), String> {
+    pub(crate) async fn save_for_unload(&self) -> Result<(), String> {
+        // Hold off the next tick while saving. A failed or cancelled unload
+        // leaves the world on the server, so it must still be able to tick.
+        let mut ticks = self
+            .regional_ticks
+            .try_lock()
+            .map_err(|_| "Cannot unload a world during its tick")?;
+        if ticks.closed {
+            return Err("World is already unloading".to_owned());
+        }
+        ticks.reap(true).await.map_err(|err| err.to_string())?;
+        self.save_for_shutdown().await?;
+        ticks.closed = true;
+        Ok(())
+    }
+
+    async fn save_for_shutdown(&self) -> Result<(), String> {
         self.save_forced_chunks().await;
         // A disabled fight has no state to flush. Preserve its unreadable file on unload.
         self.write_dimension_data(true).await
@@ -2385,7 +2412,6 @@ impl World {
     }
 
     // ASYNC: Weather and spawning must wait for the regions that cover these chunks.
-    #[cfg(test)]
     async fn tick_late_chunks(
         self: &Arc<Self>,
         active_chunks: TickingChunks,
@@ -2621,7 +2647,7 @@ impl World {
         )
     }
 
-    fn prepare_special_spawners(&self) -> Option<SpecialSpawners> {
+    fn prepare_special_spawners(&self, deferred: bool) -> Option<SpecialSpawners> {
         let info = self.level_info.load();
         let rules = &info.game_rules;
         if !rules.spawn_mobs || self.dimension != Dimension::OVERWORLD {
@@ -2632,7 +2658,14 @@ impl World {
             spawn_enemies,
             patrols: spawn_enemies && rules.spawn_patrols,
             phantoms: spawn_enemies && rules.spawn_phantoms,
-            siege: self.village_siege.prepare_tick(self, spawn_enemies),
+            siege: if deferred {
+                Some(village_siege::VillageSiege::deferred_tick(
+                    self,
+                    spawn_enemies,
+                ))
+            } else {
+                self.village_siege.prepare_tick(self, spawn_enemies)
+            },
         })
     }
 
@@ -2660,7 +2693,7 @@ impl World {
             spawn_enemies,
         );
         let special_spawns = tick_special_spawners
-            .then(|| self.prepare_special_spawners())
+            .then(|| self.prepare_special_spawners(false))
             .flatten();
         // A strike can reach a rod in a busy region. Roll once for each ready
         // chunk and defer only the strikes until all regions have caught up.
@@ -5252,38 +5285,52 @@ impl World {
     /// Records the sequential order of an entity spawned while an entity ticks.
     fn record_tick_spawn(&self, entity_id: i32) {
         if let Some(order) = order::next_entity_order() {
-            self.tick_spawns
+            let mut spawns = self
+                .tick_spawns
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push((order, entity_id));
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            spawns.push((order, entity_id));
+            self.has_tick_spawns.store(true, Ordering::Release);
         }
     }
 
-    /// Moves entities spawned by islands into sequential order, which is their next tick order.
-    fn order_tick_spawns(&self) {
-        let mut spawns = std::mem::take(
-            &mut *self
-                .tick_spawns
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        if spawns.len() < 2 {
+    /// Restore list order before this turn's entities can tick again.
+    /// Other turns can still be spawning, so keep their records and list slots.
+    fn order_tick_spawns(&self, belongs_to_turn: impl Fn(u64) -> bool) {
+        if !self.has_tick_spawns.load(Ordering::Acquire) {
             return;
         }
-        spawns.sort_unstable();
-        let rank: FxHashMap<i32, usize> = spawns
-            .iter()
-            .enumerate()
-            .map(|(rank, (_, entity_id))| (*entity_id, rank))
-            .collect();
-        self.entities.rcu(|current_entities| {
-            let (mut spawned, mut kept): (Vec<_>, Vec<_>) = current_entities
+        let orders: FxHashMap<i32, u64> = {
+            let mut spawns = self
+                .tick_spawns
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let orders = spawns
+                .extract_if(.., |(order, _)| belongs_to_turn(*order))
+                .map(|(order, entity_id)| (entity_id, order))
+                .collect();
+            self.has_tick_spawns
+                .store(!spawns.is_empty(), Ordering::Release);
+            orders
+        };
+        if orders.len() < 2 {
+            return;
+        }
+        self.entities.rcu(|current| {
+            let mut next = (**current).clone();
+            let (slots, mut spawned): (Vec<_>, Vec<_>) = current
                 .iter()
-                .cloned()
-                .partition(|entity| rank.contains_key(&entity.get_entity().entity_id));
-            spawned.sort_by_key(|entity| rank[&entity.get_entity().entity_id]);
-            kept.append(&mut spawned);
-            kept
+                .enumerate()
+                .filter_map(|(slot, entity)| {
+                    let order = orders.get(&entity.get_entity().entity_id)?;
+                    Some((slot, (*order, entity.clone())))
+                })
+                .unzip();
+            spawned.sort_unstable_by_key(|(order, _)| *order);
+            for (slot, (_, entity)) in slots.into_iter().zip(spawned) {
+                next[slot] = entity;
+            }
+            next
         });
     }
 

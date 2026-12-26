@@ -60,6 +60,7 @@ pub struct VillageSiege {
 pub(in crate::world) enum SiegeTick {
     Roll,
     Wave,
+    Reset,
 }
 
 impl VillageSiege {
@@ -69,6 +70,17 @@ impl VillageSiege {
                 .get_time_of_day()
                 .rem_euclid(i64::from(DayTimeline::PERIOD_TICKS))
                 == i64::from(DayTimeline::ROLL_VILLAGE_SIEGE_TIME_MARKER)
+    }
+
+    // A pending roll can start a siege. Let replay decide whether a wave is active.
+    pub(in crate::world) fn deferred_tick(world: &World, spawn_enemies: bool) -> SiegeTick {
+        if !spawn_enemies || world.is_bright_outside() {
+            SiegeTick::Reset
+        } else if Self::is_roll_time(world) {
+            SiegeTick::Roll
+        } else {
+            SiegeTick::Wave
+        }
     }
 
     /// Reset a finished siege at daylight even when no zombies are due.
@@ -112,7 +124,7 @@ impl VillageSiege {
                 .siege
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if world.is_bright_outside() || !spawn_enemies {
+            if tick == SiegeTick::Reset || world.is_bright_outside() || !spawn_enemies {
                 siege.state = SiegeState::SiegeDone;
                 siege.is_set_up = false;
                 return;
@@ -242,6 +254,22 @@ mod tests {
         wave.is_set_up = true;
         wave.next_spawn_time = next_spawn_time;
         wave.zombies_to_spawn = 0;
+    }
+
+    #[tokio::test]
+    async fn a_deferred_tick_keeps_its_wave_if_an_earlier_roll_starts_a_siege()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.set_time_of_day(16500);
+        let step = super::VillageSiege::deferred_tick(&world, true);
+        // The preceding roll succeeds after this tick was queued.
+        set_up_wave(&world, 2);
+        world.village_siege.run_tick(&world, true, step);
+        assert_eq!(world.village_siege.siege.lock().unwrap().next_spawn_time, 1);
+        server.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]

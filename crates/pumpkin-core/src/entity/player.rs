@@ -3633,6 +3633,12 @@ impl Player {
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
         }
+        {
+            let world = self.world();
+            if let Some(tracked) = world.entity_tracker.get_tracked_entity(self.entity_id()) {
+                tracked.flush_player_moves(&world);
+            }
+        }
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);
 
@@ -3856,6 +3862,7 @@ impl Player {
             match self.client.as_ref() {
                 ClientPlatform::Java(_) => {
                     let mut batch = batch;
+                    world.encoded_chunk_cache.limit_batch(&mut batch);
                     let cancelled = match world.server.upgrade() {
                         Some(server) if server.plugin_manager.has_handlers::<ChunkSend>() => {
                             ChunkSend::retain_blocking(&server, &world, &mut batch.chunks)
@@ -3864,7 +3871,7 @@ impl Player {
                     };
                     let encoded = crate::net::ChunkSender::encode_batch_shared(
                         &batch,
-                        &world.encoded_chunk_cache,
+                        &world.encoded_chunk_cache.chunks,
                     );
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                     let commit = self.chunk_sender.try_lock().map_or_else(
