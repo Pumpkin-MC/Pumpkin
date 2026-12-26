@@ -729,20 +729,43 @@ impl EntityHandle {
         self.0.get_entity().get_leash_holder()
     }
 
+    /// Returns every entity and player in this world leashed to this entity, without the 32
+    /// block gameplay proximity limit of the core `leashable_leashed_to` helper.
     #[must_use]
     pub fn get_leashed_entities(&self) -> Vec<Entity> {
-        self.0.get_entity().leashable_leashed_to()
+        let entity = self.0.get_entity();
+        let holder_id = entity.entity_id;
+        let world = entity.world.load_full();
+        let held_by = |candidate: &Arc<dyn EntityBase>| {
+            candidate
+                .get_entity()
+                .get_leash_holder()
+                .is_some_and(|holder| holder.get_entity().entity_id == holder_id)
+        };
+
+        let entities = world.entities.load();
+        let players = world.players.load();
+        entities
+            .iter()
+            .filter(|candidate| held_by(candidate))
+            .cloned()
+            .chain(
+                players
+                    .iter()
+                    .filter(|player| held_by(&(Arc::clone(player) as Arc<dyn EntityBase>)))
+                    .map(|player| player.clone() as Arc<dyn EntityBase>),
+            )
+            .collect()
     }
 
-    /// Returns whether the leash holder was set or cleared. Leashing and unleashing fire
-    /// `PlayerLeashEntityEvent` and the unleash events, which a plugin can cancel.
+    /// Returns whether the leash holder was set or cleared. Setting a holder fires
+    /// `PlayerLeashEntityEvent`, but only when the holder is a player, and clearing fires the
+    /// unleash events. A plugin can cancel either, which returns `false` here.
+    #[must_use]
     #[api(blocking)]
     pub fn set_leash_holder(&self, holder: Option<Entity>) -> bool {
         let entity = self.0.get_entity();
-        match holder {
-            Some(holder) => entity.leash_to(holder),
-            None => entity.unleash(),
-        }
+        holder.map_or_else(|| entity.unleash(), |holder| entity.leash_to(holder))
     }
 
     #[api(blocking)]
