@@ -565,6 +565,7 @@ pub fn collect_loot(
         pos,
         params.tool.as_ref(),
         roll_loot(world, block, params),
+        None,
     )
 }
 
@@ -598,12 +599,21 @@ pub(crate) fn finish_loot(
     pos: &BlockPos,
     tool: Option<&ItemStack>,
     items: Vec<ItemStack>,
+    player: Option<&Arc<Player>>,
 ) -> Vec<ItemStack> {
     if items.is_empty() {
         return items;
     }
     let block_entity = world.get_block_entity(pos);
-    finish_loot_with_entity(world, block, pos, tool, items, block_entity.as_deref())
+    finish_loot_with_entity(
+        world,
+        block,
+        pos,
+        tool,
+        items,
+        block_entity.as_deref(),
+        player,
+    )
 }
 
 pub(crate) fn finish_loot_with_entity(
@@ -613,6 +623,7 @@ pub(crate) fn finish_loot_with_entity(
     tool: Option<&ItemStack>,
     mut items: Vec<ItemStack>,
     block_entity: Option<&dyn entities::BlockEntity>,
+    player: Option<&Arc<Player>>,
 ) -> Vec<ItemStack> {
     // Components go on before the event so they cannot overwrite a plugin's item edits.
     if let Some(block_entity) = block_entity {
@@ -622,12 +633,13 @@ pub(crate) fn finish_loot_with_entity(
             }
         }
     }
-    fire_block_drop_event(world, pos, items)
+    fire_block_drop_event(world, pos, player, items)
 }
 
 pub(crate) fn fire_block_drop_event(
     world: &Arc<World>,
     pos: &BlockPos,
+    player: Option<&Arc<Player>>,
     items: Vec<ItemStack>,
 ) -> Vec<ItemStack> {
     let Some(server) = world.server.upgrade().filter(|_| !items.is_empty()) else {
@@ -636,7 +648,7 @@ pub(crate) fn fire_block_drop_event(
     let event = crate::plugin::block::block_drop_item::BlockDropItemEvent::new(
         *pos,
         world.clone(),
-        None,
+        player.cloned(),
         items,
     );
     let event = server.plugin_manager.fire_blocking(&server, event);
@@ -655,7 +667,7 @@ pub fn drop_loot(
     params: &LootContextParameters,
 ) {
     let items = roll_loot(world, block, params);
-    drop_rolled_loot(world, block, pos, experience, params, items);
+    drop_rolled_loot(world, block, pos, experience, params, items, None);
 }
 
 pub(crate) fn drop_rolled_loot(
@@ -665,8 +677,9 @@ pub(crate) fn drop_rolled_loot(
     experience: bool,
     params: &LootContextParameters,
     items: Vec<ItemStack>,
+    player: Option<&Arc<Player>>,
 ) {
-    for stack in finish_loot(world, block, pos, params.tool.as_ref(), items) {
+    for stack in finish_loot(world, block, pos, params.tool.as_ref(), items, player) {
         world.drop_stack(pos, stack);
     }
 

@@ -133,7 +133,15 @@ impl BlockBehaviour for LeavesBlock {
                 })
                 .is_some()
             {
-                drop_rolled_loot(args.world, args.block, args.position, true, &params, items);
+                drop_rolled_loot(
+                    args.world,
+                    args.block,
+                    args.position,
+                    true,
+                    &params,
+                    items,
+                    None,
+                );
             }
         }
     }

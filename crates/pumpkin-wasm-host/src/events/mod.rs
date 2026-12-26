@@ -116,7 +116,7 @@ fn get_event_inner<E: Payload + 'static, W: CleanupEvent>(
     result
 }
 
-fn set_event_inner<E: Payload + 'static, W: CleanupEvent>(
+pub(crate) fn set_event_inner<E: Payload + 'static, W: CleanupEvent>(
     state: &mut PluginHostState,
     event: &Resource<WasmEvent>,
     data: W,
