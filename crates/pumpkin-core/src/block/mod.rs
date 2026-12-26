@@ -602,7 +602,6 @@ pub(crate) fn finish_loot(
     if items.is_empty() {
         return items;
     }
-    // A drop listener can replace the block entity at this position.
     let block_entity = world.get_block_entity(pos);
     finish_loot_with_entity(world, block, pos, tool, items, block_entity.as_deref())
 }
@@ -612,10 +611,10 @@ pub(crate) fn finish_loot_with_entity(
     block: &Block,
     pos: &BlockPos,
     tool: Option<&ItemStack>,
-    items: Vec<ItemStack>,
+    mut items: Vec<ItemStack>,
     block_entity: Option<&dyn entities::BlockEntity>,
 ) -> Vec<ItemStack> {
-    let mut items = fire_block_drop_event(world, pos, items);
+    // Components go on before the event so they cannot overwrite a plugin's item edits.
     if let Some(block_entity) = block_entity {
         for stack in &mut items {
             if block_entity.is_loot_item(block, stack) {
@@ -623,7 +622,7 @@ pub(crate) fn finish_loot_with_entity(
             }
         }
     }
-    items
+    fire_block_drop_event(world, pos, items)
 }
 
 pub(crate) fn fire_block_drop_event(
