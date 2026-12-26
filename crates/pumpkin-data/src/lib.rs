@@ -124,7 +124,6 @@ pub mod meta_data_type;
 pub mod noise_parameter;
 
 #[cfg(feature = "biome")]
-#[expect(clippy::unreachable)]
 #[rustfmt::skip]
 #[path = "generated/biome.rs"]
 pub mod biome;

@@ -2,7 +2,7 @@ use heck::ToPascalCase;
 use std::{collections::BTreeMap, fs};
 
 use heck::ToShoutySnakeCase;
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::{Literal, Span, TokenStream};
 use quote::{format_ident, quote};
 use serde::Deserialize;
 use serde_json::Value;
@@ -239,21 +239,6 @@ struct ParameterRange {
     max: i64,
 }
 
-impl ParameterRange {
-    /// Converts this parameter range into a `TokenStream` for use in generated code.
-    fn into_token_stream(self) -> TokenStream {
-        let min = self.min;
-        let max = self.max;
-
-        quote! {
-            ParameterRange {
-                min: #min,
-                max: #max
-            }
-        }
-    }
-}
-
 /// A node in the multi-noise biome source k-d tree, either a leaf (resolved biome)
 /// or a branch (spatial partition with child nodes).
 #[derive(Deserialize)]
@@ -276,40 +261,112 @@ enum BiomeTree {
     },
 }
 
-impl BiomeTree {
-    /// Converts this biome tree node into a `TokenStream` for use in generated code.
+struct FlatNode {
+    min: [i16; 7],
+    max: [i16; 7],
+    child_or_leaf: i16,
+    len: u16,
+}
+
+impl FlatNode {
     fn into_token_stream(self) -> TokenStream {
-        match self {
-            Self::Leaf { parameters, biome } => {
-                let biome = format_ident!(
-                    "{}",
-                    biome
-                        .strip_prefix("minecraft:")
-                        .unwrap()
-                        .to_shouty_snake_case()
-                );
-                let parameters = parameters.map(ParameterRange::into_token_stream);
-                quote! {
-                    BiomeTree::Leaf {
-                        parameters: [#(#parameters),*],
-                        biome: &Biome::#biome
+        let min = self.min.map(Literal::i16_unsuffixed);
+        let max = self.max.map(Literal::i16_unsuffixed);
+        let child_or_leaf = Literal::i16_unsuffixed(self.child_or_leaf);
+        let len = Literal::u16_unsuffixed(self.len);
+        quote! {
+            FlatBiomeNode::new([#(#min),*], [#(#max),*], #child_or_leaf, #len)
+        }
+    }
+}
+
+impl BiomeTree {
+    fn flatten(&self, biome_ids: &BTreeMap<String, u8>) -> (Vec<FlatNode>, usize, FlatNode) {
+        fn flatten_children(
+            children: &[BiomeTree],
+            biome_ids: &BTreeMap<String, u8>,
+            out: &mut Vec<FlatNode>,
+        ) -> usize {
+            let start = out.len();
+            out.resize_with(start + children.len(), || FlatNode {
+                min: [0; 7],
+                max: [0; 7],
+                child_or_leaf: 0,
+                len: 0,
+            });
+            for (i, child) in children.iter().enumerate() {
+                let params = match child {
+                    BiomeTree::Leaf { parameters, .. } | BiomeTree::Branch { parameters, .. } => {
+                        parameters
+                    }
+                };
+                let min = std::array::from_fn(|d| {
+                    i16::try_from(params[d].min).expect("biome parameter min out of i16 range")
+                });
+                let max = std::array::from_fn(|d| {
+                    i16::try_from(params[d].max).expect("biome parameter max out of i16 range")
+                });
+                match child {
+                    BiomeTree::Leaf { biome, .. } => {
+                        let stem = biome.strip_prefix("minecraft:").unwrap_or(biome);
+                        let biome_id = *biome_ids
+                            .get(stem)
+                            .unwrap_or_else(|| panic!("Unknown biome in biome tree: {biome}"));
+                        out[start + i] = FlatNode {
+                            min,
+                            max,
+                            child_or_leaf: !i16::from(biome_id),
+                            len: 0,
+                        };
+                    }
+                    BiomeTree::Branch {
+                        nodes: grand_children,
+                        ..
+                    } => {
+                        let child_start = flatten_children(grand_children, biome_ids, out);
+                        out[start + i] = FlatNode {
+                            min,
+                            max,
+                            child_or_leaf: i16::try_from(child_start)
+                                .expect("flat biome node index out of i16 range"),
+                            len: u16::try_from(grand_children.len())
+                                .expect("flat biome branch len out of u16 range"),
+                        };
                     }
                 }
             }
-            Self::Branch { parameters, nodes } => {
-                let nodes = nodes
-                    .into_iter()
-                    .map(Self::into_token_stream)
-                    .collect::<Vec<_>>();
-                let parameters = parameters.map(ParameterRange::into_token_stream);
-                quote! {
-                    BiomeTree::Branch {
-                        parameters: [#(#parameters),*],
-                        nodes: &[#(#nodes),*]
-                    }
-                }
+            start
+        }
+
+        let Self::Branch {
+            nodes: root_children,
+            ..
+        } = self
+        else {
+            panic!("BiomeTree root must be a Branch");
+        };
+        let mut out = Vec::new();
+        flatten_children(root_children, biome_ids, &mut out);
+        assert!(!out.is_empty(), "BiomeTree must contain at least one node");
+        let mut root_min = [i16::MAX; 7];
+        let mut root_max = [i16::MIN; 7];
+        for node in &out {
+            for d in 0..7 {
+                assert!(
+                    node.min[d] <= node.max[d],
+                    "biome parameter min > max on axis {d}"
+                );
+                root_min[d] = root_min[d].min(node.min[d]);
+                root_max[d] = root_max[d].max(node.max[d]);
             }
         }
+        let root_bounds = FlatNode {
+            min: root_min,
+            max: root_max,
+            child_or_leaf: 0,
+            len: 0,
+        };
+        (out, root_children.len(), root_bounds)
     }
 }
 
@@ -323,7 +380,7 @@ struct MultiNoiseBiomeSuppliers {
 }
 
 /// Generates the `TokenStream` for the `Biome` struct, its constants, lookup methods,
-/// the multi-noise biome source trees, and the `BiomeTree` search implementation.
+/// and the pre-flattened multi-noise biome source trees.
 pub fn build() -> TokenStream {
     let dir = std::path::Path::new("../../assets/datapack/data/minecraft/worldgen/biome");
     let mut biomes: BTreeMap<String, Biome> = BTreeMap::new();
@@ -360,6 +417,8 @@ pub fn build() -> TokenStream {
     let mut name_to_type = TokenStream::new();
     let mut id_to_type = TokenStream::new();
     let mut all_variants = TokenStream::new();
+
+    let biome_ids: BTreeMap<String, u8> = biomes.iter().map(|(k, v)| (k.clone(), v.id)).collect();
 
     let charged_entities: std::collections::BTreeSet<_> = biomes
         .values()
@@ -517,8 +576,23 @@ pub fn build() -> TokenStream {
         all_variants.extend(quote! { &Self::#format_name, });
     }
 
-    let overworld_tree = biome_trees.overworld.into_token_stream();
-    let nether_tree = biome_trees.nether.into_token_stream();
+    let (overworld_flat_nodes, overworld_root_len, overworld_root_bounds) =
+        biome_trees.overworld.flatten(&biome_ids);
+    let overworld_node_count = overworld_flat_nodes.len();
+    let overworld_flat_tokens: Vec<_> = overworld_flat_nodes
+        .into_iter()
+        .map(FlatNode::into_token_stream)
+        .collect();
+    let overworld_root_bounds = overworld_root_bounds.into_token_stream();
+
+    let (nether_flat_nodes, nether_root_len, nether_root_bounds) =
+        biome_trees.nether.flatten(&biome_ids);
+    let nether_node_count = nether_flat_nodes.len();
+    let nether_flat_tokens: Vec<_> = nether_flat_nodes
+        .into_iter()
+        .map(FlatNode::into_token_stream)
+        .collect();
+    let nether_root_bounds = nether_root_bounds.into_token_stream();
     quote! {
         use crate::biome::de::Deserialize;
         use crate::entity_type::EntityType;
@@ -920,92 +994,50 @@ pub fn build() -> TokenStream {
             )
         }
 
-        #[derive(PartialEq)]
-        pub enum BiomeTree {
-            Leaf {
-                parameters: [ParameterRange; 7],
-                biome: &'static Biome,
-            },
-            Branch {
-                parameters: [ParameterRange; 7],
-                nodes: &'static [BiomeTree],
-            },
+        #[repr(C, align(32))]
+        #[derive(Clone, Copy, Debug)]
+        pub struct FlatBiomeNode {
+            pub min: [i16; 7],
+            pub max: [i16; 7],
+            /// `< 0` for a leaf (`biome_id = (!child_or_leaf) as u8`); `>= 0` for a branch's first child index.
+            pub child_or_leaf: i16,
+            pub len: u16,
         }
 
-
-        impl BiomeTree {
-           pub fn get(
-                &'static self,
-                point_list: &[i64; 7],
-                previous_result_node: &mut Option<&'static BiomeTree>,
-            ) -> &'static Biome {
-                // Initialize best distance from the previous result for spatial coherence
-                let mut best_dist = previous_result_node
-                    .map(|node| node.get_squared_distance(point_list))
-                    .unwrap_or(i64::MAX);
-
-                let mut best_node = previous_result_node.unwrap_or(self);
-
-                self.search(point_list, &mut best_dist, &mut best_node);
-
-                match best_node {
-                    BiomeTree::Leaf { biome, .. } => {
-                        *previous_result_node = Some(best_node);
-                        biome
-                    }
-                    // Should not happen with valid tree data
-                    _ => unreachable!("Biome search failed to find a leaf"),
+        impl FlatBiomeNode {
+            pub const fn new(min: [i16; 7], max: [i16; 7], child_or_leaf: i16, len: u16) -> Self {
+                Self {
+                    min,
+                    max,
+                    child_or_leaf,
+                    len,
                 }
-            }
-
-            fn search(
-                &'static self,
-                point: &[i64; 7],
-                best_dist: &mut i64,
-                best_node: &mut &'static BiomeTree,
-            ) {
-                let Some(dist) = self.get_squared_distance_below(point, *best_dist) else {
-                    return;
-                };
-
-                match self {
-                    Self::Leaf { .. } => {
-                        *best_dist = dist;
-                        *best_node = self;
-                    }
-                    Self::Branch { nodes, .. } => {
-                        for node in *nodes {
-                            node.search(point, best_dist, best_node);
-                        }
-                    }
-                }
-            }
-
-            #[inline(always)]
-            fn get_squared_distance(&self, p: &[i64; 7]) -> i64 {
-                self.get_squared_distance_below(p, i64::MAX).unwrap_or(i64::MAX)
-            }
-
-            #[inline(always)]
-            fn get_squared_distance_below(&self, p: &[i64; 7], upper_bound: i64) -> Option<i64> {
-                let params = match self {
-                    Self::Leaf { parameters, .. } => parameters,
-                    Self::Branch { parameters, .. } => parameters,
-                };
-
-                let mut squared_distance = 0;
-                for (parameter, value) in params.iter().zip(p) {
-                    let distance = parameter.calc_distance(*value);
-                    squared_distance += distance * distance;
-                    if squared_distance >= upper_bound {
-                        return None;
-                    }
-                }
-                Some(squared_distance)
             }
         }
 
-        pub const OVERWORLD_BIOME_SOURCE: BiomeTree = #overworld_tree;
-        pub const NETHER_BIOME_SOURCE: BiomeTree = #nether_tree;
+        const _: () = assert!(std::mem::size_of::<FlatBiomeNode>() == 32);
+
+        #[derive(Clone, Copy, Debug)]
+        pub struct StaticFlatBiomeTree {
+            pub nodes: &'static [FlatBiomeNode],
+            pub root_len: usize,
+            pub root_bounds: FlatBiomeNode,
+        }
+
+        static OVERWORLD_FLAT_BIOME_NODES: [FlatBiomeNode; #overworld_node_count] =
+            [#(#overworld_flat_tokens),*];
+        pub const OVERWORLD_FLAT_BIOME_TREE: StaticFlatBiomeTree = StaticFlatBiomeTree {
+            nodes: &OVERWORLD_FLAT_BIOME_NODES,
+            root_len: #overworld_root_len,
+            root_bounds: #overworld_root_bounds,
+        };
+
+        static NETHER_FLAT_BIOME_NODES: [FlatBiomeNode; #nether_node_count] =
+            [#(#nether_flat_tokens),*];
+        pub const NETHER_FLAT_BIOME_TREE: StaticFlatBiomeTree = StaticFlatBiomeTree {
+            nodes: &NETHER_FLAT_BIOME_NODES,
+            root_len: #nether_root_len,
+            root_bounds: #nether_root_bounds,
+        };
     }
 }
