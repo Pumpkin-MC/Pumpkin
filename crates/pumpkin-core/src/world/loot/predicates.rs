@@ -17,7 +17,7 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::RandomImpl;
 use serde_json::Value;
 
-use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable, World, Xoroshiro};
+use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable};
 
 pub(super) fn matches_entity(
     target: LootEntityTarget,
@@ -297,7 +297,7 @@ fn match_type_specific(
             .get("in_open_water")
             .and_then(Value::as_bool)
             .is_none_or(|exp| {
-                get_fishing_hook_in_open_water(entity, params.world).is_some_and(|open| open == exp)
+                get_fishing_hook_in_open_water(entity).is_some_and(|open| open == exp)
             }),
         "player" => {
             let Some(player) = entity.get_player() else {
@@ -391,21 +391,11 @@ fn get_raider_has_raid(entity: &dyn EntityBase) -> Option<bool> {
         .map(crate::entity::mob::raider::Raider::has_active_raid)
 }
 
-fn get_fishing_hook_in_open_water(entity: &dyn EntityBase, world: Option<&World>) -> Option<bool> {
-    if entity.get_entity().entity_type.id != pumpkin_data::entity::EntityType::FISHING_BOBBER.id {
-        return None;
-    }
-    let Some(world) = world else {
-        return Some(true);
-    };
-    let pos = BlockPos::containing(
-        entity.get_entity().pos.load().x,
-        entity.get_entity().pos.load().y,
-        entity.get_entity().pos.load().z,
-    );
-    let state = world.get_block_state(&pos);
-    let block = state.id.to_block();
-    Some(block == &pumpkin_data::Block::WATER)
+fn get_fishing_hook_in_open_water(entity: &dyn EntityBase) -> Option<bool> {
+    entity
+        .cast_any()
+        .downcast_ref::<crate::entity::projectile::fishing_bobber::FishingBobberEntity>()
+        .map(crate::entity::projectile::fishing_bobber::FishingBobberEntity::is_open_water_fishing)
 }
 
 pub(super) fn json_to_nbt(value: &Value) -> Option<NbtTag> {
@@ -415,7 +405,7 @@ pub(super) fn json_to_nbt(value: &Value) -> Option<NbtTag> {
         Value::String(value) => NbtTag::String(value.clone().into()),
         Value::Number(value) => {
             if let Some(value) = value.as_i64() {
-                i32::try_from(value).map_or_else(|_| NbtTag::Long(value), NbtTag::Int)
+                i32::try_from(value).map_or(NbtTag::Long(value), NbtTag::Int)
             } else if value.is_f64() {
                 NbtTag::Double(value.as_f64()?)
             } else {
@@ -707,13 +697,7 @@ fn match_enchantments(tool: &ItemStack, requirements: &Value, stored: bool) -> b
     };
 
     requirements.as_array().map_or_else(
-        || {
-            if requirements.is_object() {
-                check_requirement(requirements)
-            } else {
-                false
-            }
-        },
+        || requirements.is_object() && check_requirement(requirements),
         |req_array| req_array.iter().all(check_requirement),
     )
 }
@@ -970,7 +954,7 @@ pub(super) fn matches_value(
     value: LootNumberProvider,
     range: &Value,
     _params: &LootContextParameters<'_>,
-    rng: &mut Xoroshiro,
+    rng: &mut impl RandomImpl,
 ) -> bool {
     let num = match value {
         LootNumberProvider::Constant(c) => c as f32,

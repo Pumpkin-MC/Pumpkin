@@ -3,6 +3,7 @@ use pumpkin_macros::{Event, cancellable};
 /// An event that occurs when a pig is struck by lightning and transforms.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PigZapEvent {
     /// Pig entity ID.
     pub entity_id: i32,

@@ -4,8 +4,20 @@ use std::sync::{
 };
 
 use super::BlockEntity;
+use crate::command::argument_types::{
+    argument_type::ArgumentType, coordinates::block_pos::BlockPosArgumentType,
+    identifier::IdentifierArgumentType, nbt_path::NbtPathArgumentType,
+};
+use crate::command::commands::{
+    DataAccessor, EntityDataAccessor, StorageDataAccessor, snbt_colorful_display,
+};
+use crate::command::{
+    CommandSender, argument_types::entity_selector::parser::EntitySelectorParser,
+    context::command_source::CommandSource, string_reader::StringReader,
+};
 use crate::entity::player::Player;
 use crate::world::World;
+use pumpkin_data::data_component_impl::write_sign_line;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::position::BlockPos;
@@ -64,52 +76,39 @@ fn component_to_json(component: &TextComponent) -> Box<str> {
     Box::from(component.to_json_for_version(&CURRENT_MC_VERSION))
 }
 
-/// Converts a stored NBT message to JSON.
-///
-/// String tags are literal text unless the sign allows op features, where they may be
-/// component JSON written by an older Pumpkin version.
-fn nbt_message_to_json(tag: &NbtTag, allow_op_features: bool) -> Box<str> {
-    match tag {
-        NbtTag::String(value) => {
-            if allow_op_features && let Ok(component) = serde_json::from_str::<TextComponent>(value)
-            {
-                return component_to_json(&component);
-            }
-            component_to_json(&TextComponent::text(value.to_string()))
-        }
-        _ => component_to_json(&TextComponent::from_nbt(tag)),
-    }
-}
-
 /// Converts a stored JSON message to NBT, writing parsed components as compounds.
 ///
 /// Writing a simple literal back as a string tag would let an enabled sign promote
 /// saved client text into a component with click actions on the next load.
 fn json_message_to_nbt(message: &str) -> NbtTag {
-    serde_json::from_str::<TextComponent>(message).map_or_else(
-        |_| NbtTag::String(Box::from(message)),
-        |component| NbtTag::Compound(component.to_nbt_compound_for_version(&CURRENT_MC_VERSION)),
-    )
+    match write_sign_line(message) {
+        NbtTag::String(value) => NbtTag::Compound(
+            TextComponent::text(value.into_string())
+                .to_nbt_compound_for_version(&CURRENT_MC_VERSION),
+        ),
+        tag => tag,
+    }
 }
 
 /// Wraps a client-submitted line in a literal component, keeping the original line's style.
 fn literal_message(raw: &str, original: &str) -> Box<str> {
-    let style = serde_json::from_str::<TextComponent>(original)
-        .map(|component| component.0.style)
-        .unwrap_or_default();
+    let style = display_line(original).0.style;
     let mut component = TextComponent::text(raw.to_string());
     component.0.style = style;
     component_to_json(&component)
 }
 
-/// Returns whether a stored line has visible component text rather than only structure.
-fn message_has_text(message: &str) -> bool {
+/// Unresolved score and NBT contents display no text but still have a style and siblings.
+pub(crate) fn display_line(message: &str) -> TextComponent {
     if message.is_empty() {
-        return false;
+        return TextComponent::empty();
     }
-    serde_json::from_str::<TextComponent>(message).map_or(true, |component| {
-        !component.0.to_bedrock_string().is_empty()
-    })
+    if let Ok(component) = serde_json::from_str(message) {
+        return component;
+    }
+    let mut tag = write_sign_line(message);
+    let _ = resolve_component(&mut tag, None, 0, &mut 0);
+    TextComponent::from_nbt(&tag)
 }
 
 #[allow(clippy::fallible_impl_from)]
@@ -157,55 +156,34 @@ impl From<NbtTag> for SignText {
 
 impl SignText {
     /// Converts a sign text compound, preserving legacy component strings only for trusted signs.
+    #[must_use]
     pub fn from_nbt_tag(tag: &NbtTag, allow_op_features: bool) -> Self {
-        let Some(nbt) = tag.extract_compound() else {
+        use pumpkin_data::data_component_impl::SignTextFrontImpl;
+        let Some(data) = SignTextFrontImpl::read_data(tag) else {
             return Self::default();
         };
-        let has_glowing_text = nbt.get_bool("has_glowing_text").unwrap_or(false);
-        let color = nbt.get_string("color").unwrap_or("black");
-        let messages: Vec<Box<str>> = nbt.get_list("messages").map_or_else(Vec::new, |list| {
-            list.iter()
-                .map(|tag| nbt_message_to_json(tag, allow_op_features))
-                .collect()
-        });
-        let get_message =
-            |i: usize| -> Box<str> { messages.get(i).cloned().unwrap_or_else(|| Box::from("")) };
-
-        let parsed_messages = [
-            get_message(0),
-            get_message(1),
-            get_message(2),
-            get_message(3),
-        ];
-
-        let filtered_messages: Option<Vec<Box<str>>> =
-            nbt.get_list("filtered_messages").map(|list| {
-                list.iter()
-                    .map(|tag| nbt_message_to_json(tag, allow_op_features))
-                    .collect()
-            });
-
-        let parsed_filtered = filtered_messages.map_or_else(
-            || parsed_messages.clone(),
-            |filtered| {
-                let get_filtered = |i: usize| -> Box<str> {
-                    filtered.get(i).cloned().unwrap_or_else(|| Box::from(""))
-                };
-                [
-                    get_filtered(0),
-                    get_filtered(1),
-                    get_filtered(2),
-                    get_filtered(3),
-                ]
-            },
-        );
-
-        Self {
-            has_glowing_text: AtomicBool::new(has_glowing_text),
-            color: AtomicI8::new(DyeColor::by_name(color).unwrap_or(DyeColor::Black).id() as i8),
-            messages: Arc::new(Mutex::new(parsed_messages)),
-            filtered_messages: Arc::new(Mutex::new(parsed_filtered)),
+        let owned = |line: std::borrow::Cow<'static, str>| line.into_owned().into_boxed_str();
+        let mut messages = data.messages.map(owned);
+        // Only older Pumpkin signs with operator features stored raw JSON as string tags.
+        if allow_op_features
+            && let Some(lines) = tag
+                .extract_compound()
+                .and_then(|nbt| nbt.get_list("messages"))
+        {
+            for (message, tag) in messages.iter_mut().zip(lines) {
+                if let NbtTag::String(value) = tag
+                    && let Ok(component) = serde_json::from_str::<TextComponent>(value)
+                {
+                    *message = component_to_json(&component);
+                }
+            }
         }
+        // Resolving trusted signs uses SignText.Mutable, which starts both arrays from raw text.
+        let filtered = data
+            .filtered_messages
+            .filter(|_| !allow_op_features)
+            .map(|lines| lines.map(owned));
+        Self::new(messages, filtered, data.color, data.has_glowing_text)
     }
 }
 
@@ -303,7 +281,9 @@ impl SignText {
     #[must_use]
     pub fn has_message(&self, should_filter: bool) -> bool {
         let messages = self.get_messages(should_filter);
-        messages.iter().any(|msg| message_has_text(msg))
+        messages
+            .iter()
+            .any(|msg| !msg.is_empty() && !display_line(msg).0.to_bedrock_string().is_empty())
     }
 
     #[must_use]
@@ -313,9 +293,7 @@ impl SignText {
             if msg.is_empty() || !msg.starts_with('{') {
                 continue;
             }
-            if let Ok(component) = serde_json::from_str::<TextComponent>(msg)
-                && let Some(ClickEvent::RunCommand { .. }) = &component.0.style.click_event
-            {
+            if let Some(ClickEvent::RunCommand { .. }) = &display_line(msg).0.style.click_event {
                 return true;
             }
         }
@@ -328,19 +306,22 @@ impl SignText {
     /// matching `SignBlockEntity#updateMessages`. A submitted line must never keep
     /// the component syntax the client typed, because that could carry a click event.
     pub fn set_client_messages(&self, messages: &[Box<str>; 4]) {
+        self.update_messages(messages, false);
+    }
+
+    pub(crate) fn update_messages(&self, messages: &[Box<str>; 4], filter: bool) {
         let mut raw = self
             .messages
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let new_messages = std::array::from_fn(|i| literal_message(&messages[i], &raw[i]));
-        raw.clone_from(&new_messages);
-        drop(raw);
-
         let mut filtered = self
             .filtered_messages
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *filtered = new_messages;
+        let old = if filter { &*filtered } else { &*raw };
+        // The server currently uses a pass-through text filter.
+        *raw = std::array::from_fn(|i| literal_message(&messages[i], &old[i]));
+        filtered.clone_from(&raw);
     }
 }
 
@@ -357,7 +338,9 @@ impl BlockEntity for SignBlockEntity {
     where
         Self: Sized,
     {
-        let allow_op_features = nbt.get_bool("allow_op_features").unwrap_or(false);
+        let allow_op_features = nbt
+            .get_numeric_byte("allow_op_features")
+            .is_some_and(|value| value != 0);
         let front_text = nbt
             .get("front_text")
             .map(|tag| SignText::from_nbt_tag(tag, allow_op_features))
@@ -366,7 +349,9 @@ impl BlockEntity for SignBlockEntity {
             .get("back_text")
             .map(|tag| SignText::from_nbt_tag(tag, allow_op_features))
             .unwrap_or_default();
-        let is_waxed = nbt.get_bool("is_waxed").unwrap_or(false);
+        let is_waxed = nbt
+            .get_numeric_byte("is_waxed")
+            .is_some_and(|value| value != 0);
         Self {
             position,
             front_text,
@@ -412,8 +397,25 @@ impl BlockEntity for SignBlockEntity {
 
     fn apply_item_components(&self, stack: &pumpkin_data::item_stack::ItemStack) {
         apply_sign_item_components(&self.front_text, &self.back_text, &self.is_waxed, stack);
-        // Item data must not be able to enable op-level click commands.
-        self.allow_op_features.store(false, Ordering::Relaxed);
+    }
+
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
+    fn tick(&self, world: &Arc<World>) {
+        drop(SignEntityRef::Sign(self).editor(world));
+    }
+
+    fn collect_loot_components(
+        &self,
+        _stack: &mut pumpkin_data::item_stack::ItemStack,
+        _tool: Option<&pumpkin_data::item_stack::ItemStack>,
+    ) {
+    }
+
+    fn remove_components_from_tag(&self, nbt: &mut NbtCompound) {
+        SignEntityRef::remove_components(nbt);
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -429,7 +431,10 @@ pub(crate) fn apply_sign_item_components(
 ) {
     use pumpkin_data::data_component_impl::{SignTextBackImpl, SignTextFrontImpl, WaxedImpl};
 
-    if let Some(front) = stack.get_data_component::<SignTextFrontImpl>() {
+    {
+        let front = stack
+            .get_data_component::<SignTextFrontImpl>()
+            .unwrap_or(&SignTextFrontImpl::DEFAULT);
         front_text.set_color(front.color);
         front_text.set_has_glowing_text(front.has_glowing_text);
         for (i, msg) in front.messages.iter().enumerate() {
@@ -440,7 +445,10 @@ pub(crate) fn apply_sign_item_components(
             front_text.set_message(i, Box::<str>::from(msg.as_ref()), filtered);
         }
     }
-    if let Some(back) = stack.get_data_component::<SignTextBackImpl>() {
+    {
+        let back = stack
+            .get_data_component::<SignTextBackImpl>()
+            .unwrap_or(&SignTextBackImpl::DEFAULT);
         back_text.set_color(back.color);
         back_text.set_has_glowing_text(back.has_glowing_text);
         for (i, msg) in back.messages.iter().enumerate() {
@@ -467,7 +475,13 @@ pub(crate) fn collect_sign_item_components(
     use std::borrow::Cow;
 
     let to_cow_lines = |lines: [Box<str>; 4]| -> [Cow<'static, str>; 4] {
-        lines.map(|line| Cow::Owned(line.into_string()))
+        lines.map(|line| {
+            if &*line == r#""""# {
+                Cow::Borrowed("")
+            } else {
+                Cow::Owned(line.into_string())
+            }
+        })
     };
 
     let front_msgs = front_text.get_messages(false);
@@ -614,10 +628,61 @@ impl<'a> SignEntityRef<'a> {
         }
     }
 
-    /// Mirrors the gate in `SignBlockEntity#updateSignText`: only the player the editor was
-    /// opened for may write text, and only while they can still reach the sign. Vanilla keeps
-    /// that registration from going stale in `SignBlockEntity#tick`; Pumpkin has no sign
-    /// ticker, so `SignBlockEntity#playerIsTooFarAwayToEdit` is checked here instead.
+    pub(crate) fn resolve_lines(&self, world: &std::sync::Weak<World>) {
+        if !self.allow_op_features() {
+            return;
+        }
+        let Some(world) = world.upgrade() else {
+            return;
+        };
+        let Some(server) = world.server.upgrade() else {
+            return;
+        };
+        let source = CommandSource::new(
+            CommandSender::Dummy,
+            world,
+            None,
+            self.block_pos().to_centered_f64(),
+            pumpkin_util::math::vector2::Vector2::new(0.0, 0.0),
+            "Sign".to_owned(),
+            TextComponent::text("Sign"),
+            server,
+        );
+        for text in [self.front_text(), self.back_text()] {
+            for (index, line) in text.get_messages(false).iter().enumerate() {
+                if let Some(component) = resolve_line(line, &source) {
+                    text.set_message(index, component_to_json(&component), None);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn editor(&self, world: &World) -> std::sync::MutexGuard<'_, Option<uuid::Uuid>> {
+        let mut editor = self
+            .currently_editing_player()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(id) = *editor
+            && world.get_player_by_uuid(id).is_none_or(|p| {
+                !p.can_interact_with_block_at(&self.block_pos(), SIGN_EDIT_RANGE_BUFFER)
+            })
+        {
+            *editor = None;
+        }
+        editor
+    }
+
+    pub(crate) fn other_player_is_editing(&self, world: &World, player: &Player) -> bool {
+        self.editor(world)
+            .is_some_and(|id| id != player.gameprofile.id)
+    }
+
+    pub(crate) fn remove_components(nbt: &mut NbtCompound) {
+        for key in ["front_text", "back_text", "is_waxed"] {
+            nbt.child_tags.remove(key);
+        }
+    }
+
     #[must_use]
     pub fn may_update_text(&self, world: &World, player: &Player) -> bool {
         if self.is_waxed() {
@@ -637,13 +702,227 @@ impl<'a> SignEntityRef<'a> {
             return false;
         }
         if !player.can_interact_with_block_at(&pos, SIGN_EDIT_RANGE_BUFFER) {
-            // Vanilla clears this from `SignBlockEntity#tick`; without a sign ticker,
-            // clear it when the registered editor is out of range.
             *editor = None;
             return false;
         }
         true
     }
+}
+
+fn resolve_line(line: &str, source: &CommandSource) -> Option<TextComponent> {
+    let mut tag = write_sign_line(line);
+    resolve_component(&mut tag, Some(source), 0, &mut 0)?;
+    TextComponent::try_from_nbt(&tag)
+}
+
+// Resolve dynamic contents before converting into the shared display component.
+// A failed lookup leaves the whole stored line intact, including its siblings.
+fn resolve_component(
+    tag: &mut NbtTag,
+    source: Option<&CommandSource>,
+    depth: usize,
+    resolved: &mut usize,
+) -> Option<()> {
+    const DEFAULT_RESOLVED_COMPONENT_LIMIT: usize = 65_536;
+    if depth > 100 {
+        return Some(());
+    }
+    let data = match tag {
+        NbtTag::List(parts) => {
+            for child in parts {
+                resolve_component(child, source, depth, resolved)?;
+            }
+            return Some(());
+        }
+        NbtTag::Compound(data) => data,
+        _ => return Some(()),
+    };
+    for key in ["extra", "with", "separator"] {
+        if let Some(child) = data.child_tags.get_mut(key) {
+            resolve_component(child, source, depth + 1, resolved)?;
+        }
+    }
+    if let Some(NbtTag::Compound(hover)) = data.child_tags.get_mut("hover_event")
+        && hover.get_string("action") == Some("show_text")
+        && let Some(child) = hover.child_tags.get_mut("value")
+    {
+        resolve_component(child, source, depth + 1, resolved)?;
+    }
+    let Some(source) = source else {
+        // Keep literal siblings and styles when displaying a line without resolving data sources.
+        if data.get_compound("score").is_some() || data.get_string("nbt").is_some() {
+            data.child_tags.remove("score");
+            data.child_tags.remove("nbt");
+            data.put_string("text", String::new());
+        }
+        return Some(());
+    };
+    let mut content = if let Some(score) = data.get_compound("score") {
+        resolve_score(score, source)?
+    } else if let Some(selector) = data.get_string("selector") {
+        let selector = EntitySelectorParser::new(&mut StringReader::new(selector), true)
+            .parse_and_consume()
+            .ok()?;
+        let separator = data
+            .get("separator")
+            .and_then(TextComponent::try_from_nbt)
+            .unwrap_or_else(|| {
+                TextComponent::text(", ").color_named(pumpkin_util::text::color::NamedColor::Gray)
+            });
+        let entities = selector.find_entities(source).ok()?;
+        if let [entity] = entities.as_slice() {
+            entity.get_display_name()
+        } else {
+            let mut names = TextComponent::empty();
+            for (i, entity) in entities.into_iter().enumerate() {
+                if i > 0 {
+                    names.0.extra.push(separator.0.clone());
+                }
+                names.0.extra.push(entity.get_display_name().0);
+            }
+            names
+        }
+    } else if data.get_string("nbt").is_some() {
+        if *resolved > DEFAULT_RESOLVED_COMPONENT_LIMIT {
+            TextComponent::empty()
+        } else {
+            *resolved += 1;
+            resolve_nbt(data, source, depth + 1, resolved)?
+        }
+    } else {
+        return Some(());
+    };
+    // MutableComponent.withStyle overlays the original style on the resolved
+    // root. Moving it to a child would hide its click event from the sign.
+    data.put_string("text", String::new());
+    let mut line = TextComponent::try_from_nbt(tag)?;
+    content.0.extra.append(&mut line.0.extra);
+    let mut result = content.to_nbt_compound_for_version(&CURRENT_MC_VERSION);
+    if !line.0.style.is_empty() {
+        let mut style = line.to_nbt_compound_for_version(&CURRENT_MC_VERSION);
+        style.child_tags.remove("text");
+        result.child_tags.extend(style.child_tags);
+    }
+    *tag = NbtTag::Compound(result);
+    Some(())
+}
+
+fn resolve_score(data: &NbtCompound, source: &CommandSource) -> Option<TextComponent> {
+    use pumpkin_protocol::NumberFormat;
+    let mut name = data.get_string("name")?.to_owned();
+    if name.starts_with('@') {
+        let selector = EntitySelectorParser::new(&mut StringReader::new(name.as_str()), true)
+            .parse_and_consume()
+            .ok()?;
+        match selector.find_entities(source).ok()?.as_slice() {
+            [] => {}
+            [entity] => name = entity.get_scoreboard_name(),
+            _ => return None,
+        }
+    }
+    let objective = data.get_string("objective")?;
+    let board = source
+        .world
+        .as_ref()?
+        .scoreboard
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(score) = board.get_score(&name, objective) else {
+        return Some(TextComponent::empty());
+    };
+    let format = score
+        .number_format
+        .as_ref()
+        .or_else(|| board.get_objective(objective)?.number_format.as_ref());
+    let mut value = TextComponent::text(score.value.0.to_string());
+    match format {
+        Some(NumberFormat::Blank) => return Some(TextComponent::empty()),
+        Some(NumberFormat::Fixed(text)) => return Some(text.clone()),
+        Some(NumberFormat::Styled(style)) => *value.0.style = style.clone(),
+        None => {}
+    }
+    Some(value)
+}
+
+fn resolve_nbt(
+    data: &NbtCompound,
+    source: &CommandSource,
+    depth: usize,
+    resolved: &mut usize,
+) -> Option<TextComponent> {
+    let path = ArgumentType::<CommandSource>::parse(
+        &NbtPathArgumentType,
+        &mut StringReader::new(data.get_string("nbt")?),
+    )
+    .ok()?;
+    let mut inputs = Vec::new();
+    if let Some(storage) = data.get_string("storage") {
+        let id = ArgumentType::<CommandSource>::parse(
+            &IdentifierArgumentType,
+            &mut StringReader::new(storage),
+        )
+        .ok()?;
+        inputs.push(
+            StorageDataAccessor::new(id.to_string(), source.server.clone()?)
+                .get_data()
+                .ok()?,
+        );
+    } else if let Some(entity) = data.get_string("entity") {
+        let selector = EntitySelectorParser::new(&mut StringReader::new(entity), true)
+            .parse_and_consume()
+            .ok()?;
+        for entity in selector.find_entities(source).ok()? {
+            inputs.push(EntityDataAccessor::new(entity).get_data().ok()?);
+        }
+    } else {
+        let coordinates = ArgumentType::<CommandSource>::parse(
+            &BlockPosArgumentType,
+            &mut StringReader::new(data.get_string("block")?),
+        )
+        .ok()?;
+        let pos = BlockPos::floored_v(coordinates.resolve(source));
+        let world = source.world.as_ref()?;
+        if world.level.is_chunk_loaded(&pos.chunk_position())
+            && let Some(entity) = world.get_block_entity(&pos)
+        {
+            let mut nbt = NbtCompound::new();
+            entity.write_internal(&mut nbt);
+            inputs.push(nbt);
+        }
+    }
+    let separator = data
+        .get("separator")
+        .and_then(TextComponent::try_from_nbt)
+        .unwrap_or_else(|| TextComponent::text(", "));
+    let mut result: Option<TextComponent> = None;
+    for input in inputs {
+        let Ok(values) = path.get(&NbtTag::Compound(input)) else {
+            continue;
+        };
+        for mut value in values {
+            let text = if data.get_bool("interpret") == Some(true) {
+                if resolve_component(&mut value, Some(source), depth, resolved).is_none() {
+                    continue;
+                }
+                let Some(text) = TextComponent::try_from_nbt(&value) else {
+                    continue;
+                };
+                text
+            } else {
+                let text = snbt_colorful_display(&value, 0);
+                if data.get_bool("plain") == Some(true) {
+                    TextComponent::text(text.get_text())
+                } else {
+                    text
+                }
+            };
+            result = Some(match result {
+                Some(previous) => previous.add_child(separator.clone()).add_child(text),
+                None => text,
+            });
+        }
+    }
+    Some(result.unwrap_or_else(TextComponent::empty))
 }
 
 /// Writes the sign's operator-feature flag, matching vanilla's write-only-when-true NBT.
@@ -706,12 +985,7 @@ pub fn build_sign_text_compound(sign_text: &SignText) -> NbtCompound {
     let messages = sign_text.get_messages(false);
     let text = messages
         .iter()
-        .map(|message| {
-            serde_json::from_str::<TextComponent>(message).map_or_else(
-                |_| message.to_string(),
-                |component| component.0.to_bedrock_string(),
-            )
-        })
+        .map(|message| display_line(message).0.to_bedrock_string())
         .collect::<Vec<_>>()
         .join("\n");
     compound.put_string("Text", text);
@@ -744,6 +1018,63 @@ pub fn build_sign_actor(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestServer;
+
+    #[tokio::test]
+    async fn trusted_sign_data_sources_require_operator_features()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let mut storage = NbtCompound::new();
+        let mut styled = NbtCompound::new();
+        styled.put_string("text", "stored".into());
+        styled.put_bool("bold", true);
+        storage.put_compound("line", styled);
+        server
+            .command_storage
+            .lock()
+            .unwrap()
+            .insert("pumpkin:sign".into(), storage);
+        let mut front = NbtCompound::new();
+        let source = r#"{"nbt":"line","storage":"pumpkin:sign","interpret":true,"italic":true}"#;
+        front.put_list(
+            "messages",
+            [
+                source,
+                r#"{"selector":"@invalid"}"#,
+                r#"{"score":{"name":"player","objective":"missing"}}"#,
+                r#"{"text":"prefix:","extra":[{"nbt":"line","storage":"pumpkin:sign","interpret":true}]}"#,
+            ]
+            .map(write_sign_line)
+            .into(),
+        );
+        let mut nbt = NbtCompound::new();
+        nbt.put_compound("front_text", front);
+        for allowed in [false, true] {
+            nbt.put_bool("allow_op_features", allowed);
+            let sign = Arc::new(SignBlockEntity::from_nbt(&nbt, BlockPos::new(5, 64, 5)));
+            // Restoring a pending entity attaches the level after loading its text.
+            sign.set_world(Arc::downgrade(&world));
+            assert_eq!(
+                write_sign_line(&sign.front_text.get_message(0, false)),
+                write_sign_line(source)
+            );
+            world.add_block_entity(sign.clone());
+            let lines = sign.front_text.get_messages(false);
+            assert_eq!(plain_text(&lines[0]) == "stored", allowed);
+            assert!(lines[1].contains("@invalid"));
+            assert_eq!(lines[2].contains("missing"), !allowed);
+            assert_eq!(plain_text(&lines[3]) == "prefix:stored", allowed);
+            if allowed {
+                let line = serde_json::from_str::<TextComponent>(&lines[0])?;
+                assert_eq!(line.0.style.bold, Some(true));
+                assert_eq!(line.0.style.italic, Some(true));
+            } else {
+                assert_eq!(write_sign_line(&lines[0]), write_sign_line(source));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn sign_actor_builder() {
@@ -817,8 +1148,11 @@ mod tests {
         sign.write_nbt(&mut nbt);
         assert_eq!(nbt.get_bool("allow_op_features"), Some(true));
 
+        nbt.put_int("allow_op_features", 1);
+        nbt.put_short("is_waxed", 1);
         let loaded = SignBlockEntity::from_nbt(&nbt, pos);
         assert!(loaded.allow_op_features.load(Ordering::Relaxed));
+        assert!(loaded.is_waxed.load(Ordering::Relaxed));
     }
 
     fn plain_text(message: &str) -> String {
@@ -1006,15 +1340,20 @@ mod tests {
     }
 
     #[test]
-    fn item_components_do_not_enable_op_features() {
+    fn item_text_cannot_change_operator_permissions() {
         let sign = SignBlockEntity::empty(BlockPos::new(1, 64, 2));
-        sign.allow_op_features.store(true, Ordering::Relaxed);
-
-        sign.apply_item_components(&pumpkin_data::item_stack::ItemStack::new(
-            1,
-            &pumpkin_data::item::Item::OAK_SIGN,
-        ));
-
-        assert!(!sign.allow_op_features.load(Ordering::Relaxed));
+        let mut item =
+            pumpkin_data::item_stack::ItemStack::new(1, &pumpkin_data::item::Item::OAK_SIGN);
+        let mut text = pumpkin_data::data_component_impl::SignTextFrontImpl::default();
+        text.messages[0] =
+            r#"{"text":"test","click_event":{"action":"run_command","command":"/say test"}}"#
+                .into();
+        item.set_data_component(text);
+        for allowed in [false, true] {
+            sign.allow_op_features.store(allowed, Ordering::Relaxed);
+            sign.apply_item_components(&item);
+            assert_eq!(sign.allow_op_features.load(Ordering::Relaxed), allowed);
+            assert!(sign.front_text.has_any_click_commands(false));
+        }
     }
 }

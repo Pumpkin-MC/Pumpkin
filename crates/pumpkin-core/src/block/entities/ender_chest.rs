@@ -44,6 +44,10 @@ impl BlockEntity for EnderChestBlockEntity {
         Some(NbtCompound::new())
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         self.viewers
             .update_viewer_count::<Self>(self, world, &self.position);

@@ -1636,7 +1636,7 @@ mod tests {
 
     #[test]
     fn special_crafting_dye_imbue_and_banner() {
-        use pumpkin_data::data_component_impl::BannerPatternLayer;
+        use pumpkin_data::data_component_impl::{BannerPatternHolder, BannerPatternLayer};
 
         // 1. Dye leather armor
         let (handler, _, _) = test_handler();
@@ -1675,7 +1675,9 @@ mod tests {
         let mut patterned_banner = ItemStack::new(1, &Item::ORANGE_BANNER);
         patterned_banner.set_data_component(BannerPatternsImpl {
             layers: vec![BannerPatternLayer {
-                pattern: "minecraft:cross".to_string(),
+                pattern: BannerPatternHolder::Reference(
+                    pumpkin_data::banner_pattern::BannerPattern::Cross,
+                ),
                 color: DyeColor::Black,
             }],
         });

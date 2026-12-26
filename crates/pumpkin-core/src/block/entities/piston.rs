@@ -392,14 +392,14 @@ impl PistonBlockEntity {
             self.current_progress.store(1.0);
             self.last_progress.store(1.0);
             let pos = self.position;
-            world.remove_block_entity(&pos);
-            if world.get_block(&pos) == &Block::MOVING_PISTON {
-                let state = if self.source {
+            let finished = world.finish_moving_block(&pos, BlockFlags::NOTIFY_ALL, || {
+                if self.source {
                     Block::AIR.default_state.id
                 } else {
                     world.update_from_neighbor_shapes(self.pushed_block_state.id, &pos)
-                };
-                world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+                }
+            });
+            if finished {
                 world.update_neighbors(&pos, None);
             }
         }
@@ -431,6 +431,10 @@ impl BlockEntity for PistonBlockEntity {
         self.position
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         self.last_ticked
             .store(world.get_world_age(), Ordering::Relaxed);
@@ -438,22 +442,15 @@ impl BlockEntity for PistonBlockEntity {
         self.last_progress.store(current_progress);
         if current_progress >= 1.0 {
             let pos = self.position;
-            world.remove_block_entity(&pos);
-            if world.get_block(&pos) == &Block::MOVING_PISTON {
-                if self.pushed_block_state.is_air() {
-                    world.set_block_state(
-                        &pos,
-                        self.pushed_block_state.id,
-                        BlockFlags::FORCE_STATE | BlockFlags::MOVED,
-                    );
-                } else {
-                    let updated_state =
-                        world.update_from_neighbor_shapes(self.pushed_block_state.id, &pos);
-                    world.set_block_state(
-                        &pos,
-                        updated_state,
-                        BlockFlags::NOTIFY_ALL | BlockFlags::MOVED,
-                    );
+            let pushed = self.pushed_block_state;
+            if pushed.is_air() {
+                let flags = BlockFlags::FORCE_STATE | BlockFlags::MOVED;
+                world.finish_moving_block(&pos, flags, || pushed.id);
+            } else {
+                let flags = BlockFlags::NOTIFY_ALL | BlockFlags::MOVED;
+                if world.finish_moving_block(&pos, flags, || {
+                    world.update_from_neighbor_shapes(pushed.id, &pos)
+                }) {
                     world.update_neighbors(&pos, None);
                 }
             }
@@ -496,6 +493,10 @@ impl BlockEntity for PistonBlockEntity {
     /// would restart that animation.
     fn update_packet_nbt(&self) -> Option<NbtCompound> {
         None
+    }
+
+    fn has_unsaved_changes(&self, saved: &NbtCompound) -> bool {
+        self.is_dirty() || self.progress_changed(saved)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

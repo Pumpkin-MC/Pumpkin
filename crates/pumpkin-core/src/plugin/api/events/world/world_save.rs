@@ -3,6 +3,7 @@ use pumpkin_macros::{Event, cancellable};
 /// An event that occurs when a world is saved.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct WorldSaveEvent {
     /// World name.
     pub world_name: String,

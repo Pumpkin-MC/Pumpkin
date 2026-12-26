@@ -34,6 +34,10 @@ impl BlockEntity for DaylightDetectorBlockEntity {
         self
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         if world.get_world_age() % 20 == 0 && world.dimension.has_skylight {
             DaylightDetectorBlock::update_signal_strength(world, &self.position);

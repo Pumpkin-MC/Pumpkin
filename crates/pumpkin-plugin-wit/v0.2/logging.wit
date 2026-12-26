@@ -1,0 +1,17 @@
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
+@since(version = 0.1.0)
+interface logging {
+    enum level {
+        trace,
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    /// Log a message from the plugin.
+    log: func(level: level, message: string);
+
+    /// Forward a serialized tracing event from the plugin SDK.
+    log-tracing: func(event: list<u8>);
+}

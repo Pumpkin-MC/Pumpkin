@@ -1,0 +1,126 @@
+@since(version = 0.1.0)
+interface event {
+    use common.{block-pos, game-mode, hand, position, click-type};
+    use item-stack.{item-stack};
+    use enchantments.{enchantment};
+    use damage-types.{damage-type};
+    use screens.{screen};
+    use player.{player, java-minecraft-version, bedrock-minecraft-version};
+    use text.{text-component};
+    use %world.{%world, block-direction};
+    use java-packets.{serverbound-packet as java-serverbound-packet, clientbound-packet as java-clientbound-packet};
+    use bedrock-packets.{serverbound-packet as bedrock-serverbound-packet, clientbound-packet as bedrock-clientbound-packet};
+    use uuid.{uuid};
+    use java-dialogs.{dialog};
+
+    variant serverbound-packet {
+        java(java-serverbound-packet),
+        bedrock(bedrock-serverbound-packet),
+        unknown,
+    }
+
+    variant clientbound-packet {
+        java(java-clientbound-packet),
+        bedrock(bedrock-clientbound-packet),
+        unknown,
+    }
+
+    enum event-priority {
+        highest,
+        high,
+        normal,
+        low,
+        lowest,
+    }
+
+    enum player-fish-state {
+        fishing,
+        caught-fish,
+        caught-entity,
+        in-ground,
+        failed-attempt,
+        reel-in,
+        bite,
+    }
+
+    enum entity-interaction-action {
+        interact,
+        attack,
+        interact-at,
+    }
+
+    enum interact-action {
+        left-click-block,
+        left-click-air,
+        right-click-air,
+        right-click-block,
+    }
+
+    record server-list-ping-address {
+        host: string,
+        port: u16
+    }
+
+    enum server-load-type {
+        startup,
+        reload,
+    }
+
+    /// A packet already in the client's format.
+    record raw-packet {
+        packet-id: s32,
+        payload: list<u8>,
+    }
+
+    enum java-connection-state {
+        handshake,
+        status,
+        login,
+        config,
+        play,
+    }
+
+    enum target-reason {
+        closest-player,
+        closest-entity,
+        random-target,
+        target-attacked-entity,
+        target-attacked-nearby-entity,
+        target-attacked-owner,
+        owner-attacked-target,
+        pig-zombie-target,
+        angry,
+        forgot-target,
+        fleeing,
+        unknown,
+    }
+
+    /// Why a player is teleported.
+    enum teleport-cause {
+        ender-pearl,
+        command,
+        plugin,
+        nether-portal,
+        end-portal,
+        end-gateway,
+        spectate,
+        /// chorus fruit
+        consumable-effect,
+        dismount,
+        exit-bed,
+        unknown,
+    }
+
+    record enchantment-offer {
+        cost: s32,
+        enchantment-id: s32,
+        enchantment-level: s32
+    }
+
+    record enchantment-value {
+        enchantment: enchantment,
+        level: u32
+    }
+
+    // Generated declarations
+}

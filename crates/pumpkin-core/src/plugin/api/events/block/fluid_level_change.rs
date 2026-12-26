@@ -8,9 +8,11 @@ use crate::world::World;
 /// An event that occurs when a fluid's level changes.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct FluidLevelChangeEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,
+    #[event(writable)]
     pub new_state_id: BlockStateId,
 }
 

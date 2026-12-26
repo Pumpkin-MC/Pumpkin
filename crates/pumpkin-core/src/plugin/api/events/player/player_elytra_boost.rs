@@ -7,6 +7,7 @@ use crate::entity::player::Player;
 /// An event that occurs when a player boosts their elytra flight using a firework.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PlayerElytraBoostEvent {
     /// The gliding player.
     pub player: Arc<Player>,
