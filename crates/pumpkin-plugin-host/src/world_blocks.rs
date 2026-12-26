@@ -3,7 +3,9 @@ use pumpkin_data::{
     Block as InternalBlock, BlockDirection as InternalBlockDirection, BlockId,
     BlockState as InternalBlockState, BlockStateId as InternalBlockStateId,
     block_properties::NoteblockInstrument as InternalNoteblockInstrument,
-    block_state::PistonBehavior as InternalPistonBehavior, tag::Taggable,
+    block_state::PistonBehavior as InternalPistonBehavior,
+    entity::{EntityType, MobCategory as InternalMobCategory},
+    tag::Taggable,
 };
 use pumpkin_macros::api;
 use pumpkin_util::math::{
@@ -623,6 +625,40 @@ pub fn get_block_tags(block_name: &str) -> Vec<String> {
         .collect()
 }
 
+/// The vanilla spawning category of an entity type.
+#[api(since = "0.3.0")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MobCategory {
+    Monster,
+    Creature,
+    Ambient,
+    Axolotls,
+    UndergroundWaterCreature,
+    WaterCreature,
+    WaterAmbient,
+    Misc,
+}
+
+/// Returns the vanilla mob category for a registry name such as `"minecraft:zombie"`, or `none` for an unknown type.
+#[api(since = "0.3.0")]
+#[must_use]
+pub fn get_entity_type_category(entity_type_name: &str) -> Option<MobCategory> {
+    let category = EntityType::from_name(entity_type_name)?.category;
+    match category {
+        c if *c == InternalMobCategory::MONSTER => Some(MobCategory::Monster),
+        c if *c == InternalMobCategory::CREATURE => Some(MobCategory::Creature),
+        c if *c == InternalMobCategory::AMBIENT => Some(MobCategory::Ambient),
+        c if *c == InternalMobCategory::AXOLOTLS => Some(MobCategory::Axolotls),
+        c if *c == InternalMobCategory::UNDERGROUND_WATER_CREATURE => {
+            Some(MobCategory::UndergroundWaterCreature)
+        }
+        c if *c == InternalMobCategory::WATER_CREATURE => Some(MobCategory::WaterCreature),
+        c if *c == InternalMobCategory::WATER_AMBIENT => Some(MobCategory::WaterAmbient),
+        c if *c == InternalMobCategory::MISC => Some(MobCategory::Misc),
+        _ => None,
+    }
+}
+
 /// Returns whether the entity type with `entity-type-name` (e.g. `"minecraft:skeleton"` or `"skeleton"`) belongs to `tag` (e.g. `"#minecraft:undead"` or `"minecraft:skeletons"`).
 #[api]
 #[must_use]
@@ -662,4 +698,27 @@ pub fn get_entity_type_tags(entity_type_name: &str) -> Vec<String> {
         .filter(|(_, ids)| ids.contains(&entity_id))
         .map(|(tag_name, _)| tag_name.to_string())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MobCategory, get_entity_type_category};
+
+    #[test]
+    fn entity_type_categories_match_vanilla() {
+        for (name, expected) in [
+            ("minecraft:zombie", Some(MobCategory::Monster)),
+            ("cow", Some(MobCategory::Creature)),
+            ("bat", Some(MobCategory::Ambient)),
+            ("axolotl", Some(MobCategory::Axolotls)),
+            ("glow_squid", Some(MobCategory::UndergroundWaterCreature)),
+            ("squid", Some(MobCategory::WaterCreature)),
+            ("cod", Some(MobCategory::WaterAmbient)),
+            ("arrow", Some(MobCategory::Misc)),
+            ("not_an_entity", None),
+            ("custom:zombie", None),
+        ] {
+            assert_eq!(get_entity_type_category(name), expected, "{name}");
+        }
+    }
 }
