@@ -14,66 +14,45 @@ use std::any::Any;
 use std::io::Cursor;
 
 #[must_use]
-pub fn serialize_java_packet(
-    packet: &ClientboundPacket,
-    version: JavaMinecraftVersion,
-) -> Option<Bytes> {
+pub fn serialize_java_packet(packet: &ClientboundPacket) -> Option<Bytes> {
     match packet {
         ClientboundPacket::ConfigCCodeOfConduct(data) => {
             let p = pumpkin_protocol::java::client::config::CCodeOfConduct {
                 code_of_conduct: &data.code_of_conduct,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::ConfigCConfigDisconnect(data) => {
             let p = pumpkin_protocol::java::client::config::CConfigDisconnect {
                 reason: &data.reason,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::ConfigCFeatureFlags(data) => {
             let vec_features: Vec<&str> = data.features.iter().map(|s| s.as_str()).collect();
             let p = pumpkin_protocol::java::client::config::CFeatureFlags {
                 features: &vec_features,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::ConfigCConfigPing(data) => {
             let p = pumpkin_protocol::java::client::config::CConfigPing {
-                id: data.id.try_into().unwrap(),
+                id: data.id.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::ConfigCPluginMessage(data) => {
             let p = pumpkin_protocol::java::client::config::CPluginMessage {
                 channel: &data.channel,
                 data: &data.data,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::ConfigCConfigPostEffects(data) => {
             let p = pumpkin_protocol::java::client::config::CConfigPostEffects {
                 effects: &data.effects,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::ConfigCTransfer(data) => {
             let var_int_port = VarInt(data.port);
@@ -81,28 +60,19 @@ pub fn serialize_java_packet(
                 host: &data.host,
                 port: &var_int_port,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::LoginCApplyOptions(data) => {
             let p = pumpkin_protocol::java::client::login::CApplyOptions {
-                options: data.options.try_into().unwrap(),
+                options: data.options.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::LoginCLoginDisconnect(data) => {
             let p = pumpkin_protocol::java::client::login::CLoginDisconnect {
                 json_reason: data.json_reason.clone(),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::LoginCLoginPluginRequest(data) => {
             let p = pumpkin_protocol::java::client::login::CLoginPluginRequest {
@@ -110,28 +80,19 @@ pub fn serialize_java_packet(
                 channel: &data.channel,
                 data: &data.data,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::LoginCSetCompression(data) => {
             let p = pumpkin_protocol::java::client::login::CSetCompression {
                 threshold: VarInt(data.threshold),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CAcknowledgeBlockChange(data) => {
             let p = pumpkin_protocol::java::client::play::CAcknowledgeBlockChange {
                 sequence_id: VarInt(data.sequence_id),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CActionBar(data) => {
             let component_action_bar =
@@ -139,10 +100,7 @@ pub fn serialize_java_packet(
             let p = pumpkin_protocol::java::client::play::CActionBar {
                 action_bar: &component_action_bar,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CAddEntityMotion(data) => {
             let parsed_impulse: [f64; 3] = serde_json::from_str(&data.impulse).ok()?;
@@ -156,10 +114,7 @@ pub fn serialize_java_packet(
                     ),
                 ),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetBlockDestroyStage(data) => {
             let p = pumpkin_protocol::java::client::play::CSetBlockDestroyStage {
@@ -171,10 +126,7 @@ pub fn serialize_java_packet(
                 ),
                 destroy_stage: data.destroy_stage,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CBlockEntityData(data) => {
             let p = pumpkin_protocol::java::client::play::CBlockEntityData {
@@ -186,10 +138,7 @@ pub fn serialize_java_packet(
                 r#type: VarInt(data.r_type),
                 nbt_data: data.nbt_data.clone().into_boxed_slice(),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CBlockEvent(data) => {
             let p = pumpkin_protocol::java::client::play::CBlockEvent {
@@ -198,14 +147,11 @@ pub fn serialize_java_packet(
                     data.location.1,
                     data.location.2,
                 ),
-                action_id: data.action_id.try_into().unwrap(),
-                action_parameter: data.action_parameter.try_into().unwrap(),
+                action_id: data.action_id.try_into().ok()?,
+                action_parameter: data.action_parameter.try_into().ok()?,
                 block_type: VarInt(data.block_type),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CBlockUpdate(data) => {
             let p = pumpkin_protocol::java::client::play::CBlockUpdate {
@@ -216,57 +162,39 @@ pub fn serialize_java_packet(
                 ),
                 state_id: VarInt(data.state_id),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CCenterChunk(data) => {
             let p = pumpkin_protocol::java::client::play::CCenterChunk {
                 chunk_x: VarInt(data.chunk_x),
                 chunk_z: VarInt(data.chunk_z),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CChangeDifficulty(data) => {
             let p = pumpkin_protocol::java::client::play::CChangeDifficulty {
-                difficulty: data.difficulty.try_into().unwrap(),
-                locked: data.locked.try_into().unwrap(),
+                difficulty: data.difficulty.try_into().ok()?,
+                locked: data.locked.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CChunkBatchEnd(data) => {
             let p = pumpkin_protocol::java::client::play::CChunkBatchEnd {
                 batch_size: VarInt(data.batch_size),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CClearTitle(data) => {
             let p = pumpkin_protocol::java::client::play::CClearTitle {
-                reset: data.reset.try_into().unwrap(),
+                reset: data.reset.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CCloseContainer(data) => {
             let p = pumpkin_protocol::java::client::play::CCloseContainer {
                 sync_id: VarInt(data.sync_id),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CCombatDeath(data) => {
             let component_message = pumpkin_util::text::TextComponent::text(data.message.clone());
@@ -274,19 +202,13 @@ pub fn serialize_java_packet(
                 player_id: VarInt(data.player_id),
                 message: &component_message,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CCombatEnd(data) => {
             let p = pumpkin_protocol::java::client::play::CCombatEnd {
                 duration_ticks: VarInt(data.duration_ticks),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CCustomChatCompletions(data) => {
             let vec_entries: Vec<&str> = data.entries.iter().map(|s| s.as_str()).collect();
@@ -294,20 +216,14 @@ pub fn serialize_java_packet(
                 action: VarInt(data.action),
                 entries: &vec_entries,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CCustomPayload(data) => {
             let p = pumpkin_protocol::java::client::play::CCustomPayload {
                 channel: &data.channel,
                 data: &data.data,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CDebugBlockValue(data) => {
             let p = pumpkin_protocol::java::client::play::CDebugBlockValue {
@@ -317,10 +233,7 @@ pub fn serialize_java_packet(
                 name: &data.name,
                 value: &data.value,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CDebugEntityValue(data) => {
             let p = pumpkin_protocol::java::client::play::CDebugEntityValue {
@@ -328,20 +241,14 @@ pub fn serialize_java_packet(
                 name: &data.name,
                 value: &data.value,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CDebugEvent(data) => {
             let p = pumpkin_protocol::java::client::play::CDebugEvent {
                 name: &data.name,
                 data: &data.data,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CDebugSample(data) => {
             let vec_sample: Vec<_> = data.sample.iter().map(|v| *v as _).collect();
@@ -349,60 +256,42 @@ pub fn serialize_java_packet(
                 sample: &vec_sample,
                 sample_type: VarInt(data.sample_type),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CPlayDisconnect(data) => {
             let component_reason = pumpkin_util::text::TextComponent::text(data.reason.clone());
             let p = pumpkin_protocol::java::client::play::CPlayDisconnect {
                 reason: &component_reason,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CDisplayObjective(data) => {
             let p = pumpkin_protocol::java::client::play::CDisplayObjective {
                 position: VarInt(data.position),
                 score_name: data.score_name.clone(),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CEntityAnimation(data) => {
             let p = pumpkin_protocol::java::client::play::CEntityAnimation {
                 entity_id: VarInt(data.entity_id),
-                animation: data.animation.try_into().unwrap(),
+                animation: data.animation.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetEntityMetadata(data) => {
             let p = pumpkin_protocol::java::client::play::CSetEntityMetadata {
                 entity_id: VarInt(data.entity_id),
                 metadata: data.metadata.clone().into_boxed_slice(),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CEntityStatus(data) => {
             let p = pumpkin_protocol::java::client::play::CEntityStatus {
-                entity_id: data.entity_id.try_into().unwrap(),
+                entity_id: data.entity_id.try_into().ok()?,
                 entity_status: data.entity_status,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CEntityVelocity(data) => {
             let parsed_velocity: [f64; 3] = serde_json::from_str(&data.velocity).ok()?;
@@ -416,34 +305,25 @@ pub fn serialize_java_packet(
                     ),
                 ),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CGameEvent(data) => {
             let p = pumpkin_protocol::java::client::play::CGameEvent {
-                event: data.event.try_into().unwrap(),
-                value: data.value.try_into().unwrap(),
+                event: data.event.try_into().ok()?,
+                value: data.value.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CGameTestHighlightPos(data) => {
             let p = pumpkin_protocol::java::client::play::CGameTestHighlightPos {
                 pos: pumpkin_util::math::position::BlockPos::new(
                     data.pos.0, data.pos.1, data.pos.2,
                 ),
-                color: data.color.try_into().unwrap(),
+                color: data.color.try_into().ok()?,
                 label: &data.label,
-                duration_ms: data.duration_ms.try_into().unwrap(),
+                duration_ms: data.duration_ms.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CGameTestRelativePos(data) => {
             let p = pumpkin_protocol::java::client::play::CGameTestRelativePos {
@@ -458,114 +338,84 @@ pub fn serialize_java_packet(
                     data.relative_pos.2,
                 ),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CHeadRot(data) => {
             let p = pumpkin_protocol::java::client::play::CHeadRot {
                 entity_id: VarInt(data.entity_id),
-                head_yaw: data.head_yaw.try_into().unwrap(),
+                head_yaw: data.head_yaw.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CHurtAnimation(data) => {
             let p = pumpkin_protocol::java::client::play::CHurtAnimation {
                 entity_id: VarInt(data.entity_id),
-                yaw: data.yaw.try_into().unwrap(),
+                yaw: data.yaw.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CInitializeWorldBorder(data) => {
             let p = pumpkin_protocol::java::client::play::CInitializeWorldBorder {
-                x: data.x.try_into().unwrap(),
-                z: data.z.try_into().unwrap(),
-                old_diameter: data.old_diameter.try_into().unwrap(),
-                new_diameter: data.new_diameter.try_into().unwrap(),
-                speed: pumpkin_protocol::codec::var_long::VarLong(data.speed.try_into().unwrap()),
+                x: data.x.try_into().ok()?,
+                z: data.z.try_into().ok()?,
+                old_diameter: data.old_diameter.try_into().ok()?,
+                new_diameter: data.new_diameter.try_into().ok()?,
+                speed: pumpkin_protocol::codec::var_long::VarLong(data.speed.try_into().ok()?),
                 portal_teleport_boundary: VarInt(data.portal_teleport_boundary),
                 warning_blocks: VarInt(data.warning_blocks),
                 warning_time: VarInt(data.warning_time),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CItemCooldown(data) => {
             let p = pumpkin_protocol::java::client::play::CItemCooldown {
                 group: data.group.clone(),
                 cooldown: VarInt(data.cooldown),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CKeepAlive(data) => {
             let p = pumpkin_protocol::java::client::play::CKeepAlive {
-                keep_alive_id: data.keep_alive_id.try_into().unwrap(),
+                keep_alive_id: data.keep_alive_id.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CLevelEvent(data) => {
             let p = pumpkin_protocol::java::client::play::CLevelEvent {
-                event: data.event.try_into().unwrap(),
+                event: data.event.try_into().ok()?,
                 location: pumpkin_util::math::position::BlockPos::new(
                     data.location.0,
                     data.location.1,
                     data.location.2,
                 ),
-                data: data.data.try_into().unwrap(),
-                disable_relative_volume: data.disable_relative_volume.try_into().unwrap(),
+                data: data.data.try_into().ok()?,
+                disable_relative_volume: data.disable_relative_volume.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CMoveVehicle(data) => {
             let p = pumpkin_protocol::java::client::play::CMoveVehicle {
-                x: data.x.try_into().unwrap(),
-                y: data.y.try_into().unwrap(),
-                z: data.z.try_into().unwrap(),
-                yaw: data.yaw.try_into().unwrap(),
-                pitch: data.pitch.try_into().unwrap(),
+                x: data.x.try_into().ok()?,
+                y: data.y.try_into().ok()?,
+                z: data.z.try_into().ok()?,
+                yaw: data.yaw.try_into().ok()?,
+                pitch: data.pitch.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::COpenBook(data) => {
             let p = pumpkin_protocol::java::client::play::COpenBook {
                 hand: VarInt(data.hand),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::COpenMountScreen(data) => {
             let p = pumpkin_protocol::java::client::play::COpenMountScreen {
-                window_id: data.window_id.try_into().unwrap(),
+                window_id: data.window_id.try_into().ok()?,
                 slot_count: VarInt(data.slot_count),
-                entity_id: data.entity_id.try_into().unwrap(),
+                entity_id: data.entity_id.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::COpenScreen(data) => {
             let component_window_title =
@@ -575,10 +425,7 @@ pub fn serialize_java_packet(
                 window_type: VarInt(data.window_type),
                 window_title: &component_window_title,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::COpenSignEditor(data) => {
             let p = pumpkin_protocol::java::client::play::COpenSignEditor {
@@ -587,17 +434,14 @@ pub fn serialize_java_packet(
                     data.location.1,
                     data.location.2,
                 ),
-                is_front_text: data.is_front_text.try_into().unwrap(),
+                is_front_text: data.is_front_text.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CParticle(data) => {
             let p = pumpkin_protocol::java::client::play::CParticle {
-                force_spawn: data.force_spawn.try_into().unwrap(),
-                important: data.important.try_into().unwrap(),
+                force_spawn: data.force_spawn.try_into().ok()?,
+                important: data.important.try_into().ok()?,
                 position: pumpkin_util::math::vector3::Vector3::new(
                     data.position.0 as _,
                     data.position.1 as _,
@@ -614,53 +458,38 @@ pub fn serialize_java_packet(
                     data.max_speed,
                 ),
                 randomization: Default::default(),
-                particle_count: data.particle_count.try_into().unwrap(),
+                particle_count: data.particle_count.try_into().ok()?,
                 particle_id: VarInt(data.particle_id),
                 data: &data.data,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .ok()?;
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CPlayPing(data) => {
             let p = pumpkin_protocol::java::client::play::CPlayPing {
-                id: data.id.try_into().unwrap(),
+                id: data.id.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CPingResponse(data) => {
             let p = pumpkin_protocol::java::client::play::CPingResponse {
-                payload: data.payload.try_into().unwrap(),
+                payload: data.payload.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CPlaceGhostRecipe(data) => {
             let p = pumpkin_protocol::java::client::play::CPlaceGhostRecipe {
-                window_id: data.window_id.try_into().unwrap(),
+                window_id: data.window_id.try_into().ok()?,
                 recipe_id: &data.recipe_id,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CPlayerAbilities(data) => {
             let p = pumpkin_protocol::java::client::play::CPlayerAbilities {
                 flags: data.flags,
-                flying_speed: data.flying_speed.try_into().unwrap(),
-                field_of_view: data.field_of_view.try_into().unwrap(),
+                flying_speed: data.flying_speed.try_into().ok()?,
+                field_of_view: data.field_of_view.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CRemovePlayerInfo(data) => {
             let vec_players = data
@@ -671,20 +500,14 @@ pub fn serialize_java_packet(
             let p = pumpkin_protocol::java::client::play::CRemovePlayerInfo {
                 players: &vec_players,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CPlayerRotation(data) => {
             let p = pumpkin_protocol::java::client::play::CPlayerRotation {
-                yaw: data.yaw.try_into().unwrap(),
-                pitch: data.pitch.try_into().unwrap(),
+                yaw: data.yaw.try_into().ok()?,
+                pitch: data.pitch.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CPlayerSpawnPosition(data) => {
             let p = pumpkin_protocol::java::client::play::CPlayerSpawnPosition {
@@ -694,200 +517,143 @@ pub fn serialize_java_packet(
                     data.location.1,
                     data.location.2,
                 ),
-                yaw: data.yaw.try_into().unwrap(),
-                pitch: data.pitch.try_into().unwrap(),
+                yaw: data.yaw.try_into().ok()?,
+                pitch: data.pitch.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CPostEffects(data) => {
             let p = pumpkin_protocol::java::client::play::CPostEffects {
                 effects: &data.effects,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CProjectilePower(data) => {
             let p = pumpkin_protocol::java::client::play::CProjectilePower {
                 entity_id: VarInt(data.entity_id),
-                x_power: data.x_power.try_into().unwrap(),
-                y_power: data.y_power.try_into().unwrap(),
-                z_power: data.z_power.try_into().unwrap(),
+                x_power: data.x_power.try_into().ok()?,
+                y_power: data.y_power.try_into().ok()?,
+                z_power: data.z_power.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CRecipeBookAdd(data) => {
             let p = pumpkin_protocol::java::client::play::CRecipeBookAdd {
-                replace: data.replace.try_into().unwrap(),
+                replace: data.replace.try_into().ok()?,
                 dynamic_recipes: &[],
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CRecipeBookRemove(data) => {
             let vec_recipes: Vec<VarInt> = data.recipes.iter().map(|v| VarInt(*v)).collect();
             let p = pumpkin_protocol::java::client::play::CRecipeBookRemove {
                 recipes: &vec_recipes,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CRecipeBookSettings(data) => {
             let p = pumpkin_protocol::java::client::play::CRecipeBookSettings {
-                crafting_open: data.crafting_open.try_into().unwrap(),
-                crafting_filtering: data.crafting_filtering.try_into().unwrap(),
-                furnace_open: data.furnace_open.try_into().unwrap(),
-                furnace_filtering: data.furnace_filtering.try_into().unwrap(),
-                blast_furnace_open: data.blast_furnace_open.try_into().unwrap(),
-                blast_furnace_filtering: data.blast_furnace_filtering.try_into().unwrap(),
-                smoker_open: data.smoker_open.try_into().unwrap(),
-                smoker_filtering: data.smoker_filtering.try_into().unwrap(),
+                crafting_open: data.crafting_open.try_into().ok()?,
+                crafting_filtering: data.crafting_filtering.try_into().ok()?,
+                furnace_open: data.furnace_open.try_into().ok()?,
+                furnace_filtering: data.furnace_filtering.try_into().ok()?,
+                blast_furnace_open: data.blast_furnace_open.try_into().ok()?,
+                blast_furnace_filtering: data.blast_furnace_filtering.try_into().ok()?,
+                smoker_open: data.smoker_open.try_into().ok()?,
+                smoker_filtering: data.smoker_filtering.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CRemoveEntities(data) => {
             let vec_entity_ids: Vec<VarInt> = data.entity_ids.iter().map(|v| VarInt(*v)).collect();
             let p = pumpkin_protocol::java::client::play::CRemoveEntities {
                 entity_ids: &vec_entity_ids,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CRemoveMobEffect(data) => {
             let p = pumpkin_protocol::java::client::play::CRemoveMobEffect {
                 entity_id: VarInt(data.entity_id),
                 effect_id: VarInt(data.effect_id),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetBorderCenter(data) => {
             let p = pumpkin_protocol::java::client::play::CSetBorderCenter {
-                x: data.x.try_into().unwrap(),
-                z: data.z.try_into().unwrap(),
+                x: data.x.try_into().ok()?,
+                z: data.z.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetBorderLerpSize(data) => {
             let p = pumpkin_protocol::java::client::play::CSetBorderLerpSize {
-                old_diameter: data.old_diameter.try_into().unwrap(),
-                new_diameter: data.new_diameter.try_into().unwrap(),
-                speed: pumpkin_protocol::codec::var_long::VarLong(data.speed.try_into().unwrap()),
+                old_diameter: data.old_diameter.try_into().ok()?,
+                new_diameter: data.new_diameter.try_into().ok()?,
+                speed: pumpkin_protocol::codec::var_long::VarLong(data.speed.try_into().ok()?),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetBorderSize(data) => {
             let p = pumpkin_protocol::java::client::play::CSetBorderSize {
-                diameter: data.diameter.try_into().unwrap(),
+                diameter: data.diameter.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetBorderWarningDelay(data) => {
             let p = pumpkin_protocol::java::client::play::CSetBorderWarningDelay {
                 warning_time: VarInt(data.warning_time),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetBorderWarningDistance(data) => {
             let p = pumpkin_protocol::java::client::play::CSetBorderWarningDistance {
                 warning_blocks: VarInt(data.warning_blocks),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetCamera(data) => {
             let p = pumpkin_protocol::java::client::play::CSetCamera {
                 camera_id: VarInt(data.camera_id),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetChunkCacheRadius(data) => {
             let p = pumpkin_protocol::java::client::play::CSetChunkCacheRadius {
                 radius: VarInt(data.radius),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetContainerProperty(data) => {
             let p = pumpkin_protocol::java::client::play::CSetContainerProperty {
                 window_id: VarInt(data.window_id),
-                property: data.property.try_into().unwrap(),
-                value: data.value.try_into().unwrap(),
+                property: data.property.try_into().ok()?,
+                value: data.value.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetEntityLink(data) => {
             let p = pumpkin_protocol::java::client::play::CSetEntityLink {
-                attached_entity_id: data.attached_entity_id.try_into().unwrap(),
-                holding_entity_id: data.holding_entity_id.try_into().unwrap(),
-                leash: data.leash.try_into().unwrap(),
+                attached_entity_id: data.attached_entity_id.try_into().ok()?,
+                holding_entity_id: data.holding_entity_id.try_into().ok()?,
+                leash: data.leash.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetExperience(data) => {
             let p = pumpkin_protocol::java::client::play::CSetExperience {
-                progress: data.progress.try_into().unwrap(),
+                progress: data.progress.try_into().ok()?,
                 level: VarInt(data.level),
                 total_experience: VarInt(data.total_experience),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetHealth(data) => {
             let p = pumpkin_protocol::java::client::play::CSetHealth {
-                health: data.health.try_into().unwrap(),
+                health: data.health.try_into().ok()?,
                 food: VarInt(data.food),
-                food_saturation: data.food_saturation.try_into().unwrap(),
+                food_saturation: data.food_saturation.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetPassengers(data) => {
             let vec_passengers: Vec<VarInt> = data.passengers.iter().map(|v| VarInt(*v)).collect();
@@ -895,40 +661,28 @@ pub fn serialize_java_packet(
                 entity_id: VarInt(data.entity_id),
                 passengers: &vec_passengers,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetSimulationDistance(data) => {
             let p = pumpkin_protocol::java::client::play::CSetSimulationDistance {
                 simulation_distance: VarInt(data.simulation_distance),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CTitleText(data) => {
             let component_title = pumpkin_util::text::TextComponent::text(data.title.clone());
             let p = pumpkin_protocol::java::client::play::CTitleText {
                 title: &component_title,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CTitleAnimation(data) => {
             let p = pumpkin_protocol::java::client::play::CTitleAnimation {
-                fade_in_ticks: data.fade_in_ticks.try_into().unwrap(),
-                stay_ticks: data.stay_ticks.try_into().unwrap(),
-                fade_out_ticks: data.fade_out_ticks.try_into().unwrap(),
+                fade_in_ticks: data.fade_in_ticks.try_into().ok()?,
+                stay_ticks: data.stay_ticks.try_into().ok()?,
+                fade_out_ticks: data.fade_out_ticks.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSpawnEntity(data) => {
             let uuid_entity_uuid =
@@ -950,25 +704,19 @@ pub fn serialize_java_packet(
                         parsed_velocity[2],
                     ),
                 ),
-                pitch: data.pitch.try_into().unwrap(),
-                yaw: data.yaw.try_into().unwrap(),
-                head_yaw: data.head_yaw.try_into().unwrap(),
+                pitch: data.pitch.try_into().ok()?,
+                yaw: data.yaw.try_into().ok()?,
+                head_yaw: data.head_yaw.try_into().ok()?,
                 data: VarInt(data.data),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSubtitle(data) => {
             let component_subtitle = pumpkin_util::text::TextComponent::text(data.subtitle.clone());
             let p = pumpkin_protocol::java::client::play::CSubtitle {
                 subtitle: &component_subtitle,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CTabList(data) => {
             let component_header = pumpkin_util::text::TextComponent::text(data.header.clone());
@@ -977,20 +725,14 @@ pub fn serialize_java_packet(
                 header: &component_header,
                 footer: &component_footer,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CTagQueryResponse(data) => {
             let p = pumpkin_protocol::java::client::play::CTagQueryResponse {
                 transaction_id: VarInt(data.transaction_id),
                 nbt_bytes: &data.nbt_bytes,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CTakeItemEntity(data) => {
             let p = pumpkin_protocol::java::client::play::CTakeItemEntity {
@@ -998,49 +740,34 @@ pub fn serialize_java_packet(
                 collector_entity_id: VarInt(data.collector_entity_id),
                 stack_amount: VarInt(data.stack_amount),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CTickingState(data) => {
             let p = pumpkin_protocol::java::client::play::CTickingState {
-                tick_rate: data.tick_rate.try_into().unwrap(),
-                is_frozen: data.is_frozen.try_into().unwrap(),
+                tick_rate: data.tick_rate.try_into().ok()?,
+                is_frozen: data.is_frozen.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CTickingStep(data) => {
             let p = pumpkin_protocol::java::client::play::CTickingStep {
                 tick_steps: VarInt(data.tick_steps),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CTransfer(data) => {
             let p = pumpkin_protocol::java::client::play::CTransfer {
                 host: &data.host,
                 port: VarInt(data.port),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CUnloadChunk(data) => {
             let p = pumpkin_protocol::java::client::play::CUnloadChunk {
-                x: data.x.try_into().unwrap(),
-                z: data.z.try_into().unwrap(),
+                x: data.x.try_into().ok()?,
+                z: data.z.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CUpdateEntityPos(data) => {
             let p = pumpkin_protocol::java::client::play::CUpdateEntityPos {
@@ -1050,12 +777,9 @@ pub fn serialize_java_packet(
                     data.delta.1 as _,
                     data.delta.2 as _,
                 ),
-                on_ground: data.on_ground.try_into().unwrap(),
+                on_ground: data.on_ground.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CUpdateEntityPosRot(data) => {
             let p = pumpkin_protocol::java::client::play::CUpdateEntityPosRot {
@@ -1065,26 +789,20 @@ pub fn serialize_java_packet(
                     data.delta.1 as _,
                     data.delta.2 as _,
                 ),
-                yaw: data.yaw.try_into().unwrap(),
-                pitch: data.pitch.try_into().unwrap(),
-                on_ground: data.on_ground.try_into().unwrap(),
+                yaw: data.yaw.try_into().ok()?,
+                pitch: data.pitch.try_into().ok()?,
+                on_ground: data.on_ground.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CUpdateEntityRot(data) => {
             let p = pumpkin_protocol::java::client::play::CUpdateEntityRot {
                 entity_id: VarInt(data.entity_id),
-                yaw: data.yaw.try_into().unwrap(),
-                pitch: data.pitch.try_into().unwrap(),
-                on_ground: data.on_ground.try_into().unwrap(),
+                yaw: data.yaw.try_into().ok()?,
+                pitch: data.pitch.try_into().ok()?,
+                on_ground: data.on_ground.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CUpdateMobEffect(data) => {
             let p = pumpkin_protocol::java::client::play::CUpdateMobEffect {
@@ -1094,53 +812,38 @@ pub fn serialize_java_packet(
                 duration: VarInt(data.duration),
                 flags: data.flags,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CUpdateRecipes(data) => {
             let p = pumpkin_protocol::java::client::play::CUpdateRecipes {
                 raw_data: &data.raw_data,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CWorldEvent(data) => {
             let p = pumpkin_protocol::java::client::play::CWorldEvent {
-                event: data.event.try_into().unwrap(),
+                event: data.event.try_into().ok()?,
                 location: pumpkin_util::math::position::BlockPos::new(
                     data.location.0,
                     data.location.1,
                     data.location.2,
                 ),
-                data: data.data.try_into().unwrap(),
-                disable_relative_volume: data.disable_relative_volume.try_into().unwrap(),
+                data: data.data.try_into().ok()?,
+                disable_relative_volume: data.disable_relative_volume.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::StatusCPingResponse(data) => {
             let p = pumpkin_protocol::java::client::status::CPingResponse {
-                payload: data.payload.try_into().unwrap(),
+                payload: data.payload.try_into().ok()?,
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::StatusCStatusResponse(data) => {
             let p = pumpkin_protocol::java::client::status::CStatusResponse {
                 json_response: data.json_response.clone(),
             };
-            let mut buf = Vec::new();
-            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
-            Some(buf.into())
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         _ => None,
     }
@@ -3217,23 +2920,23 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                 event_value: VarInt(data.event_value),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CBossEvent(data) => {
             let p = pumpkin_protocol::bedrock::client::CBossEvent {
                 boss_entity_id: pumpkin_protocol::codec::var_long::VarLong(
-                    data.boss_entity_id.try_into().unwrap(),
+                    data.boss_entity_id.try_into().ok()?,
                 ),
-                event_type: data.event_type.try_into().unwrap(),
+                event_type: data.event_type.try_into().ok()?,
                 title: data.title.clone(),
                 filtered_title: data.filtered_title.clone(),
-                health_percentage: data.health_percentage.try_into().unwrap(),
-                color: data.color.try_into().unwrap(),
-                overlay: data.overlay.try_into().unwrap(),
+                health_percentage: data.health_percentage.try_into().ok()?,
+                color: data.color.try_into().ok()?,
+                overlay: data.overlay.try_into().ok()?,
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CChunkRadiusUpdated(data) => {
@@ -3241,45 +2944,45 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                 chunk_radius: VarInt(data.chunk_radius),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CContainerOpen(data) => {
             let p = pumpkin_protocol::bedrock::client::CContainerOpen {
-                container_id: data.container_id.try_into().unwrap(),
-                container_type: data.container_type.try_into().unwrap(),
+                container_id: data.container_id.try_into().ok()?,
+                container_type: data.container_type.try_into().ok()?,
                 position: pumpkin_util::math::position::BlockPos::new(
                     data.position.0,
                     data.position.1,
                     data.position.2,
                 ),
                 target_entity_id: pumpkin_protocol::codec::var_long::VarLong(
-                    data.target_entity_id.try_into().unwrap(),
+                    data.target_entity_id.try_into().ok()?,
                 ),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CContainerSetData(data) => {
             let p = pumpkin_protocol::bedrock::client::CContainerSetData {
-                container_id: data.container_id.try_into().unwrap(),
+                container_id: data.container_id.try_into().ok()?,
                 id: VarInt(data.id),
                 value: VarInt(data.value),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CDisconnect(data) => {
             let p = pumpkin_protocol::bedrock::client::CDisconnect {
                 reason: VarInt(data.reason),
-                skip_message: data.skip_message.try_into().unwrap(),
+                skip_message: data.skip_message.try_into().ok()?,
                 message: data.message.clone(),
                 filtered_message: data.filtered_message.clone(),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CLevelEvent(data) => {
@@ -3293,111 +2996,109 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                 data: VarInt(data.data),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CMobEffect(data) => {
             let p = pumpkin_protocol::bedrock::client::CMobEffect {
                 target_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
-                    data.target_runtime_id.try_into().unwrap(),
+                    data.target_runtime_id.try_into().ok()?,
                 ),
-                event_id: data.event_id.try_into().unwrap(),
+                event_id: data.event_id.try_into().ok()?,
                 effect_id: VarInt(data.effect_id),
                 effect_amplifier: VarInt(data.effect_amplifier),
-                show_particles: data.show_particles.try_into().unwrap(),
+                show_particles: data.show_particles.try_into().ok()?,
                 effect_duration_ticks: VarInt(data.effect_duration_ticks),
-                tick: pumpkin_protocol::codec::var_ulong::VarULong(data.tick.try_into().unwrap()),
-                ambient: data.ambient.try_into().unwrap(),
+                tick: pumpkin_protocol::codec::var_ulong::VarULong(data.tick.try_into().ok()?),
+                ambient: data.ambient.try_into().ok()?,
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CModalFormRequest(data) => {
             let p = pumpkin_protocol::bedrock::client::CModalFormRequest {
-                form_id: pumpkin_protocol::codec::var_uint::VarUInt(
-                    data.form_id.try_into().unwrap(),
-                ),
+                form_id: pumpkin_protocol::codec::var_uint::VarUInt(data.form_id.try_into().ok()?),
                 form_ui_json: data.form_ui_json.clone(),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CMoveActorAbsolute(data) => {
             let p = pumpkin_protocol::bedrock::client::CMoveActorAbsolute {
                 actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
-                    data.actor_runtime_id.try_into().unwrap(),
+                    data.actor_runtime_id.try_into().ok()?,
                 ),
-                header: data.header.try_into().unwrap(),
+                header: data.header.try_into().ok()?,
                 position: pumpkin_util::math::vector3::Vector3::new(
                     data.position.0 as _,
                     data.position.1 as _,
                     data.position.2 as _,
                 ),
-                rotation_x: data.rotation_x.try_into().unwrap(),
-                rotation_y: data.rotation_y.try_into().unwrap(),
-                rotation_y_head: data.rotation_y_head.try_into().unwrap(),
+                rotation_x: data.rotation_x.try_into().ok()?,
+                rotation_y: data.rotation_y.try_into().ok()?,
+                rotation_y_head: data.rotation_y_head.try_into().ok()?,
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CMoveActorDelta(data) => {
             let p = pumpkin_protocol::bedrock::client::CMoveActorDelta {
                 entity_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
-                    data.entity_runtime_id.try_into().unwrap(),
+                    data.entity_runtime_id.try_into().ok()?,
                 ),
-                flags: data.flags.try_into().unwrap(),
-                x: data.x.try_into().unwrap(),
-                y: data.y.try_into().unwrap(),
-                z: data.z.try_into().unwrap(),
-                pitch: data.pitch.try_into().unwrap(),
-                yaw: data.yaw.try_into().unwrap(),
-                head_yaw: data.head_yaw.try_into().unwrap(),
-                tick: pumpkin_protocol::codec::var_ulong::VarULong(data.tick.try_into().unwrap()),
+                flags: data.flags.try_into().ok()?,
+                x: data.x.try_into().ok()?,
+                y: data.y.try_into().ok()?,
+                z: data.z.try_into().ok()?,
+                pitch: data.pitch.try_into().ok()?,
+                yaw: data.yaw.try_into().ok()?,
+                head_yaw: data.head_yaw.try_into().ok()?,
+                tick: pumpkin_protocol::codec::var_ulong::VarULong(data.tick.try_into().ok()?),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CMovePlayer(data) => {
             let p = pumpkin_protocol::bedrock::client::CMovePlayer {
                 player_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
-                    data.player_runtime_id.try_into().unwrap(),
+                    data.player_runtime_id.try_into().ok()?,
                 ),
                 position: pumpkin_util::math::vector3::Vector3::new(
                     data.position.0 as _,
                     data.position.1 as _,
                     data.position.2 as _,
                 ),
-                pitch: data.pitch.try_into().unwrap(),
-                yaw: data.yaw.try_into().unwrap(),
-                head_yaw: data.head_yaw.try_into().unwrap(),
-                mode: data.mode.try_into().unwrap(),
-                on_ground: data.on_ground.try_into().unwrap(),
+                pitch: data.pitch.try_into().ok()?,
+                yaw: data.yaw.try_into().ok()?,
+                head_yaw: data.head_yaw.try_into().ok()?,
+                mode: data.mode.try_into().ok()?,
+                on_ground: data.on_ground.try_into().ok()?,
                 riding_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
-                    data.riding_runtime_id.try_into().unwrap(),
+                    data.riding_runtime_id.try_into().ok()?,
                 ),
-                teleport_cause: data.teleport_cause.try_into().unwrap(),
-                teleport_source_entity_type: data.teleport_source_entity_type.try_into().unwrap(),
-                tick: pumpkin_protocol::codec::var_ulong::VarULong(data.tick.try_into().unwrap()),
+                teleport_cause: data.teleport_cause.try_into().ok()?,
+                teleport_source_entity_type: data.teleport_source_entity_type.try_into().ok()?,
+                tick: pumpkin_protocol::codec::var_ulong::VarULong(data.tick.try_into().ok()?),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CNetworkSettings(data) => {
             let p = pumpkin_protocol::bedrock::client::CNetworkSettings {
-                compression_threshold: data.compression_threshold.try_into().unwrap(),
-                compression_algorithm: data.compression_algorithm.try_into().unwrap(),
-                client_throttle_enabled: data.client_throttle_enabled.try_into().unwrap(),
-                client_throttle_threshold: data.client_throttle_threshold.try_into().unwrap(),
-                client_throttle_scalar: data.client_throttle_scalar.try_into().unwrap(),
-                sctp_recovery_profile: data.sctp_recovery_profile.try_into().unwrap(),
+                compression_threshold: data.compression_threshold.try_into().ok()?,
+                compression_algorithm: data.compression_algorithm.try_into().ok()?,
+                client_throttle_enabled: data.client_throttle_enabled.try_into().ok()?,
+                client_throttle_threshold: data.client_throttle_threshold.try_into().ok()?,
+                client_throttle_scalar: data.client_throttle_scalar.try_into().ok()?,
+                sctp_recovery_profile: data.sctp_recovery_profile.try_into().ok()?,
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::COpenSign(data) => {
@@ -3407,10 +3108,10 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                     data.position.1,
                     data.position.2,
                 ),
-                front_side: data.front_side.try_into().unwrap(),
+                front_side: data.front_side.try_into().ok()?,
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CPlayStatus(data) => {
@@ -3427,29 +3128,29 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                 crate::pumpkin::plugin::bedrock_packets::CPlayStatus::EditorMismatchVanillaToEditor => pumpkin_protocol::bedrock::client::CPlayStatus::EditorMismatchVanillaToEditor,
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CPlayerHotbar(data) => {
             let p = pumpkin_protocol::bedrock::client::CPlayerHotbar {
                 selected_slot: pumpkin_protocol::codec::var_uint::VarUInt(
-                    data.selected_slot.try_into().unwrap(),
+                    data.selected_slot.try_into().ok()?,
                 ),
-                container_id: data.container_id.try_into().unwrap(),
-                should_select_slot: data.should_select_slot.try_into().unwrap(),
+                container_id: data.container_id.try_into().ok()?,
+                should_select_slot: data.should_select_slot.try_into().ok()?,
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CRemoveActor(data) => {
             let p = pumpkin_protocol::bedrock::client::CRemoveActor {
                 target_actor_id: pumpkin_protocol::codec::var_long::VarLong(
-                    data.target_actor_id.try_into().unwrap(),
+                    data.target_actor_id.try_into().ok()?,
                 ),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CRemoveObjective(data) => {
@@ -3457,33 +3158,33 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                 objective_name: data.objective_name.clone(),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CSetActorMotion(data) => {
             let p = pumpkin_protocol::bedrock::client::CSetActorMotion {
                 target_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
-                    data.target_runtime_id.try_into().unwrap(),
+                    data.target_runtime_id.try_into().ok()?,
                 ),
                 motion: pumpkin_util::math::vector3::Vector3::new(
                     data.motion.0 as _,
                     data.motion.1 as _,
                     data.motion.2 as _,
                 ),
-                tick: pumpkin_protocol::codec::var_ulong::VarULong(data.tick.try_into().unwrap()),
+                tick: pumpkin_protocol::codec::var_ulong::VarULong(data.tick.try_into().ok()?),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CSetDifficulty(data) => {
             let p = pumpkin_protocol::bedrock::client::CSetDifficulty {
                 difficulty: pumpkin_protocol::codec::var_uint::VarUInt(
-                    data.difficulty.try_into().unwrap(),
+                    data.difficulty.try_into().ok()?,
                 ),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CSetDisplayObjective(data) => {
@@ -3495,7 +3196,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                 sort_order: VarInt(data.sort_order),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CSetHealth(data) => {
@@ -3503,7 +3204,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                 health: VarInt(data.health),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CSetTime(data) => {
@@ -3511,53 +3212,53 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                 time: VarInt(data.time),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CShowCredits(data) => {
             let p = pumpkin_protocol::bedrock::client::CShowCredits {
                 player_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
-                    data.player_runtime_id.try_into().unwrap(),
+                    data.player_runtime_id.try_into().ok()?,
                 ),
                 credits_state: VarInt(data.credits_state),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CStonecutterSetRecipe(data) => {
             let p = pumpkin_protocol::bedrock::client::CStonecutterSetRecipe {
                 player_unique_id: pumpkin_protocol::codec::var_long::VarLong(
-                    data.player_unique_id.try_into().unwrap(),
+                    data.player_unique_id.try_into().ok()?,
                 ),
-                container_id: data.container_id.try_into().unwrap(),
+                container_id: data.container_id.try_into().ok()?,
                 recipe_index: VarInt(data.recipe_index),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CTakeItemActor(data) => {
             let p = pumpkin_protocol::bedrock::client::CTakeItemActor {
                 item_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
-                    data.item_runtime_id.try_into().unwrap(),
+                    data.item_runtime_id.try_into().ok()?,
                 ),
                 actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
-                    data.actor_runtime_id.try_into().unwrap(),
+                    data.actor_runtime_id.try_into().ok()?,
                 ),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CTransfer(data) => {
             let p = pumpkin_protocol::bedrock::client::CTransfer {
                 server_address: data.server_address.clone(),
-                server_port: data.server_port.try_into().unwrap(),
-                reload_world: data.reload_world.try_into().unwrap(),
+                server_port: data.server_port.try_into().ok()?,
+                reload_world: data.reload_world.try_into().ok()?,
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         BClientboundPacket::CUpdateBlock(data) => {
@@ -3568,13 +3269,13 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                     data.block_position.2,
                 ),
                 block_runtime_id: pumpkin_protocol::codec::var_uint::VarUInt(
-                    data.block_runtime_id.try_into().unwrap(),
+                    data.block_runtime_id.try_into().ok()?,
                 ),
-                flags: pumpkin_protocol::codec::var_uint::VarUInt(data.flags.try_into().unwrap()),
-                layer: pumpkin_protocol::codec::var_uint::VarUInt(data.layer.try_into().unwrap()),
+                flags: pumpkin_protocol::codec::var_uint::VarUInt(data.flags.try_into().ok()?),
+                layer: pumpkin_protocol::codec::var_uint::VarUInt(data.layer.try_into().ok()?),
             };
             let mut buf = Vec::new();
-            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
+            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;
             Some(buf.into())
         }
         _ => None,

@@ -1552,6 +1552,7 @@ mod tests {
     use crate::entity::passive::donkey::DonkeyEntity;
     use crate::entity::passive::snow_golem::SnowGolemEntity;
     use crate::entity::shearable::Shearable;
+    use crate::test_support::TestWorld;
     use pumpkin_data::data_component_impl::SulfurCubeContentImpl;
 
     #[tokio::test]
@@ -1651,8 +1652,7 @@ mod tests {
         use pumpkin_util::Difficulty;
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let target = BlockPos::new(6, 64, 6);
         world
             .level

@@ -12,9 +12,11 @@ pub struct BlockIgniteEvent {
     pub block_pos: BlockPos,
 
     /// The block that ignited this block.
+    #[event(hidden = "fire")]
     pub igniting_block: &'static Block,
 
     /// The player that ignited the block, if any.
+    #[event(hidden = "none")]
     pub player: Option<Arc<Player>>,
 }
 

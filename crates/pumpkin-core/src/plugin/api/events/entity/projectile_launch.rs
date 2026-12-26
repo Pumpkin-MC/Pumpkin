@@ -3,6 +3,7 @@ use pumpkin_macros::{Event, cancellable};
 /// An event that occurs when a projectile is launched.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct ProjectileLaunchEvent {
     /// The ID of the projectile entity.
     pub entity_id: i32,

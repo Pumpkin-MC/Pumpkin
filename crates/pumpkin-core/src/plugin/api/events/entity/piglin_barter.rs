@@ -4,6 +4,7 @@ use pumpkin_macros::{Event, cancellable};
 /// An event that occurs when a piglin barters.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PiglinBarterEvent {
     /// The ID of the piglin entity.
     pub entity_id: i32,

@@ -1,5 +1,4 @@
-package pumpkin:plugin@0.2.1;
-
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface advancement {
     use text.{text-component};

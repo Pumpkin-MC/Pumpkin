@@ -173,6 +173,19 @@ impl ClientPlatform {
         })
     }
 
+    pub(crate) fn spawn_pending(&self) -> bool {
+        self.java()
+            .is_some_and(|client| client.spawn_pending.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn can_save_player_data(&self) -> bool {
+        let placement_finished = !self.spawn_pending()
+            || self
+                .java()
+                .is_some_and(|client| client.join_event.load() != java::JoinEventState::Pending);
+        placement_finished && self.should_persist_player_data()
+    }
+
     pub(crate) const fn should_persist_player_data(&self) -> bool {
         match self {
             Self::SimulatedPlayer(client) => client.persistent,
