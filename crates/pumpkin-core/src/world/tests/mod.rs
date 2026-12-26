@@ -2,6 +2,35 @@ mod late_peaceful_tests;
 mod tnt_bench;
 
 #[tokio::test]
+async fn shutdown_reports_save_and_storage_failures_together()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_world::chunk::ChunkData;
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let data = pumpkin_world::world_info::data_files::minecraft_data_dir(
+        &world.level.level_folder.dim_folder,
+    );
+    std::fs::create_dir_all(data.join("raids.dat"))?;
+
+    // A region callback cannot drain its own directory.
+    let pos = Vector2::new(0, 0);
+    world
+        .level
+        .insert_loaded_chunk(pos, ChunkData::empty_sync(0, 0));
+    world.level.maintain_regions().await?;
+    let regions = world.level.regions();
+    let route = regions.region_at(pos).ok_or("missing test region")?;
+    let session = regions.owner(route)?.begin(route).await?;
+    let error = session.context().scope(world.shutdown()).await.unwrap_err();
+    drop(session);
+    assert!(error.contains("Failed to save raids"), "{error}");
+    assert!(error.contains("active operation"), "{error}");
+    world.level.try_shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn std::error::Error>>
 {
     use crate::{
@@ -2643,8 +2672,16 @@ async fn watching_during_entity_unload_restores_mobs_once() -> Result<(), Box<dy
     let uuid = cow.get_entity().entity_uuid;
     world.spawn_entity_non_save(cow);
 
+    let chunk = world.level.get_entity_chunk(pos).await;
+    // Watch the chunk as soon as the unload selects it. A disk read can
+    // finish in one poll, so it cannot reliably pause the unload here.
+    let chunks = std::iter::once(pos).chain(std::iter::from_fn(|| {
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        assert!(world.activate_entity_chunk(&chunk).is_some());
+        None
+    }));
     let save = world.dimension_data_save_lock.lock().await;
-    let mut unload = std::pin::pin!(world.remove_entities_in_chunks([pos]));
+    let mut unload = std::pin::pin!(world.remove_entities_in_chunks(chunks));
     assert!(futures::poll!(&mut unload).is_pending());
     assert!(
         world
@@ -2654,16 +2691,6 @@ async fn watching_during_entity_unload_restores_mobs_once() -> Result<(), Box<dy
             .any(|e| e.get_entity().entity_uuid == uuid)
     );
     drop(save);
-
-    // Pause the unload at the first read of the uncached entity chunk.
-    assert!(futures::poll!(&mut unload).is_pending());
-    world.level.mark_chunks_as_newly_watched(&[pos]);
-    world.level.spawn_entity_generation(pos);
-    let chunk = world
-        .level
-        .get_entity_chunk_sync(&pos)
-        .ok_or("missing chunk")?;
-    world.activate_entity_chunk(&chunk);
     unload.await;
 
     assert!(
