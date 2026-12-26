@@ -8,6 +8,7 @@ use crate::{entity::player::Player, world::World};
 /// An event that occurs when multiple blocks are placed at once (e.g. bed, door).
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct BlockMultiPlaceEvent {
     pub player: Arc<Player>,
     pub world: Arc<World>,

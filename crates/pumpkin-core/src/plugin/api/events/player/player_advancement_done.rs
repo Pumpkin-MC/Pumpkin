@@ -7,6 +7,7 @@ use crate::entity::player::Player;
 /// An event that occurs when a player completes an advancement.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PlayerAdvancementDoneEvent {
     /// The player who completed the advancement.
     pub player: Arc<Player>,

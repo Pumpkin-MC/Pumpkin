@@ -8,6 +8,7 @@ use crate::{entity::EntityBase, world::World};
 /// An event that occurs when a dispenser shears an entity.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct BlockShearEntityEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,

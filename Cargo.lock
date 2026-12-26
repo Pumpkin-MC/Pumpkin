@@ -3053,6 +3053,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pumpkin-api-compiler"
+version = "0.3.1+26.4.1-26.70"
+dependencies = [
+ "heck",
+ "hex",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "syn 3.0.10",
+ "tempfile",
+ "toml",
+ "wit-bindgen-core",
+ "wit-component 0.264.0",
+ "wit-encoder",
+ "wit-parser 0.264.0",
+]
+
+[[package]]
 name = "pumpkin-api-macros"
 version = "0.3.1+26.4.1-26.70"
 dependencies = [
@@ -3101,6 +3122,7 @@ dependencies = [
  "indexmap",
  "md5",
  "proc-macro2",
+ "pumpkin-api-compiler",
  "pumpkin-nbt",
  "pumpkin-util",
  "quote",
@@ -3368,6 +3390,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "pumpkin-plugin-host"
+version = "0.3.1+26.4.1-26.70"
+dependencies = [
+ "bytes",
+ "postcard",
+ "pumpkin-config",
+ "pumpkin-core",
+ "pumpkin-data",
+ "pumpkin-inventory",
+ "pumpkin-macros",
+ "pumpkin-nbt",
+ "pumpkin-protocol",
+ "pumpkin-util",
+ "pumpkin-world",
+ "rand 0.10.5",
+ "ref-cast",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-serde-structured",
+ "uuid",
+]
+
+[[package]]
 name = "pumpkin-plugin-runtime"
 version = "0.3.1+26.4.1-26.70"
 dependencies = [
@@ -3459,30 +3509,28 @@ dependencies = [
  "flate2",
  "hex",
  "hyper",
- "postcard",
+ "pumpkin-api-compiler",
  "pumpkin-auth",
- "pumpkin-config",
  "pumpkin-core",
  "pumpkin-data",
  "pumpkin-inventory",
  "pumpkin-macros",
  "pumpkin-native-wit",
  "pumpkin-nbt",
+ "pumpkin-plugin-host",
  "pumpkin-plugin-runtime",
  "pumpkin-protocol",
  "pumpkin-util",
  "pumpkin-world",
  "rand 0.10.5",
+ "ref-cast",
  "rustc-hash",
  "serde",
  "serde_json",
- "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
- "time",
  "tokio",
  "tracing",
- "tracing-serde-structured",
  "uuid",
  "wasm-encoder 0.264.0",
  "wasmparser 0.264.0",
@@ -3692,6 +3740,26 @@ checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
 dependencies = [
  "libredox",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ref-cast"
+version = "1.0.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e440fb4e4b4147295338efb76001ab9e4efc0e5839df2c47fc5ac2381d365c3"
+dependencies = [
+ "ref-cast-impl",
+]
+
+[[package]]
+name = "ref-cast-impl"
+version = "1.0.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92ecd8964f8453721699a1ed72037b0db49ce2f5a5138486ee89bed6f67cdf3a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

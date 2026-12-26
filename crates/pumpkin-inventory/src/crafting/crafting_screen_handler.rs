@@ -1042,7 +1042,7 @@ pub fn match_crafting_recipe_with_id(
     let input_height = bottom_y + 1 - top_y;
 
     let dynamic = provider
-        .map(|provider| provider.get_dynamic_recipes())
+        .map(RecipeProvider::get_dynamic_recipes)
         .unwrap_or_default();
     for (recipe, id) in RECIPES_CRAFTING.iter().zip(CRAFTING_RECIPE_IDS) {
         if dynamic.iter().any(|recipe| recipe.recipe_id() == Some(*id)) {

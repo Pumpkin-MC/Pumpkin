@@ -59,6 +59,11 @@ impl ArrowPickup {
     }
 }
 
+type PiercedVictim = (
+    Arc<dyn EntityBase>,
+    Option<crate::world::loot::EntityPredicateSnapshot>,
+);
+
 pub struct ArrowEntity {
     pub entity: Entity,
     pub owner: ProjectileOwner,
@@ -69,14 +74,7 @@ pub struct ArrowEntity {
     pub pierce_level: AtomicU8,
     pub flight: ArrowFlight,
     pub weapon: RwLock<Option<ItemStack>>,
-    pierced_and_killed: Mutex<
-        Option<
-            Vec<(
-                Arc<dyn EntityBase>,
-                Option<crate::world::loot::EntityPredicateSnapshot>,
-            )>,
-        >,
-    >,
+    pierced_and_killed: Mutex<Option<Vec<PiercedVictim>>>,
     pub sound_event: AtomicCell<Sound>,
     /// Remaining ticks of Glowing applied by a spectral arrow (`Duration` in NBT).
     pub duration: AtomicI32,

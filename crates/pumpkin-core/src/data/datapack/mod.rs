@@ -2082,9 +2082,7 @@ fn load_pack_contents(
             }
         };
     }
-    let prefixes = if !pack_path.join("pack.mcmeta").exists() {
-        vec!["data/".to_owned()]
-    } else {
+    let prefixes = if pack_path.join("pack.mcmeta").exists() {
         match advancement_resources::read_metadata(pack_path)
             .map_err(|error| error.to_string())
             .and_then(|text| {
@@ -2102,6 +2100,8 @@ fn load_pack_contents(
                 return PackContentCounts::default();
             }
         }
+    } else {
+        vec!["data/".to_owned()]
     };
     let mut counts = PackContentCounts::default();
 

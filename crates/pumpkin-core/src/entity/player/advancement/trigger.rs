@@ -2684,7 +2684,7 @@ async fn queued_inventory_event_keeps_its_original_slot_counts()
         state.rebind(Arc::new(
             AdvancementDefinitions::new([(id.clone(), definition)].into()).into(),
         ));
-    }
+    };
     let apple = ItemStack::new(1, &Item::APPLE);
     player.inventory.set_slot(0, apple.clone());
     let snapshot = Player::inventory_advancement_snapshot(&player.inventory);
