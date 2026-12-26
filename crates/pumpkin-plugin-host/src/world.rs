@@ -1065,6 +1065,15 @@ impl WorldHandle {
                 .flatten()?
         };
 
+        self.include_custom_data(internal_pos, &mut nbt);
+        Some(nbt)
+    }
+
+    fn include_custom_data(
+        &self,
+        internal_pos: InternalBlockPos,
+        nbt: &mut pumpkin_nbt::NbtCompound,
+    ) {
         if !nbt.child_tags.contains_key("PumpkinCustomData")
             && let Some(custom_data) = self.0.custom_block_entity_data.get(&internal_pos)
         {
@@ -1073,8 +1082,6 @@ impl WorldHandle {
                 pumpkin_nbt::tag::NbtTag::Compound(custom_data.clone()),
             );
         }
-
-        Some(nbt)
     }
 }
 
@@ -2400,10 +2407,16 @@ impl WorldHandle {
         let mut remaining = MAX_BULK_NBT_BYTES;
         let mut entries = Vec::new();
         for (index, pos) in indices.into_iter().zip(positions) {
-            if !self.0.level.is_chunk_loaded(&pos.chunk_position()) {
-                return Err(format!("Chunk unloaded at index {index}"));
-            }
-            if let Some(data) = self.block_entity_data(pos.into()) {
+            let data = self
+                .0
+                .level
+                .read_chunk_sync(&pos.chunk_position(), |chunk| {
+                    let mut data = self.0.get_block_entity_nbt_in_chunk(chunk, &pos)?;
+                    self.include_custom_data(pos, &mut data);
+                    Some(data)
+                })
+                .ok_or_else(|| format!("Chunk unloaded at index {index}"))?;
+            if let Some(data) = data {
                 let nbt = pumpkin_nbt::Nbt::from(data)
                     .try_write_unnamed()
                     .map_err(|e| e.to_string())?;

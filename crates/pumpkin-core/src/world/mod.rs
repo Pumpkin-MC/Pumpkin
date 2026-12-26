@@ -2135,49 +2135,97 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = changes;
     }
 
-    fn send_water_layer(client: &BedrockClient, pos: BlockPos, state: BlockStateId) {
-        let packet = CUpdateBlock::with_layer(
+    fn water_layer_packet(pos: BlockPos, state: BlockStateId) -> CUpdateBlock {
+        CUpdateBlock::with_layer(
             pos,
             BlockState::to_be_network_id(bedrock_water_state(state)),
             1,
-        );
-        if let Ok(data) = client.serialize_packet(&packet) {
-            client.try_enqueue_packet(data);
-        }
+        )
     }
 
-    pub fn send_block_preview(player: &Player, pos: BlockPos, state: BlockStateId) {
-        player.send_block_change(pos, state.as_u16());
-        if let ClientPlatform::Bedrock(client) = player.client.as_ref() {
-            Self::send_water_layer(client, pos, state);
-        }
-    }
-
-    /// Restore client-visible data after the block state has been sent to this player.
-    pub fn send_block_entity_to_player(&self, player: &Player, pos: BlockPos, state: BlockStateId) {
-        let block = state.to_block();
-        if !block.has_block_entity() {
-            return;
-        }
-        let entity = self
-            .get_block_entity(&pos)
-            .filter(|e| e.get_id() == u32::from(block.block_entity_type));
+    /// Queue one preview section against the same chunk lifetime as the captured world.
+    pub fn send_block_preview(
+        &self,
+        player: &Player,
+        epoch: u32,
+        section: &[(BlockPos, BlockStateId)],
+        restore_entities: bool,
+    ) -> bool {
+        let lock_current = || {
+            let sender = player
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (player.chunk_send_epoch.load(Ordering::Relaxed) == epoch
+                && std::ptr::eq(self, player.world().as_ref())
+                && !player.client.closed())
+            .then_some(sender)
+        };
+        let entity_at = |pos: &BlockPos, state: BlockStateId| {
+            self.get_block_entity(pos)
+                .filter(|e| e.get_id() == u32::from(state.to_block().block_entity_type))
+        };
         match player.client.as_ref() {
-            ClientPlatform::SimulatedPlayer(_) => {}
-            ClientPlatform::Java(_) => {
-                if let Some(packet) =
-                    entity.and_then(|e| Self::block_entity_update_packet(pos, e.as_ref()))
-                {
-                    player.try_send_client_packet(&packet);
+            ClientPlatform::SimulatedPlayer(_) => true,
+            ClientPlatform::Java(client) => {
+                // Java runs packet observers on the writer, in queue order.
+                let enqueue = |packet| {
+                    let Some(_sender) = lock_current() else {
+                        return false;
+                    };
+                    client.try_enqueue_packet_data(packet)
+                };
+                let packet = match section {
+                    [] => return true,
+                    [(pos, state)] => client.serialize_packet(&CBlockUpdate::new(
+                        *pos,
+                        i32::from(state.as_u16()).into(),
+                    )),
+                    _ => client.serialize_packet(&CMultiBlockUpdate::new(section)),
+                };
+                if !packet.is_ok_and(enqueue) {
+                    return false;
                 }
+                !restore_entities
+                    || section.iter().all(|&(pos, state)| {
+                        if !state.to_block().has_block_entity() {
+                            return true;
+                        }
+                        entity_at(&pos, state)
+                            .and_then(|e| Self::block_entity_update_packet(pos, e.as_ref()))
+                            .is_none_or(|packet| {
+                                client.serialize_packet(&packet).is_ok_and(enqueue)
+                            })
+                    })
             }
             ClientPlatform::Bedrock(client) => {
-                if let Some(data) = bedrock_chest_block_actor(state, pos)
-                    .or_else(|| entity?.bedrock_block_actor_data(state))
-                    && let Ok(packet) = client.serialize_packet(&CBlockActorData::new(pos, data))
-                {
-                    client.try_enqueue_packet(packet);
+                // Bedrock observers can transfer the player synchronously before enqueue.
+                let enqueue = |packet| {
+                    client.try_enqueue_packet_data_filtering(packet, |_| lock_current(), |_| None)
+                };
+                for &(pos, state) in section {
+                    let block = CUpdateBlock::new(pos, BlockState::to_be_network_id(state));
+                    if !client.serialize_packet(&block).is_ok_and(enqueue)
+                        || !client
+                            .serialize_packet(&Self::water_layer_packet(pos, state))
+                            .is_ok_and(enqueue)
+                    {
+                        return false;
+                    }
                 }
+                !restore_entities
+                    || section.iter().all(|&(pos, state)| {
+                        if !state.to_block().has_block_entity() {
+                            return true;
+                        }
+                        bedrock_chest_block_actor(state, pos)
+                            .or_else(|| entity_at(&pos, state)?.bedrock_block_actor_data(state))
+                            .is_none_or(|data| {
+                                client
+                                    .serialize_packet(&CBlockActorData::new(pos, data))
+                                    .is_ok_and(enqueue)
+                            })
+                    })
             }
         }
     }
@@ -2259,7 +2307,10 @@ impl World {
                 for player in players.iter().filter(in_range) {
                     if let ClientPlatform::Bedrock(client) = player.client.as_ref() {
                         for (block_pos, block_state_id) in updates {
-                            Self::send_water_layer(client, *block_pos, *block_state_id);
+                            let packet = Self::water_layer_packet(*block_pos, *block_state_id);
+                            if let Ok(data) = client.serialize_packet(&packet) {
+                                client.try_enqueue_packet(data);
+                            }
                         }
                     }
                 }
@@ -6659,11 +6710,11 @@ impl World {
             return false;
         };
         // Match write_block_state_checked's lock order through the whole replacement.
-        let installed = chunk.section.with_blocks(|sections| {
+        let replaced = chunk.section.with_blocks(|sections| {
             if sections.get(y / CHUNK_WIDTH).is_none_or(|section| {
                 section.get(relative.x as usize, y % CHUNK_WIDTH, relative.z as usize) != state
             }) {
-                return false;
+                return None;
             }
             let mut pending = chunk
                 .pending_block_entities
@@ -6674,7 +6725,7 @@ impl World {
                 .get(&pos)
                 .is_some_and(|current| current.resource_location() != entity.resource_location())
             {
-                return false;
+                return None;
             }
             if let Some(data) = nbt
                 .get_compound("PumpkinCustomData")
@@ -6684,8 +6735,8 @@ impl World {
             } else {
                 self.custom_block_entity_data.remove(&pos);
             }
-            pending.insert(pos, nbt);
-            live.insert(pos, entity.clone());
+            let saved = pending.insert(pos, nbt);
+            let previous = live.insert(pos, entity.clone());
             self.track_ticking_block_entity(chunk_pos, pos, entity);
             if MovingBlocks::is_moving_block(entity.as_ref()) {
                 self.moving_blocks.track(pos);
@@ -6694,16 +6745,36 @@ impl World {
                 .block_entity_snapshot_revision
                 .fetch_add(1, Ordering::Release);
             chunk.mark_dirty(true);
-            true
+            Some((previous, saved))
         });
         drop(chunk);
-        if installed {
-            self.pending_block_entity_migrations.push(chunk_pos);
-            self.close_container_screens_at(&pos);
-            self.broadcast_added_block_entity(entity.as_ref(), state);
-            self.update_neighbour_for_output_signal(&pos, state.to_block());
+        let Some((previous, saved)) = replaced else {
+            return false;
+        };
+
+        self.pending_block_entity_migrations.push(chunk_pos);
+        entity.on_nbt_loaded(self, previous.as_deref());
+        if let Some(command) = entity.as_any().downcast_ref::<CommandBlockEntity>() {
+            let was_auto = previous
+                .as_ref()
+                .and_then(|old| old.as_any().downcast_ref::<CommandBlockEntity>())
+                .map_or_else(
+                    || {
+                        saved
+                            .as_ref()
+                            .and_then(|tag| tag.get_numeric_byte("auto"))
+                            .is_some_and(|v| v != 0)
+                    },
+                    |old| old.auto.load(Ordering::Relaxed),
+                );
+            crate::block::blocks::command::CommandBlock::schedule_auto_if_needed(
+                self, command, &pos, was_auto,
+            );
         }
-        installed
+        self.close_container_screens_at(&pos);
+        self.broadcast_added_block_entity(entity.as_ref(), state);
+        self.update_neighbour_for_output_signal(&pos, state.to_block());
+        true
     }
 
     pub fn add_block_entity(&self, block_entity: Arc<dyn BlockEntity>) {

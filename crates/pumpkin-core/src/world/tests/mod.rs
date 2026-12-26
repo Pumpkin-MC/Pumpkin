@@ -299,7 +299,7 @@ async fn tab_list_cleanup_keeps_a_reconnected_players_entry()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_block_preview_updates_and_clears_the_water_layer()
 -> Result<(), Box<dyn std::error::Error>> {
-    use super::{CUpdateBlock, World};
+    use super::CUpdateBlock;
     use crate::{
         entity::player::Player,
         net::{
@@ -331,7 +331,7 @@ async fn bedrock_block_preview_updates_and_clears_the_water_layer()
         .set_waterlogged(true)
         .ok_or("expected waterloggable slab")?;
     for (state, fluid) in [(wet, Block::WATER), (dry, Block::AIR)] {
-        World::send_block_preview(&player, pos, state.id);
+        assert!(world.send_block_preview(&player, 0, &[(pos, state.id)], false));
         assert_eq!(
             test_packets(&client).await,
             [
@@ -347,6 +347,9 @@ async fn bedrock_block_preview_updates_and_clears_the_water_layer()
             ]
         );
     }
+    player.change_world_chunks(&world.level, &world);
+    assert!(!world.send_block_preview(&player, 0, &[(pos, wet.id)], true));
+    assert!(test_packets(&client).await.is_empty());
     Ok(())
 }
 
@@ -2956,6 +2959,81 @@ fn set_test_ticket(world: &super::World, chunk_pos: Vector2<i32>, add: bool) {
         loading.remove_ticket(chunk_pos, ChunkLoading::FULL_CHUNK_LEVEL);
     }
     loading.send_change();
+}
+
+#[tokio::test]
+async fn restoring_structure_nbt_updates_the_block_mode() {
+    use crate::block::entities::{BlockEntity, structure_block::StructureBlockBlockEntity};
+    use pumpkin_data::{
+        block_properties::{StructureBlockLikeProperties, StructureblockMode},
+        dimension::Dimension,
+    };
+    use pumpkin_world::chunk::ChunkData;
+
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let pos = BlockPos::new(3, 64, 8);
+    let chunk = ChunkData::empty_sync(0, 0);
+    let mut props =
+        StructureBlockLikeProperties::from_state_id(Block::STRUCTURE_BLOCK.default_state.id);
+    props.mode = StructureblockMode::Load;
+    let state = props.to_state_id(&Block::STRUCTURE_BLOCK);
+    chunk.set_block_absolute_y(3, 64, 8, state);
+    world
+        .level
+        .insert_loaded_chunk(pos.chunk_position(), chunk.clone());
+    let entity: Arc<dyn BlockEntity> = Arc::new(StructureBlockBlockEntity::new_with_mode(
+        pos,
+        StructureblockMode::Save,
+    ));
+    let mut nbt = NbtCompound::new();
+    entity.write_internal(&mut nbt);
+    assert!(world.restore_block_entity_if_unchanged(&Arc::downgrade(&chunk), state, &entity, nbt));
+    assert_eq!(
+        StructureBlockBlockEntity::mode_from_block_state(world.get_block_state_id(&pos)),
+        Some(StructureblockMode::Save)
+    );
+}
+
+#[tokio::test]
+async fn restoring_auto_command_blocks_schedules_only_newly_enabled_blocks() {
+    use crate::block::entities::{BlockEntity, command_block::CommandBlockEntity};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_world::chunk::ChunkData;
+
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let chunk = ChunkData::empty_sync(0, 0);
+    world
+        .level
+        .insert_loaded_chunk(Vector2::new(0, 0), chunk.clone());
+    let block = &Block::REPEATING_COMMAND_BLOCK;
+    let state = block.default_state.id;
+    for (x, live, was_auto) in [
+        (1, true, false),
+        (2, true, true),
+        (3, false, false),
+        (4, false, true),
+    ] {
+        let pos = BlockPos::new(x, 64, 8);
+        chunk.set_block_absolute_y(x as usize, 64, 8, state);
+        let mut nbt = NbtCompound::new();
+        nbt.put_bool("auto", was_auto);
+        if live {
+            world.add_block_entity(Arc::new(CommandBlockEntity::from_nbt(&nbt, pos)));
+        } else {
+            world.add_block_entity_nbt(pos, &nbt);
+        }
+        nbt.put_bool("auto", true);
+        let entity: Arc<dyn BlockEntity> = Arc::new(CommandBlockEntity::from_nbt(&nbt, pos));
+        assert!(world.restore_block_entity_if_unchanged(
+            &Arc::downgrade(&chunk),
+            state,
+            &entity,
+            nbt
+        ));
+        assert_eq!(world.is_block_tick_scheduled(&pos, block), !was_auto);
+    }
 }
 
 #[tokio::test]
