@@ -3,18 +3,7 @@ use crate::entity::mob::Mob;
 use crossbeam::atomic::AtomicCell;
 use std::any::TypeId;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BorrowKind {
-    Callback,
-    Reach,
-}
-
-struct GoalSlot {
-    value: Option<PrioritizedGoal>,
-    borrowed: Option<BorrowKind>,
-}
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 struct RegisteredGoal {
     type_id: TypeId,
@@ -22,8 +11,8 @@ struct RegisteredGoal {
     registered: AtomicBool,
     running: AtomicBool,
     controls: AtomicCell<Controls>,
-    goal: Mutex<GoalSlot>,
-    available: Condvar,
+    // A callback takes the goal out so it can remove itself without deadlocking.
+    goal: Mutex<Option<PrioritizedGoal>>,
 }
 
 struct BorrowedGoal<'a> {
@@ -33,14 +22,11 @@ struct BorrowedGoal<'a> {
 
 impl Drop for BorrowedGoal<'_> {
     fn drop(&mut self) {
-        let mut slot = self
+        *self
             .entry
             .goal
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        slot.value = self.value.take();
-        slot.borrowed = None;
-        self.entry.available.notify_all();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = self.value.take();
     }
 }
 
@@ -49,59 +35,43 @@ impl RegisteredGoal {
         self.registered.load(Relaxed) && self.running.load(Relaxed)
     }
 
-    fn borrow(&self, kind: BorrowKind) -> Option<BorrowedGoal<'_>> {
-        let mut slot = if kind == BorrowKind::Reach {
-            match self.goal.try_lock() {
-                Ok(slot) => slot,
-                Err(TryLockError::Poisoned(error)) => error.into_inner(),
-                Err(TryLockError::WouldBlock) => return None,
-            }
-        } else {
-            self.goal
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+    // The selector runs one callback at a time. A reach check can read the
+    // goal in place, but must fall back if a callback already took it.
+    fn tick_reach(&self, mob: &dyn Mob) -> Option<GoalReach> {
+        let slot = match self.goal.try_lock() {
+            Ok(slot) => slot,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
         };
-        while slot.borrowed.is_some() {
-            if kind == BorrowKind::Reach {
-                return None;
-            }
-            slot = self
-                .available
-                .wait(slot)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
+        let goal = slot.as_ref()?;
         if !self.registered.load(Relaxed) {
             return None;
         }
-        let value = slot.value.take()?;
-        slot.borrowed = Some(kind);
-        Some(BorrowedGoal {
-            entry: self,
-            value: Some(value),
-        })
+        goal.tick_reach(mob, goal.running)
     }
 
-    fn finish_retirement(&self, mob: &dyn Mob) {
+    fn borrow(&self) -> Option<BorrowedGoal<'_>> {
         let mut slot = self
             .goal
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        loop {
-            match slot.borrowed {
-                // The gameplay callback completes its own stop after returning.
-                Some(BorrowKind::Callback) => return,
-                // Reporting must not invoke gameplay callbacks, including stop.
-                Some(BorrowKind::Reach) => {
-                    slot = self
-                        .available
-                        .wait(slot)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                }
-                None => break,
-            }
+        if !self.registered.load(Relaxed) {
+            return None;
         }
-        let retired = slot.value.take();
-        drop(slot);
+        Some(BorrowedGoal {
+            entry: self,
+            value: Some(slot.take()?),
+        })
+    }
+
+    fn finish_retirement(&self, mob: &dyn Mob) {
+        // A reach check releases the lock before this thread runs stop. An
+        // in-flight callback returns the goal and finishes its own retirement.
+        let retired = self
+            .goal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         if let Some(mut goal) = retired {
             goal.stop(mob);
         }
@@ -139,18 +109,15 @@ pub struct GoalSelector {
 impl GoalSelector {
     pub fn add_goal<G: Goal + 'static>(&self, priority: u8, goal: Box<G>) {
         let goal = PrioritizedGoal::new(TypeId::of::<G>(), priority, goal);
-        Arc::make_mut(&mut Self::lock(self).goals).push(Arc::new(RegisteredGoal {
+        let entry = Arc::new(RegisteredGoal {
             type_id: goal.type_id,
             priority,
             registered: AtomicBool::new(true),
             running: AtomicBool::new(false),
             controls: AtomicCell::new(goal.controls()),
-            goal: Mutex::new(GoalSlot {
-                value: Some(goal),
-                borrowed: None,
-            }),
-            available: Condvar::new(),
-        }));
+            goal: Mutex::new(Some(goal)),
+        });
+        Arc::make_mut(&mut Self::lock(self).goals).push(entry);
     }
 
     pub fn remove_goal<G: Goal + 'static>(&self, mob: &dyn Mob) {
@@ -209,26 +176,25 @@ impl GoalSelector {
         Self::lock(selector).goals.clone()
     }
 
-    /// Adds the reach of every registered goal; `None` if one is unaudited or busy.
+    /// Adds every goal's reach. Discard the result if a goal is busy, unaudited
+    /// or the selector's registrations change during the scan.
     pub(in crate::entity) fn tick_reach(
         selector: &Self,
         mob: &dyn Mob,
         reach: &mut GoalReach,
     ) -> Option<()> {
-        for entry in Self::snapshot(selector).iter() {
-            if !entry.registered.load(Relaxed) {
-                continue;
+        let entries = {
+            let registry = Self::lock(selector);
+            if registry.goals.is_empty() {
+                return Some(());
             }
-            let borrowed = entry.borrow(BorrowKind::Reach)?;
-            let goal = borrowed.value.as_ref()?;
-            let report = goal.tick_reach(mob, goal.running);
-            drop(borrowed);
-            if !entry.registered.load(Relaxed) {
-                return None;
-            }
-            reach.add(report?);
+            registry.goals.clone()
+        };
+        for entry in entries.iter() {
+            reach.add(entry.tick_reach(mob)?);
         }
-        Some(())
+        // Arc::make_mut replaces the list on any edit while we hold this snapshot.
+        Arc::ptr_eq(&entries, &Self::lock(selector).goals).then_some(())
     }
 
     fn candidate(entry: &RegisteredGoal, disabled: Controls) -> bool {
@@ -246,7 +212,7 @@ impl GoalSelector {
         running: Option<bool>,
         callback: impl FnOnce(&mut PrioritizedGoal) -> R,
     ) -> Option<R> {
-        let Some(mut borrowed) = entry.borrow(BorrowKind::Callback) else {
+        let Some(mut borrowed) = entry.borrow() else {
             if !entry.registered.load(Relaxed) {
                 entry.finish_retirement(mob);
             }
@@ -787,9 +753,7 @@ mod tests {
             mob.0.add_goal(0, count_goal(counts.clone()));
             mob.0.server_ai_step(&mob, &mob);
             let entry = GoalSelector::lock(&mob.0.goals_selector).goals[0].clone();
-            let borrowed = entry
-                .borrow(BorrowKind::Callback)
-                .ok_or("goal was not available")?;
+            let borrowed = entry.borrow().ok_or("goal was not available")?;
             // Retire while the payload is borrowed, as when clear races callback entry.
             mob.0.clear_ai_goals(&mob);
             drop(borrowed);
@@ -844,6 +808,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn registering_a_goal_during_a_reach_check_invalidates_the_report()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let (world, mob) = probe(&folder);
+        let selector = &mob.0.goals_selector;
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        mob.0.add_goal(
+            0,
+            BlockingReachGoal {
+                entered: entered_tx,
+                resume: Mutex::new(resume_rx),
+                stopped_on: Arc::default(),
+            },
+        );
+        std::thread::scope(|scope| -> Result<(), Box<dyn std::error::Error>> {
+            let report =
+                scope.spawn(|| GoalSelector::tick_reach(selector, &mob, &mut GoalReach::default()));
+            entered_rx.recv_timeout(std::time::Duration::from_secs(5))?;
+            assert!(GoalSelector::tick_reach(selector, &mob, &mut GoalReach::default()).is_none());
+            mob.0.add_goal(1, count_goal(Arc::default()));
+            resume_tx.send(())?;
+            assert!(matches!(report.join(), Ok(None)));
+            Ok(())
+        })?;
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    struct LinkedGoal(i32);
+
+    impl Goal for LinkedGoal {
+        fn can_start(&mut self, _mob: &dyn Mob) -> bool {
+            true
+        }
+
+        fn tick_reach(&self, _mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+            Some(GoalReach {
+                links: if running { vec![self.0] } else { Vec::new() },
+                ..GoalReach::default()
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn reach_checks_use_current_goal_links_and_fall_back_during_callbacks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let (world, mob) = probe(&folder);
+        let selector = &mob.0.goals_selector;
+        mob.0.add_goal(0, LinkedGoal(7));
+        mob.0.add_goal(1, LinkedGoal(11));
+        let report = || {
+            let mut reach = GoalReach::default();
+            GoalSelector::tick_reach(selector, &mob, &mut reach)?;
+            Some(reach.links)
+        };
+        assert_eq!(report(), Some(Vec::new()));
+        GoalSelector::tick(selector, &mob);
+        assert_eq!(report(), Some(vec![7, 11]));
+        let entry = &GoalSelector::snapshot(selector)[0];
+        GoalSelector::call(selector, entry, &mob, None, |_| {
+            assert_eq!(report(), None);
+        })
+        .ok_or("goal callback did not run")?;
+        assert_eq!(report(), Some(vec![7, 11]));
+        mob.0.clear_ai_goals(&mob);
+        assert_eq!(report(), Some(Vec::new()));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn clearing_a_reported_goal_stops_it_on_the_removing_thread()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
@@ -873,7 +910,7 @@ mod tests {
                 std::thread::yield_now();
             }
             resume_tx.send(())?;
-            assert!(report.join().is_ok());
+            assert!(matches!(report.join(), Ok(None)));
             assert!(clear.join().is_ok());
             assert_eq!(
                 *stopped_on

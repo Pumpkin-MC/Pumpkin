@@ -143,7 +143,13 @@ impl GoalReach {
         self.players = self.players.max(other.players);
         self.speed = self.speed.max(other.speed);
         self.changes_blocks |= other.changes_blocks;
-        self.links.extend(other.links);
+        if !other.links.is_empty() {
+            if self.links.is_empty() {
+                self.links = other.links;
+            } else {
+                self.links.extend(other.links);
+            }
+        }
     }
 }
 
