@@ -19,7 +19,7 @@ use pumpkin_core::{
             advancement::{AdvancementAward, PlayerAdvancement},
         },
     },
-    net::ClientPlatform,
+    net::{ClientPlatform, java::play::interact::use_on_entity},
     plugin::{
         api::{
             events::{
@@ -1814,6 +1814,24 @@ impl Player {
     #[api(blocking)]
     pub fn swing_hand(&self, hand: Hand) {
         self.0.swing_hand(hand, true);
+    }
+
+    /// Uses the item in `hand` on `target`, as a right click on it would, without checking
+    /// reach. `at` is the clicked point relative to the target's position.
+    /// Spectators can't use items.
+    #[api(blocking, since = "0.3.0")]
+    pub fn use_on_entity(
+        &self,
+        ctx: &HostContext<'_>,
+        target: &Entity,
+        hand: Hand,
+        at: Option<Position>,
+    ) -> HostResult<()> {
+        let server = ctx.require_server()?;
+        if self.0.gamemode.load() != GameMode::Spectator {
+            use_on_entity(&self.0, target, hand, at.map(Into::into), server);
+        }
+        Ok(())
     }
 
     /// Sets the player's velocity / motion vector.
