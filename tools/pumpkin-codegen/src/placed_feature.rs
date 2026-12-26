@@ -26,7 +26,7 @@ fn load_placed_features() -> BTreeMap<String, Value> {
     map
 }
 
-/// Reads placed_feature files from 26.3 datapack and emits the complete `PlacedFeature` enum `TokenStream`.
+/// Reads placed_feature files from 26.4 datapack and emits the complete `PlacedFeature` enum `TokenStream`.
 pub fn build_enum() -> TokenStream {
     let json = load_placed_features();
 
@@ -83,7 +83,7 @@ pub fn build_enum() -> TokenStream {
     }
 }
 
-/// Reads placed_feature files from 26.3 datapack and emits the complete `build_placed_features()` function `TokenStream`.
+/// Reads placed_feature files from 26.4 datapack and emits the complete `build_placed_features()` function `TokenStream`.
 pub fn build() -> TokenStream {
     let json = load_placed_features();
 
@@ -107,7 +107,7 @@ pub fn build() -> TokenStream {
                 MatchingBlockTagPredicate, MatchingBlocksBlockPredicate, MatchingBlocksWrapper,
                 MatchingFluidsBlockPredicate, NotBlockPredicate, OffsetBlocksBlockPredicate,
                 ReplaceableBlockPredicate, SolidBlockPredicate, WouldSurviveBlockPredicate,
-                HeightRangeBlockPredicate,
+                HeightRangeBlockPredicate, BelowHeightmapBlockPredicate,
             };
             use crate::generation::height_provider::{
                 HeightProvider, TrapezoidHeightProvider, UniformHeightProvider,
@@ -401,10 +401,20 @@ pub fn value_to_block_predicate(v: &Value) -> TokenStream {
         "minecraft:matching_fluids" => {
             let offset = value_to_offset_predicate(&v["offset"]);
             let fluids = value_to_matching_blocks_wrapper(&v["fluids"]);
+            let source = match v["state"]["source"].as_str() {
+                Some(value) => {
+                    let value = value
+                        .parse::<bool>()
+                        .expect("Invalid fluid source predicate");
+                    quote! { Some(#value) }
+                }
+                None => quote! { None },
+            };
             quote! {
                 BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                     offset: #offset,
                     fluids: #fluids,
+                    source: #source,
                 })
             }
         }
@@ -493,6 +503,15 @@ pub fn value_to_block_predicate(v: &Value) -> TokenStream {
                 BlockPredicate::HeightRange(HeightRangeBlockPredicate {
                     min_inclusive: #min,
                     max_inclusive: #max,
+                })
+            }
+        }
+        "minecraft:below_heightmap" => {
+            let heightmap =
+                value_to_height_map(v["heightmap"].as_str().unwrap_or("MOTION_BLOCKING"));
+            quote! {
+                BlockPredicate::BelowHeightmap(BelowHeightmapBlockPredicate {
+                    heightmap: #heightmap,
                 })
             }
         }

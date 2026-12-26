@@ -54,11 +54,12 @@ pub struct PillagerEntity {
     pub mob_entity: MobEntity,
     pub raider_data: RaiderData,
     pub is_charging_crossbow: AtomicBool,
-    pub inventory: Mutex<Vec<ItemStack>>,
+    pub inventory: Mutex<[ItemStack; Self::INVENTORY_SIZE]>,
 }
 
 impl PillagerEntity {
     pub const INVENTORY_SIZE: usize = 5;
+    pub const INVENTORY_SLOT_OFFSET: usize = 300;
 
     #[must_use]
     pub fn new(entity: Entity) -> Arc<Self> {
@@ -66,7 +67,7 @@ impl PillagerEntity {
             mob_entity: MobEntity::new(entity),
             raider_data: RaiderData::default(),
             is_charging_crossbow: AtomicBool::new(false),
-            inventory: Mutex::new(Vec::new()),
+            inventory: Mutex::new(std::array::from_fn(|_| ItemStack::EMPTY.clone())),
         });
         mob_arc.mob_entity.set_can_pick_up_loot(true);
 
@@ -131,17 +132,38 @@ impl PillagerEntity {
             .set_synced_data(tracked_data::pillager::IS_CHARGING_CROSSBOW, is_charging);
     }
 
-    pub fn add_to_inventory(&self, item: ItemStack) -> Option<ItemStack> {
+    pub fn add_to_inventory(&self, mut item: ItemStack) -> Option<ItemStack> {
+        if item.is_empty() {
+            return None;
+        }
         let mut inv = self
             .inventory
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if inv.len() < Self::INVENTORY_SIZE {
-            inv.push(item);
-            None
-        } else {
-            Some(item)
+        for slot in inv.iter_mut() {
+            if !slot.is_empty() && slot.are_items_and_components_equal(&item) {
+                let space = slot.get_max_stack_size().saturating_sub(slot.item_count);
+                let transfer = space.min(item.item_count);
+                slot.item_count += transfer;
+                item.item_count -= transfer;
+                if item.is_empty() {
+                    return None;
+                }
+            }
         }
+        for slot in inv.iter_mut() {
+            if slot.is_empty() {
+                let transfer = item.item_count.min(item.get_max_stack_size());
+                let mut placed = item.clone();
+                placed.item_count = transfer;
+                *slot = placed;
+                item.item_count -= transfer;
+                if item.is_empty() {
+                    return None;
+                }
+            }
+        }
+        Some(item)
     }
 
     pub fn drop_inventory(&self) {
@@ -150,7 +172,7 @@ impl PillagerEntity {
                 .inventory
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *inv)
+            std::mem::replace(&mut *inv, std::array::from_fn(|_| ItemStack::EMPTY.clone()))
         };
         let entity = &self.mob_entity.living_entity.entity;
         for item in items {
@@ -218,13 +240,6 @@ impl Mob for PillagerEntity {
         }
     }
 
-    fn remove_when_far_away(&self, distance_sq: f64) -> bool {
-        if self.has_active_raid() {
-            return false;
-        }
-        !self.is_patrolling() || distance_sq > 16_384.0
-    }
-
     fn get_ambient_sound(&self) -> Option<Sound> {
         Some(Sound::EntityPillagerAmbient)
     }
@@ -261,6 +276,9 @@ impl Mob for PillagerEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         if stack.item.has_tag(&tag::Item::MINECRAFT_BANNERS) {
+            if super::raider::try_pick_up_raid_banner(self, item) {
+                return;
+            }
             equipment::pick_up_item_as_equipment(self, item);
             return;
         }
@@ -279,6 +297,31 @@ impl Mob for PillagerEntity {
 
     fn get_mob_entity(&self) -> &MobEntity {
         &self.mob_entity
+    }
+
+    fn can_use_non_melee_weapon(&self, stack: &ItemStack) -> bool {
+        stack.item == &Item::CROSSBOW
+    }
+
+    fn get_preferred_weapon_type(&self) -> Option<&'static tag::Tag> {
+        Some(&tag::Item::MINECRAFT_PILLAGER_PREFERRED_WEAPONS)
+    }
+
+    fn set_inventory_slot(&self, slot: usize, mut stack: ItemStack) -> bool {
+        let Some(index) = slot.checked_sub(Self::INVENTORY_SLOT_OFFSET) else {
+            return false;
+        };
+        if !stack.is_empty() {
+            stack.item_count = stack.item_count.min(stack.get_max_stack_size());
+        }
+        let mut inv = self
+            .inventory
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inv.get_mut(index).is_some_and(|slot_ref| {
+            *slot_ref = stack;
+            true
+        })
     }
 
     fn as_patrolling_monster(&self) -> Option<&dyn PatrollingMonster> {
@@ -304,16 +347,16 @@ impl Mob for PillagerEntity {
             .inventory
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !inv.is_empty() {
-            let mut items_tag = Vec::new();
-            for item in inv.iter() {
-                if let Some(item_nbt) = item.to_nbt() {
-                    items_tag.push(NbtTag::Compound(item_nbt));
-                }
+        let mut items_tag = Vec::new();
+        for item in inv.iter() {
+            if !item.is_empty()
+                && let Some(item_nbt) = item.to_nbt()
+            {
+                items_tag.push(NbtTag::Compound(item_nbt));
             }
-            if !items_tag.is_empty() {
-                nbt.put_list("Inventory", items_tag);
-            }
+        }
+        if !items_tag.is_empty() {
+            nbt.put_list("Inventory", items_tag);
         }
     }
 
@@ -321,16 +364,20 @@ impl Mob for PillagerEntity {
         self.read_raider_nbt(nbt);
 
         if let Some(inv_list) = nbt.get_list("Inventory") {
-            let mut inv = self
-                .inventory
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            inv.clear();
-            for tag in inv_list.iter().take(Self::INVENTORY_SIZE) {
+            {
+                let mut inv = self
+                    .inventory
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for slot in inv.iter_mut() {
+                    *slot = ItemStack::EMPTY.clone();
+                }
+            }
+            for tag in inv_list.iter().take(64) {
                 if let Some(compound) = tag.extract_compound()
                     && let Some(stack) = ItemStack::read_item_stack(compound)
                 {
-                    inv.push(stack);
+                    self.add_to_inventory(stack);
                 }
             }
         }

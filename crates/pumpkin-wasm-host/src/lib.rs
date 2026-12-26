@@ -1,33 +1,73 @@
-#![deny(clippy::unwrap_used)]
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::significant_drop_in_scrutinee)]
-// Not warn event sending macros
-#![allow(unused_labels, deprecated)]
+// Generated api_host.rs helpers and event macros
+#![allow(
+    unused_labels,
+    deprecated,
+    clippy::match_same_arms,
+    clippy::redundant_closure,
+    clippy::useless_conversion
+)]
 
 use std::{any::Any, path::Path, sync::Arc};
 
-use pumpkin_core::server::Server;
-use pumpkin_wasm_host_common::{
-    concurrent_store::{LegacySyncReentry, TokioSpawner},
-    plugin::WasmPlugin,
-    scheduler::TaskScheduler,
-    signature::is_wasm_signed,
-};
 use runtime::PluginRuntime;
 use tracing::warn;
 
-use pumpkin_core::plugin::{
-    Context, Plugin, PluginFuture,
-    loader::{LoaderError, PluginLoadFuture, PluginLoader, PluginUnloadFuture},
+use crate::{
+    concurrent_store::{LegacyGuestScope, LegacySyncReentry, TokioSpawner},
+    plugin::{PluginInitError, WasmPlugin},
+    scheduler::TaskScheduler,
+    signature::is_wasm_signed,
+    state::{FromResource, PluginHostState},
+};
+use pumpkin_core::{
+    plugin::{
+        Context, Plugin as CorePlugin, PluginFuture, PluginMetadata,
+        loader::{
+            HashedPluginData, LoaderError, PluginLoadFuture, PluginLoader, PluginUnloadFuture,
+        },
+    },
+    server::Server,
 };
 
+use crate::bindings::PluginPre;
+pub use crate::bindings::pumpkin;
+
+use wasmtime::component::{Accessor, HasSelf, InstancePre, Linker, Resource};
+use wasmtime::{Engine, Store};
+
+pub mod args;
+mod bindings;
+pub mod commands;
+pub mod common;
+pub mod concurrent_store;
+pub mod context;
+pub mod enchantment;
+pub mod entity;
+pub mod events;
+pub mod gametest;
+pub mod generated_packets;
+pub mod item_stack;
+pub mod living_entity;
+pub use pumpkin_plugin_host::logging;
+pub mod mob;
+pub mod player;
+pub mod plugin;
 mod runtime;
-mod scheduler;
+pub mod scheduler;
+pub mod signature;
+pub mod state;
+pub mod uuid;
+pub mod world;
+pub mod worldgen_worker;
+
+include!(concat!(env!("OUT_DIR"), "/api_host.rs"));
 
 /// The plugin handed to the plugin manager for a loaded wasm plugin.
 struct WasmPluginHandle(Arc<WasmPlugin>);
 
-impl Plugin for WasmPluginHandle {
+impl CorePlugin for WasmPluginHandle {
     fn on_load(&self, context: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
         Box::pin(async move {
             runtime::on_load(&self.0, context)
@@ -148,7 +188,7 @@ impl PluginLoader for NativeWitPluginLoader {
             let library = runtime::native_library(&plugin);
 
             Ok((
-                Arc::new(WasmPluginHandle(plugin)) as Arc<dyn Plugin>,
+                Arc::new(WasmPluginHandle(plugin)) as Arc<dyn CorePlugin>,
                 metadata,
                 Box::new(NativeWitLoaderData {
                     language,
@@ -201,8 +241,13 @@ impl PluginLoader for WasmPluginLoader {
                 spawner,
             )
             .map_err(|error| LoaderError::WasmInitializationError(Box::new(error)))?;
+            let bytes = tokio::fs::read(&path).await.map_err(|error| {
+                LoaderError::WasmInitializationError(Box::new(PluginInitError::FileReadFailed(
+                    error,
+                )))
+            })?;
             let (plugin, metadata) = runtime
-                .init_plugin(&path, self.verify_signatures)
+                .init_plugin(&path, &bytes, self.verify_signatures)
                 .await
                 .map_err(|error| LoaderError::WasmInitializationError(Box::new(error)))?;
 
@@ -212,9 +257,10 @@ impl PluginLoader for WasmPluginLoader {
                 .unwrap_or_else(|| "wasm".to_string());
 
             Ok((
-                Arc::new(WasmPluginHandle(plugin)) as Arc<dyn Plugin>,
+                Arc::new(WasmPluginHandle(plugin)) as Arc<dyn CorePlugin>,
                 metadata,
-                Box::new(language) as Box<dyn Any + Send + Sync>,
+                Box::new(HashedPluginData::new(&bytes, Box::new(language)))
+                    as Box<dyn Any + Send + Sync>,
             ))
         })
     }
@@ -247,10 +293,603 @@ impl PluginLoader for WasmPluginLoader {
     }
 }
 
+/// A plugin instance backed either by a Wasmtime component or a native (`cdylib`) WIT library.
+pub enum Plugin {
+    Wasm(Box<bindings::Plugin>),
+    Native(Arc<bindings::native::Plugin>),
+}
+
+impl Plugin {
+    #[must_use]
+    pub const fn is_native(&self) -> bool {
+        matches!(self, Self::Native(_))
+    }
+
+    #[must_use]
+    pub fn native_library(&self) -> Option<Arc<pumpkin_native_wit::libloading::Library>> {
+        match self {
+            Self::Wasm(_) => None,
+            Self::Native(plugin) => Some(plugin.library()),
+        }
+    }
+
+    pub fn attach_concurrent_store(
+        &self,
+        runner: Arc<dyn pumpkin_native_wit::ConcurrentStoreRunner<PluginHostState>>,
+    ) {
+        if let Self::Native(plugin) = self {
+            plugin.attach_concurrent_store(runner);
+        }
+    }
+
+    pub async fn call_init_plugin(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+    ) -> wasmtime::Result<()> {
+        match self {
+            Self::Wasm(plugin) => guest.call(plugin.func_init_plugin(), ()).await,
+            Self::Native(plugin) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || plugin.call_init_plugin())
+                    .await
+            }
+        }
+    }
+
+    pub async fn call_get_metadata(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+    ) -> wasmtime::Result<PluginMetadata> {
+        let metadata = match self {
+            Self::Wasm(plugin) => {
+                guest
+                    .call(plugin.pumpkin_plugin_metadata().func_get_metadata(), ())
+                    .await?
+                    .0
+            }
+            Self::Native(plugin) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || plugin.call_get_metadata())
+                    .await?
+            }
+        };
+        let metadata = PluginMetadata {
+            name: metadata.name,
+            version: metadata.version,
+            authors: metadata.authors,
+            description: metadata.description,
+            dependencies: metadata.dependencies,
+            permissions: metadata.permissions,
+        };
+        if !metadata.has_valid_name() {
+            return Err(PluginInitError::InvalidPluginName(metadata.name).into());
+        }
+        Ok(metadata)
+    }
+
+    pub async fn call_on_load(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        context: Resource<pumpkin::plugin::context::Context>,
+    ) -> wasmtime::Result<Result<(), String>> {
+        match self {
+            Self::Wasm(plugin) => guest
+                .call(plugin.func_on_load(), (context,))
+                .await
+                .map(|(result,)| result),
+            Self::Native(plugin) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || plugin.call_on_load(context))
+                    .await
+            }
+        }
+    }
+
+    pub async fn call_on_unload(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        context: Resource<pumpkin::plugin::context::Context>,
+    ) -> wasmtime::Result<Result<(), String>> {
+        match self {
+            Self::Wasm(plugin) => guest
+                .call(plugin.func_on_unload(), (context,))
+                .await
+                .map(|(result,)| result),
+            Self::Native(plugin) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || plugin.call_on_unload(context))
+                    .await
+            }
+        }
+    }
+
+    pub async fn call_handle_ipc_message(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        sender: String,
+        message: Vec<u8>,
+    ) -> wasmtime::Result<Result<Vec<u8>, String>> {
+        match self {
+            Self::Wasm(plugin) => {
+                let function = *plugin.func_handle_ipc_message().func();
+                guest
+                    .call_func::<(String, Vec<u8>), (Result<Vec<u8>, String>,)>(
+                        function,
+                        (sender, message),
+                    )
+                    .await
+                    .map(|(result,)| result)
+            }
+            Self::Native(plugin) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || {
+                        plugin.call_handle_ipc_message(&sender, &message)
+                    })
+                    .await
+            }
+        }
+    }
+
+    pub async fn call_handle_task(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        handler_id: u32,
+        server: Resource<pumpkin::plugin::server::Server>,
+    ) -> wasmtime::Result<()> {
+        match self {
+            Self::Wasm(plugin) => {
+                guest
+                    .call(plugin.func_handle_task(), (handler_id, server))
+                    .await
+            }
+            Self::Native(plugin) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || plugin.call_handle_task(handler_id, server))
+                    .await
+            }
+        }
+    }
+
+    pub async fn call_handle_event(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        handler_id: u32,
+        server: Resource<pumpkin::plugin::server::Server>,
+        event: Resource<pumpkin::plugin::event::Event>,
+    ) -> wasmtime::Result<()> {
+        match self {
+            Self::Wasm(plugin) => {
+                let function = *plugin.func_handle_event().func();
+                guest
+                    .call_func::<(
+                        u32,
+                        Resource<pumpkin::plugin::server::Server>,
+                        Resource<pumpkin::plugin::event::Event>,
+                    ), ()>(function, (handler_id, server, event))
+                    .await
+            }
+            Self::Native(plugin) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || {
+                        plugin.call_handle_event(handler_id, server, event)
+                    })
+                    .await
+            }
+        }
+    }
+
+    pub async fn call_handle_command(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        handler_id: u32,
+        sender: Resource<pumpkin::plugin::command::CommandSender>,
+        server: Resource<pumpkin::plugin::server::Server>,
+        args: Resource<pumpkin::plugin::command::ConsumedArgs>,
+    ) -> wasmtime::Result<Result<i32, pumpkin::plugin::command::CommandError>> {
+        match self {
+            Self::Wasm(plugin) => guest
+                .call(
+                    plugin.func_handle_command(),
+                    (handler_id, sender, server, args),
+                )
+                .await
+                .map(|(result,)| result),
+            Self::Native(plugin) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || {
+                        plugin.call_handle_command(handler_id, sender, server, args)
+                    })
+                    .await
+            }
+        }
+    }
+
+    pub async fn call_handle_command_suggestion(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        handler_id: u32,
+        sender: Resource<pumpkin::plugin::command::CommandSender>,
+        server: Resource<pumpkin::plugin::server::Server>,
+        request: pumpkin::plugin::command::SuggestionRequest,
+    ) -> wasmtime::Result<pumpkin::plugin::command::CommandSuggestions> {
+        match self {
+            Self::Wasm(plugin) => guest
+                .call(
+                    plugin.func_handle_command_suggestion(),
+                    (handler_id, sender, server, request),
+                )
+                .await
+                .map(|(result,)| result),
+            Self::Native(plugin) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || {
+                        plugin.call_handle_command_suggestion(handler_id, sender, server, &request)
+                    })
+                    .await
+            }
+        }
+    }
+
+    pub async fn call_handle_ai_goal_start(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        goal_id: u32,
+        server: Resource<pumpkin::plugin::server::Server>,
+        entity: Resource<pumpkin::plugin::world::Entity>,
+    ) -> wasmtime::Result<()> {
+        match self {
+            Self::Wasm(plugin) => {
+                guest
+                    .call(
+                        plugin.func_handle_ai_goal_start(),
+                        (goal_id, server, entity),
+                    )
+                    .await
+            }
+            Self::Native(plugin) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || {
+                        plugin.call_handle_ai_goal_start(goal_id, server, entity)
+                    })
+                    .await
+            }
+        }
+    }
+
+    pub async fn call_handle_ai_goal_tick(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        goal_id: u32,
+        server: Resource<pumpkin::plugin::server::Server>,
+        entity: Resource<pumpkin::plugin::world::Entity>,
+    ) -> wasmtime::Result<()> {
+        match self {
+            Self::Wasm(plugin) => {
+                guest
+                    .call(plugin.func_handle_ai_goal_tick(), (goal_id, server, entity))
+                    .await
+            }
+            Self::Native(plugin) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || {
+                        plugin.call_handle_ai_goal_tick(goal_id, server, entity)
+                    })
+                    .await
+            }
+        }
+    }
+
+    pub async fn call_handle_ai_goal_stop(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        goal_id: u32,
+        server: Resource<pumpkin::plugin::server::Server>,
+        entity: Resource<pumpkin::plugin::world::Entity>,
+    ) -> wasmtime::Result<()> {
+        match self {
+            Self::Wasm(plugin) => {
+                guest
+                    .call(plugin.func_handle_ai_goal_stop(), (goal_id, server, entity))
+                    .await
+            }
+            Self::Native(plugin) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || {
+                        plugin.call_handle_ai_goal_stop(goal_id, server, entity)
+                    })
+                    .await
+            }
+        }
+    }
+
+    pub async fn call_handle_generate_phase(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        generator_id: u32,
+        phase: pumpkin::plugin::world::GenerationPhase,
+        buffer: Resource<pumpkin::plugin::world::ChunkBuffer>,
+    ) -> wasmtime::Result<()> {
+        match self {
+            Self::Wasm(plugin) => {
+                guest
+                    .call(
+                        plugin.func_handle_generate_phase(),
+                        (generator_id, phase, buffer),
+                    )
+                    .await
+            }
+            Self::Native(plugin) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || {
+                        plugin.call_handle_generate_phase(generator_id, phase, buffer)
+                    })
+                    .await
+            }
+        }
+    }
+}
+
+fn active_plugin(
+    accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
+) -> wasmtime::Result<std::sync::Arc<crate::plugin::WasmPlugin>> {
+    accessor.with(|mut host| {
+        host.get()
+            .plugin
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or_else(|| wasmtime::Error::msg("Plugin instance not available"))
+    })
+}
+
+/// Runs synchronous server work on Tokio's blocking pool without holding a store borrow
+///
+/// Callbacks from `operation` inherit the active guest call's chain and root admission
+/// The reentry depth is checked before the operation is spawned
+pub(crate) async fn run_blocking<R: Send + 'static>(
+    accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
+    operation: impl FnOnce() -> R + Send + 'static,
+) -> wasmtime::Result<R> {
+    active_plugin(accessor)?
+        .store
+        .spawn_blocking_in_active_context(operation)
+        .await
+}
+
+/// Awaits host work with the active guest call's chain and root admission
+///
+/// Use this when the operation can call back into plugins so callbacks stay in the same chain
+/// The reentry depth is checked before the future is polled
+pub(crate) async fn in_active_context<R>(
+    accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
+    future: impl std::future::Future<Output = R>,
+) -> wasmtime::Result<R> {
+    // `init_plugin` and `get_metadata` run before the instance is attached, outside any chain.
+    if accessor.with(|mut host| host.get().plugin.is_none()) {
+        return Ok(future.await);
+    }
+    active_plugin(accessor)?
+        .store
+        .in_active_context(async {
+            if let Some(writer) = pumpkin_plugin_runtime::current_packet_writer() {
+                pumpkin_core::net::bedrock::scope_packet_writer(writer, future).await
+            } else {
+                future.await
+            }
+        })
+        .await
+}
+
+/// Resource-table access from an [`Accessor`] without holding the store borrow across an
+/// `.await`.
+pub(crate) trait AccessorExt {
+    fn get_res<T: FromResource>(&self, res: &Resource<T>) -> wasmtime::Result<T::Internal>
+    where
+        T::Internal: Clone;
+    fn add_res<T: FromResource>(&self, item: T::Internal) -> wasmtime::Result<Resource<T>>;
+}
+
+impl AccessorExt for Accessor<PluginHostState, HasSelf<PluginHostState>> {
+    fn get_res<T: FromResource>(&self, res: &Resource<T>) -> wasmtime::Result<T::Internal>
+    where
+        T::Internal: Clone,
+    {
+        self.with(|mut host| host.get().get(res).cloned())
+    }
+
+    fn add_res<T: FromResource>(&self, item: T::Internal) -> wasmtime::Result<Resource<T>> {
+        self.with(|mut host| host.get().add(item))
+    }
+}
+
+/// Locking for a standard [`Mutex`](std::sync::Mutex) that ignores poisoning.
+///
+/// Returns the guard even after a panic has poisoned the mutex
+/// The protected data is left as the panicking thread left it, with no validation or repair
+pub(crate) trait LockIgnorePoison<T: ?Sized> {
+    /// Locks the mutex, taking the guard out of the poison error if it was poisoned.
+    fn lock_ignore_poison(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+impl<T: ?Sized> LockIgnorePoison<T> for std::sync::Mutex<T> {
+    fn lock_ignore_poison(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+mod resource_with {
+    use super::pumpkin::plugin;
+    use crate::state::FromResource;
+    use pumpkin_core::plugin::QueuedEvent;
+
+    impl FromResource for plugin::event::Event {
+        type Internal = Option<QueuedEvent>;
+    }
+}
+
+pub fn add_to_linker(linker: &mut Linker<PluginHostState>) -> wasmtime::Result<()> {
+    bindings::Plugin::add_to_linker::<_, HasSelf<_>>(linker, |state: &mut PluginHostState| state)?;
+    Ok(())
+}
+
+pub fn prepare_plugin(
+    instance_pre: &InstancePre<PluginHostState>,
+) -> wasmtime::Result<PluginPre<PluginHostState>> {
+    PluginPre::new(instance_pre.clone())
+}
+
+/// Loads a native (`cdylib`) WIT plugin library and allocates its backing Wasmtime `Store`.
+///
+/// The caller must start the returned `Store`, attach a
+/// [`pumpkin_native_wit::ConcurrentStoreRunner`] via [`Plugin::attach_concurrent_store`], and then
+/// invoke [`Plugin::call_init_plugin`] and [`Plugin::call_get_metadata`].
+pub fn load_native_plugin(
+    engine: &Engine,
+    path: &Path,
+) -> Result<(Plugin, Store<PluginHostState>), PluginInitError> {
+    let store = Store::new(engine, PluginHostState::new());
+    // SAFETY: Native WIT shared libraries are explicitly placed in the server's `plugins/`
+    // directory by the server operator and validated against the host WIT world metadata.
+    let plugin = unsafe { bindings::native::Plugin::new(path) }
+        .map_err(PluginInitError::InstantiationFailed)?;
+    Ok((Plugin::Native(Arc::new(plugin)), store))
+}
+
+pub async fn init_plugin(
+    engine: &Engine,
+    plugin_pre: PluginPre<PluginHostState>,
+    legacy_sync_reentry: &LegacySyncReentry,
+    cache_dir: &std::path::Path,
+) -> Result<(Plugin, Store<PluginHostState>, PluginMetadata), PluginInitError> {
+    let mut store = Store::new(
+        engine,
+        PluginHostState {
+            cache_dir: Some(cache_dir.to_owned()),
+            ..PluginHostState::new()
+        },
+    );
+    store.limiter(|state| &mut state.limits);
+    let plugin = legacy_sync_reentry
+        .scope_bootstrap(plugin_pre.instantiate_async(&mut store))
+        .await
+        .map_err(PluginInitError::InstantiationFailed)?;
+
+    store
+        .run_concurrent(async |accessor| {
+            legacy_sync_reentry
+                .scope_bootstrap(plugin.call_init_plugin(accessor))
+                .await
+        })
+        .await
+        .map_err(PluginInitError::CallInitPluginFailed)?
+        .map_err(PluginInitError::CallInitPluginFailed)?;
+
+    let metadata = store
+        .run_concurrent(async |accessor| {
+            legacy_sync_reentry
+                .scope_bootstrap(plugin.pumpkin_plugin_metadata().call_get_metadata(accessor))
+                .await
+        })
+        .await
+        .map_err(PluginInitError::CallGetMetadataFailed)?
+        .map_err(PluginInitError::CallGetMetadataFailed)?;
+
+    let metadata = PluginMetadata {
+        name: metadata.name,
+        version: metadata.version,
+        authors: metadata.authors,
+        description: metadata.description,
+        dependencies: metadata.dependencies,
+        permissions: metadata.permissions,
+    };
+    if !metadata.has_valid_name() {
+        return Err(PluginInitError::InvalidPluginName(metadata.name));
+    }
+
+    store
+        .data_mut()
+        .permissions
+        .clone_from(&metadata.permissions);
+
+    Ok((Plugin::Wasm(Box::new(plugin)), store, metadata))
+}
+
 #[cfg(test)]
 mod tests {
     use super::WasmPluginLoader;
+    use crate::generated_packets::{clientbound_java_any_to_wit, serialize_java_packet};
+    use crate::pumpkin::plugin::java_packets::{CSetBlockDestroyStage, ClientboundPacket};
     use pumpkin_core::plugin::loader::PluginLoader;
+    use pumpkin_protocol::VarInt;
+    use pumpkin_protocol::java::client::play::CSetBlockDestroyStage as ProtocolCSetBlockDestroyStage;
+    use pumpkin_util::math::position::BlockPos;
+
+    #[test]
+    fn rejects_missing_particle_options() {
+        use crate::pumpkin::plugin::java_packets::CParticle;
+        use pumpkin_data::particle::Particle;
+
+        let packet = ClientboundPacket::CParticle(CParticle {
+            force_spawn: false,
+            important: false,
+            position: (0.0, 0.0, 0.0),
+            offset: (0.0, 0.0, 0.0),
+            max_speed: 0.0,
+            particle_count: 1,
+            particle_id: i32::from(Particle::Trail.to_id()),
+            data: Vec::new(),
+        });
+        assert!(serialize_java_packet(&packet).is_none());
+    }
+
+    #[test]
+    fn serializes_destroy_stage() {
+        for destroy_stage in -1..=9 {
+            let packet = ClientboundPacket::CSetBlockDestroyStage(CSetBlockDestroyStage {
+                entity_id: 1,
+                location: (0, 64, 0),
+                destroy_stage,
+            });
+
+            let bytes = serialize_java_packet(&packet);
+            assert_eq!(
+                bytes.as_ref().and_then(|bytes| bytes.last()),
+                Some(&(destroy_stage as u8))
+            );
+        }
+    }
+
+    #[test]
+    fn converts_negative_destroy_stage_to_wit() {
+        let packet = ProtocolCSetBlockDestroyStage {
+            entity_id: VarInt(1),
+            location: BlockPos::new(0, 64, 0),
+            destroy_stage: -1,
+        };
+
+        assert!(matches!(
+            clientbound_java_any_to_wit(&packet),
+            Some(ClientboundPacket::CSetBlockDestroyStage(
+                CSetBlockDestroyStage {
+                    destroy_stage: -1,
+                    ..
+                }
+            ))
+        ));
+    }
 
     #[test]
     fn native_wit_loader_ignores_wasm_and_non_wit_shared_libraries() {

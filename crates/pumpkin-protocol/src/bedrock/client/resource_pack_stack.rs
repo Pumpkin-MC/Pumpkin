@@ -1,4 +1,4 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use crate::{bedrock::client::start_game::Experiments, serial::PacketWrite};
 use pumpkin_macros::packet;
@@ -26,6 +26,12 @@ pub struct CResourcePackStackPacket {
     pub base_game_version: String,
     /// Experimental gameplay feature toggles enabled for this world.
     pub experiments: Experiments,
-    /// Whether to load editor mode packs.
-    pub include_editor_packs: bool,
+    /// Bitmask of built-in editor packs to add to the stack.
+    pub editor_pack_types: u8,
+}
+
+impl CResourcePackStackPacket {
+    pub const EDITOR_PACK_NONE: u8 = 0x0;
+    pub const EDITOR_PACK_CORE: u8 = 0x1;
+    pub const EDITOR_PACK_ANNOTATION: u8 = 0x2;
 }

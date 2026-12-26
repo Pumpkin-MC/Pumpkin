@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:wake_up_stands_beside_bed",
+  "max_ticks": 20,
+  "setup_ticks": 0
+}

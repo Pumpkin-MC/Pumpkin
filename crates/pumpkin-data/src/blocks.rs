@@ -1,7 +1,8 @@
 use crate::{
     BlockState, BlockStateId, Property, PropertyKey,
-    block_properties::MAX_BLOCK_PROPERTIES,
+    block_properties::{MAX_BLOCK_PROPERTIES, NoteblockInstrument},
     block_rotation::{Mirror, Rotation, transform_block_properties},
+    block_state::PistonBehavior,
     tag::{RegistryKey, Tag, Taggable},
 };
 use pumpkin_util::{
@@ -50,6 +51,12 @@ pub struct Block {
     pub experience: Option<Experience>,
     /// Loot table identifier, `None` when the block has no loot table.
     pub loot_table: Option<&'static str>,
+    /// The note block instrument produced when this block is placed underneath one.
+    pub instrument: NoteblockInstrument,
+    /// Defines how the block reacts to being pushed or pulled by a piston.
+    pub piston_behavior: PistonBehavior,
+    /// The ID of the block entity associated with this block, or `u16::MAX` if none.
+    pub block_entity_type: u16,
     /// State layout of each property, in vanilla order.
     pub property_slots: &'static [PropertySlot],
 }
@@ -172,6 +179,11 @@ impl FromResourceLocation for &'static Block {
 }
 
 impl Block {
+    #[must_use]
+    pub const fn has_block_entity(&self) -> bool {
+        self.block_entity_type != u16::MAX
+    }
+
     #[must_use]
     pub const fn get_speed_factor(&self) -> f32 {
         self.velocity_multiplier

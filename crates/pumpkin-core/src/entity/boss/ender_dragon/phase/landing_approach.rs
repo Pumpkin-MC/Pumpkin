@@ -1,33 +1,28 @@
-use super::EnderDragonPhase;
-use crate::entity::boss::ender_dragon::{EnderDragonEntity, Vector3Ext};
+use super::{EnderDragonEntity, EnderDragonPhase, Phase};
+use crate::entity::{EntityBase, ai::pathfinder::path::Path};
 use pumpkin_util::math::vector3::Vector3;
 
-pub struct LandingApproachPhase;
-
-impl super::Phase for LandingApproachPhase {
-    fn get_type(&self) -> EnderDragonPhase {
-        EnderDragonPhase::LandingApproach
-    }
-
-    fn tick(&self, dragon: &EnderDragonEntity) {
-        let origin = {
-            let guard = dragon
-                .fight_origin
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.0
-        };
-        let target = Vector3::new(origin.x as f64, origin.y as f64, origin.z as f64);
-        let pos = dragon.mob_entity.living_entity.entity.pos.load();
-
-        if pos.distance_squared(target) < 1.0 {
-            dragon.set_phase(EnderDragonPhase::Landing);
+impl Phase {
+    pub(super) fn approach(&self, dragon: &EnderDragonEntity) {
+        if !self.needs_new_target(dragon) {
             return;
         }
+        if self.flight().path.as_ref().is_none_or(Path::is_done) {
+            let start = dragon.closest_node(dragon.get_entity().pos.load());
+            let egg = dragon.egg();
+            let destination = dragon.nearest_player_to_egg(egg).map_or_else(
+                || dragon.closest_node(Vector3::new(40.0, f64::from(egg.0.y), 0.0)),
+                |player| {
+                    let pos = player.get_entity().pos.load();
+                    dragon.opposite_node(Vector3::new(pos.x, 0.0, pos.z).normalize())
+                },
+            );
+            self.flight().path = dragon.find_path(start, destination, Some(egg));
+        }
 
-        *dragon
-            .target_location
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(target);
+        self.flight().navigate(dragon);
+        if self.flight().path.as_ref().is_some_and(Path::is_done) {
+            dragon.set_phase(EnderDragonPhase::Landing);
+        }
     }
 }

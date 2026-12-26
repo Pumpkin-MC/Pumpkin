@@ -66,6 +66,10 @@ struct SpawnDataJson {
 #[derive(Deserialize, Debug)]
 struct EntityRefJson {
     id: String,
+    #[serde(rename = "Size")]
+    size: Option<i32>,
+    #[serde(rename = "IsBaby")]
+    is_baby: Option<i8>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -183,6 +187,16 @@ pub fn build() -> TokenStream {
             .iter()
             .map(|sp| {
                 let entity_id = &sp.data.entity.id;
+                let size = sp
+                    .data
+                    .entity
+                    .size
+                    .map_or_else(|| quote!(None), |v| quote!(Some(#v)));
+                let is_baby = sp
+                    .data
+                    .entity
+                    .is_baby
+                    .map_or_else(|| quote!(None), |v| quote!(Some(#v)));
                 let weight = sp.weight;
                 let (has_eq, eq_table, has_chance, eq_chance) = match &sp.data.equipment {
                     Some(eq) => (
@@ -209,6 +223,8 @@ pub fn build() -> TokenStream {
                 quote! {
                     WeightedSpawnData {
                         entity_id: #entity_id,
+                        size: #size,
+                        is_baby: #is_baby,
                         equipment_loot_table: #eq_loot_stream,
                         equipment_slot_drop_chances: #eq_chance_stream,
                         weight: #weight,
@@ -317,6 +333,8 @@ pub fn build() -> TokenStream {
         #[derive(Clone, Copy, Debug, PartialEq)]
         pub struct WeightedSpawnData {
             pub entity_id: &'static str,
+            pub size: Option<i32>,
+            pub is_baby: Option<i8>,
             pub equipment_loot_table: Option<&'static str>,
             pub equipment_slot_drop_chances: Option<f32>,
             pub weight: i32,

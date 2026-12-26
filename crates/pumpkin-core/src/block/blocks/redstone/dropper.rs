@@ -6,7 +6,7 @@ use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, NormalUseArgs,
-    OnNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs, PlacedArgs,
+    OnNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs,
 };
 use crate::entity::item::ItemEntity;
 use crate::entity::{Entity, EntityBase};
@@ -119,33 +119,48 @@ impl BlockBehaviour for DropperBlock {
         props.to_state_id(args.block)
     }
 
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let dropper_block_entity = DropperBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(dropper_block_entity));
-    }
-
     fn on_neighbor_update(&self, args: OnNeighborUpdateArgs<'_>) {
         let powered = block_receives_redstone_power(args.world, args.position)
             || block_receives_redstone_power(args.world, &args.position.up());
 
-        let mut props =
-            DispenserLikeProperties::from_state_id(args.world.get_block_state(args.position).id);
+        let state_id = args.world.get_block_state(args.position).id;
+        let mut props = DispenserLikeProperties::from_state_id(state_id);
+
+        if powered == props.triggered {
+            return;
+        }
+        let Some(powered) = crate::block::blocks::redstone::fire_block_redstone_event(
+            args.world,
+            *args.position,
+            state_id,
+            props.triggered,
+            powered,
+        ) else {
+            return;
+        };
 
         if powered && !props.triggered {
-            args.world
-                .schedule_block_tick(args.block, *args.position, 4, TickPriority::Normal);
             props.triggered = true;
-            args.world.set_block_state(
-                args.position,
-                props.to_state_id(args.block),
-                BlockFlags::NOTIFY_LISTENERS,
-            );
+            if args
+                .world
+                .set_block_state_if(
+                    args.position,
+                    props.to_state_id(args.block),
+                    BlockFlags::NOTIFY_LISTENERS,
+                    |current| current == state_id,
+                )
+                .is_some()
+            {
+                args.world
+                    .schedule_block_tick(args.block, *args.position, 4, TickPriority::Normal);
+            }
         } else if !powered && props.triggered {
             props.triggered = false;
-            args.world.set_block_state(
+            args.world.set_block_state_if(
                 args.position,
                 props.to_state_id(args.block),
                 BlockFlags::NOTIFY_LISTENERS,
+                |current| current == state_id,
             );
         }
     }
@@ -170,17 +185,27 @@ impl BlockBehaviour for DropperBlock {
                     else {
                         return;
                     };
-                    if !HopperBlockEntity::add_item(
+                    let leftover = HopperBlockEntity::add_item(
                         Some(dropper),
                         container.as_ref(),
-                        one_item.clone(),
+                        one_item,
                         Some(direction.opposite()),
-                    )
-                    .is_empty()
-                        && let Some(leftover) =
-                            HopperBlockEntity::put_back(dropper, slot_index, one_item)
+                    );
+                    if leftover.is_empty() {
+                        return;
+                    }
+                    // A destination's loot listener can remove or replace the source.
+                    let unclaimed = if args
+                        .world
+                        .get_live_block_entity(args.position)
+                        .is_some_and(|live| Arc::ptr_eq(&live, &block_entity))
                     {
-                        args.world.drop_stack(args.position, leftover);
+                        HopperBlockEntity::put_back(dropper, slot_index, leftover)
+                    } else {
+                        Some(leftover)
+                    };
+                    if let Some(stack) = unclaimed {
+                        args.world.drop_stack(args.position, stack);
                     }
                     return;
                 }

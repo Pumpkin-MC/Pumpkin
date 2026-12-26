@@ -60,6 +60,7 @@ use crate::{
 };
 
 use super::{BlockFlags, World};
+use crate::block::{BlockPlaceContext, placement::PlacementSource};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 const SUPPORT: BlockPos = BlockPos::new(8, 63, 8);
@@ -136,18 +137,18 @@ async fn placement_preserves_a_newer_state_of_the_same_block_and_its_source() ->
         assert_eq!(world.get_block_state_id(&TARGET), original);
         let source = ItemStack::new(2, &Item::SNOW);
         inventory.set_slot(0, source.clone());
-        let mut remainder = source.clone();
-        remainder.decrement(1);
-
-        let placement = registry.place_block_with_commit(
+        let hand = PlacementSource::capture(&player, Hand::Right);
+        let placement = registry.place_block_from(
             &player,
             &Block::SNOW,
             &server,
-            &use_item_on(clicked, Hand::Right),
-            clicked,
-            BlockDirection::Up,
-            Some(&source),
-            || inventory.replace_slot_if_same(0, &source, remainder.clone()),
+            &BlockPlaceContext {
+                clicked_pos: clicked,
+                clicked_face: BlockDirection::Up,
+                cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+            },
+            &source,
+            Some(&hand),
         );
 
         assert!(matches!(placement, Ok(None)), "{clicked:?}: {placement:?}");
@@ -207,9 +208,12 @@ async fn public_placement_rechecks_mode_and_adventure_permission_after_callback(
             &player,
             &Block::DIRT,
             &server,
-            &use_item_on(SUPPORT, Hand::Right),
-            SUPPORT,
-            BlockDirection::Up,
+            &BlockPlaceContext {
+                clicked_pos: SUPPORT,
+                clicked_face: BlockDirection::Up,
+                cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+            },
+            &player.inventory().held_item(),
         );
 
         assert_eq!(player.gamemode.load(), mode);
@@ -229,6 +233,56 @@ async fn public_placement_rechecks_mode_and_adventure_permission_after_callback(
         assert_eq!(world.get_block(&TARGET), expected);
         server.shutdown().await;
     }
+    Ok(())
+}
+
+struct SwapStackOnce(AtomicBool);
+
+impl EventRwHandler<BlockPlaceEvent> for SwapStackOnce {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut BlockPlaceEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if self.0.swap(false, Ordering::Relaxed) {
+                event
+                    .player
+                    .inventory()
+                    .set_held_item(ItemStack::new(2, &Item::DIRT));
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacement_stack_survives_placement_and_can_be_used_next() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = placement_world(&server);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "SwapBuilder")?;
+    prepare_player(&player);
+    let java = player.client.java().ok_or("Missing Java client")?;
+    let original = ItemStack::new(2, &Item::DIRT);
+    player.inventory().set_held_item(original.clone());
+    server.plugin_manager.register_blocking(
+        Arc::new(SwapStackOnce(AtomicBool::new(true))),
+        EventPriority::Normal,
+        None,
+    );
+    let packet = use_item_on(SUPPORT, Hand::Right);
+    java.handle_use_item_on(&player, &packet, &server)?;
+    let replacement = player.inventory().held_item();
+    assert_ne!(replacement.uid, original.uid);
+    assert!(replacement.are_equal(&original));
+    assert_eq!(world.get_block(&TARGET), &Block::AIR);
+
+    java.handle_use_item_on(&player, &packet, &server)?;
+    assert_eq!(world.get_block(&TARGET), &Block::DIRT);
+    let remainder = player.inventory().held_item();
+    assert_eq!(remainder.uid, replacement.uid);
+    assert_eq!(remainder.item_count, 1);
+    server.shutdown().await;
     Ok(())
 }
 

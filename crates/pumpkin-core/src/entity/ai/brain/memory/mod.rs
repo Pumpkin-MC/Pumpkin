@@ -165,6 +165,7 @@ fn truncate_description(text: String) -> String {
 #[derive(Default)]
 pub struct MemoryStore {
     slots: Vec<Option<MemorySlot>>,
+    pub(super) attack_target_revision: u64,
 }
 
 impl MemoryStore {
@@ -220,6 +221,15 @@ impl MemoryStore {
             .map(MemorySlot::time_to_live)
     }
 
+    fn slot_for_write(&mut self, id: MemoryModuleId) -> Option<&mut MemorySlot> {
+        let slot = self.slots.get_mut(id.index())?.as_mut()?;
+        // A listener can clear an empty target or restore the same target during the event.
+        if id == types::ATTACK_TARGET.id() {
+            self.attack_target_revision = self.attack_target_revision.wrapping_add(1);
+        }
+        Some(slot)
+    }
+
     pub fn set<T: MemoryValue>(&mut self, key: MemoryModuleType<T>, value: T) {
         self.set_with_expiry(key, value, NEVER_EXPIRE);
     }
@@ -237,7 +247,7 @@ impl MemoryStore {
         value: T,
         ttl: i64,
     ) {
-        let Some(Some(slot)) = self.slots.get_mut(key.id.index()) else {
+        let Some(slot) = self.slot_for_write(key.id) else {
             return;
         };
         if value.is_empty_collection() {
@@ -257,12 +267,13 @@ impl MemoryStore {
     }
 
     pub fn erase(&mut self, id: MemoryModuleId) {
-        if let Some(Some(slot)) = self.slots.get_mut(id.index()) {
+        if let Some(slot) = self.slot_for_write(id) {
             slot.clear();
         }
     }
 
     pub fn clear_all(&mut self) {
+        self.attack_target_revision = self.attack_target_revision.wrapping_add(1);
         for slot in self.slots.iter_mut().flatten() {
             slot.clear();
         }

@@ -22,10 +22,13 @@ impl ClientPacket for CTransfer<'_> {
     fn write_packet_data(
         &self,
         mut write: impl std::io::Write,
-        _version: &JavaMinecraftVersion,
+        version: &JavaMinecraftVersion,
     ) -> Result<(), crate::ser::WritingError> {
         write.write_string(self.host)?;
         write.write_var_int(&self.port)?;
+        if *version >= JavaMinecraftVersion::V_26_4 {
+            write.write_var_int(&VarInt(0))?;
+        }
         Ok(())
     }
 }

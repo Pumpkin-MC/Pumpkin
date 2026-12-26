@@ -299,7 +299,8 @@ impl IglooPiece {
             &self.template,
             self.template_position,
             rotation,
-            chunk_box,
+            Some(chunk_box),
+            false,
         );
     }
 }

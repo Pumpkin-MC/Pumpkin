@@ -164,14 +164,14 @@ impl PlayerInventory {
         let Some(slot) = self.equipment_slots.get(&Self::OFF_HAND_SLOT) else {
             return (ItemStack::EMPTY.clone(), ItemStack::EMPTY.clone());
         };
-        let mut equipment = self
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let selected = self.get_selected_slot() as usize;
         let mut main_inv = self
             .main_inventory
             .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut equipment = self
+            .entity_equipment
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let main_hand_item = main_inv[selected].clone();
         let new_main = equipment.put(slot, main_hand_item.clone());
@@ -462,39 +462,58 @@ impl PlayerInventory {
         }
     }
 
-    /// Replaces a physical slot if it still contains the observed stack.
-    /// The caller publishes the change after committing its operation.
+    /// Applies a pending update only if the slot still matches the pre-event stack.
+    #[must_use]
+    pub fn replace_slot_if_unchanged(
+        &self,
+        slot: usize,
+        expected: &ItemStack,
+        updated: ItemStack,
+    ) -> bool {
+        self.replace_slot_if(slot, updated, |current| current.are_equal(expected))
+    }
+
+    /// Checks the physical stack identity as well as its contents under the slot lock.
+    #[must_use]
     pub fn replace_slot_if_same(
         &self,
         slot: usize,
         expected: &ItemStack,
-        replacement: ItemStack,
+        updated: ItemStack,
+    ) -> bool {
+        self.replace_slot_if(slot, updated, |current| {
+            current.uid == expected.uid && current.are_equal(expected)
+        })
+    }
+
+    fn replace_slot_if(
+        &self,
+        slot: usize,
+        updated: ItemStack,
+        matches: impl FnOnce(&ItemStack) -> bool,
     ) -> bool {
         if slot < Self::MAIN_SIZE {
-            let mut inventory = self
+            let mut inv = self
                 .main_inventory
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let current = &mut inventory[slot];
-            if current.uid != expected.uid || !current.are_equal(expected) {
+            if !matches(&inv[slot]) {
                 return false;
             }
-            *current = replacement;
-            true
-        } else if let Some(slot) = self.equipment_slots.get(&slot) {
+            inv[slot] = updated;
+        } else if let Some(slot_type) = self.equipment_slots.get(&slot) {
             let mut equipment = self
                 .entity_equipment
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let current = equipment.get(slot);
-            if current.uid != expected.uid || !current.are_equal(expected) {
+            if !matches(&equipment.get(slot_type)) {
                 return false;
             }
-            equipment.put(slot, replacement);
-            true
+            equipment.put(slot_type, updated);
         } else {
-            false
+            return false;
         }
+        true
     }
 
     /// Gives a stack to the player or drops it if inventory is full.
@@ -700,6 +719,25 @@ mod tests {
         let equipment_slots = Arc::new(build_equipment_slots());
         let entity_equipment = Arc::new(Mutex::new(EntityEquipment::new()));
         PlayerInventory::new(entity_equipment, equipment_slots)
+    }
+
+    #[test]
+    fn slot_damage_preserves_listener_edits() {
+        let inventory = create_test_inventory();
+        let original = ItemStack::new(1, &Item::BRUSH);
+        let mut edited = original.clone();
+        edited.set_damage(5);
+        for slot in [0, PlayerInventory::OFF_HAND_SLOT] {
+            inventory.set_slot(slot, edited.clone());
+            assert!(!inventory.replace_slot_if_unchanged(
+                slot,
+                &original,
+                ItemStack::EMPTY.clone()
+            ));
+            assert_eq!(inventory.get_slot(slot).get_damage(), 5);
+            assert!(inventory.replace_slot_if_unchanged(slot, &edited, ItemStack::EMPTY.clone()));
+            assert!(inventory.get_slot(slot).is_empty());
+        }
     }
 
     #[test]

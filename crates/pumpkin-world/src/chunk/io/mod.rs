@@ -8,14 +8,9 @@ use crate::level::LevelFolder;
 
 pub mod converter;
 pub mod file_manager;
+mod pool;
 
-pub(crate) async fn run_blocking<T, F>(task: F) -> Result<T, tokio::task::JoinError>
-where
-    T: Send + 'static,
-    F: FnOnce() -> T + Send + 'static,
-{
-    tokio::task::spawn_blocking(task).await
-}
+pub(crate) use pool::{init_io_pool, run_cpu, run_io};
 
 /// The result of loading a chunk data.
 ///
@@ -79,7 +74,7 @@ where
     /// from the cache.
     fn flush_due(&self) -> impl Future<Output = ()> + Send + '_;
 
-    /// Writes every staged chunk and syncs the region files.
+    /// Writes every staged chunk, syncs the files and closes successfully flushed regions with no pending I/O.
     fn flush_all(&self) -> impl Future<Output = ()> + Send + '_;
 
     /// Checks whether a chunk exists on disk or in pending saves without loading or decoding it.

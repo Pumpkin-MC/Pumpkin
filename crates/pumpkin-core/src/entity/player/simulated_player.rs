@@ -4,18 +4,18 @@ use std::sync::{Arc, Weak};
 use pumpkin_data::{
     Block, BlockDirection, data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack,
 };
-use pumpkin_protocol::{codec::var_int::VarInt, java::server::play::SUseItemOn};
+use pumpkin_inventory::Inventory;
+use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_util::{GameMode, Hand, PermissionLvl};
 use pumpkin_world::world::BlockFlags;
 
-use crate::block::{BlockHitResult, registry::BlockActionResult};
+use crate::block::{BlockHitResult, BlockPlaceContext, registry::BlockActionResult};
 use crate::entity::{
     EntityBase,
     player::{ClientMove, ClientMoveOutcome, Player},
 };
 use crate::item::registry::should_try_block_placement;
-use crate::plugin::player::item_held::PlayerItemHeldEvent;
 use crate::server::Server;
 
 /// The result of a simulated player action.
@@ -119,20 +119,9 @@ impl SimulatedPlayer {
             .server
             .upgrade()
             .ok_or_else(|| "Server stopped".to_string())?;
-        let event = PlayerItemHeldEvent::new(
-            self.player.clone(),
-            self.player.inventory.get_selected_slot(),
-            slot,
-        );
-        let event = server.plugin_manager.fire_blocking(&server, event);
-        if event.cancelled {
+        if !self.player.change_selected_slot(&server, slot) {
             return Err("Held slot change was cancelled".to_string());
         }
-        self.player.inventory.set_selected_slot(slot);
-        self.player.living_entity.send_equipment_changes(&[(
-            EquipmentSlot::MAIN_HAND,
-            self.player.inventory.held_item(),
-        )]);
         Ok(())
     }
 
@@ -198,7 +187,7 @@ impl SimulatedPlayer {
         let target: Arc<dyn EntityBase> = world
             .get_player_by_id(entity_id)
             .map(|player| player as Arc<dyn EntityBase>)
-            .or_else(|| world.get_entity_by_id(entity_id))
+            .or_else(|| world.get_entity_or_part(entity_id))
             .ok_or_else(|| "Entity not found".to_string())?;
         let server = self
             .server
@@ -217,24 +206,33 @@ impl SimulatedPlayer {
         Ok(())
     }
 
-    pub fn use_block(&self, position: &BlockPos, hand: Hand) -> SimulatedPlayerResult<()> {
+    pub fn use_block_face(
+        &self,
+        position: &BlockPos,
+        face: BlockDirection,
+        hand: Hand,
+    ) -> SimulatedPlayerResult<()> {
         let world = self.player.world();
         let server = self
             .server
             .upgrade()
             .ok_or_else(|| "Server stopped".to_string())?;
         let block = world.get_block(position);
-        let face = BlockDirection::North;
         let cursor_pos = Vector3::new(0.5, 0.5, 0.5);
         let hit = BlockHitResult {
             face: &face,
             cursor_pos: &cursor_pos,
         };
-        let mut held = self.player.inventory.get_stack_in_hand(hand);
-        let slot = match hand {
-            Hand::Right => EquipmentSlot::MAIN_HAND,
-            Hand::Left => EquipmentSlot::OFF_HAND,
+        let inventory = self.player.inventory();
+        let (slot, slot_index) = match hand {
+            Hand::Right => (
+                EquipmentSlot::MAIN_HAND,
+                inventory.get_selected_slot() as usize,
+            ),
+            Hand::Left => (EquipmentSlot::OFF_HAND, PlayerInventory::OFF_HAND_SLOT),
         };
+        let mut held = inventory.get_stack(slot_index);
+        let before = held.clone();
         let result = server.block_registry.use_with_item(
             block,
             &self.player,
@@ -252,12 +250,14 @@ impl SimulatedPlayer {
         } else {
             result
         };
+        // block handlers may move the player, like the Java path stop there
+        let in_world = || Arc::ptr_eq(&self.player.world(), &world);
         let handled = if result.consumes_action() {
             true
-        } else if held.is_empty() {
+        } else if held.is_empty() || !in_world() {
             false
         } else {
-            let item_result = server.item_registry.use_on_block(
+            let item_result = server.item_registry.use_on_block_with_hand(
                 &mut held,
                 &self.player,
                 *position,
@@ -265,29 +265,20 @@ impl SimulatedPlayer {
                 cursor_pos,
                 block,
                 &server,
+                hand,
             );
-            if should_try_block_placement(&item_result)
+            if in_world()
+                && should_try_block_placement(&item_result)
                 && let Some(placed_block) = Block::from_item_id(held.item.id)
             {
-                let use_item_on = SUseItemOn {
-                    hand: VarInt(i32::from(hand.packet_id())),
-                    position: *position,
-                    face: VarInt(i32::from(face.to_index())),
+                let place_context = BlockPlaceContext {
+                    clicked_pos: *position,
+                    clicked_face: face,
                     cursor_pos,
-                    inside_block: true,
-                    is_against_world_border: false,
-                    sequence: VarInt(0),
                 };
                 let placed = server
                     .block_registry
-                    .place_block(
-                        &self.player,
-                        placed_block,
-                        &server,
-                        &use_item_on,
-                        *position,
-                        face,
-                    )
+                    .place_block(&self.player, placed_block, &server, &place_context, &held)
                     .map_err(|error| format!("Block placement at {position:?} failed: {error:?}"))?
                     .is_some();
                 if placed && self.gamemode() != GameMode::Creative {
@@ -298,7 +289,11 @@ impl SimulatedPlayer {
                 item_result.consumes_action()
             }
         };
-        self.player.inventory.set_stack_in_hand(hand, held);
+        if let Some(stack) =
+            Player::used_hand_stack(&inventory.get_stack(slot_index), &before, &held)
+        {
+            inventory.set_stack(slot_index, stack);
+        }
         if handled {
             Ok(())
         } else {
@@ -344,6 +339,7 @@ impl SimulatedPlayer {
         &self,
         position: pumpkin_util::math::vector3::Vector3<f64>,
     ) -> SimulatedPlayerResult<()> {
+        self.player.get_entity().cancel_gateway();
         self.player.get_entity().set_pos(position);
         Ok(())
     }
@@ -385,7 +381,7 @@ impl SimulatedPlayer {
             return Ok(());
         }
         if let Some(server) = self.server.upgrade() {
-            server.disconnect_simulated_player(&self.player).await
+            self.player.disconnect_simulated(&server, false).await
         } else {
             self.player.remove().await;
             Ok(())

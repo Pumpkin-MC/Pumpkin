@@ -43,6 +43,10 @@ impl LookControlTrait for HappyGhastLookControl {
         self.wanted_position
     }
 
+    fn is_looking_at_target(&self) -> bool {
+        self.look_at_cooldown > 0
+    }
+
     fn tick(&mut self, mob: &dyn Mob) {
         if let Some(ghast) = mob.cast_any().downcast_ref::<HappyGhastEntity>()
             && ghast.is_on_still_timeout()

@@ -1,5 +1,6 @@
-package pumpkin:plugin@0.2.0;
+package pumpkin:plugin@0.2.1;
 
+@since(version = 0.1.0)
 interface biomes {
   enum biome {
     badlands,
@@ -29,6 +30,7 @@ interface biomes {
     frozen-peaks,
     frozen-river,
     grove,
+    ice-caves,
     ice-spikes,
     jagged-peaks,
     jungle,

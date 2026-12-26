@@ -9,6 +9,7 @@ pub enum WindowType {
     Generic9x6,
     Generic3x3,
     Crafter3x3,
+    Jukebox,
     Anvil,
     Beacon,
     BlastFurnace,

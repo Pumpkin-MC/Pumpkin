@@ -6,6 +6,7 @@
 use std::io::Cursor;
 use std::sync::OnceLock;
 
+use pumpkin_data::structure_template::StaticStructureTemplate;
 use pumpkin_data::{Mirror, Rotation};
 use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
 use pumpkin_util::math::{block_box::BlockBox, vector3::Vector3};
@@ -501,27 +502,87 @@ impl JigsawBlockInfo {
 /// Represents a palette of block placements within a template.
 #[derive(Debug, Clone)]
 pub struct Palette {
-    blocks: Vec<StructureBlockInfo>,
+    blocks: PaletteBlocks,
     cached_jigsaws: Option<Vec<JigsawBlockInfo>>,
+}
+
+// Worldgen uses the indexed block list. Only expand a static palette for callers
+// that need a full StructureBlockInfo per position (e.g. saving a template).
+#[derive(Debug, Clone)]
+enum PaletteBlocks {
+    Owned(Vec<StructureBlockInfo>),
+    Packed {
+        source: StaticStructureTemplate,
+        index: usize,
+        expanded: OnceLock<Vec<StructureBlockInfo>>,
+    },
+}
+
+impl PaletteBlocks {
+    fn blocks(&self) -> &[StructureBlockInfo] {
+        match self {
+            Self::Owned(blocks) => blocks,
+            Self::Packed {
+                source,
+                index,
+                expanded,
+            } => expanded.get_or_init(|| Self::decode(source, *index).collect()),
+        }
+    }
+
+    fn decode(
+        source: &StaticStructureTemplate,
+        index: usize,
+    ) -> impl ExactSizeIterator<Item = StructureBlockInfo> {
+        let mut block_entities_map =
+            std::collections::HashMap::with_capacity(source.block_entities.len());
+        for be in source.block_entities {
+            let mut cursor = Cursor::new(be.nbt);
+            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+            let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
+                .map(|n| n.root_tag)
+                .unwrap_or_default();
+            block_entities_map.insert(be.pos, nbt);
+        }
+
+        let entries: Vec<_> = source.palettes[index]
+            .iter()
+            .map(PaletteEntry::from_static)
+            .collect();
+        source
+            .packed_blocks
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(move |&[x, y, z, state]| {
+                let pos = Vector3::new(i32::from(x), i32::from(y), i32::from(z));
+                let state = entries
+                    .get(state as usize)
+                    .cloned()
+                    .unwrap_or_else(|| PaletteEntry::new("minecraft:air".to_string()));
+                let nbt = block_entities_map.get(&[pos.x, pos.y, pos.z]).cloned();
+                StructureBlockInfo::new(pos, state, nbt)
+            })
+    }
 }
 
 impl Palette {
     #[must_use]
     pub const fn new(blocks: Vec<StructureBlockInfo>) -> Self {
         Self {
-            blocks,
+            blocks: PaletteBlocks::Owned(blocks),
             cached_jigsaws: None,
         }
     }
 
     #[must_use]
     pub fn blocks(&self) -> &[StructureBlockInfo] {
-        &self.blocks
+        self.blocks.blocks()
     }
 
     #[must_use]
     pub fn blocks_by_name(&self, filter: &str) -> Vec<StructureBlockInfo> {
-        self.blocks
+        self.blocks()
             .iter()
             .filter(|b| b.state.name == filter)
             .cloned()
@@ -531,6 +592,7 @@ impl Palette {
     pub fn jigsaws(&mut self) -> &[JigsawBlockInfo] {
         self.cached_jigsaws.get_or_insert_with(|| {
             self.blocks
+                .blocks()
                 .iter()
                 .filter(|b| b.state.name == "minecraft:jigsaw")
                 .map(|b| JigsawBlockInfo::of(b.clone()))
@@ -1026,40 +1088,16 @@ impl StructureTemplate {
             ));
         }
 
-        let mut block_entities_map =
-            std::collections::HashMap::with_capacity(static_template.block_entities.len());
-        for be in static_template.block_entities {
-            let mut cursor = Cursor::new(be.nbt);
-            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
-            let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
-                .map(|n| n.root_tag)
-                .unwrap_or_default();
-            block_entities_map.insert(be.pos, nbt);
-        }
-
-        let block_count = static_template.packed_blocks.len() / 4;
-        let mut palettes = Vec::with_capacity(static_template.palettes.len());
-
-        for static_palette in static_template.palettes {
-            let palette_entries: Vec<PaletteEntry> = static_palette
-                .iter()
-                .map(PaletteEntry::from_static)
-                .collect();
-
-            let mut block_info_list = Vec::with_capacity(block_count);
-            for chunk in static_template.packed_blocks.as_chunks::<4>().0 {
-                let pos = Vector3::new(chunk[0] as i32, chunk[1] as i32, chunk[2] as i32);
-                let state_idx = chunk[3] as usize;
-                let state = if state_idx < palette_entries.len() {
-                    palette_entries[state_idx].clone()
-                } else {
-                    PaletteEntry::new("minecraft:air".to_string())
-                };
-                let nbt = block_entities_map.get(&[pos.x, pos.y, pos.z]).cloned();
-                block_info_list.push(StructureBlockInfo::new(pos, state, nbt));
-            }
-            palettes.push(Palette::new(block_info_list));
-        }
+        let palettes = (0..static_template.palettes.len())
+            .map(|index| Palette {
+                blocks: PaletteBlocks::Packed {
+                    source: *static_template,
+                    index,
+                    expanded: OnceLock::new(),
+                },
+                cached_jigsaws: None,
+            })
+            .collect();
 
         let mut template = Self {
             palettes,
@@ -1284,15 +1322,17 @@ impl StructureTemplate {
     fn sync_legacy_fields(&mut self) {
         if let Some(main_palette) = self.palettes.first() {
             let mut simple_palette = SimplePalette::new();
-            let mut blocks = Vec::with_capacity(main_palette.blocks().len());
-            for b in main_palette.blocks() {
-                let state_id = simple_palette.id_for(b.state.clone());
-                blocks.push(TemplateBlock {
-                    pos: b.pos,
-                    state: state_id,
-                    nbt: b.nbt.clone(),
-                });
-            }
+            let indexed = |b: StructureBlockInfo| TemplateBlock {
+                pos: b.pos,
+                state: simple_palette.id_for(b.state),
+                nbt: b.nbt,
+            };
+            let blocks = match &main_palette.blocks {
+                PaletteBlocks::Packed { source, index, .. } => {
+                    PaletteBlocks::decode(source, *index).map(indexed).collect()
+                }
+                PaletteBlocks::Owned(blocks) => blocks.iter().cloned().map(indexed).collect(),
+            };
             self.palette = simple_palette.entries;
             self.blocks = blocks;
         } else {
@@ -1475,6 +1515,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn packed_palettes_preserve_block_order_and_states() -> Result<(), TemplateError> {
+        let source =
+            pumpkin_data::structure_template::get_structure_template("shipwreck/with_mast")
+                .ok_or(TemplateError::MissingField("shipwreck"))?;
+        let template = StructureTemplate::from_static(source)?;
+        assert!(template.palettes.len() > 1);
+        for (palette, entries) in template.palettes.iter().zip(source.palettes) {
+            let blocks = palette.blocks();
+            assert_eq!(blocks.len(), source.packed_blocks.len() / 4);
+            for (block, &[x, y, z, state]) in
+                blocks.iter().zip(source.packed_blocks.as_chunks::<4>().0)
+            {
+                assert_eq!(
+                    block.pos,
+                    Vector3::new(i32::from(x), i32::from(y), i32::from(z))
+                );
+                assert_eq!(
+                    block.state,
+                    PaletteEntry::from_static(&entries[state as usize])
+                );
+            }
+        }
+        for (flat, expanded) in template.blocks.iter().zip(template.palettes[0].blocks()) {
+            assert_eq!(template.palette[flat.state as usize], expanded.state);
+            assert_eq!(flat.nbt, expanded.nbt);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn palette_entry_creation() {
         let entry = PaletteEntry::new("minecraft:stone".to_string());
         assert_eq!(entry.name, "minecraft:stone");
@@ -1490,10 +1560,10 @@ mod tests {
         assert_eq!(entry_with_props.properties.len(), 2);
     }
 
-    /// Loads a real template from the shipped 26.3 datapack, which names the palette keys id and
+    /// Loads a real template from the shipped 26.4 datapack, which names the palette keys id and
     /// properties instead of Name and Properties.
     #[test]
-    fn load_26_3_template() {
+    fn load_template() {
         let bytes = include_bytes!(
             "../../../../../../assets/datapack/data/minecraft/structure/igloo/top.nbt"
         );

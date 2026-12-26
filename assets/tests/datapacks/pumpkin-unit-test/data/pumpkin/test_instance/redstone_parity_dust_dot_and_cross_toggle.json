@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:redstone_parity_dust_dot_and_cross_toggle",
+  "max_ticks": 30,
+  "setup_ticks": 0
+}

@@ -1393,6 +1393,586 @@ pub static HOE: BlockTransformer = BlockTransformer {
         },
     ],
 };
+pub static HONEYCOMB: BlockTransformer = BlockTransformer {
+    entries: &[
+        BlockTransformerEntry {
+            rules: &[
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::COPPER_BLOCK],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_COPPER_BLOCK,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::EXPOSED_COPPER],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_EXPOSED_COPPER,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::WEATHERED_COPPER],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_WEATHERED_COPPER,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::OXIDIZED_COPPER],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_OXIDIZED_COPPER,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::CUT_COPPER],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_CUT_COPPER,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::EXPOSED_CUT_COPPER],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_EXPOSED_CUT_COPPER,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::WEATHERED_CUT_COPPER],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_WEATHERED_CUT_COPPER,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::OXIDIZED_CUT_COPPER],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_OXIDIZED_CUT_COPPER,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::CUT_COPPER_SLAB],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_CUT_COPPER_SLAB,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::EXPOSED_CUT_COPPER_SLAB],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_EXPOSED_CUT_COPPER_SLAB,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::WEATHERED_CUT_COPPER_SLAB],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_WEATHERED_CUT_COPPER_SLAB,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::OXIDIZED_CUT_COPPER_SLAB],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_OXIDIZED_CUT_COPPER_SLAB,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::CUT_COPPER_STAIRS],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_CUT_COPPER_STAIRS,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::EXPOSED_CUT_COPPER_STAIRS],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_EXPOSED_CUT_COPPER_STAIRS,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::WEATHERED_CUT_COPPER_STAIRS],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_WEATHERED_CUT_COPPER_STAIRS,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::OXIDIZED_CUT_COPPER_STAIRS],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_OXIDIZED_CUT_COPPER_STAIRS,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::CHISELED_COPPER],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_CHISELED_COPPER,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::EXPOSED_CHISELED_COPPER],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_EXPOSED_CHISELED_COPPER,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::WEATHERED_CHISELED_COPPER],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_WEATHERED_CHISELED_COPPER,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::OXIDIZED_CHISELED_COPPER],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_OXIDIZED_CHISELED_COPPER,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::COPPER_TRAPDOOR],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_COPPER_TRAPDOOR,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::EXPOSED_COPPER_TRAPDOOR],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_EXPOSED_COPPER_TRAPDOOR,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::WEATHERED_COPPER_TRAPDOOR],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_WEATHERED_COPPER_TRAPDOOR,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::OXIDIZED_COPPER_TRAPDOOR],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_OXIDIZED_COPPER_TRAPDOOR,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::COPPER_BARS],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_COPPER_BARS,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::EXPOSED_COPPER_BARS],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_EXPOSED_COPPER_BARS,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::WEATHERED_COPPER_BARS],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_WEATHERED_COPPER_BARS,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::OXIDIZED_COPPER_BARS],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_OXIDIZED_COPPER_BARS,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::COPPER_GRATE],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_COPPER_GRATE,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::EXPOSED_COPPER_GRATE],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_EXPOSED_COPPER_GRATE,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::WEATHERED_COPPER_GRATE],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_WEATHERED_COPPER_GRATE,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::OXIDIZED_COPPER_GRATE],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_OXIDIZED_COPPER_GRATE,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::COPPER_BULB],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_COPPER_BULB,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::EXPOSED_COPPER_BULB],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_EXPOSED_COPPER_BULB,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::WEATHERED_COPPER_BULB],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_WEATHERED_COPPER_BULB,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::OXIDIZED_COPPER_BULB],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_OXIDIZED_COPPER_BULB,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::COPPER_GOLEM_STATUE],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_COPPER_GOLEM_STATUE,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::EXPOSED_COPPER_GOLEM_STATUE],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_EXPOSED_COPPER_GOLEM_STATUE,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::WEATHERED_COPPER_GOLEM_STATUE],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_WEATHERED_COPPER_GOLEM_STATUE,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::OXIDIZED_COPPER_GOLEM_STATUE],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_OXIDIZED_COPPER_GOLEM_STATUE,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::LIGHTNING_ROD],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_LIGHTNING_ROD,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::EXPOSED_LIGHTNING_ROD],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_EXPOSED_LIGHTNING_ROD,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::WEATHERED_LIGHTNING_ROD],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_WEATHERED_LIGHTNING_ROD,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::OXIDIZED_LIGHTNING_ROD],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_OXIDIZED_LIGHTNING_ROD,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::COPPER_LANTERN],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_COPPER_LANTERN,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::EXPOSED_COPPER_LANTERN],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_EXPOSED_COPPER_LANTERN,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::WEATHERED_COPPER_LANTERN],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_WEATHERED_COPPER_LANTERN,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::OXIDIZED_COPPER_LANTERN],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_OXIDIZED_COPPER_LANTERN,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::COPPER_CHAIN],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_COPPER_CHAIN,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::EXPOSED_COPPER_CHAIN],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_EXPOSED_COPPER_CHAIN,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::WEATHERED_COPPER_CHAIN],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_WEATHERED_COPPER_CHAIN,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::OXIDIZED_COPPER_CHAIN],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_OXIDIZED_COPPER_CHAIN,
+                    ),
+                },
+            ],
+            disallowed_faces: &[],
+            item_damage_per_use: 1u16,
+            sound: Some(crate::sound::Sound::ItemHoneycombWaxOn),
+            particle: Some(crate::world::WorldEvent::ParticlesWaxOn),
+            loot: None,
+            drop_strategy: None,
+            transform_type: None,
+            update_from_neighbors: true,
+        },
+        BlockTransformerEntry {
+            rules: &[
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::COPPER_CHEST],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_COPPER_CHEST,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::EXPOSED_COPPER_CHEST],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_EXPOSED_COPPER_CHEST,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::WEATHERED_COPPER_CHEST],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_WEATHERED_COPPER_CHEST,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::OXIDIZED_COPPER_CHEST],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_OXIDIZED_COPPER_CHEST,
+                    ),
+                },
+            ],
+            disallowed_faces: &[],
+            item_damage_per_use: 1u16,
+            sound: Some(crate::sound::Sound::ItemHoneycombWaxOn),
+            particle: Some(crate::world::WorldEvent::ParticlesWaxOn),
+            loot: None,
+            drop_strategy: None,
+            transform_type: Some(TransformType::CopperChest),
+            update_from_neighbors: false,
+        },
+        BlockTransformerEntry {
+            rules: &[
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::COPPER_DOOR],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_COPPER_DOOR,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::EXPOSED_COPPER_DOOR],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_EXPOSED_COPPER_DOOR,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::WEATHERED_COPPER_DOOR],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_WEATHERED_COPPER_DOOR,
+                    ),
+                },
+                BlockTransformerRule {
+                    predicate: BlockPredicate::MatchingBlocks {
+                        blocks: &[BlockId::OXIDIZED_COPPER_DOOR],
+                        offset: (0i8, 0i8, 0i8),
+                    },
+                    provider: BlockTransformerStateProvider::CopyProperties(
+                        BlockId::WAXED_OXIDIZED_COPPER_DOOR,
+                    ),
+                },
+            ],
+            disallowed_faces: &[],
+            item_damage_per_use: 1u16,
+            sound: Some(crate::sound::Sound::ItemHoneycombWaxOn),
+            particle: Some(crate::world::WorldEvent::ParticlesWaxOn),
+            loot: None,
+            drop_strategy: None,
+            transform_type: None,
+            update_from_neighbors: false,
+        },
+    ],
+};
 pub static SHOVEL: BlockTransformer = BlockTransformer {
     entries: &[BlockTransformerEntry {
         rules: &[BlockTransformerRule {
@@ -1423,9 +2003,24 @@ pub fn get_block_transformer(key: &str) -> Option<&'static BlockTransformer> {
     match key {
         "minecraft:axe" | "axe" => Some(&AXE),
         "minecraft:hoe" | "hoe" => Some(&HOE),
+        "minecraft:honeycomb" | "honeycomb" => Some(&HONEYCOMB),
         "minecraft:shovel" | "shovel" => Some(&SHOVEL),
         _ => None,
     }
+}
+pub static BLOCK_TRANSFORMER_KEYS: &[&str] = &[
+    "minecraft:axe",
+    "minecraft:hoe",
+    "minecraft:honeycomb",
+    "minecraft:shovel",
+];
+#[must_use]
+pub fn block_transformer_id(key: &str) -> Option<i32> {
+    let key = key.strip_prefix("minecraft:").unwrap_or(key);
+    BLOCK_TRANSFORMER_KEYS
+        .iter()
+        .position(|k| k.strip_prefix("minecraft:") == Some(key))
+        .map(|id| id as i32)
 }
 #[must_use]
 pub const fn get_previous_weathering(id: BlockId) -> Option<BlockId> {

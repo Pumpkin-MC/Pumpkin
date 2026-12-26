@@ -1,6 +1,7 @@
 use pumpkin_util::math::vector3::Vector3;
 
 use super::{goal_utils, random_pos};
+use crate::entity::ai::brain::BrainState;
 use crate::entity::ai::pathfinder::pathfinding_context::PathfindingContext;
 use crate::entity::mob::Mob;
 
@@ -15,6 +16,30 @@ pub fn get_pos(
     z_dir: f64,
     max_xz_radians_difference: f64,
 ) -> Option<Vector3<f64>> {
+    get_pos_with_brain(
+        mob,
+        horizontal_dist,
+        vertical_dist,
+        flying_height,
+        x_dir,
+        z_dir,
+        max_xz_radians_difference,
+        None,
+    )
+}
+
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn get_pos_with_brain(
+    mob: &dyn Mob,
+    horizontal_dist: i32,
+    vertical_dist: i32,
+    flying_height: i32,
+    x_dir: f64,
+    z_dir: f64,
+    max_xz_radians_difference: f64,
+    brain: Option<&BrainState>,
+) -> Option<Vector3<f64>> {
     find_pos(
         mob,
         horizontal_dist,
@@ -23,10 +48,12 @@ pub fn get_pos(
         [x_dir, z_dir],
         max_xz_radians_difference,
         true,
+        brain,
     )
 }
 
 /// Shared by `get_pos` and `air_random_pos::get_pos_towards`, which also rejects water.
+#[expect(clippy::too_many_arguments)]
 pub(super) fn find_pos(
     mob: &dyn Mob,
     horizontal_dist: i32,
@@ -35,6 +62,7 @@ pub(super) fn find_pos(
     direction: [f64; 2],
     max_xz_radians_difference: f64,
     allow_water: bool,
+    brain: Option<&BrainState>,
 ) -> Option<Vector3<f64>> {
     let restrict = goal_utils::mob_restricted(mob, f64::from(horizontal_dist));
     let world = mob.get_entity().world.load_full();
@@ -76,6 +104,6 @@ pub(super) fn find_pos(
                 && (allow_water || !goal_utils::is_water(&world, &pos)))
             .then_some(pos)
         },
-        |pos| f64::from(mob.get_walk_target_value(pos)),
+        |pos| goal_utils::walk_target_value(mob, pos, brain),
     )
 }

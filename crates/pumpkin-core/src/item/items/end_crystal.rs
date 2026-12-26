@@ -6,6 +6,7 @@ use crate::entity::decoration::end_crystal::EndCrystalEntity;
 use crate::entity::player::Player;
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
+use crate::world::{dragon_fight::DragonFight, game_event::GameEventContext};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
@@ -62,16 +63,19 @@ impl ItemBehaviour for EndCrystalItem {
         let entity = Entity::new(world.clone(), spawn_pos, &EntityType::END_CRYSTAL);
         let end_crystal = Arc::new(EndCrystalEntity::new(entity));
         end_crystal.set_show_bottom(false);
-        world.spawn_entity(end_crystal);
-        world.emit_game_event(GameEvent::EntityPlace.name(), location.to_f64());
-        item.decrement_unless_creative(player.gamemode.load(), 1);
-
-        if let Some(ref fight_mutex) = world.dragon_fight
-            && let Ok(mut fight) = fight_mutex.lock()
-        {
-            fight.try_respawn(&world);
+        if !world.spawn_entity(end_crystal) {
+            return BlockActionResult::Fail;
         }
+        world.emit_game_event_with_context(
+            GameEvent::EntityPlace.name(),
+            location.to_f64(),
+            &GameEventContext::new(Some(player), None),
+        );
 
+        if let Some(fight) = &world.dragon_fight {
+            DragonFight::try_respawn(fight, &world);
+        }
+        item.decrement_unless_creative(player.gamemode.load(), 1);
         BlockActionResult::Success
     }
 

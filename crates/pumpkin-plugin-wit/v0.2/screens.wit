@@ -1,5 +1,6 @@
-package pumpkin:plugin@0.2.0;
+package pumpkin:plugin@0.2.1;
 
+@since(version = 0.1.0)
 interface screens {
   enum screen {
     generic-9x1,
@@ -10,6 +11,7 @@ interface screens {
     generic-9x6,
     generic-3x3,
     crafter-3x3,
+    jukebox,
     anvil,
     beacon,
     blast-furnace,

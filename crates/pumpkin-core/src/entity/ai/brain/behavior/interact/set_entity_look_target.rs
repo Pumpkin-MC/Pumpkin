@@ -8,6 +8,11 @@ use super::super::OneShot;
 use crate::entity::EntityBase;
 
 #[must_use]
+pub fn any(max_dist: f32) -> OneShot {
+    create(|_| true, max_dist)
+}
+
+#[must_use]
 pub fn for_type(entity_type: &'static EntityType, max_dist: f32) -> OneShot {
     create(
         move |entity: &Arc<dyn EntityBase>| entity.get_entity().entity_type == entity_type,
@@ -23,8 +28,19 @@ pub fn for_category(category: &'static MobCategory, max_dist: f32) -> OneShot {
     )
 }
 
-fn create(
+#[must_use]
+pub fn create(
     predicate: impl Fn(&Arc<dyn EntityBase>) -> bool + Send + Sync + 'static,
+    max_dist: f32,
+) -> OneShot {
+    create_with_state(move |_, entity| predicate(entity), max_dist)
+}
+
+pub(crate) fn create_with_state(
+    predicate: impl Fn(&super::super::super::BrainState, &Arc<dyn EntityBase>) -> bool
+    + Send
+    + Sync
+    + 'static,
     max_dist: f32,
 ) -> OneShot {
     let max_dist_sqr = f64::from(max_dist * max_dist);
@@ -45,7 +61,7 @@ fn create(
                     .get(types::NEAREST_VISIBLE_LIVING_ENTITIES)
                     .and_then(|entities| {
                         entities.find_closest(&ctx, |entity| {
-                            predicate(entity)
+                            predicate(tick.state, entity)
                                 && entity
                                     .get_entity()
                                     .pos

@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:ghast_dies_to_reflected_fireball",
+  "max_ticks": 100,
+  "setup_ticks": 0
+}

@@ -121,7 +121,7 @@ impl EntityBase for TNTEntity {
         entity.velocity.store(velo);
 
         entity.move_entity(caller, velo);
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
 
         // Read back what actually happened instead of reusing the pre-move value:
         // `move_entity` clamps on collision, and an explosion may have pushed us while we

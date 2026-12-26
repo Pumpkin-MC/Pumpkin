@@ -1,5 +1,8 @@
 use std::num::NonZero;
+use std::sync::OnceLock;
 
+use pumpkin_config::MAX_VIEW_DISTANCE;
+use pumpkin_data::chunk_view_lut::CHUNK_VIEW_LUT;
 use pumpkin_util::math::vector2::Vector2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,17 +55,38 @@ impl Cylindrical {
         hyp_sqr < vd * vd
     }
 
-    /// Returns a precomputed list of relative chunk offset pairs `(dx, dy)` for a given view distance.
+    /// Returns center-out offsets, caching views larger than the generated table on first use.
     #[must_use]
-    #[inline]
-    pub const fn get_offsets(view_distance: u8) -> &'static [(i8, i8)] {
-        let vd = view_distance as usize;
-        let max = pumpkin_data::chunk_view_lut::MAX_VIEW_DISTANCE as usize;
-        let idx = if vd < max { vd } else { max };
-        pumpkin_data::chunk_view_lut::CHUNK_VIEW_LUT[idx]
+    pub fn get_offsets(view_distance: u8) -> &'static [(i8, i8)] {
+        type Offsets = OnceLock<Vec<(i8, i8)>>;
+        static EXTENDED: [Offsets; MAX_VIEW_DISTANCE as usize + 1] =
+            [const { OnceLock::new() }; MAX_VIEW_DISTANCE as usize + 1];
+
+        if let Some(offsets) = CHUNK_VIEW_LUT.get(usize::from(view_distance)) {
+            return offsets;
+        }
+
+        let distance = view_distance.min(MAX_VIEW_DISTANCE);
+        EXTENDED[usize::from(distance)].get_or_init(|| {
+            let view = Self::new(
+                Vector2::new(0, 0),
+                NonZero::new(distance).unwrap_or(NonZero::<u8>::MIN),
+            );
+            let bound = distance as i8 + 1;
+            let mut offsets = Vec::new();
+            for z in -bound..=bound {
+                for x in -bound..=bound {
+                    if view.is_within_distance(i32::from(x), i32::from(z)) {
+                        offsets.push((x, z));
+                    }
+                }
+            }
+            offsets.sort_by_key(|&(x, z)| i32::from(x).pow(2) + i32::from(z).pow(2));
+            offsets
+        })
     }
 
-    /// Returns an iterator of all chunks within this cylinder using the precomputed LUT
+    /// Returns an iterator of all chunks within this cylinder.
     #[inline]
     pub fn all_chunks_within(self) -> impl ExactSizeIterator<Item = Vector2<i32>> {
         let offsets = Self::get_offsets(self.view_distance.get());
@@ -79,6 +103,16 @@ mod test {
 
     use super::Cylindrical;
     use pumpkin_util::math::vector2::Vector2;
+
+    #[test]
+    fn large_view_tracks_the_outer_edge_when_moving() {
+        let distance = NonZero::new(64).unwrap();
+        let old = Cylindrical::new(Vector2::new(0, 0), distance);
+        let new = Cylindrical::new(Vector2::new(1, 0), distance);
+        let (mut loading, mut unloading) = Cylindrical::changed_chunks(old, new);
+        assert!(loading.any(|pos| pos == Vector2::new(66, 0)));
+        assert!(unloading.any(|pos| pos == Vector2::new(-65, 0)));
+    }
 
     #[test]
     fn bounds() {

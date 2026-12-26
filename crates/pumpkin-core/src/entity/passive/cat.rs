@@ -572,8 +572,7 @@ impl Mob for CatEntity {
                         return true;
                     }
                 } else if self.is_food(item_stack)
-                    && self.mob_entity.living_entity.health.load()
-                        < self.mob_entity.living_entity.get_max_health()
+                    && self.mob_entity.living_entity.can_heal_naturally()
                 {
                     self.feed(player, item_stack, 1.0, 1.0);
                     return true;

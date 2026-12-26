@@ -1,3 +1,4 @@
+use pumpkin_data::command_registry::context_key_set;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::translation;
@@ -278,6 +279,11 @@ fn replace_entity_slots(
                     .put(&eq, item_stack.clone());
                 living.send_equipment_changes(&[(eq, item_stack.clone())]);
                 used_items.push(item_stack);
+            } else if entity
+                .get_mob()
+                .is_some_and(|mob| mob.set_inventory_slot(mojang_slot, item_stack.clone()))
+            {
+                used_items.push(item_stack);
             }
         }
     }
@@ -290,7 +296,7 @@ fn send_callback(context: &CommandContext, drops: &[ItemStack], table_id: Option
             let item = drop.item;
             let item_name = item.registry_key;
             let display_comp = TextComponent::text("[")
-                .add_child(item.translated_name())
+                .add_child(drop.translated_name())
                 .add_child(TextComponent::text("]"))
                 .hover_event(HoverEvent::ShowItem {
                     id: item_name.to_string().into(),
@@ -312,7 +318,7 @@ fn send_callback(context: &CommandContext, drops: &[ItemStack], table_id: Option
             let item = drop.item;
             let item_name = item.registry_key;
             let display_comp = TextComponent::text("[")
-                .add_child(item.translated_name())
+                .add_child(drop.translated_name())
                 .add_child(TextComponent::text("]"))
                 .hover_event(HoverEvent::ShowItem {
                     id: item_name.to_string().into(),
@@ -645,7 +651,12 @@ fn add_sources(target: Target) -> Vec<LiteralArgumentBuilder> {
         literal("fish").then(
             argument(
                 "loot_table",
-                ClientParsed::new(IdStringArgumentType, JavaClientArgumentType::LootTable),
+                ClientParsed::new(
+                    IdStringArgumentType,
+                    JavaClientArgumentType::LootTable {
+                        context: context_key_set::FISHING,
+                    },
+                ),
             )
             .suggests(LootTableSuggestionProvider)
             .then(
@@ -681,7 +692,12 @@ fn add_sources(target: Target) -> Vec<LiteralArgumentBuilder> {
         literal("loot").then(
             argument(
                 "loot_table",
-                ClientParsed::new(IdStringArgumentType, JavaClientArgumentType::LootTable),
+                ClientParsed::new(
+                    IdStringArgumentType,
+                    JavaClientArgumentType::LootTable {
+                        context: context_key_set::CHEST,
+                    },
+                ),
             )
             .suggests(LootTableSuggestionProvider)
             .executes(LootExecutor {

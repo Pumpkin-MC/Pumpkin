@@ -22,5 +22,6 @@ pub fn get_pos_towards(
         [delta.x, delta.z],
         max_xz_radians_difference,
         false,
+        None,
     )
 }

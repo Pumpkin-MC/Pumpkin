@@ -12,7 +12,7 @@ use pumpkin_util::text::hover::HoverEvent;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
 use pumpkin_world::generation::generator::biome_finder::find_closest_biome_3d;
 use pumpkin_world::generation::generator::structure_finder::{
-    StructureSearch, find_nearest_structure, find_nearest_structure_start,
+    StructureSearch, find_nearest_structure, find_nearest_structure_start, structure_set_containing,
 };
 use rustc_hash::FxHashSet;
 
@@ -142,17 +142,6 @@ fn wanted_structures(searched: &ResourceOrTag) -> Option<Vec<StructureKeys>> {
     }
 }
 
-/// Index into [`StructureSet::ALL`] of the set a structure belongs to, whose
-/// placement decides where it may generate. Vanilla keeps this as a prepared
-/// reverse map (`ChunkGeneratorStructureState.placementsForStructure`); there
-/// are ~21 sets, so a scan is cheap enough for a command. An index rather than
-/// a reference because the sets are consts, whose addresses are not stable.
-fn structure_set_containing(key: StructureKeys) -> Option<usize> {
-    StructureSet::ALL
-        .iter()
-        .position(|set| set.structures.iter().any(|entry| entry.structure == key))
-}
-
 /// Unfloored horizontal distance, for picking the nearest of several hits
 /// without two candidates collapsing onto the same integer.
 fn horizontal_distance_exact(origin: &BlockPos, target: &BlockPos) -> f64 {
@@ -214,7 +203,6 @@ impl CommandExecutor for LocateStructureExecutor {
         // `minecraft:nether_complexes`. Mirrors the `placementScans` map in
         // vanilla's `ChunkGenerator.findNearestMapStructure`.
         let world = context.source.world();
-        let seed = world.level.seed.0;
         let world_gen = world.level.world_gen.load_full();
 
         let mut scans: Vec<(usize, Vec<StructureKeys>)> = Vec::new();
@@ -238,25 +226,18 @@ impl CommandExecutor for LocateStructureExecutor {
         for (set_index, keys) in scans {
             let set = &StructureSet::ALL[set_index];
             let nearest = match &set.placement.placement_type {
-                // Strongholds come out of the pre-computed ring cache, which
-                // already holds positions they really occupy. A concentric-ring
-                // set holds exactly one structure, so the hit is unambiguous.
                 StructurePlacementType::ConcentricRings(_) => {
-                    let search = world_gen.global_structure_cache().map(|global_cache| {
-                        find_nearest_structure(
-                            origin,
-                            &[&set.placement],
-                            STRUCTURE_SEARCH_RADIUS,
-                            seed as i64,
-                            global_cache,
-                        )
-                    });
-                    match search {
-                        Some(StructureSearch::Found(pos)) => Some((pos, keys[0])),
-                        Some(StructureSearch::Pending) => {
+                    match find_nearest_structure(
+                        origin,
+                        &[&set.placement],
+                        STRUCTURE_SEARCH_RADIUS,
+                        &world_gen,
+                    ) {
+                        StructureSearch::Found(pos) => Some((pos, keys[0])),
+                        StructureSearch::Pending => {
                             return Err(STRUCTURE_PENDING_ERROR_TYPE.create_without_context());
                         }
-                        Some(StructureSearch::NotFound) | None => None,
+                        StructureSearch::NotFound => None,
                     }
                 }
                 // Everything else is spread over a grid whose candidate chunks

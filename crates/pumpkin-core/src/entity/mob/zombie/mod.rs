@@ -41,6 +41,7 @@ use std::sync::{Arc, Weak};
 use uuid::Uuid;
 
 pub mod drowned;
+pub mod frostbite;
 pub mod husk;
 #[allow(clippy::module_inception)]
 pub mod zombie;
@@ -70,6 +71,8 @@ pub const BABY_CHANCE: f32 = 0.05;
 const CHICKEN_JOCKEY_CHANCE: f32 = 0.05;
 const DROWNING_AFFLICTION_TICKS: i32 = 600;
 const DROWNING_CONVERSION_TICKS: i32 = 300;
+const FREEZING_AFFLICTION_TICKS: i32 = 140;
+const FREEZING_CONVERSION_TICKS: i32 = 300;
 
 /// Shared state and behaviour of every zombie-family mob.
 pub struct ZombieEntityBase {
@@ -77,6 +80,7 @@ pub struct ZombieEntityBase {
     pub can_break_doors: AtomicBool,
     pub is_baby: AtomicBool,
     drowning: ConversionTracker,
+    freezing: ConversionTracker,
 }
 
 impl ZombieEntityBase {
@@ -120,6 +124,13 @@ impl ZombieEntityBase {
                 DROWNING_AFFLICTION_TICKS,
                 "DrownedConversionTime",
                 DROWNING_CONVERSION_TICKS,
+            ),
+            freezing: ConversionTracker::new(
+                tracked_data::zombie::DATA_FROSTBITE_CONVERSION_ID,
+                "FreezingTime",
+                FREEZING_AFFLICTION_TICKS,
+                "FrostbiteConversionTime",
+                FREEZING_CONVERSION_TICKS,
             ),
         };
         let mob_arc = Arc::new(zombie);
@@ -203,6 +214,30 @@ impl ZombieEntityBase {
     #[must_use]
     pub fn is_under_water_converting(&self) -> bool {
         self.drowning.is_converting()
+    }
+
+    #[must_use]
+    pub fn is_freezing_converting(&self) -> bool {
+        self.freezing.is_converting()
+    }
+
+    fn converts_in_water(&self) -> bool {
+        let entity_type = self.mob_entity.living_entity.entity.entity_type;
+        entity_type == &EntityType::ZOMBIE
+            || entity_type == &EntityType::HUSK
+            || entity_type == &EntityType::FROSTBITE
+    }
+
+    fn converts_when_freezing(&self) -> bool {
+        let entity_type = self.mob_entity.living_entity.entity.entity_type;
+        entity_type == &EntityType::ZOMBIE
+            || entity_type == &EntityType::HUSK
+            || entity_type == &EntityType::DROWNED
+    }
+
+    fn is_freezing_for_conversion(&self) -> bool {
+        let living = &self.mob_entity.living_entity;
+        living.entity.is_in_powder_snow() && !living.is_wearing_freeze_immune_wearables()
     }
 
     #[must_use]
@@ -371,18 +406,42 @@ impl ZombieEntityBase {
         conversion_sound: WorldEvent,
     ) {
         let afflicted = self.mob_entity.living_entity.entity.is_submerged_in_water();
-        self.drowning
-            .tick_conversion(mob, afflicted, converts_to, conversion_sound, |converted| {
-                if let Some(zombie) = converted.as_zombie() {
-                    let world = converted.get_entity().world.load_full();
-                    let difficulty_modifier = zombie.difficulty_here(&world).special_multiplier;
-                    zombie.handle_attributes(
-                        converted,
-                        difficulty_modifier,
-                        EntitySpawnReason::Conversion,
-                    );
-                }
-            });
+        self.drowning.tick_conversion(
+            mob,
+            afflicted,
+            converts_to,
+            conversion_sound,
+            Self::reroll_conversion_attributes,
+        );
+    }
+
+    /// Converts to `converts_to` after freezing in powder snow long enough.
+    pub fn tick_freezing(
+        &self,
+        mob: &dyn Mob,
+        converts_to: &'static EntityType,
+        conversion_sound: WorldEvent,
+    ) {
+        let afflicted = self.is_freezing_for_conversion();
+        self.freezing.tick_conversion(
+            mob,
+            afflicted,
+            converts_to,
+            conversion_sound,
+            Self::reroll_conversion_attributes,
+        );
+    }
+
+    fn reroll_conversion_attributes(converted: &dyn Mob) {
+        if let Some(zombie) = converted.as_zombie() {
+            let world = converted.get_entity().world.load_full();
+            let difficulty_modifier = zombie.difficulty_here(&world).special_multiplier;
+            zombie.handle_attributes(
+                converted,
+                difficulty_modifier,
+                EntitySpawnReason::Conversion,
+            );
+        }
     }
 
     /// Hard difficulty can call reinforcements from up to 40 blocks away when hurt.
@@ -555,17 +614,28 @@ impl ZombieEntityBase {
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_bool("IsBaby", self.is_baby());
         nbt.put_bool("CanBreakDoors", self.can_break_doors());
-        self.drowning.write_nbt(
-            nbt,
-            self.mob_entity.living_entity.entity.is_submerged_in_water(),
-        );
+        if self.converts_in_water() {
+            self.drowning.write_nbt(
+                nbt,
+                self.mob_entity.living_entity.entity.is_submerged_in_water(),
+            );
+        }
+        if self.converts_when_freezing() {
+            self.freezing
+                .write_nbt(nbt, self.is_freezing_for_conversion());
+        }
     }
 
     pub fn read_nbt(&self, mob: &dyn Mob, nbt: &NbtCompound) {
         self.set_baby(nbt.get_bool("IsBaby").unwrap_or(false));
         self.set_can_break_doors(nbt.get_bool("CanBreakDoors").unwrap_or(false), mob);
-        self.drowning
-            .read_nbt(&self.mob_entity.living_entity.entity, nbt);
+        let entity = &self.mob_entity.living_entity.entity;
+        if self.converts_in_water() {
+            self.drowning.read_nbt(entity, nbt);
+        }
+        if self.converts_when_freezing() {
+            self.freezing.read_nbt(entity, nbt);
+        }
     }
 }
 

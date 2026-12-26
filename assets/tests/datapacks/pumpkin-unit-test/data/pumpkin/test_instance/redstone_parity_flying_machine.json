@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:redstone_parity_flying_machine",
+  "max_ticks": 110,
+  "setup_ticks": 0
+}

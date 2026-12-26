@@ -5,6 +5,7 @@ use crate::screen_handler::{
     InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenProperty, offer_or_drop_stack,
 };
 use crate::slot::NormalSlot;
+use pumpkin_protocol::java::server::play::SlotActionType;
 
 use crate::inventory::Inventory;
 use crate::window_property::PropertyDelegate;
@@ -19,6 +20,11 @@ pub trait LecternController: Send + Sync {
 
     /// Clamps and persists `page`, emitting a redstone pulse when it changes.
     fn set_page(&self, page: i32);
+
+    /// Called before removing the book from the lectern. Return `false` to cancel.
+    fn on_take_book(&self, _player: &dyn InventoryPlayer, _book: &ItemStack) -> bool {
+        true
+    }
 
     /// Restores the bookless block state after the book was taken.
     fn on_book_taken(&self);
@@ -51,9 +57,19 @@ pub struct LecternScreenHandler {
 impl LecternScreenHandler {
     const PREVIOUS_PAGE_BUTTON_ID: i32 = 1;
     const NEXT_PAGE_BUTTON_ID: i32 = 2;
-    const TAKE_BOOK_BUTTON_ID: i32 = 3;
+    pub const TAKE_BOOK_BUTTON_ID: i32 = 3;
     /// Button ids at or above this jump directly to `id - JUMP_TO_PAGE_OFFSET`.
     const JUMP_TO_PAGE_OFFSET: i32 = 100;
+
+    #[must_use]
+    pub fn controller(&self) -> Arc<dyn LecternController> {
+        self.controller.clone()
+    }
+
+    #[must_use]
+    pub fn current_book(&self) -> ItemStack {
+        self.inventory.get_stack(0)
+    }
 
     pub fn new(
         sync_id: u8,
@@ -117,6 +133,16 @@ impl ScreenHandler for LecternScreenHandler {
             }
             _ => false,
         }
+    }
+
+    fn on_slot_click(
+        &mut self,
+        _slot_index: i32,
+        _button: i32,
+        _action_type: SlotActionType,
+        _player: &dyn InventoryPlayer,
+    ) {
+        // Lectern books can only be taken through TAKE_BOOK_BUTTON_ID, not slot clicks.
     }
 
     fn quick_move(&mut self, _player: &dyn InventoryPlayer, _slot_index: i32) -> ItemStack {

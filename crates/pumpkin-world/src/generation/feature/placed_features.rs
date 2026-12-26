@@ -57,27 +57,17 @@ impl PlacedFeature {
         random: &mut RandomGenerator,
         pos: BlockPos,
     ) -> bool {
-        let Some(feature) = (match &self.feature {
-            Feature::Named(name) => CONFIGURED_FEATURES.get(name),
-            Feature::Inlined(feature) => Some(feature.as_ref()),
-        }) else {
-            return false;
-        };
-        if let ConfiguredFeature::SculkPatch(feature) = feature {
-            feature.generate_in_proto_chunk(chunk, random, pos)
-        } else {
-            let min_y = chunk.generation_bottom_y();
-            let height = chunk.generation_height();
-            self.generate(
-                chunk,
-                block_registry,
-                min_y,
-                height,
-                feature_name,
-                random,
-                pos,
-            )
-        }
+        let min_y = chunk.generation_bottom_y();
+        let height = chunk.generation_height();
+        self.generate(
+            chunk,
+            block_registry,
+            min_y,
+            height,
+            feature_name,
+            random,
+            pos,
+        )
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -168,6 +158,7 @@ where
 pub enum PlacementModifier {
     BlockPredicateFilter(BlockFilterPlacementModifier),
     RarityFilter(RarityFilterPlacementModifier),
+    RandomChance(f32),
     SurfaceRelativeThresholdFilter(SurfaceThresholdFilterPlacementModifier),
     SurfaceWaterDepthFilter(SurfaceWaterDepthFilterPlacementModifier),
     Biome(BiomePlacementModifier),
@@ -199,6 +190,9 @@ impl PlacementModifier {
         match self {
             Self::BlockPredicateFilter(modifier) => {
                 modifier.get_positions(block_registry, chunk, feature, random, pos)
+            }
+            Self::RandomChance(chance) => {
+                Box::new((random.next_f32() < *chance).then_some(pos).into_iter())
             }
             Self::RarityFilter(modifier) => {
                 modifier.get_positions(block_registry, chunk, feature, random, pos)

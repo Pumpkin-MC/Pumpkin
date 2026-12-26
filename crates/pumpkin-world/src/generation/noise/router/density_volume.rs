@@ -11,6 +11,10 @@ thread_local! {
     static DENSITY_BUFFER_POOL: RefCell<Vec<Box<[f32]>>> = const { RefCell::new(Vec::new()) };
 }
 
+pub(crate) fn clear_density_buffers() {
+    DENSITY_BUFFER_POOL.with(|pool| pool.borrow_mut().clear());
+}
+
 fn take_best(
     pool: &mut Vec<Box<[f32]>>,
     min_capacity: usize,

@@ -19,6 +19,8 @@ pub struct CLoginSuccess<'a> {
     pub strict_error_handling: bool,
     /// Added in 26.2
     pub session_id: uuid::Uuid,
+    /// Added in 26.4
+    pub options: u8,
 }
 
 impl<'a> CLoginSuccess<'a> {
@@ -29,6 +31,7 @@ impl<'a> CLoginSuccess<'a> {
         properties: &'a [Property],
         strict_error_handling: bool,
         session_id: uuid::Uuid,
+        options: u8,
     ) -> Self {
         Self {
             uuid,
@@ -36,6 +39,7 @@ impl<'a> CLoginSuccess<'a> {
             properties,
             strict_error_handling,
             session_id,
+            options,
         }
     }
 }
@@ -67,6 +71,9 @@ impl ClientPacket for CLoginSuccess<'_> {
         }
         if version >= &JavaMinecraftVersion::V_26_2 {
             write.write_uuid(&self.session_id)?;
+        }
+        if version >= &JavaMinecraftVersion::V_26_4 {
+            write.write_u8(self.options)?;
         }
         if version >= &JavaMinecraftVersion::V_1_20_5 && version < &JavaMinecraftVersion::V_1_21_2 {
             write.write_bool(self.strict_error_handling)?;

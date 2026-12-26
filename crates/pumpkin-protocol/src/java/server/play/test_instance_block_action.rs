@@ -216,12 +216,12 @@ mod tests {
 
         let mut buf = Vec::new();
         packet
-            .write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_3)
+            .write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_4)
             .unwrap();
 
         let mut slice = buf.as_slice();
         let decoded =
-            STestInstanceBlockAction::read(&mut slice, &JavaMinecraftVersion::V_26_3).unwrap();
+            STestInstanceBlockAction::read(&mut slice, &JavaMinecraftVersion::V_26_4).unwrap();
         assert!(slice.is_empty());
         assert_eq!(decoded.pos, packet.pos);
         assert_eq!(decoded.action, packet.action);

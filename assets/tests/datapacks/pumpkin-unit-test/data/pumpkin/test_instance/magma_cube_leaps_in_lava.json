@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:magma_cube_leaps_in_lava",
+  "max_ticks": 100,
+  "setup_ticks": 0
+}

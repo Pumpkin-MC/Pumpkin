@@ -36,7 +36,9 @@ impl Goal for CreeperIgniteGoal {
         let Some(target) = mob.get_mob_entity().get_target() else {
             return false;
         };
-        target.get_entity().is_alive()
+        target
+            .get_living_entity()
+            .is_some_and(|living| !living.is_dead_or_dying())
             && mob
                 .get_entity()
                 .pos
@@ -62,12 +64,10 @@ impl Goal for CreeperIgniteGoal {
         let Some(creeper) = self.creeper.upgrade() else {
             return;
         };
-        let Some(target) = self
-            .target
-            .as_ref()
-            .and_then(Weak::upgrade)
-            .filter(|t| t.get_entity().is_alive())
-        else {
+        let Some(target) = self.target.as_ref().and_then(Weak::upgrade).filter(|t| {
+            t.get_living_entity()
+                .is_some_and(|living| !living.is_dead_or_dying())
+        }) else {
             creeper.set_fuse_speed(-1);
             return;
         };

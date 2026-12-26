@@ -46,7 +46,8 @@ use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, error, info, warn};
-use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::Layer;
+use tracing_subscriber::filter::{LevelFilter, filter_fn};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -63,8 +64,16 @@ pub mod net;
 pub mod plugin;
 pub mod server;
 pub mod telemetry;
+#[cfg(test)]
+mod test_support;
 pub mod update_checker;
 pub mod world;
+
+pub const GIT_HASH: &str = env!("GIT_HASH");
+pub const GIT_HASH_FULL: &str = env!("GIT_HASH_FULL");
+
+/// Log target for messages the console already shows in another form.
+pub const FILE_ONLY_TARGET: &str = "pumpkin_file_only";
 
 pub struct LoggingConfig {
     pub color: bool,
@@ -147,6 +156,7 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
             (ConsoleWriter::new(None), None)
         };
 
+        let console_filter = filter_fn(|metadata| metadata.target() != FILE_ONLY_TARGET);
         let fmt_layer = fmt::layer()
             .with_writer(std::sync::Mutex::new(logger))
             .with_ansi(advanced_config.logging.color)
@@ -172,7 +182,7 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
                 fmt_layer.with_timer(fmt::time::OffsetTime::new(local_offset, timer_format));
             let registry = tracing_subscriber::registry()
                 .with(env_filter)
-                .with(fmt_layer);
+                .with(fmt_layer.with_filter(console_filter));
             if let Some(file_logger) = file_logger {
                 registry.with(file_logger).init();
             } else {
@@ -182,7 +192,7 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
             let fmt_layer = fmt_layer.without_time();
             let registry = tracing_subscriber::registry()
                 .with(env_filter)
-                .with(fmt_layer);
+                .with(fmt_layer.with_filter(console_filter));
             if let Some(file_logger) = file_logger {
                 registry.with(file_logger).init();
             } else {
@@ -242,6 +252,7 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
         PacketHandlerResult::ReadyToPlay(profile, config) => {
             let mut java_client =
                 JavaClient::from_pending(pending, profile.clone(), config.clone());
+            java_client.spawn_pending.store(true, Ordering::Release);
             java_client.start_outgoing_packet_task();
 
             if let Some((player, world)) = server.add_player(
@@ -250,25 +261,16 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                 Some(config),
             ) {
                 if let ClientPlatform::Java(client) = player.client.as_ref() {
-                    client.set_player(player.clone());
-                }
-                world
-                    .spawn_java_player(&server.basic_config, &player, &server)
-                    .await;
-
-                if let ClientPlatform::Java(client) = player.client.as_ref() {
-                    client.progress_player_packets(&player, &server).await;
+                    let spawn = world.spawn_java_player(&server.basic_config, &player, &server);
+                    client.progress_with_spawn(&player, &server, spawn).await;
 
                     // Close when done
                     client.close();
                     client.await_tasks().await;
                 }
                 player.remove().await;
-                if let Err(e) = server.player_data_storage.handle_player_leave(&player) {
-                    error!("Failed to save player data on disconnect: {e}");
-                }
-                if let Err(e) = server.advancement_manager.save_player(&player).await {
-                    error!("Failed to save player advancement on disconnect: {e}");
+                if player.client.can_save_player_data() {
+                    player.save_on_disconnect(&server).await;
                 }
                 // Unregister last: a login that waits for this player to disappear (see
                 // `receive_velocity_plugin_response`) must then read the final saved data.
@@ -394,16 +396,7 @@ impl PumpkinServer {
             }
         }
 
-        // Ticker
-        {
-            let ticker_server = server.clone();
-            std::thread::Builder::new()
-                .name("Server-Ticker".into())
-                .spawn(move || {
-                    Ticker::run(&ticker_server);
-                })
-                .map_err(ServerSetupError::TickerSpawn)?;
-        };
+        Ticker::spawn(server.clone()).map_err(ServerSetupError::TickerSpawn)?;
 
         let nethernet_listener = Self::bind_nethernet(&server, ice_socket).await;
 
@@ -759,10 +752,7 @@ impl PumpkinServer {
                         client.close().await;
                         client.await_tasks().await;
                         player.remove().await;
-                        if let Err(error) = server.player_data_storage.handle_player_leave(&player)
-                        {
-                            error!("Failed to save player data on disconnect: {error}");
-                        }
+                        player.save_on_disconnect(&server).await;
                         server.remove_player(&player);
                     }
                 }

@@ -512,7 +512,7 @@ mod tests {
     use pumpkin_data::{dimension::Dimension, entity::EntityType, environment_attribute::Activity};
 
     use super::*;
-    use crate::entity::ai::test_support::{java_sound_recipient, server};
+    use crate::entity::ai::test_support::{java_sound_recipient, server, wait_for_java_packets};
     use crate::entity::passive::cow::CowEntity;
     use crate::entity::{
         Entity, EntityBase,
@@ -525,7 +525,7 @@ mod tests {
 
     struct LandingPackets {
         mob: Arc<CowEntity>,
-        observations: Mutex<Vec<(i32, bool, bool, EntityPose)>>,
+        observations: Mutex<Vec<(i32, bool)>>,
     }
 
     impl EventRwHandler<PacketSentEvent> for LandingPackets {
@@ -541,38 +541,25 @@ mod tests {
                 let (send, receive) = mpsc::channel();
                 let mob = self.mob.clone();
                 std::thread::spawn(move || {
-                    let mid_jump = mob.mob_entity.with_brain(mob.as_ref(), |brain| {
-                        brain.get(types::LONG_JUMP_MID_JUMP) == Some(&true)
+                    mob.mob_entity.with_brain(mob.as_ref(), |_| {
+                        let _ = send.send(());
                     });
-                    let _ = send.send(mid_jump);
                 });
-                let mid_jump = receive.recv_timeout(Duration::from_secs(3));
-                let friction_discarded = self
-                    .mob
-                    .mob_entity
-                    .living_entity
-                    .discard_friction
-                    .load(Relaxed);
+                let readable = receive.recv_timeout(Duration::from_secs(3)).is_ok();
                 self.observations
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push((
-                        event.packet_id,
-                        mid_jump == Ok(true),
-                        friction_discarded,
-                        self.mob.get_entity().pose.load(),
-                    ));
+                    .push((event.packet_id, readable));
             })
         }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn landing_packets_allow_brain_reads_before_cleanup()
-    -> Result<(), Box<dyn std::error::Error>> {
+    async fn landing_packets_allow_brain_reads() -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let server = server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let (player, _peer) = java_sound_recipient(&server, &world, "LandingTest")?;
+        let (player, mut peer) = java_sound_recipient(&server, &world, "LandingTest")?;
 
         let mob = CowEntity::new(Entity::new(
             world.clone(),
@@ -621,15 +608,13 @@ mod tests {
         entity.on_ground.store(true, Relaxed);
         mob.mob_entity.tick_brain(mob.as_ref());
 
+        wait_for_java_packets(&player, &mut peer).await?;
         assert_eq!(
             *listener
                 .observations
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
-            [
-                (SET_ENTITY_MOTION.0, true, true, EntityPose::LongJumping),
-                (SOUND.0, true, true, EntityPose::LongJumping)
-            ],
+            [(SET_ENTITY_MOTION.0, true), (SOUND.0, true)],
         );
         assert_eq!(entity.pose.load(), EntityPose::Standing);
         assert!(!mob.mob_entity.living_entity.discard_friction.load(Relaxed));

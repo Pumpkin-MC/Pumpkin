@@ -5,7 +5,7 @@ use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::BlockAccessor;
 
-use crate::block::{BlockBehaviour, BrokenArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs};
+use crate::block::{BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs};
 
 use super::FireBlockBase;
 use crate::block::OnEntityCollisionArgs;
@@ -45,11 +45,5 @@ impl BlockBehaviour for SoulFireBlock {
 
     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
         Self::can_survive_at(args.block_accessor, args.position)
-    }
-
-    fn broken(&self, args: BrokenArgs<'_>) {
-        {
-            FireBlockBase::broken(args.world, *args.position);
-        }
     }
 }

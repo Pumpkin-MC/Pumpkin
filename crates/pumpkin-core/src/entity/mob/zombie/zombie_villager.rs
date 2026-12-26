@@ -385,7 +385,11 @@ impl CustomSound for ZombieVillagerEntity {
 impl Mob for ZombieVillagerEntity {
     crate::zombie_mob_hooks!(mob_entity);
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         super::wants_to_pick_up(self, stack)
     }
 

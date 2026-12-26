@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:redstone_parity_half_adder_truth_table",
+  "max_ticks": 90,
+  "setup_ticks": 0
+}

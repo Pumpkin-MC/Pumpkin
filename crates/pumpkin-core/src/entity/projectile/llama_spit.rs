@@ -87,14 +87,21 @@ impl EntityBase for LlamaSpitEntity {
             let world = self.get_entity().world.load();
             let owner = self.thrown.owner.get(&world);
 
-            let _ = entity.damage_with_context(
+            if entity.damage_with_context(
                 entity.as_ref(),
                 1.0,
                 DamageType::SPIT,
                 Some(hit_pos),
                 Some(self),
                 owner.as_deref(),
-            );
+            ) {
+                crate::enchantment::EnchantmentHelper::do_post_attack_effects(
+                    entity.as_ref(),
+                    owner.as_deref(),
+                    Some(self),
+                    DamageType::SPIT,
+                );
+            }
         }
     }
 }

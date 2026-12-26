@@ -86,6 +86,7 @@ impl BlockBehaviour for StemBlock {
                 RandomTickArgs {
                     world: args.world,
                     block: args.block,
+                    state_id: state,
                     position: args.position,
                 },
             );

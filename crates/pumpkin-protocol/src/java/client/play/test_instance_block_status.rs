@@ -60,7 +60,7 @@ mod tests {
     fn status_packet_uses_component_then_optional_varint_size()
     -> Result<(), Box<dyn std::error::Error>> {
         let packet = CTestInstanceBlockStatus::new(TextComponent::text("ready"), Some([1, 2, 3]));
-        let version = JavaMinecraftVersion::V_26_3;
+        let version = JavaMinecraftVersion::V_26_4;
         let mut bytes = Vec::new();
         packet.write_packet_data(&mut bytes, &version)?;
         assert!(bytes.ends_with(&[1, 1, 2, 3]));

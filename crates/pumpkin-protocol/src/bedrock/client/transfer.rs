@@ -21,6 +21,8 @@ impl PacketWrite for CTransfer {
         self.server_port.write(writer)?;
         self.reload_world.write(writer)?;
         // Optional GatheringsConfigurationJoinInfo.
+        false.write(writer)?;
+        // Optional TransferPlayerUIOptions.
         false.write(writer)
     }
 }

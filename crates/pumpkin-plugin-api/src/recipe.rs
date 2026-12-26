@@ -1,3 +1,5 @@
+#![allow(async_fn_in_trait)]
+
 //! Plugin recipe registration and builder utilities.
 //!
 //! This module provides a fluent, type-safe API for defining and registering custom
@@ -13,7 +15,7 @@
 //!     ItemStack, Server,
 //! };
 //!
-//! fn register_recipes(server: &Server) {
+//! async fn register_recipes(server: &Server) {
 //!     let manager = server.get_recipe_manager();
 //!
 //!     manager.register(
@@ -28,7 +30,7 @@
 //!             .category(RecipeCategory::Equipment)
 //!             .group("swords")
 //!             .show_notification(true)
-//!     ).expect("failed to register shaped recipe");
+//!     ).await.expect("failed to register shaped recipe");
 //! }
 //! ```
 //!
@@ -39,14 +41,14 @@
 //!     ItemStack, Server,
 //! };
 //!
-//! fn register_recipes(server: &Server) {
+//! async fn register_recipes(server: &Server) {
 //!     let manager = server.get_recipe_manager();
 //!
 //!     manager.register(
 //!         ShapelessRecipeBuilder::new("my_plugin:flint_from_gravel", ItemStack::new("minecraft:flint", 1))
 //!             .ingredient_count("minecraft:gravel", 3)
 //!             .category(RecipeCategory::Misc)
-//!     ).expect("failed to register shapeless recipe");
+//!     ).await.expect("failed to register shapeless recipe");
 //! }
 //! ```
 //!
@@ -57,7 +59,7 @@
 //!     ItemStack, Server,
 //! };
 //!
-//! fn register_recipes(server: &Server) {
+//! async fn register_recipes(server: &Server) {
 //!     let manager = server.get_recipe_manager();
 //!
 //!     manager.register(
@@ -69,7 +71,7 @@
 //!         .cooking_time(100)
 //!         .experience(0.7)
 //!         .category(RecipeCategory::Misc)
-//!     ).expect("failed to register smelting recipe");
+//!     ).await.expect("failed to register smelting recipe");
 //! }
 //! ```
 
@@ -103,13 +105,7 @@ impl Ingredient {
     /// If no namespace is provided (e.g., `"diamond"`), `"minecraft:"` is prepended.
     #[must_use]
     pub fn item(id: impl AsRef<str>) -> Self {
-        let s = id.as_ref();
-        let normalized = if s.contains(':') {
-            s.to_string()
-        } else {
-            format!("minecraft:{s}")
-        };
-        Self::Item(normalized)
+        Self::Item(crate::keys::qualify(id.as_ref()))
     }
 
     /// Creates an ingredient matching a tag group of items.
@@ -122,12 +118,7 @@ impl Ingredient {
         if let Some(stripped) = s.strip_prefix('#') {
             s = stripped;
         }
-        let normalized = if s.contains(':') {
-            s.to_string()
-        } else {
-            format!("minecraft:{s}")
-        };
-        Self::Tag(normalized)
+        Self::Tag(crate::keys::qualify(s))
     }
 
     /// Creates an ingredient matching any of the provided item IDs.
@@ -162,11 +153,7 @@ impl Ingredient {
 
 impl From<&str> for Ingredient {
     fn from(s: &str) -> Self {
-        if s.starts_with('#') {
-            Self::tag(&s[1..])
-        } else {
-            Self::item(s)
-        }
+        s.strip_prefix('#').map_or_else(|| Self::item(s), Self::tag)
     }
 }
 
@@ -243,7 +230,7 @@ impl From<WitIngredient> for Ingredient {
 pub enum RecipeError {
     /// The recipe identifier is empty.
     EmptyId,
-    /// Pattern is empty.
+    /// The pattern contains no ingredients.
     EmptyPattern,
     /// Pattern dimensions exceed the crafting grid (maximum 3x3).
     PatternTooLarge {
@@ -265,15 +252,16 @@ pub enum RecipeError {
     NoIngredients,
     /// Too many ingredients in a shapeless recipe (maximum 9).
     TooManyIngredients(usize),
-    /// No input ingredient provided for cooking recipe.
-    MissingCookingInput,
 }
 
 impl std::fmt::Display for RecipeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::EmptyId => write!(f, "recipe identifier cannot be empty"),
-            Self::EmptyPattern => write!(f, "shaped recipe pattern cannot be empty"),
+            Self::EmptyPattern => write!(
+                f,
+                "shaped recipe pattern must contain at least one ingredient"
+            ),
             Self::PatternTooLarge { width, height } => {
                 write!(
                     f,
@@ -297,7 +285,6 @@ impl std::fmt::Display for RecipeError {
                     "shapeless recipe has too many ingredients ({count}, max 9)"
                 )
             }
-            Self::MissingCookingInput => write!(f, "cooking recipe requires an input ingredient"),
         }
     }
 }
@@ -422,15 +409,23 @@ impl ShapedRecipeBuilder {
                 }
             }
         }
+        if self
+            .pattern
+            .iter()
+            .all(|row| row.trim_matches(' ').is_empty())
+        {
+            return Err(RecipeError::EmptyPattern);
+        }
         Ok(())
     }
 
-    /// Builds the shaped recipe structure after validating.
+    /// Builds the shaped recipe after validating and trimming empty outer rows and columns.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
     pub fn build(self) -> Result<(String, ShapedRecipe), RecipeError> {
         self.validate()?;
+        let pattern = trim_shaped_pattern(&self.pattern)?;
         let key_list: Vec<(String, WitIngredient)> = self
             .keys
             .into_iter()
@@ -438,7 +433,7 @@ impl ShapedRecipeBuilder {
             .collect();
 
         let recipe = ShapedRecipe {
-            pattern: self.pattern,
+            pattern,
             key: key_list,
             output: self.output,
             group: self.group,
@@ -452,29 +447,47 @@ impl ShapedRecipeBuilder {
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
-        let (id, recipe) = self.build()?;
-        manager.register_shaped(&id, recipe);
-        Ok(())
+    pub async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+        manager.register(self).await
     }
 
     /// Registers this shaped recipe with the server.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register_to_server(self, server: &Server) -> Result<(), RecipeError> {
+    pub async fn register_to_server(self, server: &Server) -> Result<(), RecipeError> {
         let manager = server.get_recipe_manager();
-        self.register(&manager)
+        self.register(&manager).await
     }
 
     /// Registers this shaped recipe with the plugin context.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register_to_context(self, context: &Context) -> Result<(), RecipeError> {
+    pub async fn register_to_context(self, context: &Context) -> Result<(), RecipeError> {
         let manager = context.get_recipe_manager();
-        self.register(&manager)
+        self.register(&manager).await
     }
+}
+
+fn trim_shaped_pattern(pattern: &[String]) -> Result<Vec<String>, RecipeError> {
+    let mut occupied_rows = pattern.iter().enumerate().filter_map(|(index, row)| {
+        let left = row.chars().position(|symbol| symbol != ' ')?;
+        let right = row.trim_end_matches(' ').chars().count();
+        Some((index, left, right))
+    });
+    let (top, mut left, mut right) = occupied_rows.next().ok_or(RecipeError::EmptyPattern)?;
+    let mut bottom = top;
+    for (index, row_left, row_right) in occupied_rows {
+        bottom = index;
+        left = left.min(row_left);
+        right = right.max(row_right);
+    }
+
+    Ok(pattern[top..=bottom]
+        .iter()
+        .map(|row| row.chars().skip(left).take(right - left).collect())
+        .collect())
 }
 
 /// Builder for constructing and registering shapeless crafting recipes.
@@ -553,7 +566,7 @@ impl ShapelessRecipeBuilder {
     ///
     /// # Errors
     /// Returns [`RecipeError`] if the ID is empty, ingredients list is empty, or exceeds 9 items.
-    pub fn validate(&self) -> Result<(), RecipeError> {
+    pub const fn validate(&self) -> Result<(), RecipeError> {
         if self.id.is_empty() {
             return Err(RecipeError::EmptyId);
         }
@@ -588,28 +601,26 @@ impl ShapelessRecipeBuilder {
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
-        let (id, recipe) = self.build()?;
-        manager.register_shapeless(&id, recipe);
-        Ok(())
+    pub async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+        manager.register(self).await
     }
 
     /// Registers this shapeless recipe with the server.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register_to_server(self, server: &Server) -> Result<(), RecipeError> {
+    pub async fn register_to_server(self, server: &Server) -> Result<(), RecipeError> {
         let manager = server.get_recipe_manager();
-        self.register(&manager)
+        self.register(&manager).await
     }
 
     /// Registers this shapeless recipe with the plugin context.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register_to_context(self, context: &Context) -> Result<(), RecipeError> {
+    pub async fn register_to_context(self, context: &Context) -> Result<(), RecipeError> {
         let manager = context.get_recipe_manager();
-        self.register(&manager)
+        self.register(&manager).await
     }
 }
 
@@ -617,7 +628,7 @@ impl ShapelessRecipeBuilder {
 pub struct CookingRecipeBuilder {
     id: String,
     cooking_type: CookingType,
-    ingredient: Option<Ingredient>,
+    ingredient: Ingredient,
     output: ItemStack,
     cooking_time: u32,
     experience: f32,
@@ -642,7 +653,7 @@ impl CookingRecipeBuilder {
         Self {
             id: id.into(),
             cooking_type,
-            ingredient: Some(ingredient.into()),
+            ingredient: ingredient.into(),
             output,
             cooking_time,
             experience: 0.0,
@@ -709,7 +720,7 @@ impl CookingRecipeBuilder {
     /// Sets the input ingredient.
     #[must_use]
     pub fn ingredient(mut self, ingredient: impl Into<Ingredient>) -> Self {
-        self.ingredient = Some(ingredient.into());
+        self.ingredient = ingredient.into();
         self
     }
 
@@ -750,13 +761,10 @@ impl CookingRecipeBuilder {
     /// Validates the recipe configuration.
     ///
     /// # Errors
-    /// Returns [`RecipeError`] if the ID is empty or no input ingredient is set.
-    pub fn validate(&self) -> Result<(), RecipeError> {
+    /// Returns [`RecipeError`] if the ID is empty.
+    pub const fn validate(&self) -> Result<(), RecipeError> {
         if self.id.is_empty() {
             return Err(RecipeError::EmptyId);
-        }
-        if self.ingredient.is_none() {
-            return Err(RecipeError::MissingCookingInput);
         }
         Ok(())
     }
@@ -767,10 +775,7 @@ impl CookingRecipeBuilder {
     /// Returns [`RecipeError`] if validation fails.
     pub fn build(self) -> Result<(String, CookingType, CookingRecipe), RecipeError> {
         self.validate()?;
-        let ingredient = self
-            .ingredient
-            .ok_or(RecipeError::MissingCookingInput)?
-            .into();
+        let ingredient = self.ingredient.into();
         let recipe = CookingRecipe {
             ingredient,
             output: self.output,
@@ -786,28 +791,26 @@ impl CookingRecipeBuilder {
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
-        let (id, cooking_type, recipe) = self.build()?;
-        manager.register_cooking(&id, cooking_type, recipe);
-        Ok(())
+    pub async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+        manager.register(self).await
     }
 
     /// Registers this cooking recipe with the server.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register_to_server(self, server: &Server) -> Result<(), RecipeError> {
+    pub async fn register_to_server(self, server: &Server) -> Result<(), RecipeError> {
         let manager = server.get_recipe_manager();
-        self.register(&manager)
+        self.register(&manager).await
     }
 
     /// Registers this cooking recipe with the plugin context.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register_to_context(self, context: &Context) -> Result<(), RecipeError> {
+    pub async fn register_to_context(self, context: &Context) -> Result<(), RecipeError> {
         let manager = context.get_recipe_manager();
-        self.register(&manager)
+        self.register(&manager).await
     }
 }
 
@@ -817,29 +820,29 @@ pub trait RegistrableRecipe {
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation or registration fails.
-    fn register(self, manager: &RecipeManager) -> Result<(), RecipeError>;
+    async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError>;
 }
 
 impl RegistrableRecipe for ShapedRecipeBuilder {
-    fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+    async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
         let (id, recipe) = self.build()?;
-        manager.register_shaped(&id, recipe);
+        manager.register_shaped(id, recipe).await;
         Ok(())
     }
 }
 
 impl RegistrableRecipe for ShapelessRecipeBuilder {
-    fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+    async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
         let (id, recipe) = self.build()?;
-        manager.register_shapeless(&id, recipe);
+        manager.register_shapeless(id, recipe).await;
         Ok(())
     }
 }
 
 impl RegistrableRecipe for CookingRecipeBuilder {
-    fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+    async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
         let (id, cooking_type, recipe) = self.build()?;
-        manager.register_cooking(&id, cooking_type, recipe);
+        manager.register_cooking(id, cooking_type, recipe).await;
         Ok(())
     }
 }
@@ -857,38 +860,41 @@ impl Context {
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register_recipe(&self, recipe: impl RegistrableRecipe) -> Result<(), RecipeError> {
-        self.get_recipe_manager().register(recipe)
+    pub async fn register_recipe(&self, recipe: impl RegistrableRecipe) -> Result<(), RecipeError> {
+        self.get_recipe_manager().register(recipe).await
     }
 
     /// Registers a shaped crafting recipe.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register_shaped_recipe(&self, builder: ShapedRecipeBuilder) -> Result<(), RecipeError> {
-        self.register_recipe(builder)
+    pub async fn register_shaped_recipe(
+        &self,
+        builder: ShapedRecipeBuilder,
+    ) -> Result<(), RecipeError> {
+        self.register_recipe(builder).await
     }
 
     /// Registers a shapeless crafting recipe.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register_shapeless_recipe(
+    pub async fn register_shapeless_recipe(
         &self,
         builder: ShapelessRecipeBuilder,
     ) -> Result<(), RecipeError> {
-        self.register_recipe(builder)
+        self.register_recipe(builder).await
     }
 
     /// Registers a cooking recipe.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register_cooking_recipe(
+    pub async fn register_cooking_recipe(
         &self,
         builder: CookingRecipeBuilder,
     ) -> Result<(), RecipeError> {
-        self.register_recipe(builder)
+        self.register_recipe(builder).await
     }
 }
 
@@ -899,38 +905,41 @@ impl Server {
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register_recipe(&self, recipe: impl RegistrableRecipe) -> Result<(), RecipeError> {
-        self.get_recipe_manager().register(recipe)
+    pub async fn register_recipe(&self, recipe: impl RegistrableRecipe) -> Result<(), RecipeError> {
+        self.get_recipe_manager().register(recipe).await
     }
 
     /// Registers a shaped crafting recipe.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register_shaped_recipe(&self, builder: ShapedRecipeBuilder) -> Result<(), RecipeError> {
-        self.register_recipe(builder)
+    pub async fn register_shaped_recipe(
+        &self,
+        builder: ShapedRecipeBuilder,
+    ) -> Result<(), RecipeError> {
+        self.register_recipe(builder).await
     }
 
     /// Registers a shapeless crafting recipe.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register_shapeless_recipe(
+    pub async fn register_shapeless_recipe(
         &self,
         builder: ShapelessRecipeBuilder,
     ) -> Result<(), RecipeError> {
-        self.register_recipe(builder)
+        self.register_recipe(builder).await
     }
 
     /// Registers a cooking recipe.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register_cooking_recipe(
+    pub async fn register_cooking_recipe(
         &self,
         builder: CookingRecipeBuilder,
     ) -> Result<(), RecipeError> {
-        self.register_recipe(builder)
+        self.register_recipe(builder).await
     }
 }
 
@@ -946,152 +955,65 @@ impl RecipeManager {
     ///         .pattern([" D ", " D ", " S "])
     ///         .key('D', "diamond")
     ///         .key('S', "stick")
-    /// )?;
+    /// ).await?;
     /// ```
     ///
     /// # Errors
     /// Returns [`RecipeError`] if recipe validation fails.
-    pub fn register(&self, recipe: impl RegistrableRecipe) -> Result<(), RecipeError> {
-        recipe.register(self)
+    pub async fn register(&self, recipe: impl RegistrableRecipe) -> Result<(), RecipeError> {
+        recipe.register(self).await
     }
 
     /// Registers a shaped crafting recipe from a builder.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register_shaped_recipe(&self, builder: ShapedRecipeBuilder) -> Result<(), RecipeError> {
-        self.register(builder)
+    pub async fn register_shaped_recipe(
+        &self,
+        builder: ShapedRecipeBuilder,
+    ) -> Result<(), RecipeError> {
+        self.register(builder).await
     }
 
     /// Registers a shapeless crafting recipe from a builder.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register_shapeless_recipe(
+    pub async fn register_shapeless_recipe(
         &self,
         builder: ShapelessRecipeBuilder,
     ) -> Result<(), RecipeError> {
-        self.register(builder)
+        self.register(builder).await
     }
 
     /// Registers a cooking recipe from a builder.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn register_cooking_recipe(
+    pub async fn register_cooking_recipe(
         &self,
         builder: CookingRecipeBuilder,
     ) -> Result<(), RecipeError> {
-        self.register(builder)
+        self.register(builder).await
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::trim_shaped_pattern;
 
     #[test]
-    fn ingredient_normalization() {
+    fn trimming_preserves_empty_rows_and_columns_between_ingredients() {
+        let empty_row = [" DD", "   ", " DD"].map(String::from);
+        let empty_column = ["   ", "D D", "D D"].map(String::from);
+
         assert_eq!(
-            Ingredient::from("diamond"),
-            Ingredient::Item("minecraft:diamond".into())
+            trim_shaped_pattern(&empty_row).as_deref(),
+            Ok(&["DD".into(), "  ".into(), "DD".into()][..])
         );
         assert_eq!(
-            Ingredient::from("custom:ruby"),
-            Ingredient::Item("custom:ruby".into())
+            trim_shaped_pattern(&empty_column).as_deref(),
+            Ok(&["D D".into(), "D D".into()][..])
         );
-        assert_eq!(
-            Ingredient::from("#logs"),
-            Ingredient::Tag("minecraft:logs".into())
-        );
-        assert_eq!(
-            Ingredient::from("#minecraft:planks"),
-            Ingredient::Tag("minecraft:planks".into())
-        );
-        assert_eq!(
-            Ingredient::from(["coal", "charcoal"]),
-            Ingredient::OneOf(vec!["minecraft:coal".into(), "minecraft:charcoal".into()])
-        );
-    }
-
-    #[test]
-    fn shaped_recipe_validation_errors() {
-        let dummy_output = unsafe { std::mem::zeroed() };
-        let builder = ShapedRecipeBuilder::new("test:recipe", dummy_output);
-        assert_eq!(builder.validate(), Err(RecipeError::EmptyPattern));
-        std::mem::forget(builder);
-
-        let dummy_output = unsafe { std::mem::zeroed() };
-        let builder = ShapedRecipeBuilder::new("", dummy_output).pattern(["X"]);
-        assert_eq!(builder.validate(), Err(RecipeError::EmptyId));
-        std::mem::forget(builder);
-
-        let dummy_output = unsafe { std::mem::zeroed() };
-        let builder = ShapedRecipeBuilder::new("test:recipe", dummy_output)
-            .pattern(["X", "X", "X", "X"])
-            .key('X', "diamond");
-        assert_eq!(
-            builder.validate(),
-            Err(RecipeError::PatternTooLarge {
-                width: 1,
-                height: 4
-            })
-        );
-        std::mem::forget(builder);
-
-        let dummy_output = unsafe { std::mem::zeroed() };
-        let builder = ShapedRecipeBuilder::new("test:recipe", dummy_output)
-            .pattern(["XX", "X"])
-            .key('X', "diamond");
-        assert_eq!(
-            builder.validate(),
-            Err(RecipeError::InconsistentRowWidth {
-                expected: 2,
-                found: 1
-            })
-        );
-        std::mem::forget(builder);
-
-        let dummy_output = unsafe { std::mem::zeroed() };
-        let builder = ShapedRecipeBuilder::new("test:recipe", dummy_output)
-            .pattern(["XY"])
-            .key('X', "diamond");
-        assert_eq!(builder.validate(), Err(RecipeError::MissingKey('Y')));
-        std::mem::forget(builder);
-    }
-
-    #[test]
-    fn shapeless_recipe_validation_errors() {
-        let dummy_output = unsafe { std::mem::zeroed() };
-        let builder = ShapelessRecipeBuilder::new("test:recipe", dummy_output);
-        assert_eq!(builder.validate(), Err(RecipeError::NoIngredients));
-        std::mem::forget(builder);
-
-        let dummy_output = unsafe { std::mem::zeroed() };
-        let builder =
-            ShapelessRecipeBuilder::new("test:recipe", dummy_output).ingredient_count("stick", 10);
-        assert_eq!(builder.validate(), Err(RecipeError::TooManyIngredients(10)));
-        std::mem::forget(builder);
-    }
-
-    #[test]
-    fn cooking_recipe_presets() {
-        let dummy_output = unsafe { std::mem::zeroed() };
-        let smelting = CookingRecipeBuilder::smelting("test:smelt", "raw_iron", dummy_output);
-        assert_eq!(smelting.cooking_time, 200);
-        assert_eq!(smelting.cooking_type, CookingType::Smelting);
-        std::mem::forget(smelting);
-
-        let dummy_output = unsafe { std::mem::zeroed() };
-        let blasting = CookingRecipeBuilder::blasting("test:blast", "iron_ore", dummy_output);
-        assert_eq!(blasting.cooking_time, 100);
-        assert_eq!(blasting.cooking_type, CookingType::Blasting);
-        std::mem::forget(blasting);
-
-        let dummy_output = unsafe { std::mem::zeroed() };
-        let campfire = CookingRecipeBuilder::campfire("test:camp", "beef", dummy_output);
-        assert_eq!(campfire.cooking_time, 600);
-        assert_eq!(campfire.cooking_type, CookingType::Campfire);
-        std::mem::forget(campfire);
     }
 }

@@ -1,3 +1,4 @@
+use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use std::sync::Arc;
 
 use pumpkin_data::translation;
@@ -36,12 +37,27 @@ fn yaw_pitch_facing_position(
     (yaw_degrees as f32, pitch_degrees as f32)
 }
 
+/// Vanilla `Entity.forceSetRotation`: turns the entity without moving it. Only a
+/// player's client needs the new rotation sent; it goes through a teleport to the
+/// player's own position. Other entities just turn, and the tracker syncs it.
 fn rotate_entity(target: &Arc<dyn EntityBase>, yaw: f32, pitch: f32) {
     let entity = target.get_entity();
+    let clamped_pitch = pitch.clamp(-90.0, 90.0);
+    if target.get_player().is_none() {
+        entity.set_rotation(yaw, clamped_pitch);
+        return;
+    }
+    // TODO: vanilla sends `ClientboundPlayerRotationPacket` here, without a teleport, so no
+    // `PlayerTeleportEvent` fires.
     let pos = entity.pos.load();
     let world = entity.world.load_full();
-    let clamped_pitch = pitch.clamp(-90.0, 90.0);
-    target.teleport(pos, Some(yaw), Some(clamped_pitch), world);
+    target.teleport_with_cause(
+        pos,
+        Some(yaw),
+        Some(clamped_pitch),
+        world,
+        TeleportCause::Command,
+    );
 }
 
 fn send_success_message(context: &CommandContext, target: &dyn EntityBase) {

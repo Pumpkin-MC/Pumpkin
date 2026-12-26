@@ -18,7 +18,8 @@ pub struct ObserverBlock;
 impl BlockBehaviour for ObserverBlock {
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
         let mut props = ObserverLikeProperties::default(args.block);
-        props.facing = args.player.get_entity().get_facing();
+        // Vanilla `getNearestLookingDirection`: the face looks where the player looks.
+        props.facing = args.player.get_entity().get_entity_facing_order()[0];
         props.to_state_id(args.block)
     }
 
@@ -58,7 +59,7 @@ impl BlockBehaviour for ObserverBlock {
                 .world
                 .is_block_tick_scheduled(args.position, &Block::OBSERVER)
         {
-            Self::schedule_tick(args.world, args.position);
+            Self::schedule_tick(args.world, args.position, args.neighbor_position);
         }
 
         args.state_id
@@ -93,7 +94,8 @@ impl BlockBehaviour for ObserverBlock {
                 args.world.set_block_state(
                     args.position,
                     props.to_state_id(args.block),
-                    BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE,
+                    // Vanilla flags 18: no shape updates, so watching observers stay quiet.
+                    BlockFlags::NOTIFY_LISTENERS | BlockFlags::UPDATE_KNOWN_SHAPE,
                 );
                 Self::update_neighbors(args.world, args.block, args.position, props);
             }
@@ -122,11 +124,23 @@ impl ObserverBlock {
         let facing = props.facing.to_block_direction();
         let opposite_facing_pos = block_pos.offset(facing.opposite().to_offset());
 
+        // Vanilla `updateNeighborsInFront`: the observer is the source of both updates.
         world.update_neighbor(&opposite_facing_pos, block);
-        world.update_neighbors(&opposite_facing_pos, Some(facing));
+        world.update_neighbors_at(&opposite_facing_pos, block, Some(facing));
     }
 
-    fn schedule_tick(world: &World, block_pos: &BlockPos) {
-        world.schedule_block_tick(&Block::OBSERVER, *block_pos, 2, TickPriority::Normal);
+    /// Vanilla `startSignal`. A change in another chunk dirties only that chunk, so the tick
+    /// dirties this one too and survives a save or unload.
+    fn schedule_tick(world: &World, block_pos: &BlockPos, observed: &BlockPos) {
+        if observed.chunk_position() == block_pos.chunk_position() {
+            world.schedule_block_tick(&Block::OBSERVER, *block_pos, 2, TickPriority::Normal);
+        } else {
+            world.level.schedule_persistent_block_tick(
+                &Block::OBSERVER,
+                *block_pos,
+                2,
+                TickPriority::Normal,
+            );
+        }
     }
 }

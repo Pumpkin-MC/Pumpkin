@@ -1,21 +1,22 @@
 use super::Digest;
-use crate::Block;
 use crate::Enchantment;
 use crate::attributes::Attributes;
 use crate::damage::DamageType;
 use crate::data_component_impl::basic::SoundEvent;
 use crate::data_component_impl::{
     DataComponentImpl, EquipmentSlot, IDSet, IdOr, get_f32_hash, get_i32_hash, get_idor,
-    get_idor_hash, get_idset_hash, get_str_hash, put_idor,
+    get_idor_hash, get_idset_hash, get_optional_idor, get_str_hash, put_idor,
 };
 use crate::entity_type::EntityType;
 use crate::item::Item;
 use crate::item_stack::ItemStack;
 use crate::sound::Sound;
 use crate::tag::Taggable;
+use crate::{Block, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::hash::Hash;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -313,24 +314,116 @@ impl DataComponentImpl for EnchantmentsImpl {
     default_impl!(Enchantments);
 }
 
-fn block_predicate_matches(predicate: &NbtTag, block: &Block) -> bool {
-    match predicate {
-        NbtTag::Compound(c) => {
-            if let Some(list) = c.get_list("predicates") {
-                return list.iter().any(|p| block_predicate_matches(p, block));
-            }
-            if let Some(blocks_tag) = c.get("blocks") {
-                IDSet::<Block>::read(blocks_tag).is_some_and(|idset| match &idset {
-                    IDSet::Tag(tag) => block.is_tagged_with(tag).unwrap_or(false),
-                    IDSet::IDs(blocks) => blocks.iter().any(|b| b.id == block.id),
+/// Pumpkin bounds for adventure predicates. Vanilla has none: its stream codecs use an
+/// unbounded `ByteBufCodecs.list()`, capped only by the packet size, and `/give` takes any size.
+/// Items over these bounds are rejected here so they can always be sent.
+pub const MAX_ADVENTURE_PREDICATES: usize = 256;
+pub const MAX_STATE_PROPERTIES: usize = 64;
+
+/// The predicate compounds of a `can_break` / `can_place_on` tag.
+#[must_use]
+pub fn adventure_predicates(tag: &NbtTag) -> Vec<&NbtCompound> {
+    match tag {
+        NbtTag::Compound(c) => c.get_list("predicates").map_or_else(
+            || vec![c],
+            |preds| preds.iter().filter_map(NbtTag::extract_compound).collect(),
+        ),
+        NbtTag::List(preds) => preds.iter().filter_map(NbtTag::extract_compound).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Rejects predicates the writer can't send: over the bounds or with non-string matchers.
+// TODO: stored items over the bounds are dropped on load, like any invalid component;
+// migrate or quarantine them instead.
+fn read_adventure_predicate(data: &NbtTag) -> Option<NbtTag> {
+    let preds = adventure_predicates(data);
+    let fits = preds.len() <= MAX_ADVENTURE_PREDICATES
+        && preds.iter().all(|p| {
+            p.get("state").is_none_or(|s| {
+                s.extract_compound().is_some_and(|s| {
+                    s.child_tags.len() <= MAX_STATE_PROPERTIES
+                        && s.child_tags.values().all(state_matcher_is_valid)
                 })
-            } else {
-                true
-            }
-        }
-        NbtTag::List(list) => list.iter().any(|p| block_predicate_matches(p, block)),
+            })
+        });
+    fits.then(|| data.clone())
+}
+
+/// Vanilla `ValueMatcher`: an exact string or a `{min, max}` range of strings.
+fn state_matcher_is_valid(matcher: &NbtTag) -> bool {
+    match matcher {
+        NbtTag::String(_) => true,
+        NbtTag::Compound(range) => ["min", "max"].iter().all(|key| {
+            range
+                .get(key)
+                .is_none_or(|v| matches!(v, NbtTag::String(_)))
+        }),
         _ => false,
     }
+}
+
+fn block_predicate_matches(
+    predicate: &NbtTag,
+    block: &Block,
+    state: Option<BlockStateId>,
+    block_entity: impl Fn() -> Option<NbtCompound>,
+) -> bool {
+    let nbt = OnceCell::new();
+    adventure_predicates(predicate).into_iter().any(|p| {
+        if let Some(blocks) = p.get("blocks")
+            && !IDSet::<Block>::read(blocks).is_some_and(|set| match set {
+                IDSet::Tag(tag) => block.is_tagged_with(&tag).unwrap_or(false),
+                IDSet::IDs(blocks) => blocks.iter().any(|b| b.id == block.id),
+            })
+        {
+            return false;
+        }
+        if let Some(properties) = p.get("state")
+            && !properties.extract_compound().is_some_and(|props| {
+                props.child_tags.iter().all(|(key, matcher)| {
+                    state.is_some_and(|id| matches_property(id, key, matcher))
+                })
+            })
+        {
+            return false;
+        }
+        p.get("nbt").is_none_or(|tag| {
+            tag.extract_compound().is_some_and(|expected| {
+                nbt.get_or_init(&block_entity)
+                    .as_ref()
+                    .is_some_and(|actual| pumpkin_nbt::tag::compare_compound(expected, actual))
+            })
+        })
+    })
+}
+
+fn matches_property(id: BlockStateId, key: &str, matcher: &NbtTag) -> bool {
+    let block = id.to_block();
+    let Some(actual) = block.property_values(id).find(|p| p.key_str() == key) else {
+        return false;
+    };
+    if let Some(value) = matcher.extract_string() {
+        return actual.value_str() == value;
+    }
+    let Some(range) = matcher.extract_compound() else {
+        return false;
+    };
+    let compare = |bound: &str| {
+        let value = block.parse_property(key, bound).ok()?;
+        // BooleanProperty lists true first, but Boolean.compare orders false first.
+        if let Ok(current) = actual.value_str().parse::<bool>() {
+            return Some(current.cmp(&bound.parse().ok()?));
+        }
+        let slot = block.property_slot(actual.key())?;
+        Some(slot.index_of(actual)?.cmp(&slot.index_of(value)?))
+    };
+    range
+        .get_string("min")
+        .is_none_or(|min| compare(min).is_some_and(|c| c.is_ge()))
+        && range
+            .get_string("max")
+            .is_none_or(|max| compare(max).is_some_and(|c| c.is_le()))
 }
 
 /// An adventure-mode block predicate, kept as its raw NBT (a compound or list)
@@ -343,13 +436,13 @@ pub struct CanPlaceOnImpl {
 impl CanPlaceOnImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         Some(Self {
-            predicate: data.clone(),
+            predicate: read_adventure_predicate(data)?,
         })
     }
 
     #[must_use]
     pub fn matches_block(&self, block: &Block) -> bool {
-        block_predicate_matches(&self.predicate, block)
+        block_predicate_matches(&self.predicate, block, None, || None)
     }
 }
 impl DataComponentImpl for CanPlaceOnImpl {
@@ -369,13 +462,22 @@ pub struct CanBreakImpl {
 impl CanBreakImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         Some(Self {
-            predicate: data.clone(),
+            predicate: read_adventure_predicate(data)?,
         })
     }
 
     #[must_use]
     pub fn matches_block(&self, block: &Block) -> bool {
-        block_predicate_matches(&self.predicate, block)
+        block_predicate_matches(&self.predicate, block, None, || None)
+    }
+
+    #[must_use]
+    pub fn matches_state(
+        &self,
+        state: BlockStateId,
+        block_entity: impl Fn() -> Option<NbtCompound>,
+    ) -> bool {
+        block_predicate_matches(&self.predicate, state.to_block(), Some(state), block_entity)
     }
 }
 impl DataComponentImpl for CanBreakImpl {
@@ -668,7 +770,7 @@ impl DataComponentImpl for EnchantableImpl {
 #[derive(Clone, Hash, PartialEq)]
 pub struct EquippableImpl {
     pub slot: &'static EquipmentSlot,
-    pub equip_sound: IdOr<SoundEvent>,
+    pub equip_sound: Option<IdOr<SoundEvent>>,
     pub asset_id: Option<Cow<'static, str>>,
     pub camera_overlay: Option<Cow<'static, str>>,
     pub allowed_entities: Option<IDSet<EntityType>>,
@@ -677,7 +779,7 @@ pub struct EquippableImpl {
     pub damage_on_hurt: bool,
     pub equip_on_interact: bool,
     pub can_be_sheared: bool,
-    pub shearing_sound: IdOr<SoundEvent>,
+    pub shearing_sound: Option<IdOr<SoundEvent>>,
 }
 impl EquippableImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
@@ -694,8 +796,14 @@ impl EquippableImpl {
         let damage_on_hurt = compound.get_bool("damage_on_hurt").unwrap_or(true);
         let equip_on_interact = compound.get_bool("equip_on_interact").unwrap_or(false);
         let can_be_sheared = compound.get_bool("can_be_sheared").unwrap_or(false);
-        let equip_sound = get_idor(compound, "equip_sound", Sound::ItemArmorEquipGeneric);
-        let shearing_sound = get_idor(compound, "shearing_sound", Sound::ItemShearsSnip);
+        let equip_sound = compound
+            .get("equip_sound")
+            .is_some()
+            .then(|| get_idor(compound, "equip_sound", Sound::ItemArmorEquipGeneric));
+        let shearing_sound = compound
+            .get("shearing_sound")
+            .is_some()
+            .then(|| get_idor(compound, "shearing_sound", Sound::ItemShearsSnip));
         let allowed_entities = if let Some(nbt) = compound.get("allowed_entities") {
             IDSet::<EntityType>::read(nbt)
         } else {
@@ -721,7 +829,9 @@ impl DataComponentImpl for EquippableImpl {
         let mut digest = Digest::new();
         digest.update(&[16u8]);
         digest.update(&get_i32_hash(self.slot.get_slot_index()).to_le_bytes());
-        digest.update(&get_idor_hash(&self.equip_sound).to_le_bytes());
+        if let Some(equip_sound) = &self.equip_sound {
+            digest.update(&get_idor_hash(equip_sound).to_le_bytes());
+        }
         if let Some(asset) = &self.asset_id {
             digest.update(&[1u8]);
             digest.update(&get_str_hash(asset).to_le_bytes());
@@ -739,14 +849,20 @@ impl DataComponentImpl for EquippableImpl {
         digest.update(&[self.damage_on_hurt as u8]);
         digest.update(&[self.equip_on_interact as u8]);
         digest.update(&[self.can_be_sheared as u8]);
-        digest.update(&get_idor_hash(&self.shearing_sound).to_le_bytes());
+        if let Some(shearing_sound) = &self.shearing_sound {
+            digest.update(&get_idor_hash(shearing_sound).to_le_bytes());
+        }
         digest.finalize() as i32
     }
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
         compound.put_string("slot", self.slot.to_name().to_string());
-        put_idor(&mut compound, "equip_sound", &self.equip_sound);
-        put_idor(&mut compound, "shearing_sound", &self.shearing_sound);
+        if let Some(equip_sound) = &self.equip_sound {
+            put_idor(&mut compound, "equip_sound", equip_sound);
+        }
+        if let Some(shearing_sound) = &self.shearing_sound {
+            put_idor(&mut compound, "shearing_sound", shearing_sound);
+        }
         if let Some(asset_id) = &self.asset_id {
             compound.put_string("asset_id", asset_id.to_string());
         }
@@ -1121,12 +1237,6 @@ impl DataComponentImpl for BlocksAttacksImpl {
         digest.finalize() as i32
     }
     default_impl!(BlocksAttacks);
-}
-
-fn get_optional_idor(compound: &NbtCompound, key: &str) -> Option<IdOr<SoundEvent>> {
-    compound
-        .get(key)
-        .map(|_| get_idor(compound, key, Sound::IntentionallyEmpty))
 }
 
 fn put_optional_idor(compound: &mut NbtCompound, key: &str, sound: Option<&IdOr<SoundEvent>>) {

@@ -287,7 +287,6 @@ mod tests {
         assert_eq!(data.action_type.0, 0);
         assert_eq!(data.hand, HandSlot::Offhand);
         assert_eq!(data.item_in_hand.id.0, 0);
-        assert_eq!(data.item_in_hand_network_id, None);
         assert_eq!(data.block_face, 3);
         assert!(reader.is_empty());
     }

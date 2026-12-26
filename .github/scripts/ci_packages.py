@@ -6,12 +6,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
-
 
 PACKAGE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -81,12 +80,19 @@ RUST_CI_IGNORED_FILES = {
 }
 
 WIT_ROOT = Path("crates/pumpkin-plugin-wit")
+SDK_GENERATED_ROOTS = (
+    Path("crates/pumpkin-plugin-api/wit"),
+    Path("crates/pumpkin-plugin-api/src/generated"),
+)
+SDK_GENERATED_FILES = {
+    Path("crates/pumpkin-plugin-api/bindings.rs.in"),
+    Path("crates/pumpkin-wasm-host/src/runtime/migrations.rs"),
+}
 # Crates that generate Rust bindings from the WIT files; their dependents follow from the closure.
 WIT_CONSUMER_PACKAGES = {
+    "pumpkin-api-compiler",
     "pumpkin-plugin-api",
-    "pumpkin-plugin-api-v0_2",
-    "pumpkin-wasm-host-v0_1",
-    "pumpkin-wasm-host-v0_2",
+    "pumpkin-wasm-host",
 }
 
 
@@ -136,6 +142,11 @@ def package_graph(
             if dependency_name is not None:
                 reverse_dependencies[dependency_name].add(dependent)
 
+    # The compiler parses host declarations, core events and external types
+    # reached through the host's workspace dependencies. The SDK ships its output.
+    reverse_dependencies["pumpkin-plugin-host"].add("pumpkin-api-compiler")
+    reverse_dependencies["pumpkin-api-compiler"].add("pumpkin-plugin-api")
+
     relative_roots = {
         root.relative_to(workspace_root): name for root, name in package_by_root.items()
     }
@@ -171,7 +182,13 @@ def changed_paths(base: str, head: str) -> list[Path]:
 
 
 def has_wit_changes(changed: list[Path]) -> bool:
-    return any(path == WIT_ROOT or WIT_ROOT in path.parents for path in changed)
+    return any(
+        path == WIT_ROOT
+        or WIT_ROOT in path.parents
+        or path in SDK_GENERATED_FILES
+        or any(path == root or root in path.parents for root in SDK_GENERATED_ROOTS)
+        for path in changed
+    )
 
 
 def reverse_dependency_closure(
@@ -247,7 +264,7 @@ def plan(args: argparse.Namespace) -> None:
         selected, run_full, reason = select_packages(
             changed, package_roots, reverse_dependencies
         )
-        should_check_wit = has_wit_changes(changed)
+        should_check_wit = has_wit_changes(changed) or "pumpkin-api-compiler" in selected
     else:
         selected = all_packages
         run_full = True

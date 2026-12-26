@@ -69,7 +69,9 @@ impl From<ChunkStatus> for StagedChunkEnum {
         match status {
             ChunkStatus::Empty => Self::Empty,
             ChunkStatus::StructureStarts => Self::StructureStart,
-            ChunkStatus::StructureReferences => Self::StructureReferences,
+            ChunkStatus::StructureReferences | ChunkStatus::NoiseBiomes => {
+                Self::StructureReferences
+            }
             ChunkStatus::Biomes => Self::Biomes,
             ChunkStatus::Terrain => Self::Noise,
             ChunkStatus::Features => Self::Features,
@@ -197,6 +199,18 @@ impl Chunk {
             Self::Level(_) => StagedChunkEnum::Full as u8,
         }
     }
+    /// Whether this chunk already holds light. Such light is authoritative and must not be
+    /// recomputed from a bare descent, which cannot see what reached it horizontally.
+    #[must_use]
+    pub fn is_lit(&self) -> bool {
+        match self {
+            Self::Proto(chunk) => chunk.stage >= StagedChunkEnum::Lighting,
+            Self::Level(chunk) => chunk
+                .light_populated
+                .load(std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+
     pub fn get_proto_chunk_mut(&mut self) -> &mut ProtoChunk {
         match self {
             Self::Level(_) => panic!("chunk isn't a ProtoChunk"),
@@ -281,6 +295,7 @@ impl Chunk {
                 z: 0,
                 block_ticks: ChunkTickScheduler::default(),
                 fluid_ticks: ChunkTickScheduler::default(),
+                block_entity_snapshot_revision: AtomicU64::new(0),
                 pending_block_entities: Mutex::default(),
                 light_engine: Mutex::new(ChunkLight::default()),
                 light_populated: AtomicBool::new(false),
@@ -289,18 +304,22 @@ impl Chunk {
                 dirty: AtomicBool::new(false),
                 inhabited_time: AtomicU64::new(0),
                 custom_data: Mutex::new(NbtCompound::new()),
+                sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
                 preserved_tags: Mutex::new(NbtCompound::new()),
-                structure_spawn_bounds: std::sync::OnceLock::new(),
+                structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
             })),
         ) {
             Self::Proto(proto) => proto,
             Self::Level(_) => panic!("Cannot upgrade a Level chunk"),
         };
 
-        let proto_chunk = *proto_chunk_box;
+        let mut proto_chunk = *proto_chunk_box;
+        proto_chunk.store_generation_metadata();
 
         let sections = Self::build_level_sections(&proto_chunk, dimension);
         let heightmaps = Self::build_level_heightmaps(&proto_chunk, dimension.min_y);
+
+        let pending = proto_chunk.take_pending_block_entities();
 
         // Move the light data instead of cloning it
         // By taking ownership of proto_chunk, we can move the light data directly
@@ -313,7 +332,7 @@ impl Chunk {
 
         // Convert pending block entities from structure generation to actual block entities
         let mut pending_block_entities = FxHashMap::default();
-        for nbt in proto_chunk.pending_block_entities {
+        for nbt in pending {
             if let Some(x) = nbt.get_int("x")
                 && let Some(y) = nbt.get_int("y")
                 && let Some(z) = nbt.get_int("z")
@@ -348,9 +367,12 @@ impl Chunk {
                             .map(|(k, col)| (*k, col.as_ref())),
                     ),
             );
-            std::sync::OnceLock::from(bounds)
+            arc_swap::ArcSwapOption::from(Some(Arc::new(crate::chunk::StructureSpawnBounds {
+                source: None,
+                bounds,
+            })))
         } else {
-            std::sync::OnceLock::new()
+            arc_swap::ArcSwapOption::empty()
         };
 
         let chunk = ChunkData {
@@ -361,16 +383,27 @@ impl Chunk {
             x: proto_chunk.x,
             z: proto_chunk.z,
             dirty: AtomicBool::new(true),
-            block_ticks: ChunkTickScheduler::default(),
+            block_ticks: ChunkTickScheduler::from_iter(proto_chunk.block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(proto_chunk.fluid_ticks),
+            block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: Mutex::new(pending_block_entities),
             status: proto_chunk.stage.into(),
             blending_data: proto_chunk.blending_data,
             inhabited_time: AtomicU64::new(0),
-            custom_data: Mutex::new(NbtCompound::new()),
-            preserved_tags: Mutex::new(NbtCompound::new()),
+            // Carried over, not dropped. A full chunk with uniform lighting is demoted to a
+            // proto chunk and rebuilt through here; starting from an empty compound would
+            // erase every plugin's stored data and the unmodeled vanilla tags on that round trip.
+            custom_data: Mutex::new(proto_chunk.custom_data),
+            sky_light_height_cache: std::sync::atomic::AtomicU32::new(proto_chunk.sky_light_height),
+            preserved_tags: Mutex::new(proto_chunk.preserved_tags),
             structure_spawn_bounds,
         };
+
+        // Worldgen already computed the cut -> persist it right away so the
+        // level chunk need not re-derive it on the first sky light access.
+        if proto_chunk.sky_light_height != 0 {
+            crate::lighting::SkyLightHeightMigration::ensure_persisted(&chunk);
+        }
 
         *self = Self::Level(Arc::new(chunk));
     }

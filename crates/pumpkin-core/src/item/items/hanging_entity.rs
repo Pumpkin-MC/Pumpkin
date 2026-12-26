@@ -17,6 +17,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::painting_variant::PaintingVariant;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::{Block, BlockDirection};
+use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
@@ -119,6 +120,21 @@ impl ItemBehaviour for HangingEntityItem {
                     .to_f64()
                     .multiply(0.46875, 0.46875, 0.46875),
             );
+            let offset = face.to_offset().to_f64();
+            let half_size = Vector3::new(
+                if offset.x == 0.0 { 0.375 } else { 0.031_25 },
+                if offset.y == 0.0 { 0.375 } else { 0.031_25 },
+                if offset.z == 0.0 { 0.375 } else { 0.031_25 },
+            );
+            let pop_box = BoundingBox::new(frame_pos.sub(&half_size), frame_pos.add(&half_size));
+            if !world
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .no_border_collision(frame_pos.x, frame_pos.z, &pop_box)
+            {
+                return BlockActionResult::Consume;
+            }
             let entity = Entity::new(world.clone(), frame_pos, entity_type);
             let frame = ItemFrameEntity::new(entity);
             crate::item::items::spawn_egg::apply_entity_variant(item, &frame, Some(player));

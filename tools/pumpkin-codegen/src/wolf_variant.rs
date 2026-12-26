@@ -10,8 +10,22 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 struct WolfVariantJson {
     assets: WolfAssetsJson,
+    spawn_conditions: Vec<SpawnCondition>,
     #[serde(default)]
     baby_assets: Option<WolfAssetsJson>,
+}
+
+#[derive(Deserialize)]
+struct SpawnCondition {
+    priority: i32,
+    condition: Option<BiomeCondition>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type")]
+enum BiomeCondition {
+    #[serde(rename = "minecraft:biome")]
+    Biome { biomes: String },
 }
 
 #[derive(Deserialize)]
@@ -55,8 +69,29 @@ pub fn build() -> TokenStream {
     let mut angry_asset_arms = Vec::new();
     let mut all_variants = Vec::new();
 
+    let mut selectors = Vec::new();
+    let mut fallback = None;
     for (name, json) in &variants {
         let variant_ident = format_ident!("{}", name.to_pascal_case());
+        for selector in &json.spawn_conditions {
+            let Some(BiomeCondition::Biome { biomes }) = &selector.condition else {
+                fallback = Some(variant_ident.clone());
+                continue;
+            };
+            let matches = if let Some(tag) = biomes.strip_prefix('#') {
+                let tag = format_ident!("{}", tag.replace([':', '/'], "_").to_uppercase());
+                quote! { crate::tag::WorldgenBiome::#tag.0.contains(&bare) }
+            } else {
+                let name = biomes.strip_prefix("minecraft:").unwrap_or(biomes);
+                quote! { bare == #name }
+            };
+            selectors.push((
+                selector.priority,
+                quote! {
+                    if #matches { return Self::#variant_ident; }
+                },
+            ));
+        }
         let namespaced = format!("minecraft:{name}");
         let wild = &json.assets.wild;
         let tame = &json.assets.tame;
@@ -84,6 +119,9 @@ pub fn build() -> TokenStream {
         all_variants.push(quote! { Self::#variant_ident });
     }
 
+    selectors.sort_by_key(|(priority, _)| std::cmp::Reverse(*priority));
+    let checks = selectors.into_iter().map(|(_, check)| check);
+    let fallback = fallback.expect("missing default wolf variant");
     quote! {
         /* This file is generated. Do not edit manually. */
 
@@ -94,6 +132,13 @@ pub fn build() -> TokenStream {
         }
 
         impl WolfVariant {
+            #[must_use]
+            pub fn select_for_biome(biome_name: &str) -> Self {
+                let bare = biome_name.strip_prefix("minecraft:").unwrap_or(biome_name);
+                #(#checks)*
+                Self::#fallback
+            }
+
             #[doc = "Returns the wolf variant from a resource name (bare or namespaced)."]
             #[must_use]
             pub fn from_name(name: &str) -> Option<Self> {

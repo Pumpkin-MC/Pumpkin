@@ -1181,7 +1181,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn telemetry_client_send_heartbeat_and_shutdown() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let seed = [7u8; 32];
         let signing_key = SigningKey::from_bytes(&seed);

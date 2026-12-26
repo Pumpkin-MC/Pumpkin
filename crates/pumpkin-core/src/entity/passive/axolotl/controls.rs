@@ -81,6 +81,10 @@ impl Default for AxolotlLookControl {
 impl Control for AxolotlLookControl {}
 
 impl LookControlTrait for AxolotlLookControl {
+    fn is_looking_at_target(&self) -> bool {
+        self.inner.is_looking_at_target()
+    }
+
     fn wanted_position(&self) -> Option<Vector3<f64>> {
         self.inner.wanted_position()
     }

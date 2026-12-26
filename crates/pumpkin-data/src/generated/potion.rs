@@ -16,6 +16,46 @@ pub struct Effect {
     pub show_icon: bool,
     pub blend: bool,
 }
+impl Effect {
+    #[doc = r" A plain effect: not ambient, particles and icon shown, no blending."]
+    #[must_use]
+    pub const fn new(effect_type: &'static StatusEffect, duration: i32, amplifier: u8) -> Self {
+        Self {
+            effect_type,
+            duration,
+            amplifier,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            blend: false,
+        }
+    }
+    #[doc = r" Marks the effect as ambient, like a beacon's."]
+    #[must_use]
+    pub const fn ambient(mut self) -> Self {
+        self.ambient = true;
+        self
+    }
+    #[doc = r" Lets the client blend the effect in, e.g. darkness."]
+    #[must_use]
+    pub const fn blend(mut self) -> Self {
+        self.blend = true;
+        self
+    }
+    #[doc = r" Hides the particles but keeps the icon."]
+    #[must_use]
+    pub const fn without_particles(mut self) -> Self {
+        self.show_particles = false;
+        self
+    }
+    #[doc = r" Hides the particles and the icon."]
+    #[must_use]
+    pub const fn hidden(mut self) -> Self {
+        self.show_particles = false;
+        self.show_icon = false;
+        self
+    }
+}
 impl Potion {
     pub const AWKWARD: Self = Self {
         name: "awkward",
@@ -28,6 +68,19 @@ impl Potion {
         effects: &[Effect {
             effect_type: &StatusEffect::FIRE_RESISTANCE,
             duration: 3600i32,
+            amplifier: 0u8,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            blend: false,
+        }],
+    };
+    pub const FREEZING: Self = Self {
+        name: "freezing",
+        id: 46u8,
+        effects: &[Effect {
+            effect_type: &StatusEffect::FREEZING,
+            duration: 900i32,
             amplifier: 0u8,
             ambient: false,
             show_particles: true,
@@ -106,6 +159,19 @@ impl Potion {
         effects: &[Effect {
             effect_type: &StatusEffect::FIRE_RESISTANCE,
             duration: 9600i32,
+            amplifier: 0u8,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            blend: false,
+        }],
+    };
+    pub const LONG_FREEZING: Self = Self {
+        name: "long_freezing",
+        id: 47u8,
+        effects: &[Effect {
+            effect_type: &StatusEffect::FREEZING,
+            duration: 1800i32,
             amplifier: 0u8,
             ambient: false,
             show_particles: true,
@@ -621,12 +687,14 @@ impl Potion {
         match name {
             "awkward" => Some(&Self::AWKWARD),
             "fire_resistance" => Some(&Self::FIRE_RESISTANCE),
+            "freezing" => Some(&Self::FREEZING),
             "harming" => Some(&Self::HARMING),
             "healing" => Some(&Self::HEALING),
             "infested" => Some(&Self::INFESTED),
             "invisibility" => Some(&Self::INVISIBILITY),
             "leaping" => Some(&Self::LEAPING),
             "long_fire_resistance" => Some(&Self::LONG_FIRE_RESISTANCE),
+            "long_freezing" => Some(&Self::LONG_FREEZING),
             "long_invisibility" => Some(&Self::LONG_INVISIBILITY),
             "long_leaping" => Some(&Self::LONG_LEAPING),
             "long_night_vision" => Some(&Self::LONG_NIGHT_VISION),
@@ -673,12 +741,14 @@ impl Potion {
         match id {
             3u8 => Some(&Self::AWKWARD),
             11u8 => Some(&Self::FIRE_RESISTANCE),
+            46u8 => Some(&Self::FREEZING),
             26u8 => Some(&Self::HARMING),
             24u8 => Some(&Self::HEALING),
             45u8 => Some(&Self::INFESTED),
             6u8 => Some(&Self::INVISIBILITY),
             8u8 => Some(&Self::LEAPING),
             12u8 => Some(&Self::LONG_FIRE_RESISTANCE),
+            47u8 => Some(&Self::LONG_FREEZING),
             7u8 => Some(&Self::LONG_INVISIBILITY),
             9u8 => Some(&Self::LONG_LEAPING),
             5u8 => Some(&Self::LONG_NIGHT_VISION),

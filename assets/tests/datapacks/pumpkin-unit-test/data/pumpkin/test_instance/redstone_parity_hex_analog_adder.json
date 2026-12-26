@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:redstone_parity_hex_analog_adder",
+  "max_ticks": 50,
+  "setup_ticks": 0
+}

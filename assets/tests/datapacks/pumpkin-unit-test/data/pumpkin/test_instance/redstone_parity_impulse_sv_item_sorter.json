@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:redstone_parity_impulse_sv_item_sorter",
+  "max_ticks": 120,
+  "setup_ticks": 0
+}

@@ -652,14 +652,16 @@ impl Goal for PhantomSweepAttackGoal {
             .expand_all(f64::from(0.2f32))
             .intersects(&target_entity.bounding_box.load())
         {
-            phantom.do_hurt_target(target.as_ref());
             phantom.set_attack_phase(AttackPhase::Circle);
-            if !entity.is_silent() {
-                entity.world.load().sync_world_event(
-                    WorldEvent::SoundPhantomBite,
-                    entity.block_pos.load(),
-                    0,
-                );
+            if entity.has_line_of_sight(target_entity) {
+                phantom.do_hurt_target(target.as_ref());
+                if !entity.is_silent() {
+                    entity.world.load().sync_world_event(
+                        WorldEvent::SoundPhantomBite,
+                        entity.block_pos.load(),
+                        0,
+                    );
+                }
             }
         } else if entity.horizontal_collision.load(Ordering::Relaxed)
             || phantom.mob_entity.living_entity.was_hurt_recently()

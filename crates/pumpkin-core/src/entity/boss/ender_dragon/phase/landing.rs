@@ -1,29 +1,16 @@
-use super::EnderDragonPhase;
-use crate::entity::boss::ender_dragon::EnderDragonEntity;
+use super::{EnderDragonEntity, EnderDragonPhase, Phase};
+use crate::entity::EntityBase;
+use std::sync::atomic::Ordering;
 
-pub struct LandingPhase;
-
-impl super::Phase for LandingPhase {
-    fn get_type(&self) -> EnderDragonPhase {
-        EnderDragonPhase::Landing
-    }
-
-    fn begin(&self, dragon: &EnderDragonEntity) {
-        *dragon
-            .target_location
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    }
-
-    fn tick(&self, dragon: &EnderDragonEntity) {
-        dragon.set_phase(EnderDragonPhase::SitAttacking);
-        *dragon
-            .ticks_sitting
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
-        *dragon
-            .sit_attack_timer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
+impl Phase {
+    pub(super) fn land(&self, dragon: &EnderDragonEntity) {
+        let target = *self
+            .flight()
+            .target
+            .get_or_insert_with(|| dragon.egg().to_f64());
+        if target.squared_distance_to_vec(&dragon.get_entity().pos.load()) < 1.0 {
+            dragon.phase_manager.flame_count.store(0, Ordering::Relaxed);
+            dragon.set_phase(EnderDragonPhase::SitScanning);
+        }
     }
 }

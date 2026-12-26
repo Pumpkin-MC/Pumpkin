@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:redstone_parity_diode_priority_lock_beats_data",
+  "max_ticks": 30,
+  "setup_ticks": 0
+}

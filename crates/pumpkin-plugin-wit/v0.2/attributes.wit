@@ -1,5 +1,6 @@
-package pumpkin:plugin@0.2.0;
+package pumpkin:plugin@0.2.1;
 
+@since(version = 0.1.0)
 interface attributes {
   enum attribute {
     air-drag-modifier,
@@ -43,14 +44,14 @@ interface attributes {
     waypoint-transmit-range,
     waypoint-receive-range,
   }
-  enum modifier-operation {
-    add,
-    multiply-base,
-    multiply-total,
-  }
-  record attribute-modifier {
-    id: string,
-    amount: f64,
-    operation: modifier-operation,
-  }
+    enum modifier-operation {
+        add,
+        multiply-base,
+        multiply-total,
+    }
+    record attribute-modifier {
+        id: string,
+        amount: f64,
+        operation: modifier-operation,
+    }
 }

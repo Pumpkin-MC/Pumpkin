@@ -1175,6 +1175,9 @@ mod tests {
         stone_floor(&world);
         let hit = spawn_panda(&world, 0.5, 0.5);
         let pricked = spawn_panda(&world, 6.5, 0.5);
+        let pricked_goals = &pricked.mob_entity.goals_selector;
+        // Wandering can start a new route in the same selector pass that stops panic.
+        pricked_goals.remove_goal::<WanderAroundGoal>(pricked.as_ref());
         hit.damage(hit.as_ref(), 1.0, DamageType::MOB_ATTACK);
         pricked.damage(pricked.as_ref(), 1.0, DamageType::CACTUS);
 
@@ -1188,12 +1191,12 @@ mod tests {
         };
         let panicked = (1..=PANIC_START_ATTEMPTS).any(|tick| {
             step(tick);
-            pricked
-                .mob_entity
-                .goals_selector
-                .is_running::<EscapeDangerGoal>()
+            pricked_goals.is_running::<EscapeDangerGoal>() && !pricked.is_navigator_idle()
         });
-        assert!(panicked, "a panda pricked by a cactus did not panic");
+        assert!(
+            panicked,
+            "a panda pricked by a cactus did not start fleeing"
+        );
         assert!(
             EntityBase::is_panicking(pricked.as_ref()),
             "the shared check did not see the panda panic"
@@ -1210,9 +1213,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .world_age += 41;
         pricked.set_sitting(true);
-        for tick in 1..=4 {
-            step(PANIC_START_ATTEMPTS + tick);
-        }
+        GoalSelector::tick(pricked_goals, pricked.as_ref());
         assert!(!EntityBase::is_panicking(pricked.as_ref()));
         assert!(
             pricked.is_navigator_idle(),

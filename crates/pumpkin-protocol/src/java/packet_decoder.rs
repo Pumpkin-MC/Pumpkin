@@ -75,13 +75,17 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
     }
 
     /// NOTE: Encryption can only be set; a minecraft stream cannot go back to being unencrypted
-    pub fn set_encryption(&mut self, key: &[u8; 16]) -> Result<(), PacketDecodeError> {
+    pub fn set_encryption(
+        &mut self,
+        key: &[u8; 16],
+        iv: &[u8; 16],
+    ) -> Result<(), PacketDecodeError> {
         if matches!(self.reader, Some(DecryptionReader::Decrypt(_))) {
             return Err(PacketDecodeError::Message(
                 "Encryption already enabled".into(),
             ));
         }
-        let cipher = Aes128Cfb8Dec::new_from_slices(key, key)
+        let cipher = Aes128Cfb8Dec::new_from_slices(key, iv)
             .map_err(|_| PacketDecodeError::Message("Invalid key".into()))?;
 
         if let Some(reader) = self.reader.take() {
@@ -90,6 +94,9 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
         Ok(())
     }
 
+    /// Reads the next packet.
+    ///
+    /// Not cancel safe: dropping the future inside a packet loses the bytes already read.
     #[expect(clippy::too_many_lines)]
     pub async fn get_raw_packet(&mut self) -> Result<RawPacket, PacketDecodeError> {
         let reader = self
@@ -381,7 +388,9 @@ mod tests {
 
         // Initialize the decoder with encryption enabled
         let mut decoder = TCPNetworkDecoder::new(packet.as_slice());
-        decoder.set_encryption(&key).map_err(|e| e.to_string())?;
+        decoder
+            .set_encryption(&key, &key)
+            .map_err(|e| e.to_string())?;
 
         // Attempt to decode
         let raw_packet = decoder.get_raw_packet().await.map_err(|e| e.to_string())?;
@@ -408,7 +417,9 @@ mod tests {
         // Initialize the decoder with both compression and encryption enabled
         let mut decoder = TCPNetworkDecoder::new(packet.as_slice());
         decoder.set_compression(1000);
-        decoder.set_encryption(&key).map_err(|e| e.to_string())?;
+        decoder
+            .set_encryption(&key, &key)
+            .map_err(|e| e.to_string())?;
 
         // Attempt to decode
         let raw_packet = decoder.get_raw_packet().await.map_err(|e| e.to_string())?;

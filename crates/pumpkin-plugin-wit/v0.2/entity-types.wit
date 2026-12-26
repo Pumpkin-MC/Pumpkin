@@ -1,5 +1,6 @@
-package pumpkin:plugin@0.2.0;
+package pumpkin:plugin@0.2.1;
 
+@since(version = 0.1.0)
 interface entity-types {
   enum entity-type {
     acacia-boat,
@@ -60,6 +61,7 @@ interface entity-types {
     fishing-bobber,
     fox,
     frog,
+    frostbite,
     furnace-minecart,
     ghast,
     giant,
@@ -72,6 +74,7 @@ interface entity-types {
     hopper-minecart,
     horse,
     husk,
+    ice-ball,
     illusioner,
     interaction,
     iron-golem,

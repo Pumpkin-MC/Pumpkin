@@ -62,6 +62,12 @@ impl ItemBehaviour for EnderEyeItem {
         props.eye = true;
         let new_state_id = props.to_state_id(block);
 
+        crate::block::push_entities_up(
+            &world,
+            state_id.to_state(),
+            new_state_id.to_state(),
+            &location,
+        );
         world.set_block_state(&location, new_state_id, BlockFlags::NOTIFY_LISTENERS);
         world.update_neighbour_for_output_signal(&location, block);
         // Consume one item.
@@ -140,9 +146,6 @@ impl ItemBehaviour for EnderEyeItem {
 fn find_stronghold(world: &Arc<World>, origin: BlockPos) -> Option<BlockPos> {
     let level = &world.level;
     let generator = level.world_gen();
-    let seed = level.seed.0;
-
-    let global_cache = generator.global_structure_cache()?;
 
     let strongholds = StructureSet::get("strongholds")?;
 
@@ -151,8 +154,7 @@ fn find_stronghold(world: &Arc<World>, origin: BlockPos) -> Option<BlockPos> {
         origin,
         &[&strongholds.placement],
         100, // max search radius in chunks, matches vanilla default
-        seed as i64,
-        global_cache,
+        &generator,
     ) {
         StructureSearch::Found(pos) => Some(pos),
         StructureSearch::NotFound | StructureSearch::Pending => None,

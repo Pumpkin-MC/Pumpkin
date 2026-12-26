@@ -26,7 +26,7 @@ impl Default for TeamSettingsBuilder {
 impl TeamSettingsBuilder {
     /// Creates a new `TeamSettingsBuilder` with default settings.
     #[must_use]
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             display_name: None,
             friendly_fire: true,
@@ -48,35 +48,35 @@ impl TeamSettingsBuilder {
 
     /// Sets whether friendly fire is enabled for members of this team.
     #[must_use]
-    pub fn friendly_fire(mut self, allow: bool) -> Self {
+    pub const fn friendly_fire(mut self, allow: bool) -> Self {
         self.friendly_fire = allow;
         self
     }
 
     /// Sets whether teammates can see invisible friendly players.
     #[must_use]
-    pub fn see_friendly_invisibles(mut self, see: bool) -> Self {
+    pub const fn see_friendly_invisibles(mut self, see: bool) -> Self {
         self.see_friendly_invisibles = see;
         self
     }
 
     /// Sets nametag visibility for this team.
     #[must_use]
-    pub fn nametag_visibility(mut self, vis: NametagVisibility) -> Self {
+    pub const fn nametag_visibility(mut self, vis: NametagVisibility) -> Self {
         self.nametag_visibility = vis;
         self
     }
 
     /// Sets the collision rule for members of this team.
     #[must_use]
-    pub fn collision_rule(mut self, rule: CollisionRule) -> Self {
+    pub const fn collision_rule(mut self, rule: CollisionRule) -> Self {
         self.collision_rule = rule;
         self
     }
 
     /// Sets the display and glowing color for this team.
     #[must_use]
-    pub fn color(mut self, color: NamedColor) -> Self {
+    pub const fn color(mut self, color: NamedColor) -> Self {
         self.color = color;
         self
     }
@@ -203,7 +203,7 @@ impl<'a> Team<'a> {
     /// Gets whether friendly fire is enabled.
     #[must_use]
     pub fn allow_friendly_fire(&self) -> bool {
-        self.get_settings().map_or(true, |s| s.friendly_fire)
+        self.get_settings().is_none_or(|s| s.friendly_fire)
     }
 
     /// Sets whether friendly fire is enabled.
@@ -218,7 +218,7 @@ impl<'a> Team<'a> {
     #[must_use]
     pub fn can_see_friendly_invisibles(&self) -> bool {
         self.get_settings()
-            .map_or(false, |s| s.see_friendly_invisibles)
+            .is_some_and(|s| s.see_friendly_invisibles)
     }
 
     /// Sets whether teammates can see friendly invisible players.
@@ -344,19 +344,12 @@ mod tests {
 
     #[test]
     fn team_settings_builder_defaults() {
-        let dummy_text: TextComponent = unsafe { std::mem::zeroed() };
-        let dummy_text2: TextComponent = unsafe { std::mem::zeroed() };
-        let dummy_text3: TextComponent = unsafe { std::mem::zeroed() };
         let settings = TeamSettingsBuilder::new()
-            .display_name(dummy_text)
             .color(NamedColor::Red)
-            .prefix(dummy_text2)
-            .suffix(dummy_text3)
             .friendly_fire(false)
             .see_friendly_invisibles(true)
             .nametag_visibility(NametagVisibility::HideForOtherTeams)
-            .collision_rule(CollisionRule::PushOwnTeam)
-            .build();
+            .collision_rule(CollisionRule::PushOwnTeam);
 
         assert!(!settings.friendly_fire);
         assert!(settings.see_friendly_invisibles);
@@ -366,6 +359,5 @@ mod tests {
             NametagVisibility::HideForOtherTeams
         );
         assert_eq!(settings.collision_rule, CollisionRule::PushOwnTeam);
-        std::mem::forget(settings);
     }
 }

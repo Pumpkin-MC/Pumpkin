@@ -117,10 +117,13 @@ impl ScreenProperty {
     ///
     /// Updates the old value to the current value.
     pub fn has_changed(&mut self) -> bool {
+        self.changed_value().is_some()
+    }
+
+    fn changed_value(&mut self) -> Option<i32> {
         let value = self.get();
-        let has_changed = !value.eq(&self.old_value);
-        self.old_value = value;
-        has_changed
+        let previous = std::mem::replace(&mut self.old_value, value);
+        (value != previous).then_some(value)
     }
 }
 
@@ -485,11 +488,15 @@ pub trait ScreenHandler: Send + Sync {
             .previous_cursor_stack
             .set_received_stack(cursor_stack.clone());
 
-        for i in 0..behaviour.properties.len() {
-            let property_val = behaviour.properties[i].get();
-            behaviour.tracked_property_values[i] = property_val;
+        for idx in 0..behaviour.properties.len() {
+            if let Some(value) = self.get_behaviour_mut().properties[idx].changed_value() {
+                self.update_tracked_properties(idx as i32, value);
+            }
+            let behaviour = self.get_behaviour_mut();
+            behaviour.tracked_property_values[idx] = behaviour.properties[idx].old_value;
         }
 
+        let behaviour = self.get_behaviour_mut();
         let next_revision = behaviour.next_revision();
 
         if let Some(sync_handler) = behaviour.sync_handler.as_ref() {
@@ -527,49 +534,26 @@ pub trait ScreenHandler: Send + Sync {
             self.update_tracked_slot(i, stack);
         }
 
-        let behaviour = self.get_behaviour_mut();
-        let mut prop_vec = vec![];
-        for (idx, prop) in behaviour.properties.iter_mut().enumerate() {
-            let value = prop.get();
-            if prop.has_changed() {
-                prop_vec.push((idx, value));
-            }
-        }
-
-        for (idx, value) in prop_vec {
-            self.update_tracked_properties(idx as i32, value);
-            self.check_property_updates(idx as i32, value);
-        }
-
         self.sync_state();
     }
 
-    /// Updates a tracked property value.
+    /// Notify listeners independently of the last value sent to the client.
     fn update_tracked_properties(&mut self, idx: i32, value: i32) {
-        let behaviour = self.get_behaviour_mut();
-        if idx <= behaviour.tracked_property_values.len() as i32 {
-            behaviour.tracked_property_values[idx as usize] = value;
-            for listener in &behaviour.listeners {
-                listener.on_property_update(behaviour, idx as u8, value);
-            }
+        let behaviour = self.get_behaviour();
+        for listener in &behaviour.listeners {
+            listener.on_property_update(behaviour, idx as u8, value);
         }
     }
 
-    /// Checks if a property needs to be synced to the client.
     fn check_property_updates(&mut self, idx: i32, value: i32) {
         let behaviour = self.get_behaviour_mut();
         if !behaviour.disable_sync
-            && let Some(old_value) = behaviour.tracked_property_values.get(idx as usize)
+            && let Some(sync) = &behaviour.sync_handler
+            && let Some(sent) = behaviour.tracked_property_values.get_mut(idx as usize)
+            && *sent != value
         {
-            let old_value = *old_value;
-            if old_value != value {
-                behaviour
-                    .tracked_property_values
-                    .insert(idx as usize, value);
-                if let Some(ref sync_handler) = behaviour.sync_handler {
-                    sync_handler.update_property(behaviour, idx, value);
-                }
-            }
+            *sent = value;
+            sync.update_property(behaviour, idx, value);
         }
     }
 
@@ -635,18 +619,11 @@ pub trait ScreenHandler: Send + Sync {
 
         self.check_cursor_stack_updates();
 
-        let behaviour = self.get_behaviour_mut();
-        let mut prop_vec = vec![];
-        for (idx, prop) in behaviour.properties.iter_mut().enumerate() {
-            let value = prop.get();
-            if prop.has_changed() {
-                prop_vec.push((idx, value));
+        for idx in 0..self.get_behaviour().properties.len() {
+            if let Some(value) = self.get_behaviour_mut().properties[idx].changed_value() {
+                self.update_tracked_properties(idx as i32, value);
             }
-        }
-
-        for (idx, value) in prop_vec {
-            self.update_tracked_properties(idx as i32, value);
-            self.check_property_updates(idx as i32, value);
+            self.check_property_updates(idx as i32, self.get_behaviour().properties[idx].old_value);
         }
     }
 
@@ -993,13 +970,11 @@ pub trait ScreenHandler: Send + Sync {
                             if drop_stack.is_empty() {
                                 break;
                             }
-                            slot.on_take_item(player, &drop_stack);
                             player.drop_item(drop_stack, true);
                         }
                     } else {
                         let drop_stack = slot.safe_take(1, u8::MAX, player);
                         if !drop_stack.is_empty() {
-                            slot.on_take_item(player, &drop_stack);
                             player.drop_item(drop_stack, true);
                         }
                     }
@@ -1523,5 +1498,39 @@ impl ScreenHandlerBehaviour {
     pub fn next_revision(&self) -> u32 {
         self.revision.fetch_add(1, Ordering::Relaxed);
         self.revision.fetch_and(32767, Ordering::Relaxed) & 32767
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicI32;
+
+    #[test]
+    fn shared_property_tracks_the_value_published_to_the_viewer() {
+        use crate::lectern_screen_handler::{LecternController, LecternScreenHandler};
+
+        struct Page(AtomicI32);
+        impl LecternController for Page {
+            fn current_page(&self) -> i32 {
+                self.0.load(Ordering::Relaxed)
+            }
+            fn set_page(&self, page: i32) {
+                self.0.store(page, Ordering::Relaxed);
+            }
+            fn on_book_taken(&self) {}
+        }
+
+        let page = Arc::new(Page(AtomicI32::new(0)));
+        let mut menu =
+            LecternScreenHandler::new(1, Arc::new(crate::SimpleInventory::new(1)), page.clone());
+        menu.update_sync_handler(Arc::new(SyncHandler::new()));
+        menu.disable_sync();
+        page.set_page(1);
+        menu.send_content_updates();
+        assert_eq!(menu.get_behaviour().tracked_property_values, [0]);
+        menu.enable_sync();
+        menu.send_content_updates();
+        assert_eq!(menu.get_behaviour().tracked_property_values, [1]);
     }
 }

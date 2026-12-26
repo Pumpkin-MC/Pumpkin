@@ -1,53 +1,23 @@
-use super::EnderDragonPhase;
-use crate::entity::EntityBase;
-use crate::entity::boss::ender_dragon::{EnderDragonEntity, NODE_Y, Vector3Ext};
-use pumpkin_util::math::vector3::Vector3;
+use super::{EnderDragonEntity, EnderDragonPhase, Phase};
+use std::sync::atomic::Ordering;
 
-pub struct ChargingPhase;
+const CHARGE_RECOVERY_TIME: i32 = 10;
 
-impl super::Phase for ChargingPhase {
-    fn get_type(&self) -> EnderDragonPhase {
-        EnderDragonPhase::Charging
-    }
-
-    fn tick(&self, dragon: &EnderDragonEntity) {
-        let target_id = {
-            let guard = dragon
-                .target_player
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *guard
-        };
-        let world = dragon.mob_entity.living_entity.entity.world.load();
-        let pos = dragon.mob_entity.living_entity.entity.pos.load();
-
-        let target_pos = if let Some(id) = target_id
-            && let Some(player) = world.players.load().iter().find(|p| p.gameprofile.id == id)
-        {
-            player.get_entity().pos.load()
-        } else {
-            let origin = {
-                let guard = dragon
-                    .fight_origin
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.0
-            };
-            Vector3::new(origin.x as f64, NODE_Y as f64 - 20.0, origin.z as f64)
-        };
-
-        if pos.distance_squared(target_pos) < 25.0 {
-            dragon.set_phase(EnderDragonPhase::Hovering);
+impl Phase {
+    pub(super) fn charge(&self, dragon: &EnderDragonEntity) {
+        if self.get_fly_target_location().is_none() {
+            tracing::warn!("Aborting dragon charge because no target was set");
+            dragon.set_phase(EnderDragonPhase::Circling);
             return;
         }
 
-        *dragon
-            .target_location
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(target_pos);
-    }
-
-    fn get_fly_speed(&self) -> f32 {
-        3.0
+        // Recovery advances again on every tick still outside the target range.
+        if self.ticks.load(Ordering::Relaxed) > 0
+            && self.ticks.fetch_add(1, Ordering::Relaxed) >= CHARGE_RECOVERY_TIME
+        {
+            dragon.set_phase(EnderDragonPhase::Circling);
+        } else if self.needs_new_target(dragon) {
+            self.ticks.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }

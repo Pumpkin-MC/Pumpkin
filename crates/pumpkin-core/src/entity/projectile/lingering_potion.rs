@@ -2,7 +2,8 @@ use crate::entity::projectile::owner::ProjectileOwner;
 use std::sync::RwLock;
 
 use crate::entity::projectile::splash_potion::{
-    affect_entities_around, extinguish_fire_if_water_potion, rehydrate_axolotls_around,
+    affect_entities_around, extinguish_fire_if_water_potion, play_break_sound,
+    rehydrate_axolotls_around,
 };
 use crate::{
     entity::{Entity, EntityBase, projectile::ThrownItemEntity},
@@ -101,6 +102,7 @@ impl EntityBase for LingeringPotionEntity {
         self
     }
 
+    #[expect(clippy::too_many_lines)]
     fn on_hit(&self, hit: crate::entity::projectile::ProjectileHit) {
         let world = self.get_entity().world.load();
         let hit_pos = hit.hit_pos();
@@ -122,8 +124,15 @@ impl EntityBase for LingeringPotionEntity {
         let search_box = self.get_entity().bounding_box.load().expand(4.0, 2.0, 4.0);
         rehydrate_axolotls_around(&world, &stack, &search_box);
 
+        let block_pos = BlockPos(Vector3::new(
+            hit_pos.x.floor() as i32,
+            hit_pos.y.floor() as i32,
+            hit_pos.z.floor() as i32,
+        ));
+
         // If no effects, just splash (like water bottles)
         if effects.is_empty() {
+            play_break_sound(self.get_entity(), &world, false, block_pos);
             extinguish_fire_if_water_potion(&world, hit_pos, &stack);
             return;
         }
@@ -173,16 +182,12 @@ impl EntityBase for LingeringPotionEntity {
                 || e.id == pumpkin_data::effect::StatusEffect::INSTANT_HEALTH.id
         });
         let event_id = if has_instant { 2007 } else { 2002 };
-        let block_pos = BlockPos(Vector3::new(
-            hit_pos.x.floor() as i32,
-            hit_pos.y.floor() as i32,
-            hit_pos.z.floor() as i32,
-        ));
         let chunk_pos = to_chunk_pos(&Vector2::new(block_pos.0.x, block_pos.0.z));
         world.broadcast_to_chunk(
             chunk_pos,
             &CWorldEvent::new(event_id, block_pos, color, false),
         );
+        play_break_sound(self.get_entity(), &world, has_instant, block_pos);
 
         // Spawn and configure an `AreaEffectCloud` entity
         extinguish_fire_if_water_potion(&world, hit_pos, &stack);

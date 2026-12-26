@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:shrieker_vibration_and_duration",
+  "max_ticks": 240,
+  "setup_ticks": 0
+}

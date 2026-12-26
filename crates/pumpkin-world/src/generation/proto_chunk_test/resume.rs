@@ -165,6 +165,44 @@ fn structure_references_are_rebuilt_when_resuming_generation() {
 }
 
 #[test]
+fn pump_resume_preserves_worker_progress_and_queued_entities() {
+    use crate::chunk::ChunkData;
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::vector2::Vector2;
+
+    let generator = get_world_gen(
+        Seed(0),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    for stage in [
+        StagedChunkEnum::Surface,
+        StagedChunkEnum::Carvers,
+        StagedChunkEnum::Features,
+    ] {
+        let mut proto = ProtoChunk::new(2, -1, &generator);
+        proto.stage = stage;
+        let mut entity = NbtCompound::new();
+        entity.put_string("id", "minecraft:sheep".into());
+        proto.add_structure_entity(entity.clone());
+        let mut chunk = Chunk::Proto(Box::new(proto));
+        chunk.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+        let Chunk::Level(data) = chunk else {
+            unreachable!()
+        };
+        let bytes = data.internal_to_pump_bytes().unwrap();
+        let loaded = ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(2, -1)).unwrap();
+        let mut resumed = ProtoChunk::from_chunk_data(&loaded, &generator);
+        assert_eq!(resumed.stage, stage);
+        assert_eq!(resumed.take_pending_structure_entities(), [entity]);
+        assert!(!resumed.preserved_tags.child_tags.contains_key("entities"));
+    }
+}
+
+#[test]
 fn block_entities_survive_chunk_data_resume() {
     use crate::chunk_system::chunk_state::Chunk;
     use pumpkin_config::lighting::LightingEngineConfig;
@@ -200,6 +238,45 @@ fn block_entities_survive_chunk_data_resume() {
         unreachable!()
     };
     assert_eq!(chunk_again.pending_block_entities.lock().unwrap().len(), 1);
+}
+
+// A loaded chunk that needs relighting is demoted to a proto chunk and rebuilt. The root
+// tags Pumpkin does not model must come back out of that round trip.
+#[test]
+fn preserved_tags_survive_chunk_data_resume() {
+    use crate::chunk_system::chunk_state::Chunk;
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_nbt::tag::NbtTag;
+
+    let seed = Seed(4242);
+    let world_gen = get_world_gen(seed, Dimension::OVERWORLD, false, Vec::new(), String::new());
+
+    let mut staged = Chunk::Proto(Box::new(ProtoChunk::new(3, -2, &world_gen)));
+    staged.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+    let Chunk::Level(chunk_data) = staged else {
+        unreachable!()
+    };
+    let carving_mask = NbtTag::ByteArray(vec![1i8, 2, 3].into_boxed_slice());
+    chunk_data
+        .preserved_tags
+        .lock()
+        .unwrap()
+        .put("carving_mask", carving_mask.clone());
+
+    let resumed = ProtoChunk::from_chunk_data(&chunk_data, &world_gen);
+    let mut staged_again = Chunk::Proto(Box::new(resumed));
+    staged_again.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+    let Chunk::Level(chunk_again) = staged_again else {
+        unreachable!()
+    };
+    assert_eq!(
+        chunk_again
+            .preserved_tags
+            .lock()
+            .unwrap()
+            .get("carving_mask"),
+        Some(&carving_mask)
+    );
 }
 
 // Regression test for transposed heightmaps during Noise-stage chunk resume.

@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:redstone_parity_double_piston_extender",
+  "max_ticks": 60,
+  "setup_ticks": 0
+}

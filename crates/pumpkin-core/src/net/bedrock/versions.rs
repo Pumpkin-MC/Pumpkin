@@ -99,7 +99,7 @@ mod tests {
     fn admits_current_bedrock_protocol() {
         let registry = BedrockVersions::new();
         assert!(registry.admits_protocol(CURRENT_BEDROCK_MC_PROTOCOL));
-        assert!(registry.admits(BedrockMinecraftVersion::V_1_26_60));
+        assert!(registry.admits(BedrockMinecraftVersion::V_1_26_70));
     }
 
     #[test]

@@ -148,9 +148,9 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                 )
                 .then(
                     literal("times").then(
-                        argument("fadeIn", TimeArgumentType::any()).then(
-                            argument("stay", TimeArgumentType::any()).then(
-                                argument("fadeOut", TimeArgumentType::any())
+                        argument("fadeIn", TimeArgumentType::new(0)).then(
+                            argument("stay", TimeArgumentType::new(0)).then(
+                                argument("fadeOut", TimeArgumentType::new(0))
                                     .executes(TimesTitleExecutor),
                             ),
                         ),

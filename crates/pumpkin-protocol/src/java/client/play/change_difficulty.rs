@@ -59,11 +59,31 @@ impl<'a> ServerPacket<'a> for CChangeDifficulty {
         } else {
             bytebuf.get_u8()?
         };
-        let locked = if *version >= JavaMinecraftVersion::V_1_14 {
-            bytebuf.get_bool()?
-        } else {
-            false
-        };
+        let locked = *version >= JavaMinecraftVersion::V_1_14 && bytebuf.get_bool()?;
         Ok(Self { difficulty, locked })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn difficulty_lock_starts_at_1_14() {
+        for (version, expected) in [
+            (JavaMinecraftVersion::V_1_13_2, &[2][..]),
+            (JavaMinecraftVersion::V_1_14, &[2, 1][..]),
+        ] {
+            let mut bytes = Vec::new();
+            CChangeDifficulty::new(2, true)
+                .write_packet_data(&mut bytes, &version)
+                .unwrap();
+            assert_eq!(bytes, expected);
+            let mut input = bytes.as_slice();
+            let decoded = CChangeDifficulty::read(&mut input, &version).unwrap();
+            assert_eq!(decoded.difficulty, 2);
+            assert_eq!(decoded.locked, version == JavaMinecraftVersion::V_1_14);
+            assert!(input.is_empty());
+        }
     }
 }

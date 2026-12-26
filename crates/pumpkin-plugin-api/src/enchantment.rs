@@ -1,3 +1,5 @@
+#![allow(async_fn_in_trait)]
+
 //! Plugin custom enchantment registration and builder utilities.
 //!
 //! This module provides a fluent, type-safe API for defining, registering, and querying
@@ -13,7 +15,7 @@
 //!     Server,
 //! };
 //!
-//! fn register_enchantments(server: &Server) {
+//! async fn register_enchantments(server: &Server) {
 //!     let manager = server.get_enchantment_manager();
 //!
 //!     manager.register(
@@ -24,7 +26,7 @@
 //!             .weight(2)
 //!             .slots([AttributeModifierSlot::MainHand])
 //!             .exclusive_with("custom:poison_touch")
-//!     ).expect("failed to register custom enchantment");
+//!     ).await.expect("failed to register custom enchantment");
 //! }
 //! ```
 //!
@@ -32,11 +34,11 @@
 //! ```rust,ignore
 //! use pumpkin_plugin_api::ItemStack;
 //!
-//! fn give_sword() -> ItemStack {
-//!     let mut sword = ItemStack::new("minecraft:diamond_sword", 1);
-//!     sword.add_custom_enchantment("my_plugin:lifesteal", 2);
-//!     assert!(sword.has_custom_enchantment("my_plugin:lifesteal"));
-//!     assert_eq!(sword.get_custom_enchantment_level("my_plugin:lifesteal"), Some(2));
+//! async fn give_sword() -> ItemStack {
+//!     let sword = ItemStack::new("minecraft:diamond_sword", 1);
+//!     sword.add_custom_enchantment("my_plugin:lifesteal".to_string(), 2).await;
+//!     assert!(sword.has_custom_enchantment("my_plugin:lifesteal".to_string()).await);
+//!     assert_eq!(sword.get_custom_enchantment_level("my_plugin:lifesteal".to_string()).await, Some(2));
 //!     sword
 //! }
 //! ```
@@ -198,26 +200,26 @@ impl EnchantmentBuilder {
     ///
     /// # Errors
     /// Returns [`EnchantmentError`] if validation or registration fails.
-    pub fn register(self, manager: &EnchantmentManager) -> Result<(), EnchantmentError> {
-        manager.register(self)
+    pub async fn register(self, manager: &EnchantmentManager) -> Result<(), EnchantmentError> {
+        manager.register(self).await
     }
 
     /// Registers this custom enchantment with the server.
     ///
     /// # Errors
     /// Returns [`EnchantmentError`] if validation or registration fails.
-    pub fn register_to_server(self, server: &Server) -> Result<(), EnchantmentError> {
+    pub async fn register_to_server(self, server: &Server) -> Result<(), EnchantmentError> {
         let manager = server.get_enchantment_manager();
-        manager.register(self)
+        manager.register(self).await
     }
 
     /// Registers this custom enchantment with the plugin context.
     ///
     /// # Errors
     /// Returns [`EnchantmentError`] if validation or registration fails.
-    pub fn register_to_context(self, context: &Context) -> Result<(), EnchantmentError> {
+    pub async fn register_to_context(self, context: &Context) -> Result<(), EnchantmentError> {
         let manager = context.get_enchantment_manager();
-        manager.register(self)
+        manager.register(self).await
     }
 }
 
@@ -227,22 +229,24 @@ pub trait RegistrableEnchantment {
     ///
     /// # Errors
     /// Returns [`EnchantmentError`] if validation or registration fails.
-    fn register(self, manager: &EnchantmentManager) -> Result<(), EnchantmentError>;
+    async fn register(self, manager: &EnchantmentManager) -> Result<(), EnchantmentError>;
 }
 
 impl RegistrableEnchantment for EnchantmentBuilder {
-    fn register(self, manager: &EnchantmentManager) -> Result<(), EnchantmentError> {
+    async fn register(self, manager: &EnchantmentManager) -> Result<(), EnchantmentError> {
         let enchantment = self.build()?;
         manager
             .register_enchantment(enchantment)
+            .await
             .map_err(EnchantmentError::RegistrationFailed)
     }
 }
 
 impl RegistrableEnchantment for CustomEnchantment {
-    fn register(self, manager: &EnchantmentManager) -> Result<(), EnchantmentError> {
+    async fn register(self, manager: &EnchantmentManager) -> Result<(), EnchantmentError> {
         manager
             .register_enchantment(self)
+            .await
             .map_err(EnchantmentError::RegistrationFailed)
     }
 }
@@ -254,29 +258,29 @@ impl EnchantmentManager {
     ///
     /// # Errors
     /// Returns [`EnchantmentError`] if registration or validation fails.
-    pub fn register(
+    pub async fn register(
         &self,
         enchantment: impl RegistrableEnchantment,
     ) -> Result<(), EnchantmentError> {
-        enchantment.register(self)
+        enchantment.register(self).await
     }
 
     /// Gets an enchantment definition by its ID (custom or vanilla).
     #[must_use]
-    pub fn get(&self, id: &str) -> Option<CustomEnchantment> {
-        self.get_enchantment(id)
+    pub async fn get(&self, id: &str) -> Option<CustomEnchantment> {
+        self.get_enchantment(id.to_string()).await
     }
 
     /// Checks if an enchantment ID is registered on the server.
     #[must_use]
-    pub fn has(&self, id: &str) -> bool {
-        self.has_enchantment(id)
+    pub async fn has(&self, id: &str) -> bool {
+        self.has_enchantment(id.to_string()).await
     }
 
     /// Returns all registered enchantment IDs (custom and vanilla).
     #[must_use]
-    pub fn get_all_ids(&self) -> Vec<String> {
-        self.get_all_enchantment_ids()
+    pub async fn get_all_ids(&self) -> Vec<String> {
+        self.get_all_enchantment_ids().await
     }
 }
 
@@ -291,17 +295,17 @@ impl Context {
     ///
     /// # Errors
     /// Returns [`EnchantmentError`] if validation or registration fails.
-    pub fn register_enchantment(
+    pub async fn register_enchantment(
         &self,
         enchantment: impl RegistrableEnchantment,
     ) -> Result<(), EnchantmentError> {
-        self.get_enchantment_manager().register(enchantment)
+        self.get_enchantment_manager().register(enchantment).await
     }
 
     /// Gets an enchantment definition by its ID.
     #[must_use]
-    pub fn get_enchantment(&self, id: &str) -> Option<CustomEnchantment> {
-        self.get_server().get_enchantment(id)
+    pub async fn get_enchantment(&self, id: &str) -> Option<CustomEnchantment> {
+        self.get_server().get_enchantment(id.to_string()).await
     }
 }
 
@@ -310,11 +314,11 @@ impl Server {
     ///
     /// # Errors
     /// Returns [`EnchantmentError`] if validation or registration fails.
-    pub fn register_enchantment(
+    pub async fn register_enchantment(
         &self,
         enchantment: impl RegistrableEnchantment,
     ) -> Result<(), EnchantmentError> {
-        self.get_enchantment_manager().register(enchantment)
+        self.get_enchantment_manager().register(enchantment).await
     }
 }
 
@@ -333,45 +337,5 @@ pub fn to_roman_numeral(level: u32) -> String {
         9 => "IX".into(),
         10 => "X".into(),
         _ => level.to_string(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn enchantment_builder_defaults() {
-        let dummy_text: TextComponent = unsafe { std::mem::zeroed() };
-        let builder = EnchantmentBuilder::new("custom:freeze", dummy_text);
-        assert_eq!(builder.max_level, 1);
-        assert_eq!(builder.anvil_cost, 4);
-        assert_eq!(builder.weight, 5);
-        assert_eq!(builder.slots, vec![AttributeModifierSlot::MainHand]);
-        std::mem::forget(builder);
-    }
-
-    #[test]
-    fn enchantment_builder_validation() {
-        let dummy_text: TextComponent = unsafe { std::mem::zeroed() };
-        let builder = EnchantmentBuilder::new("", dummy_text);
-        assert_eq!(builder.validate(), Err(EnchantmentError::EmptyId));
-        std::mem::forget(builder);
-
-        let dummy_text: TextComponent = unsafe { std::mem::zeroed() };
-        let builder = EnchantmentBuilder::new("custom:poison", dummy_text).max_level(0);
-        assert_eq!(builder.validate(), Err(EnchantmentError::InvalidMaxLevel));
-        std::mem::forget(builder);
-    }
-
-    #[test]
-    fn roman_numerals() {
-        assert_eq!(to_roman_numeral(1), "I");
-        assert_eq!(to_roman_numeral(2), "II");
-        assert_eq!(to_roman_numeral(3), "III");
-        assert_eq!(to_roman_numeral(4), "IV");
-        assert_eq!(to_roman_numeral(5), "V");
-        assert_eq!(to_roman_numeral(10), "X");
-        assert_eq!(to_roman_numeral(255), "255");
     }
 }

@@ -1,4 +1,5 @@
 pub mod absorption;
+pub mod freezing;
 pub mod heal_or_harm;
 pub mod hunger;
 pub mod infested;
@@ -41,6 +42,9 @@ pub trait MobEffect: Send + Sync {
         true
     }
 
+    /// Called when the effect is newly added, not when an existing one is replaced.
+    fn on_effect_added(&self, _living: &LivingEntity, _amplifier: u8) {}
+
     /// Called when an entity carrying this effect is hurt.
     fn on_mob_hurt(
         &self,
@@ -65,6 +69,7 @@ pub static INSTANT_DAMAGE: heal_or_harm::HealOrHarmMobEffect = heal_or_harm::Hea
 pub static REGENERATION: regeneration::RegenerationMobEffect = regeneration::RegenerationMobEffect;
 pub static POISON: poison::PoisonMobEffect = poison::PoisonMobEffect;
 pub static WITHER: wither::WitherMobEffect = wither::WitherMobEffect;
+pub static FREEZING: freezing::FreezingMobEffect = freezing::FreezingMobEffect;
 pub static HUNGER: hunger::HungerMobEffect = hunger::HungerMobEffect;
 pub static SATURATION: saturation::SaturationMobEffect = saturation::SaturationMobEffect;
 pub static RAID_OMEN: raid_omen::RaidOmenMobEffect = raid_omen::RaidOmenMobEffect;
@@ -87,6 +92,8 @@ pub fn get_mob_effect(effect: &'static StatusEffect) -> Option<&'static dyn MobE
         Some(&POISON)
     } else if effect == &StatusEffect::WITHER {
         Some(&WITHER)
+    } else if effect == &StatusEffect::FREEZING {
+        Some(&FREEZING)
     } else if effect == &StatusEffect::HUNGER {
         Some(&HUNGER)
     } else if effect == &StatusEffect::SATURATION {

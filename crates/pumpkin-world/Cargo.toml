@@ -10,8 +10,10 @@ pumpkin-nbt.workspace = true
 pumpkin-util.workspace = true
 pumpkin-config.workspace = true
 pumpkin-data = { workspace = true, features = ["default"] }
+pumpkin-datafix.workspace = true
 
 futures.workspace = true
+once_cell = "1.21"
 
 bytes.workspace = true
 

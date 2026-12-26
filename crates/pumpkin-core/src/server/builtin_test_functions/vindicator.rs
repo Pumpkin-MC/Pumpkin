@@ -1,6 +1,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-use pumpkin_data::{Block, data_component_impl::EquipmentSlot};
+use pumpkin_data::{
+    Block,
+    block_properties::{DoubleBlockHalf, HorizontalFacing, OakDoorLikeProperties},
+    data_component_impl::EquipmentSlot,
+};
 use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
 use pumpkin_util::{
     math::{position::BlockPos, vector3::Vector3},
@@ -40,7 +44,7 @@ async fn build_arena(test: &GameTestContext) -> GameTestResult<()> {
     Ok(())
 }
 
-async fn spawn(
+pub(super) async fn spawn(
     test: &GameTestContext,
     name: &str,
     pos: Vector3<f64>,
@@ -52,7 +56,7 @@ async fn spawn(
         .ok_or_else(|| GameTestError::World(format!("Spawned {name} is missing")))
 }
 
-async fn spawn_passive(
+pub(super) async fn spawn_passive(
     test: &GameTestContext,
     name: &str,
     pos: Vector3<f64>,
@@ -65,7 +69,7 @@ async fn spawn_passive(
         .ok_or_else(|| GameTestError::World(format!("Spawned {name} is missing")))
 }
 
-fn health(entity: &Arc<dyn EntityBase>) -> f32 {
+pub(super) fn health(entity: &Arc<dyn EntityBase>) -> f32 {
     entity
         .get_living_entity()
         .map_or(0.0, |living| living.health.load())
@@ -96,6 +100,46 @@ pub(super) async fn test_vindicator_johnny_attacks_non_player_mobs(
             test.assert_true(
                 health(&cow) < full,
                 "Johnny vindicator has not hurt the cow yet",
+            )
+        }
+    })?;
+    Ok(())
+}
+
+pub(super) async fn test_mob_walks_through_open_door(test: GameTestContext) -> GameTestResult<()> {
+    build_arena(&test).await?;
+    let door_z = ARENA_SIZE / 2;
+    for z in 1..ARENA_SIZE - 1 {
+        for (y, half) in [(1, DoubleBlockHalf::Lower), (2, DoubleBlockHalf::Upper)] {
+            let pos = BlockPos::new(8, y, z);
+            if z == door_z {
+                let mut door = OakDoorLikeProperties::default(&Block::IRON_DOOR);
+                door.facing = HorizontalFacing::East;
+                door.half = half;
+                door.open = true;
+                let state = test
+                    .world()
+                    .rotate_block_state(
+                        door.to_state_id(&Block::IRON_DOOR),
+                        test.placement().rotation(),
+                    )
+                    .await?;
+                test.set_block(&pos, state).await?;
+            } else {
+                test.set_block_default(&pos, &Block::STONE).await?;
+            }
+        }
+    }
+    spawn_vindicator(&test, true).await?;
+    let cow = spawn_passive(&test, "minecraft:cow", Vector3::new(11.5, 1.0, 6.5)).await?;
+    let full = health(&cow);
+
+    test.succeed_when(move |test| {
+        let cow = cow.clone();
+        async move {
+            test.assert_true(
+                health(&cow) < full,
+                "The vindicator has not reached the cow behind the open door yet",
             )
         }
     })?;

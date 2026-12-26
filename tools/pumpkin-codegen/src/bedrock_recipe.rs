@@ -578,7 +578,7 @@ pub fn build() -> TokenStream {
     let doc: RecipesDocumentJson =
         serde_json::from_str(&json_str).expect("Failed to parse bedrock/recipes.json.gz");
     assert_eq!(
-        doc.version, 2225,
+        doc.version, 2259,
         "Unexpected Bedrock recipes.json.gz version"
     );
 

@@ -26,13 +26,14 @@ impl MobEffect for OozingMobEffect {
         for _ in 0..2 {
             let entity_arc = from_type(&EntityType::SLIME, spawn_pos, &world, Uuid::new_v4());
             let entity = entity_arc.get_entity();
-            entity.set_pos(spawn_pos);
-            entity.yaw.store(rand::random::<f32>() * 360.0);
-            entity.pitch.store(0.0);
 
             if let Some(slime) = entity_arc.cast_any().downcast_ref::<SlimeEntity>() {
                 slime.set_size(2, true);
             }
+
+            entity.set_pos(spawn_pos);
+            entity.yaw.store(rand::random::<f32>() * 360.0);
+            entity.pitch.store(0.0);
 
             world.spawn_entity(entity_arc);
         }

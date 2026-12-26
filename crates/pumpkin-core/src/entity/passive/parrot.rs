@@ -58,6 +58,7 @@ impl ParrotEntity {
             .into_iter()
             .filter(|m| {
                 m.get_mob().is_some()
+                    && !m.get_entity().is_silent()
                     && IMITATIONS
                         .iter()
                         .any(|(kind, _)| *kind == m.get_entity().entity_type)
@@ -67,9 +68,6 @@ impl ParrotEntity {
             return false;
         }
         let target = &candidates[rand::rng().random_range(0..candidates.len())];
-        if target.get_entity().is_silent() {
-            return false;
-        }
         if let Some((_, sound)) = IMITATIONS
             .iter()
             .find(|(kind, _)| *kind == target.get_entity().entity_type)
@@ -426,7 +424,7 @@ impl Mob for ParrotEntity {
     }
 }
 
-// Vanilla 26.3 Parrot.MOB_SOUND_MAP, including the deliberately empty happy ghast sound.
+// Vanilla Parrot.MOB_SOUND_MAP
 const IMITATIONS: &[(&EntityType, Sound)] = &[
     (&EntityType::BLAZE, Sound::EntityParrotImitateBlaze),
     (&EntityType::BOGGED, Sound::EntityParrotImitateBogged),
@@ -446,8 +444,8 @@ const IMITATIONS: &[(&EntityType, Sound)] = &[
     ),
     (&EntityType::ENDERMITE, Sound::EntityParrotImitateEndermite),
     (&EntityType::EVOKER, Sound::EntityParrotImitateEvoker),
+    (&EntityType::FROSTBITE, Sound::EntityParrotImitateFrostbite),
     (&EntityType::GHAST, Sound::EntityParrotImitateGhast),
-    (&EntityType::HAPPY_GHAST, Sound::IntentionallyEmpty),
     (&EntityType::GUARDIAN, Sound::EntityParrotImitateGuardian),
     (&EntityType::HOGLIN, Sound::EntityParrotImitateHoglin),
     (&EntityType::HUSK, Sound::EntityParrotImitateHusk),

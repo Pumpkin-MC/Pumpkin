@@ -16,6 +16,11 @@ pub const TICK_COUNT_TOO_LOW_ERROR_TYPE: CommandErrorType<2> = CommandErrorType:
     translation::java::ARGUMENT_TIME_TICK_COUNT_TOO_LOW,
 );
 
+pub const TICK_COUNT_TOO_HIGH_ERROR_TYPE: CommandErrorType<2> = CommandErrorType::new(
+    translation::java::ARGUMENT_TIME_TICK_COUNT_TOO_HIGH,
+    translation::java::ARGUMENT_TIME_TICK_COUNT_TOO_HIGH,
+);
+
 /// Represents an argument type parsing a time value, which can
 /// have one of these suffixes:
 /// - `t` or *no suffix*: ticks
@@ -27,19 +32,27 @@ pub const TICK_COUNT_TOO_LOW_ERROR_TYPE: CommandErrorType<2> = CommandErrorType:
 pub struct TimeArgumentType {
     /// The minimum amount of time, in ticks, that this type accepts.
     pub min: i32,
+    /// The maximum amount of time, in ticks, that this type accepts.
+    pub max: i32,
 }
 
 impl TimeArgumentType {
     /// Returns a [`TimeArgumentType`] that accepts any value of time.
     #[must_use]
     pub const fn any() -> Self {
-        Self::new(0)
+        Self::new(i32::MIN)
     }
 
     /// Returns a [`TimeArgumentType`] that accepts any value of time lasting for at least `min` ticks.
     #[must_use]
     pub const fn new(min: i32) -> Self {
-        Self { min }
+        Self { min, max: i32::MAX }
+    }
+
+    /// Returns a [`TimeArgumentType`] that accepts any value of time between `min` and `max` ticks.
+    #[must_use]
+    pub const fn new_with_max(min: i32, max: i32) -> Self {
+        Self { min, max }
     }
 }
 
@@ -47,7 +60,7 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for TimeArgumentType {
     type Item = i32;
 
     fn parse(&self, reader: &mut StringReader) -> Result<Self::Item, CommandSyntaxError> {
-        let value = reader.read_float()?;
+        let value = reader.read_double()?;
         let unit = reader.read_unquoted_string();
         // Find our unit's translation to ticks.
         let ticks_per_unit = match unit.as_str() {
@@ -56,20 +69,35 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for TimeArgumentType {
             "d" => 24000,
             _ => return Err(INVALID_UNIT_ERROR_TYPE.create(reader)),
         };
-        let ticks = (ticks_per_unit as f32 * value).round() as i32;
-        if ticks < self.min {
+        let scaled = f64::from(ticks_per_unit) * value;
+        let floor = scaled.floor();
+        let ticks = if scaled - floor >= 0.5 {
+            floor + 1.0
+        } else {
+            floor
+        } as i64;
+        if ticks < i64::from(self.min) {
             Err(TICK_COUNT_TOO_LOW_ERROR_TYPE.create(
                 reader,
                 TextComponent::text(self.min.to_string()),
                 TextComponent::text(ticks.to_string()),
             ))
+        } else if ticks > i64::from(self.max) {
+            Err(TICK_COUNT_TOO_HIGH_ERROR_TYPE.create(
+                reader,
+                TextComponent::text(self.max.to_string()),
+                TextComponent::text(ticks.to_string()),
+            ))
         } else {
-            Ok(ticks)
+            Ok(ticks as i32)
         }
     }
 
     fn client_side_parser(&'_ self) -> JavaClientArgumentType {
-        JavaClientArgumentType::Time { min: self.min }
+        JavaClientArgumentType::Time {
+            min: self.min,
+            max: self.max,
+        }
     }
 
     fn list_suggestions(
@@ -78,7 +106,7 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for TimeArgumentType {
         suggestions_builder: SuggestionsBuilder,
     ) -> Suggestions {
         let mut reader = StringReader::new(suggestions_builder.remaining());
-        if reader.read_float().is_err() {
+        if reader.read_double().is_err() {
             suggestions_builder.build()
         } else {
             suggestions_builder
@@ -123,6 +151,21 @@ mod test {
             &time::TICK_COUNT_TOO_LOW_ERROR_TYPE
         );
 
+        let mut reader = StringReader::new("2147483648");
+        assert_parse_err_reset!(
+            &mut reader,
+            TimeArgumentType::any(),
+            &time::TICK_COUNT_TOO_HIGH_ERROR_TYPE
+        );
+
+        let mut reader = StringReader::new("20");
+        assert_parse_ok_reset!(&mut reader, TimeArgumentType::new_with_max(0, 20), 20);
+        assert_parse_err_reset!(
+            &mut reader,
+            TimeArgumentType::new_with_max(0, 19),
+            &time::TICK_COUNT_TOO_HIGH_ERROR_TYPE
+        );
+
         // Unit
         let mut reader = StringReader::new("95t");
 
@@ -149,9 +192,11 @@ mod test {
         assert_parse_ok_reset!(&mut reader, TimeArgumentType::any(), 93);
 
         let mut reader = StringReader::new("-0.2s");
+        assert_parse_ok_reset!(&mut reader, TimeArgumentType::any(), -4);
+        let mut reader = StringReader::new("-0.2s");
         assert_parse_err_reset!(
             &mut reader,
-            TimeArgumentType::any(),
+            TimeArgumentType::new(0),
             &time::TICK_COUNT_TOO_LOW_ERROR_TYPE
         );
 

@@ -39,7 +39,6 @@ use crate::entity::{
         },
         spawn::{EntitySpawnReason, SpawnGroupData},
     },
-    projectile::arrow::ArrowEntity,
 };
 use crate::world::World;
 
@@ -164,17 +163,6 @@ impl Mob for IllusionerEntity {
             self.set_patrolling(true);
         }
         self.default_finalize_spawn(world, group_data)
-    }
-
-    fn get_arrow(&self, arrow: ArrowEntity) -> ArrowEntity {
-        if let Some(weapon) = arrow.get_weapon_item() {
-            let piercing =
-                crate::enchantment::EnchantmentHelper::process_projectile_piercing(&weapon, 0);
-            if piercing > 0 {
-                arrow.set_pierce_level(piercing);
-            }
-        }
-        arrow
     }
 
     fn get_ambient_sound(&self) -> Option<Sound> {

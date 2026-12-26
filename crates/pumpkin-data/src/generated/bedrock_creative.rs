@@ -358,7 +358,7 @@ pub const CREATIVE_GROUPS: &[CreativeGroup; 124usize] = &[
     CreativeGroup {
         category: 3i32,
         name: "itemGroup.name.spear",
-        icon_item_id: 861i16,
+        icon_item_id: 865i16,
         icon_item_aux_value: 0,
     },
     CreativeGroup {
@@ -442,7 +442,7 @@ pub const CREATIVE_GROUPS: &[CreativeGroup; 124usize] = &[
     CreativeGroup {
         category: 3i32,
         name: "itemGroup.name.bundles",
-        icon_item_id: 865i16,
+        icon_item_id: 869i16,
         icon_item_aux_value: 0,
     },
     CreativeGroup {
@@ -758,7 +758,7 @@ pub const CREATIVE_GROUPS: &[CreativeGroup; 124usize] = &[
         icon_item_aux_value: 0,
     },
 ];
-pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
+pub const CREATIVE_ENTRIES: &[CreativeEntry; 2015usize] = &[
     CreativeEntry {
         item_id: 5i16,
         item_aux_value: 0u32,
@@ -950,16 +950,6 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 1u32,
     },
     CreativeEntry {
-        item_id: -481i16,
-        item_aux_value: 0u32,
-        group_index: 1u32,
-    },
-    CreativeEntry {
-        item_id: -1017i16,
-        item_aux_value: 0u32,
-        group_index: 1u32,
-    },
-    CreativeEntry {
         item_id: -1113i16,
         item_aux_value: 0u32,
         group_index: 1u32,
@@ -986,6 +976,41 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
     },
     CreativeEntry {
         item_id: -1106i16,
+        item_aux_value: 0u32,
+        group_index: 1u32,
+    },
+    CreativeEntry {
+        item_id: -1269i16,
+        item_aux_value: 0u32,
+        group_index: 1u32,
+    },
+    CreativeEntry {
+        item_id: -1274i16,
+        item_aux_value: 0u32,
+        group_index: 1u32,
+    },
+    CreativeEntry {
+        item_id: -1279i16,
+        item_aux_value: 0u32,
+        group_index: 1u32,
+    },
+    CreativeEntry {
+        item_id: -481i16,
+        item_aux_value: 0u32,
+        group_index: 1u32,
+    },
+    CreativeEntry {
+        item_id: -1259i16,
+        item_aux_value: 0u32,
+        group_index: 1u32,
+    },
+    CreativeEntry {
+        item_id: -1265i16,
+        item_aux_value: 0u32,
+        group_index: 1u32,
+    },
+    CreativeEntry {
+        item_id: -1017i16,
         item_aux_value: 0u32,
         group_index: 1u32,
     },
@@ -1370,7 +1395,67 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 4u32,
     },
     CreativeEntry {
+        item_id: -1112i16,
+        item_aux_value: 0u32,
+        group_index: 4u32,
+    },
+    CreativeEntry {
+        item_id: -1117i16,
+        item_aux_value: 0u32,
+        group_index: 4u32,
+    },
+    CreativeEntry {
+        item_id: -1122i16,
+        item_aux_value: 0u32,
+        group_index: 4u32,
+    },
+    CreativeEntry {
+        item_id: -1095i16,
+        item_aux_value: 0u32,
+        group_index: 4u32,
+    },
+    CreativeEntry {
+        item_id: -1100i16,
+        item_aux_value: 0u32,
+        group_index: 4u32,
+    },
+    CreativeEntry {
+        item_id: -1105i16,
+        item_aux_value: 0u32,
+        group_index: 4u32,
+    },
+    CreativeEntry {
+        item_id: -1266i16,
+        item_aux_value: 0u32,
+        group_index: 4u32,
+    },
+    CreativeEntry {
+        item_id: -1271i16,
+        item_aux_value: 0u32,
+        group_index: 4u32,
+    },
+    CreativeEntry {
+        item_id: -1276i16,
+        item_aux_value: 0u32,
+        group_index: 4u32,
+    },
+    CreativeEntry {
         item_id: -480i16,
+        item_aux_value: 0u32,
+        group_index: 4u32,
+    },
+    CreativeEntry {
+        item_id: -1257i16,
+        item_aux_value: 0u32,
+        group_index: 4u32,
+    },
+    CreativeEntry {
+        item_id: -1262i16,
+        item_aux_value: 0u32,
+        group_index: 4u32,
+    },
+    CreativeEntry {
+        item_id: -1016i16,
         item_aux_value: 0u32,
         group_index: 4u32,
     },
@@ -1411,41 +1496,6 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
     },
     CreativeEntry {
         item_id: -448i16,
-        item_aux_value: 0u32,
-        group_index: 4u32,
-    },
-    CreativeEntry {
-        item_id: -1016i16,
-        item_aux_value: 0u32,
-        group_index: 4u32,
-    },
-    CreativeEntry {
-        item_id: -1112i16,
-        item_aux_value: 0u32,
-        group_index: 4u32,
-    },
-    CreativeEntry {
-        item_id: -1117i16,
-        item_aux_value: 0u32,
-        group_index: 4u32,
-    },
-    CreativeEntry {
-        item_id: -1122i16,
-        item_aux_value: 0u32,
-        group_index: 4u32,
-    },
-    CreativeEntry {
-        item_id: -1095i16,
-        item_aux_value: 0u32,
-        group_index: 4u32,
-    },
-    CreativeEntry {
-        item_id: -1100i16,
-        item_aux_value: 0u32,
-        group_index: 4u32,
-    },
-    CreativeEntry {
-        item_id: -1105i16,
         item_aux_value: 0u32,
         group_index: 4u32,
     },
@@ -2325,7 +2375,67 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 11u32,
     },
     CreativeEntry {
+        item_id: -1110i16,
+        item_aux_value: 0u32,
+        group_index: 11u32,
+    },
+    CreativeEntry {
+        item_id: -1115i16,
+        item_aux_value: 0u32,
+        group_index: 11u32,
+    },
+    CreativeEntry {
+        item_id: -1120i16,
+        item_aux_value: 0u32,
+        group_index: 11u32,
+    },
+    CreativeEntry {
+        item_id: -1093i16,
+        item_aux_value: 0u32,
+        group_index: 11u32,
+    },
+    CreativeEntry {
+        item_id: -1098i16,
+        item_aux_value: 0u32,
+        group_index: 11u32,
+    },
+    CreativeEntry {
+        item_id: -1103i16,
+        item_aux_value: 0u32,
+        group_index: 11u32,
+    },
+    CreativeEntry {
+        item_id: -1267i16,
+        item_aux_value: 0u32,
+        group_index: 11u32,
+    },
+    CreativeEntry {
+        item_id: -1272i16,
+        item_aux_value: 0u32,
+        group_index: 11u32,
+    },
+    CreativeEntry {
+        item_id: -1277i16,
+        item_aux_value: 0u32,
+        group_index: 11u32,
+    },
+    CreativeEntry {
         item_id: -478i16,
+        item_aux_value: 0u32,
+        group_index: 11u32,
+    },
+    CreativeEntry {
+        item_id: -1256i16,
+        item_aux_value: 0u32,
+        group_index: 11u32,
+    },
+    CreativeEntry {
+        item_id: -1263i16,
+        item_aux_value: 0u32,
+        group_index: 11u32,
+    },
+    CreativeEntry {
+        item_id: -1014i16,
         item_aux_value: 0u32,
         group_index: 11u32,
     },
@@ -2366,41 +2476,6 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
     },
     CreativeEntry {
         item_id: -449i16,
-        item_aux_value: 0u32,
-        group_index: 11u32,
-    },
-    CreativeEntry {
-        item_id: -1014i16,
-        item_aux_value: 0u32,
-        group_index: 11u32,
-    },
-    CreativeEntry {
-        item_id: -1110i16,
-        item_aux_value: 0u32,
-        group_index: 11u32,
-    },
-    CreativeEntry {
-        item_id: -1115i16,
-        item_aux_value: 0u32,
-        group_index: 11u32,
-    },
-    CreativeEntry {
-        item_id: -1120i16,
-        item_aux_value: 0u32,
-        group_index: 11u32,
-    },
-    CreativeEntry {
-        item_id: -1093i16,
-        item_aux_value: 0u32,
-        group_index: 11u32,
-    },
-    CreativeEntry {
-        item_id: -1098i16,
-        item_aux_value: 0u32,
-        group_index: 11u32,
-    },
-    CreativeEntry {
-        item_id: -1103i16,
         item_aux_value: 0u32,
         group_index: 11u32,
     },
@@ -2671,6 +2746,16 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
     },
     CreativeEntry {
         item_id: -1107i16,
+        item_aux_value: 0u32,
+        group_index: 12u32,
+    },
+    CreativeEntry {
+        item_id: -1280i16,
+        item_aux_value: 0u32,
+        group_index: 12u32,
+    },
+    CreativeEntry {
+        item_id: -1270i16,
         item_aux_value: 0u32,
         group_index: 12u32,
     },
@@ -3595,6 +3680,21 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 24u32,
     },
     CreativeEntry {
+        item_id: -1250i16,
+        item_aux_value: 0u32,
+        group_index: 24u32,
+    },
+    CreativeEntry {
+        item_id: -1258i16,
+        item_aux_value: 0u32,
+        group_index: 24u32,
+    },
+    CreativeEntry {
+        item_id: -1261i16,
+        item_aux_value: 0u32,
+        group_index: 24u32,
+    },
+    CreativeEntry {
         item_id: 214i16,
         item_aux_value: 0u32,
         group_index: 25u32,
@@ -3876,6 +3976,16 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
     },
     CreativeEntry {
         item_id: -1097i16,
+        item_aux_value: 0u32,
+        group_index: 27u32,
+    },
+    CreativeEntry {
+        item_id: -326i16,
+        item_aux_value: 0u32,
+        group_index: 27u32,
+    },
+    CreativeEntry {
+        item_id: -1275i16,
         item_aux_value: 0u32,
         group_index: 27u32,
     },
@@ -4335,7 +4445,7 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 35u32,
     },
     CreativeEntry {
-        item_id: 883i16,
+        item_id: 887i16,
         item_aux_value: 0u32,
         group_index: 35u32,
     },
@@ -4370,7 +4480,7 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 35u32,
     },
     CreativeEntry {
-        item_id: 884i16,
+        item_id: 888i16,
         item_aux_value: 0u32,
         group_index: 35u32,
     },
@@ -4440,7 +4550,7 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 37u32,
     },
     CreativeEntry {
-        item_id: 853i16,
+        item_id: 857i16,
         item_aux_value: 0u32,
         group_index: 37u32,
     },
@@ -4845,6 +4955,21 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 41u32,
     },
     CreativeEntry {
+        item_id: -1249i16,
+        item_aux_value: 0u32,
+        group_index: 41u32,
+    },
+    CreativeEntry {
+        item_id: 856i16,
+        item_aux_value: 0u32,
+        group_index: 41u32,
+    },
+    CreativeEntry {
+        item_id: 855i16,
+        item_aux_value: 0u32,
+        group_index: 41u32,
+    },
+    CreativeEntry {
         item_id: 78i16,
         item_aux_value: 0u32,
         group_index: 41u32,
@@ -4970,11 +5095,6 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 41u32,
     },
     CreativeEntry {
-        item_id: -326i16,
-        item_aux_value: 0u32,
-        group_index: 41u32,
-    },
-    CreativeEntry {
         item_id: -1125i16,
         item_aux_value: 0u32,
         group_index: 41u32,
@@ -5060,7 +5180,7 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 43u32,
     },
     CreativeEntry {
-        item_id: 854i16,
+        item_id: 858i16,
         item_aux_value: 0u32,
         group_index: 43u32,
     },
@@ -5431,6 +5551,11 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
     },
     CreativeEntry {
         item_id: 488i16,
+        item_aux_value: 0u32,
+        group_index: 47u32,
+    },
+    CreativeEntry {
+        item_id: 791i16,
         item_aux_value: 0u32,
         group_index: 47u32,
     },
@@ -5965,6 +6090,26 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 56u32,
     },
     CreativeEntry {
+        item_id: 865i16,
+        item_aux_value: 0u32,
+        group_index: 57u32,
+    },
+    CreativeEntry {
+        item_id: 864i16,
+        item_aux_value: 0u32,
+        group_index: 57u32,
+    },
+    CreativeEntry {
+        item_id: 859i16,
+        item_aux_value: 0u32,
+        group_index: 57u32,
+    },
+    CreativeEntry {
+        item_id: 862i16,
+        item_aux_value: 0u32,
+        group_index: 57u32,
+    },
+    CreativeEntry {
         item_id: 861i16,
         item_aux_value: 0u32,
         group_index: 57u32,
@@ -5975,27 +6120,7 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 57u32,
     },
     CreativeEntry {
-        item_id: 855i16,
-        item_aux_value: 0u32,
-        group_index: 57u32,
-    },
-    CreativeEntry {
-        item_id: 858i16,
-        item_aux_value: 0u32,
-        group_index: 57u32,
-    },
-    CreativeEntry {
-        item_id: 857i16,
-        item_aux_value: 0u32,
-        group_index: 57u32,
-    },
-    CreativeEntry {
-        item_id: 856i16,
-        item_aux_value: 0u32,
-        group_index: 57u32,
-    },
-    CreativeEntry {
-        item_id: 859i16,
+        item_id: 863i16,
         item_aux_value: 0u32,
         group_index: 57u32,
     },
@@ -6375,6 +6500,16 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 63u32,
     },
     CreativeEntry {
+        item_id: 303i16,
+        item_aux_value: 48u32,
+        group_index: 63u32,
+    },
+    CreativeEntry {
+        item_id: 303i16,
+        item_aux_value: 49u32,
+        group_index: 63u32,
+    },
+    CreativeEntry {
         item_id: 358i16,
         item_aux_value: 0u32,
         group_index: 64u32,
@@ -6545,7 +6680,12 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 67u32,
     },
     CreativeEntry {
-        item_id: 882i16,
+        item_id: 854i16,
+        item_aux_value: 0u32,
+        group_index: 67u32,
+    },
+    CreativeEntry {
+        item_id: 886i16,
         item_aux_value: 0u32,
         group_index: 67u32,
     },
@@ -6715,47 +6855,17 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 70u32,
     },
     CreativeEntry {
-        item_id: 865i16,
+        item_id: 869i16,
         item_aux_value: 0u32,
         group_index: 71u32,
     },
     CreativeEntry {
-        item_id: 877i16,
+        item_id: 881i16,
         item_aux_value: 0u32,
         group_index: 71u32,
     },
     CreativeEntry {
-        item_id: 870i16,
-        item_aux_value: 0u32,
-        group_index: 71u32,
-    },
-    CreativeEntry {
-        item_id: 867i16,
-        item_aux_value: 0u32,
-        group_index: 71u32,
-    },
-    CreativeEntry {
-        item_id: 862i16,
-        item_aux_value: 0u32,
-        group_index: 71u32,
-    },
-    CreativeEntry {
-        item_id: 864i16,
-        item_aux_value: 0u32,
-        group_index: 71u32,
-    },
-    CreativeEntry {
-        item_id: 876i16,
-        item_aux_value: 0u32,
-        group_index: 71u32,
-    },
-    CreativeEntry {
-        item_id: 873i16,
-        item_aux_value: 0u32,
-        group_index: 71u32,
-    },
-    CreativeEntry {
-        item_id: 878i16,
+        item_id: 874i16,
         item_aux_value: 0u32,
         group_index: 71u32,
     },
@@ -6765,22 +6875,27 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 71u32,
     },
     CreativeEntry {
-        item_id: 868i16,
-        item_aux_value: 0u32,
-        group_index: 71u32,
-    },
-    CreativeEntry {
         item_id: 866i16,
         item_aux_value: 0u32,
         group_index: 71u32,
     },
     CreativeEntry {
-        item_id: 869i16,
+        item_id: 868i16,
         item_aux_value: 0u32,
         group_index: 71u32,
     },
     CreativeEntry {
-        item_id: 863i16,
+        item_id: 880i16,
+        item_aux_value: 0u32,
+        group_index: 71u32,
+    },
+    CreativeEntry {
+        item_id: 877i16,
+        item_aux_value: 0u32,
+        group_index: 71u32,
+    },
+    CreativeEntry {
+        item_id: 882i16,
         item_aux_value: 0u32,
         group_index: 71u32,
     },
@@ -6795,7 +6910,32 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 71u32,
     },
     CreativeEntry {
-        item_id: 874i16,
+        item_id: 870i16,
+        item_aux_value: 0u32,
+        group_index: 71u32,
+    },
+    CreativeEntry {
+        item_id: 873i16,
+        item_aux_value: 0u32,
+        group_index: 71u32,
+    },
+    CreativeEntry {
+        item_id: 867i16,
+        item_aux_value: 0u32,
+        group_index: 71u32,
+    },
+    CreativeEntry {
+        item_id: 879i16,
+        item_aux_value: 0u32,
+        group_index: 71u32,
+    },
+    CreativeEntry {
+        item_id: 876i16,
+        item_aux_value: 0u32,
+        group_index: 71u32,
+    },
+    CreativeEntry {
+        item_id: 878i16,
         item_aux_value: 0u32,
         group_index: 71u32,
     },
@@ -7120,6 +7260,16 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 76u32,
     },
     CreativeEntry {
+        item_id: 430i16,
+        item_aux_value: 47u32,
+        group_index: 76u32,
+    },
+    CreativeEntry {
+        item_id: 430i16,
+        item_aux_value: 48u32,
+        group_index: 76u32,
+    },
+    CreativeEntry {
         item_id: 571i16,
         item_aux_value: 0u32,
         group_index: 77u32,
@@ -7355,6 +7505,16 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 77u32,
     },
     CreativeEntry {
+        item_id: 571i16,
+        item_aux_value: 47u32,
+        group_index: 77u32,
+    },
+    CreativeEntry {
+        item_id: 571i16,
+        item_aux_value: 48u32,
+        group_index: 77u32,
+    },
+    CreativeEntry {
         item_id: 572i16,
         item_aux_value: 0u32,
         group_index: 78u32,
@@ -7587,6 +7747,16 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
     CreativeEntry {
         item_id: 572i16,
         item_aux_value: 46u32,
+        group_index: 78u32,
+    },
+    CreativeEntry {
+        item_id: 572i16,
+        item_aux_value: 47u32,
+        group_index: 78u32,
+    },
+    CreativeEntry {
+        item_id: 572i16,
+        item_aux_value: 48u32,
         group_index: 78u32,
     },
     CreativeEntry {
@@ -8445,6 +8615,11 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 98u32,
     },
     CreativeEntry {
+        item_id: 839i16,
+        item_aux_value: 0u32,
+        group_index: 98u32,
+    },
+    CreativeEntry {
         item_id: 652i16,
         item_aux_value: 0u32,
         group_index: 99u32,
@@ -8970,7 +9145,7 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 105u32,
     },
     CreativeEntry {
-        item_id: 879i16,
+        item_id: 883i16,
         item_aux_value: 0u32,
         group_index: 105u32,
     },
@@ -9040,7 +9215,7 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 105u32,
     },
     CreativeEntry {
-        item_id: 852i16,
+        item_id: 853i16,
         item_aux_value: 0u32,
         group_index: 105u32,
     },
@@ -10650,12 +10825,12 @@ pub const CREATIVE_ENTRIES: &[CreativeEntry; 1980usize] = &[
         group_index: 123u32,
     },
     CreativeEntry {
-        item_id: 881i16,
+        item_id: 885i16,
         item_aux_value: 0u32,
         group_index: 123u32,
     },
     CreativeEntry {
-        item_id: 880i16,
+        item_id: 884i16,
         item_aux_value: 0u32,
         group_index: 123u32,
     },

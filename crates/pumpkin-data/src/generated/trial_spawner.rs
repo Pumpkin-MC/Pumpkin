@@ -14,6 +14,8 @@ pub struct TrialSpawnerConfigData {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WeightedSpawnData {
     pub entity_id: &'static str,
+    pub size: Option<i32>,
+    pub is_baby: Option<i8>,
     pub equipment_loot_table: Option<&'static str>,
     pub equipment_slot_drop_chances: Option<f32>,
     pub weight: i32,
@@ -32,6 +34,8 @@ pub const TRIAL_CHAMBER_BREEZE_NORMAL: TrialSpawnerConfigData = TrialSpawnerConf
     ticks_between_spawn: 20i32,
     spawn_potentials: &[WeightedSpawnData {
         entity_id: "minecraft:breeze",
+        size: None,
+        is_baby: None,
         equipment_loot_table: None,
         equipment_slot_drop_chances: None,
         weight: 1i32,
@@ -48,6 +52,8 @@ pub const TRIAL_CHAMBER_BREEZE_OMINOUS: TrialSpawnerConfigData = TrialSpawnerCon
     ticks_between_spawn: 20i32,
     spawn_potentials: &[WeightedSpawnData {
         entity_id: "minecraft:breeze",
+        size: None,
+        is_baby: None,
         equipment_loot_table: None,
         equipment_slot_drop_chances: None,
         weight: 1i32,
@@ -73,6 +79,8 @@ pub const TRIAL_CHAMBER_MELEE_HUSK_NORMAL: TrialSpawnerConfigData = TrialSpawner
     ticks_between_spawn: 20i32,
     spawn_potentials: &[WeightedSpawnData {
         entity_id: "minecraft:husk",
+        size: None,
+        is_baby: None,
         equipment_loot_table: None,
         equipment_slot_drop_chances: None,
         weight: 1i32,
@@ -89,6 +97,8 @@ pub const TRIAL_CHAMBER_MELEE_HUSK_OMINOUS: TrialSpawnerConfigData = TrialSpawne
     ticks_between_spawn: 20i32,
     spawn_potentials: &[WeightedSpawnData {
         entity_id: "minecraft:husk",
+        size: None,
+        is_baby: None,
         equipment_loot_table: Some("minecraft:equipment/trial_chamber_melee"),
         equipment_slot_drop_chances: Some(0f32),
         weight: 1i32,
@@ -114,6 +124,8 @@ pub const TRIAL_CHAMBER_MELEE_SPIDER_NORMAL: TrialSpawnerConfigData = TrialSpawn
     ticks_between_spawn: 20i32,
     spawn_potentials: &[WeightedSpawnData {
         entity_id: "minecraft:spider",
+        size: None,
+        is_baby: None,
         equipment_loot_table: None,
         equipment_slot_drop_chances: None,
         weight: 1i32,
@@ -130,6 +142,8 @@ pub const TRIAL_CHAMBER_MELEE_SPIDER_OMINOUS: TrialSpawnerConfigData = TrialSpaw
     ticks_between_spawn: 20i32,
     spawn_potentials: &[WeightedSpawnData {
         entity_id: "minecraft:spider",
+        size: None,
+        is_baby: None,
         equipment_loot_table: None,
         equipment_slot_drop_chances: None,
         weight: 1i32,
@@ -155,6 +169,8 @@ pub const TRIAL_CHAMBER_MELEE_ZOMBIE_NORMAL: TrialSpawnerConfigData = TrialSpawn
     ticks_between_spawn: 20i32,
     spawn_potentials: &[WeightedSpawnData {
         entity_id: "minecraft:zombie",
+        size: None,
+        is_baby: None,
         equipment_loot_table: None,
         equipment_slot_drop_chances: None,
         weight: 1i32,
@@ -171,6 +187,8 @@ pub const TRIAL_CHAMBER_MELEE_ZOMBIE_OMINOUS: TrialSpawnerConfigData = TrialSpaw
     ticks_between_spawn: 20i32,
     spawn_potentials: &[WeightedSpawnData {
         entity_id: "minecraft:zombie",
+        size: None,
+        is_baby: None,
         equipment_loot_table: Some("minecraft:equipment/trial_chamber_melee"),
         equipment_slot_drop_chances: Some(0f32),
         weight: 1i32,
@@ -197,6 +215,8 @@ pub const TRIAL_CHAMBER_RANGED_POISON_SKELETON_NORMAL: TrialSpawnerConfigData =
         ticks_between_spawn: 20i32,
         spawn_potentials: &[WeightedSpawnData {
             entity_id: "minecraft:bogged",
+            size: None,
+            is_baby: None,
             equipment_loot_table: None,
             equipment_slot_drop_chances: None,
             weight: 1i32,
@@ -214,6 +234,8 @@ pub const TRIAL_CHAMBER_RANGED_POISON_SKELETON_OMINOUS: TrialSpawnerConfigData =
         ticks_between_spawn: 20i32,
         spawn_potentials: &[WeightedSpawnData {
             entity_id: "minecraft:bogged",
+            size: None,
+            is_baby: None,
             equipment_loot_table: Some("minecraft:equipment/trial_chamber_ranged"),
             equipment_slot_drop_chances: Some(0f32),
             weight: 1i32,
@@ -239,6 +261,8 @@ pub const TRIAL_CHAMBER_RANGED_SKELETON_NORMAL: TrialSpawnerConfigData = TrialSp
     ticks_between_spawn: 20i32,
     spawn_potentials: &[WeightedSpawnData {
         entity_id: "minecraft:skeleton",
+        size: None,
+        is_baby: None,
         equipment_loot_table: None,
         equipment_slot_drop_chances: None,
         weight: 1i32,
@@ -255,6 +279,8 @@ pub const TRIAL_CHAMBER_RANGED_SKELETON_OMINOUS: TrialSpawnerConfigData = TrialS
     ticks_between_spawn: 20i32,
     spawn_potentials: &[WeightedSpawnData {
         entity_id: "minecraft:skeleton",
+        size: None,
+        is_baby: None,
         equipment_loot_table: Some("minecraft:equipment/trial_chamber_ranged"),
         equipment_slot_drop_chances: Some(0f32),
         weight: 1i32,
@@ -280,6 +306,8 @@ pub const TRIAL_CHAMBER_RANGED_STRAY_NORMAL: TrialSpawnerConfigData = TrialSpawn
     ticks_between_spawn: 20i32,
     spawn_potentials: &[WeightedSpawnData {
         entity_id: "minecraft:stray",
+        size: None,
+        is_baby: None,
         equipment_loot_table: None,
         equipment_slot_drop_chances: None,
         weight: 1i32,
@@ -296,6 +324,8 @@ pub const TRIAL_CHAMBER_RANGED_STRAY_OMINOUS: TrialSpawnerConfigData = TrialSpaw
     ticks_between_spawn: 20i32,
     spawn_potentials: &[WeightedSpawnData {
         entity_id: "minecraft:stray",
+        size: None,
+        is_baby: None,
         equipment_loot_table: Some("minecraft:equipment/trial_chamber_ranged"),
         equipment_slot_drop_chances: Some(0f32),
         weight: 1i32,
@@ -322,6 +352,8 @@ pub const TRIAL_CHAMBER_SLOW_RANGED_POISON_SKELETON_NORMAL: TrialSpawnerConfigDa
         ticks_between_spawn: 160i32,
         spawn_potentials: &[WeightedSpawnData {
             entity_id: "minecraft:bogged",
+            size: None,
+            is_baby: None,
             equipment_loot_table: None,
             equipment_slot_drop_chances: None,
             weight: 1i32,
@@ -339,6 +371,8 @@ pub const TRIAL_CHAMBER_SLOW_RANGED_POISON_SKELETON_OMINOUS: TrialSpawnerConfigD
         ticks_between_spawn: 160i32,
         spawn_potentials: &[WeightedSpawnData {
             entity_id: "minecraft:bogged",
+            size: None,
+            is_baby: None,
             equipment_loot_table: Some("minecraft:equipment/trial_chamber_ranged"),
             equipment_slot_drop_chances: Some(0f32),
             weight: 1i32,
@@ -365,6 +399,8 @@ pub const TRIAL_CHAMBER_SLOW_RANGED_SKELETON_NORMAL: TrialSpawnerConfigData =
         ticks_between_spawn: 160i32,
         spawn_potentials: &[WeightedSpawnData {
             entity_id: "minecraft:skeleton",
+            size: None,
+            is_baby: None,
             equipment_loot_table: None,
             equipment_slot_drop_chances: None,
             weight: 1i32,
@@ -382,6 +418,8 @@ pub const TRIAL_CHAMBER_SLOW_RANGED_SKELETON_OMINOUS: TrialSpawnerConfigData =
         ticks_between_spawn: 160i32,
         spawn_potentials: &[WeightedSpawnData {
             entity_id: "minecraft:skeleton",
+            size: None,
+            is_baby: None,
             equipment_loot_table: Some("minecraft:equipment/trial_chamber_ranged"),
             equipment_slot_drop_chances: Some(0f32),
             weight: 1i32,
@@ -407,6 +445,8 @@ pub const TRIAL_CHAMBER_SLOW_RANGED_STRAY_NORMAL: TrialSpawnerConfigData = Trial
     ticks_between_spawn: 160i32,
     spawn_potentials: &[WeightedSpawnData {
         entity_id: "minecraft:stray",
+        size: None,
+        is_baby: None,
         equipment_loot_table: None,
         equipment_slot_drop_chances: None,
         weight: 1i32,
@@ -424,6 +464,8 @@ pub const TRIAL_CHAMBER_SLOW_RANGED_STRAY_OMINOUS: TrialSpawnerConfigData =
         ticks_between_spawn: 160i32,
         spawn_potentials: &[WeightedSpawnData {
             entity_id: "minecraft:stray",
+            size: None,
+            is_baby: None,
             equipment_loot_table: Some("minecraft:equipment/trial_chamber_ranged"),
             equipment_slot_drop_chances: Some(0f32),
             weight: 1i32,
@@ -450,6 +492,8 @@ pub const TRIAL_CHAMBER_SMALL_MELEE_BABY_ZOMBIE_NORMAL: TrialSpawnerConfigData =
         ticks_between_spawn: 20i32,
         spawn_potentials: &[WeightedSpawnData {
             entity_id: "minecraft:zombie",
+            size: None,
+            is_baby: Some(1i8),
             equipment_loot_table: None,
             equipment_slot_drop_chances: None,
             weight: 1i32,
@@ -467,6 +511,8 @@ pub const TRIAL_CHAMBER_SMALL_MELEE_BABY_ZOMBIE_OMINOUS: TrialSpawnerConfigData 
         ticks_between_spawn: 20i32,
         spawn_potentials: &[WeightedSpawnData {
             entity_id: "minecraft:zombie",
+            size: None,
+            is_baby: Some(1i8),
             equipment_loot_table: Some("minecraft:equipment/trial_chamber_melee"),
             equipment_slot_drop_chances: Some(0f32),
             weight: 1i32,
@@ -493,6 +539,8 @@ pub const TRIAL_CHAMBER_SMALL_MELEE_CAVE_SPIDER_NORMAL: TrialSpawnerConfigData =
         ticks_between_spawn: 20i32,
         spawn_potentials: &[WeightedSpawnData {
             entity_id: "minecraft:cave_spider",
+            size: None,
+            is_baby: None,
             equipment_loot_table: None,
             equipment_slot_drop_chances: None,
             weight: 1i32,
@@ -510,6 +558,8 @@ pub const TRIAL_CHAMBER_SMALL_MELEE_CAVE_SPIDER_OMINOUS: TrialSpawnerConfigData 
         ticks_between_spawn: 20i32,
         spawn_potentials: &[WeightedSpawnData {
             entity_id: "minecraft:cave_spider",
+            size: None,
+            is_baby: None,
             equipment_loot_table: None,
             equipment_slot_drop_chances: None,
             weight: 1i32,
@@ -536,6 +586,8 @@ pub const TRIAL_CHAMBER_SMALL_MELEE_SILVERFISH_NORMAL: TrialSpawnerConfigData =
         ticks_between_spawn: 20i32,
         spawn_potentials: &[WeightedSpawnData {
             entity_id: "minecraft:silverfish",
+            size: None,
+            is_baby: None,
             equipment_loot_table: None,
             equipment_slot_drop_chances: None,
             weight: 1i32,
@@ -553,6 +605,8 @@ pub const TRIAL_CHAMBER_SMALL_MELEE_SILVERFISH_OMINOUS: TrialSpawnerConfigData =
         ticks_between_spawn: 20i32,
         spawn_potentials: &[WeightedSpawnData {
             entity_id: "minecraft:silverfish",
+            size: None,
+            is_baby: None,
             equipment_loot_table: None,
             equipment_slot_drop_chances: None,
             weight: 1i32,
@@ -579,12 +633,16 @@ pub const TRIAL_CHAMBER_SMALL_MELEE_SLIME_NORMAL: TrialSpawnerConfigData = Trial
     spawn_potentials: &[
         WeightedSpawnData {
             entity_id: "minecraft:slime",
+            size: Some(1i32),
+            is_baby: None,
             equipment_loot_table: None,
             equipment_slot_drop_chances: None,
             weight: 3i32,
         },
         WeightedSpawnData {
             entity_id: "minecraft:slime",
+            size: Some(2i32),
+            is_baby: None,
             equipment_loot_table: None,
             equipment_slot_drop_chances: None,
             weight: 1i32,
@@ -604,12 +662,16 @@ pub const TRIAL_CHAMBER_SMALL_MELEE_SLIME_OMINOUS: TrialSpawnerConfigData =
         spawn_potentials: &[
             WeightedSpawnData {
                 entity_id: "minecraft:slime",
+                size: Some(1i32),
+                is_baby: None,
                 equipment_loot_table: None,
                 equipment_slot_drop_chances: None,
                 weight: 3i32,
             },
             WeightedSpawnData {
                 entity_id: "minecraft:slime",
+                size: Some(2i32),
+                is_baby: None,
                 equipment_loot_table: None,
                 equipment_slot_drop_chances: None,
                 weight: 1i32,

@@ -21,12 +21,11 @@ use crate::{
     block::{
         BlockBehaviour, BlockIsReplacing, GetInsideCollisionShapeArgs,
         GetStateForNeighborUpdateArgs, OnEntityCollisionArgs, OnPlaceArgs, OnProjectileHitArgs,
-        PathComputationType, PlacedArgs, UseWithItemArgs, registry::BlockActionResult,
+        PathComputationType, UseWithItemArgs, registry::BlockActionResult,
     },
     entity::EntityBase,
 };
 use pumpkin_world::world::BlockFlags;
-use std::sync::Arc;
 
 #[pumpkin_block_from_tag("minecraft:campfires")]
 pub struct CampfireBlock;
@@ -40,7 +39,6 @@ impl CampfireBlock {
             && CampfireLikeProperties::from_state_id(state_id).lit
     }
 
-    /// Vanilla `CampfireBlock.isSmokeyPos`.
     #[must_use]
     pub fn is_smokey_pos(world: &World, pos: &BlockPos) -> bool {
         let virtual_post = BoundingBox::new(
@@ -53,8 +51,9 @@ impl CampfireBlock {
             if Self::is_lit_campfire(block, state.id) {
                 return true;
             }
+            // Intentionally pass the hive's `pos` for shape offset rather than `check_pos`.
             let smoke_blocked = state
-                .get_block_collision_shapes_at(&check_pos)
+                .get_block_collision_shapes_at(pos)
                 .any(|shape| shape.intersects(&virtual_post));
             if smoke_blocked {
                 let below_pos = check_pos.down();
@@ -67,11 +66,6 @@ impl CampfireBlock {
 }
 
 impl BlockBehaviour for CampfireBlock {
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let entity = CampfireBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(entity));
-    }
-
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
         if let Some(block_entity) = args.world.get_block_entity(args.position)
             && let Some(campfire) = block_entity.as_any().downcast_ref::<CampfireBlockEntity>()

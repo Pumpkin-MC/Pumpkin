@@ -1,3 +1,4 @@
+use pumpkin_data::Block;
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::vector3::Vector3;
 
@@ -7,8 +8,20 @@ use crate::block::{BlockBehaviour, OnEntityStepArgs, OnLandedUponArgs};
 pub struct SlimeBlock;
 
 impl BlockBehaviour for SlimeBlock {
+    fn is_sticky(&self) -> bool {
+        true
+    }
+
+    fn can_stick_to(&self, other: &Block) -> bool {
+        other != &Block::HONEY_BLOCK
+    }
+
+    fn launches_entities_when_moved(&self) -> bool {
+        true
+    }
+
     fn on_landed_upon(&self, args: OnLandedUponArgs<'_>) {
-        if !args.entity.get_entity().is_sneaking() {
+        if !args.entity.is_suppressing_bounce() {
             args.entity
                 .cause_fall_damage(args.entity, args.fall_distance, 0.0);
         }

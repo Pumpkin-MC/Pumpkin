@@ -11,9 +11,8 @@ use tracing::warn;
 pub mod anvil;
 pub mod data_files;
 
-// Constraint: disk biome palette serialization changed in 1.21.5
-pub const MINIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = 4435; // 1.21.9
-pub const MAXIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = 5023; // 26.3
+pub const MINIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_datafix::MINIMUM_FIXABLE_DATA_VERSION;
+pub const MAXIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
 
 pub const MINIMUM_SUPPORTED_LEVEL_VERSION: i32 = 19132; // 1.21.9
 pub const MAXIMUM_SUPPORTED_LEVEL_VERSION: i32 = 19133; // 1.21.9
@@ -62,10 +61,14 @@ pub struct LevelData {
     pub difficulty: Difficulty,
     #[serde(default)]
     pub difficulty_locked: bool,
+    #[serde(rename = "hardcore", default)]
+    pub hardcore: bool,
     #[serde(default)]
     pub last_played: i64,
     #[serde(default = "default_level_name")]
     pub level_name: String,
+    #[serde(default = "default_spawn_dimension")]
+    pub spawn_dimension: String,
     #[serde(default)]
     pub spawn_x: i32,
     #[serde(default = "default_spawn_y")]
@@ -82,6 +85,9 @@ pub struct LevelData {
     pub level_version: i32,
     #[serde(rename = "map_id", default)]
     pub map_id: i32,
+    /// Ticks the world has run (the game time). Unlike `day_time` it never jumps.
+    #[serde(default)]
+    pub time: i64,
 
     // These are NOT serialized to level.dat, but are still deserialized from it if present.
     // They are loaded and saved by AnvilLevelInfo via the data_files module.
@@ -126,9 +132,10 @@ const DEFAULT_BORDER_WARNING_TIME: f64 = 15.0;
 const DEFAULT_DIFFICULTY: Difficulty = Difficulty::Normal;
 const DEFAULT_LEVEL_NAME: &str = "world";
 const DEFAULT_SPAWN_Y: i32 = 200;
+const DEFAULT_SPAWN_DIMENSION: &str = "minecraft:overworld";
 /// Vanilla `BuiltInPackSource.VANILLA_ID`.
 pub const DEFAULT_ENABLED_DATA_PACK: &str = "vanilla";
-const DEFAULT_WORLD_VERSION_SERIES: &str = "main";
+const DEFAULT_WORLD_VERSION_SERIES: &str = pumpkin_data::game_version::SERIES;
 
 const fn default_border_damage_per_block() -> f64 {
     DEFAULT_BORDER_DAMAGE_PER_BLOCK
@@ -178,6 +185,9 @@ const fn default_difficulty() -> Difficulty {
 }
 fn default_level_name() -> String {
     DEFAULT_LEVEL_NAME.to_string()
+}
+fn default_spawn_dimension() -> String {
+    DEFAULT_SPAWN_DIMENSION.to_string()
 }
 const fn default_spawn_y() -> i32 {
     DEFAULT_SPAWN_Y
@@ -556,7 +566,7 @@ impl Default for WorldVersion {
         Self {
             name: default_world_version_name(),
             id: default_world_version_id(),
-            snapshot: false,
+            snapshot: !pumpkin_data::game_version::STABLE,
             series: default_world_version_series(),
         }
     }
@@ -582,8 +592,10 @@ impl LevelData {
             data_version: MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
             difficulty: DEFAULT_DIFFICULTY,
             difficulty_locked: false,
+            hardcore: false,
             last_played: -1,
             level_name: DEFAULT_LEVEL_NAME.to_string(),
+            spawn_dimension: DEFAULT_SPAWN_DIMENSION.to_string(),
             spawn_x: 0,
             spawn_y: DEFAULT_SPAWN_Y,
             spawn_z: 0,
@@ -592,6 +604,7 @@ impl LevelData {
             world_version: WorldVersion::default(),
             level_version: MAXIMUM_SUPPORTED_LEVEL_VERSION,
             map_id: 0,
+            time: 0,
             // fields now in data/minecraft/*.dat
             game_rules: GameRuleRegistry::default(),
             world_gen_settings: WorldGenSettings::new(seed),
@@ -621,6 +634,12 @@ impl LevelData {
         data.spawn_x = spawn_pos.0.x;
         data.spawn_z = spawn_pos.0.z;
         data
+    }
+
+    pub const fn enable_hardcore(&mut self) {
+        self.hardcore = true;
+        self.difficulty = Difficulty::Hard;
+        self.difficulty_locked = true;
     }
 
     pub const fn set_pos(&mut self, x: i32, z: i32) {
@@ -663,7 +682,12 @@ pub enum WorldInfoError {
     MissingWorldSeed,
     #[error("Serialization error: {0}")]
     SerializationError(String),
-    #[error("Unsupported world data version: {0}")]
+    #[error(
+        "Unsupported world data version {0} (supported: {min}..={expected} for Minecraft {mc_version}); upgrade the world with Minecraft Optimize World or --forceUpgrade first",
+        min = MINIMUM_SUPPORTED_WORLD_DATA_VERSION,
+        expected = MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
+        mc_version = CURRENT_MC_VERSION
+    )]
     UnsupportedDataVersion(i32),
     #[error("Unsupported world level version: {0}")]
     UnsupportedLevelVersion(i32),

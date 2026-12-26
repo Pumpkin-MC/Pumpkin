@@ -55,6 +55,8 @@ pub struct DedicatedServerOptions {
     pub convert_world: Option<String>,
     #[arg(long = "init-settings", alias = "initSettings")]
     pub init_settings: bool,
+    #[arg(long = "force-upgrade", alias = "forceUpgrade")]
+    pub force_upgrade: bool,
 }
 
 fn parse_dedicated_args(
@@ -74,7 +76,9 @@ fn parse_dedicated_args(
                     known.extend(args.next_if(|value| !value.starts_with('-')));
                 }
             }
-            "--init-settings" | "--initSettings" => known.push(arg),
+            "--init-settings" | "--initSettings" | "--force-upgrade" | "--forceUpgrade" => {
+                known.push(arg);
+            }
             _ => warn_unknown(&arg),
         }
     }

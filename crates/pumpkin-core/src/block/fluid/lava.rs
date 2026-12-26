@@ -1,4 +1,5 @@
 use super::flowing_trait::FlowingFluid;
+use super::form_from_fluid;
 use crate::{
     block::{
         FluidMetadata,
@@ -25,7 +26,7 @@ pub struct FlowingLava;
 
 impl FluidMetadata for FlowingLava {
     fn ids() -> Box<[u16]> {
-        [Fluid::FLOWING_LAVA.id].into()
+        [Fluid::LAVA.id].into()
     }
 }
 
@@ -115,31 +116,23 @@ impl FlowingLava {
                 .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
             {
                 let block = if is_still {
-                    Block::OBSIDIAN
+                    &Block::OBSIDIAN
                 } else {
-                    Block::COBBLESTONE
+                    &Block::COBBLESTONE
                 };
-                world.set_block_state(block_pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
+                if let Some(keeps_flowing) = form_from_fluid(world, block_pos, &Block::LAVA, block)
+                {
+                    return keeps_flowing;
+                }
                 world.sync_world_event(WorldEvent::LavaFizz, *block_pos, 0);
                 return false;
             }
             if below_is_soul_soil && world.get_block(&neighbor_pos) == &Block::BLUE_ICE {
-                if let Some(server) = world.server.upgrade() {
-                    let mut event =
-                        crate::plugin::api::events::block::block_form::BlockFormEvent::new(
-                            *block_pos,
-                            &Block::BASALT,
-                        );
-                    event = server.plugin_manager.fire_blocking(&server, event);
-                    if event.cancelled {
-                        return false;
-                    }
+                if let Some(keeps_flowing) =
+                    form_from_fluid(world, block_pos, &Block::LAVA, &Block::BASALT)
+                {
+                    return keeps_flowing;
                 }
-                world.set_block_state(
-                    block_pos,
-                    Block::BASALT.default_state.id,
-                    BlockFlags::NOTIFY_ALL,
-                );
                 world.sync_world_event(WorldEvent::LavaFizz, *block_pos, 0);
                 return false;
             }
@@ -248,12 +241,16 @@ impl FluidBehaviour for FlowingLava {
 
 impl FlowingFluid for FlowingLava {
     fn fluid(&self) -> &'static Fluid {
-        &Fluid::FLOWING_LAVA
+        &Fluid::LAVA
     }
 
     /// Determines if lava can convert to source blocks based on game rules.
     fn can_convert_to_source(&self, world: &Arc<World>) -> bool {
         world.level_info.load().game_rules.lava_source_conversion
+    }
+
+    fn before_destroying_block(&self, world: &Arc<World>, pos: &BlockPos) {
+        world.sync_world_event(WorldEvent::LavaFizz, *pos, 0);
     }
 
     fn spread_to(
@@ -266,13 +263,21 @@ impl FlowingFluid for FlowingLava {
         let current_state_id = world.get_block_state_id(pos);
         let block = Block::from_state_id(current_state_id);
 
-        if new_props.level == Level::L8 && new_props.falling == Falling::True {
-            // Stone creation when lava meets water
-            if block == &Block::WATER {
-                world.set_block_state(pos, Block::STONE.default_state.id, BlockFlags::NOTIFY_ALL);
+        // Vanilla `LavaFluid.spreadTo` down into water: water turns to stone, a waterlogged
+        // block stays, and both fizz.
+        // TODO: pass the spread direction; a falling level 8 stands in for `direction == DOWN`.
+        if new_props.level == Level::L8
+            && new_props.falling == Falling::True
+            && world
+                .get_fluid(pos)
+                .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
+        {
+            if block != &Block::WATER
+                || form_from_fluid(world, pos, &Block::WATER, &Block::STONE).is_none()
+            {
                 world.sync_world_event(WorldEvent::LavaFizz, *pos, 0);
-                return;
             }
+            return;
         }
 
         // Don't flow into waterlogged blocks

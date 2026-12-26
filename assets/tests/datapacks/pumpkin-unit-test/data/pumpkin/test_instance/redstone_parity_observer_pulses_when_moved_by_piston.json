@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:redstone_parity_observer_pulses_when_moved_by_piston",
+  "max_ticks": 30,
+  "setup_ticks": 0
+}

@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:bubble_column_forms_under_existing_water",
+  "max_ticks": 50,
+  "setup_ticks": 0
+}

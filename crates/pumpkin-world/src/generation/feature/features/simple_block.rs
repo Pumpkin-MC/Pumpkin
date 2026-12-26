@@ -79,6 +79,11 @@ impl SimpleBlockFeature {
                 upper_props.half = DoubleBlockHalf::Upper;
                 chunk.set_block_state(&above_pos.0, upper_props.to_state_id(block).to_state());
             }
+        } else if matches!(
+            block.id,
+            BlockId::SCULK_CATALYST | BlockId::SCULK_SHRIEKER | BlockId::POTENT_SULFUR
+        ) {
+            chunk.set_feature_block(pos, state);
         } else if block.id == BlockId::PALE_MOSS_CARPET {
             Self::place_pale_moss_carpet(chunk, pos, random);
         } else {

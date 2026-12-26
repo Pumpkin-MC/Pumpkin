@@ -1,5 +1,6 @@
-package pumpkin:plugin@0.2.0;
+package pumpkin:plugin@0.2.1;
 
+@since(version = 0.1.0)
 interface data-components {
   enum data-component {
     custom-data,
@@ -47,6 +48,7 @@ interface data-components {
     additional-trade-cost,
     block-transformer,
     villager-food,
+    dispense-behavior,
     stored-enchantments,
     dye,
     dyed-color,

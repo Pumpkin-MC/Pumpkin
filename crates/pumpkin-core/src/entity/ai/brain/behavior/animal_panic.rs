@@ -128,7 +128,7 @@ impl Behavior for AnimalPanic {
                         f64::from(entity.pitch.load()),
                         f64::from(entity.yaw.load()),
                     );
-                    air_and_water_random_pos::get_pos(
+                    air_and_water_random_pos::get_pos_with_brain(
                         tick.mob,
                         Self::PANIC_DISTANCE_HORIZONTAL,
                         Self::PANIC_DISTANCE_VERTICAL,
@@ -136,12 +136,14 @@ impl Behavior for AnimalPanic {
                         look.x,
                         look.z,
                         std::f64::consts::FRAC_PI_2,
+                        Some(&*tick.state),
                     )
                 } else {
-                    land_random_pos::get_pos(
+                    land_random_pos::get_pos_with_brain(
                         tick.mob,
                         Self::PANIC_DISTANCE_HORIZONTAL,
                         Self::PANIC_DISTANCE_VERTICAL,
+                        Some(&*tick.state),
                     )
                 }
             });

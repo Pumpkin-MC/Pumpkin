@@ -121,7 +121,7 @@ fn integers() {
     assert_parse_ok!("3ub", NbtTag::Byte(3));
     assert_parse_ok!("-7s", NbtTag::Short(-7));
     assert_parse_ok!("255uB", NbtTag::Byte(-1));
-    assert_parse_err!("256ub", "Failed to parse number: out of range: 256", 5, []);
+    assert_parse_err!("256ub", "Failed to parse number 'out of range: 256'", 5, []);
     assert_parse_ok!("256ss", NbtTag::Short(256));
     assert_parse_ok!("256 s s", NbtTag::Short(256));
 
@@ -140,7 +140,7 @@ fn integers() {
 
     assert_parse_err!(
         "-3_000_000_000i",
-        "Failed to parse number: For input string: \"-3000000000\"",
+        "Failed to parse number 'For input string: \"-3000000000\"'",
         15,
         []
     );
@@ -287,8 +287,8 @@ fn operations() {
     assert_parse_ok!("bool ( -4.3412e+12  )", NbtTag::Byte(1));
 
     assert_parse_err!("bool(", "Expected a valid unquoted string", 5, [")"]);
-    assert_parse_err!("bool()", "No such operation: bool/0", 6, []);
-    assert_parse_err!("bool(1, 2)", "No such operation: bool/2", 10, []);
+    assert_parse_err!("bool()", "No such operation 'bool/0'", 6, []);
+    assert_parse_err!("bool(1, 2)", "No such operation 'bool/2'", 10, []);
     assert_parse_err!(
         "bool (1,2,3",
         "Expected literal .",
@@ -460,19 +460,19 @@ fn arrays() {
     assert_parse_err!("[I;1L]", "Invalid array element type", 6, []);
     assert_parse_err!(
         "[B;128]",
-        "Failed to parse number: Value out of range. Value:\"128\" Radix:10",
+        "Failed to parse number 'Value out of range. Value:\"128\" Radix:10'",
         7,
         []
     );
     assert_parse_err!(
         "[B;3000000000]",
-        "Failed to parse number: For input string: \"3000000000\"",
+        "Failed to parse number 'For input string: \"3000000000\"'",
         14,
         []
     );
     assert_parse_err!(
         "[I;3000000000]",
-        "Failed to parse number: For input string: \"3000000000\"",
+        "Failed to parse number 'For input string: \"3000000000\"'",
         14,
         []
     );
@@ -484,7 +484,7 @@ fn arrays() {
     assert_parse_ok!("[L; 0xFFFFFFFFFFFFFFFF]", NbtTag::LongArray(vec![-1]));
     assert_parse_err!(
         "[L; 0xFFFFFFFFFFFFFFFFF]",
-        "Failed to parse number: String value FFFFFFFFFFFFFFFFF exceeds range of unsigned long.",
+        "Failed to parse number 'String value FFFFFFFFFFFFFFFFF exceeds range of unsigned long.'",
         24,
         []
     );

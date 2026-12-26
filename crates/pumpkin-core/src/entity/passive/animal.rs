@@ -115,6 +115,10 @@ pub trait Animal: Mob {
     }
 
     fn animal_interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
+        self.animal_feed(player, item_stack).is_some()
+    }
+
+    fn animal_feed(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> Option<bool> {
         let mob_entity = self.get_mob_entity();
         if self.is_food(item_stack) {
             let age = mob_entity
@@ -124,11 +128,12 @@ pub trait Animal: Mob {
                 .load(std::sync::atomic::Ordering::Relaxed);
 
             if age == 0 && mob_entity.is_breeding_ready() && self.can_fall_in_love() {
-                self.use_player_item(player, item_stack);
-                if self.set_in_love(player) {
-                    self.play_eating_sound();
+                if !self.set_in_love(player) {
+                    return Some(false);
                 }
-                return true;
+                self.use_player_item(player, item_stack);
+                self.play_eating_sound();
+                return Some(true);
             }
 
             if let Some(ageable) = self.as_ageable()
@@ -149,11 +154,11 @@ pub trait Animal: Mob {
                     Particle::HappyVillager,
                 );
                 self.play_eating_sound();
-                return true;
+                return Some(true);
             }
         }
 
-        false
+        None
     }
 }
 

@@ -199,6 +199,34 @@ impl Worldborder {
         self.is_within_bounds(x, z, 0.0)
     }
 
+    #[must_use]
+    pub fn distance_to_border(&self, x: f64, z: f64) -> f64 {
+        let half = self.new_diameter / 2.0;
+        let from_west = x - (self.center_x - half);
+        let from_east = (self.center_x + half) - x;
+        let from_north = z - (self.center_z - half);
+        let from_south = (self.center_z + half) - z;
+        from_west.min(from_east).min(from_north).min(from_south)
+    }
+
+    #[must_use]
+    pub fn no_border_collision(&self, x: f64, z: f64, bounding_box: &BoundingBox) -> bool {
+        let half = self.new_diameter / 2.0;
+        let x_size = bounding_box.max.x - bounding_box.min.x;
+        let z_size = bounding_box.max.z - bounding_box.min.z;
+        let margin = x_size.abs().max(z_size.abs()).max(1.0);
+        let is_inside_close_to_border = self.distance_to_border(x, z) < margin * 2.0
+            && x >= self.center_x - half - margin
+            && x < self.center_x + half + margin
+            && z >= self.center_z - half - margin
+            && z < self.center_z + half + margin;
+        !is_inside_close_to_border
+            || (bounding_box.min.x >= self.center_x - half
+                && bounding_box.max.x <= self.center_x + half
+                && bounding_box.min.z >= self.center_z - half
+                && bounding_box.max.z <= self.center_z + half)
+    }
+
     /// Vanilla `WorldBorder.isWithinBounds(AABB)`: checks half-open `[min, max)` border bounds.
     #[must_use]
     pub fn is_within_bounds_aabb(&self, bounding_box: &BoundingBox) -> bool {
@@ -211,6 +239,15 @@ impl Worldborder {
     pub fn contains_block(&self, x: i32, z: i32) -> bool {
         self.contains(f64::from(x), f64::from(z))
             && self.contains(f64::from(x + 1), f64::from(z + 1))
+    }
+
+    #[must_use]
+    pub fn contains_chunk(&self, chunk_x: i32, chunk_z: i32) -> bool {
+        let min_x = f64::from(chunk_x << 4);
+        let min_z = f64::from(chunk_z << 4);
+        let max_x = f64::from((chunk_x << 4) + 15);
+        let max_z = f64::from((chunk_z << 4) + 15);
+        self.contains(min_x, min_z) && self.contains(max_x, max_z)
     }
 
     #[must_use]
@@ -305,5 +342,19 @@ mod tests {
         assert!(border.is_within_bounds_aabb(&inside));
         assert!(!border.is_within_bounds_aabb(&crossing_max));
         assert!(!border.is_within_bounds_aabb(&outside_min));
+    }
+
+    #[test]
+    fn contains_chunk_matches_chunk_edges() {
+        let border = centered_border(32.0); // [-16.0, 16.0): chunks (-1..=0, -1..=0)
+        assert!(border.contains_chunk(0, 0));
+        assert!(border.contains_chunk(-1, -1));
+        assert!(!border.contains_chunk(1, 0));
+        assert!(!border.contains_chunk(-2, 0));
+
+        let border = centered_border(200.0); // [-100, 100)
+        assert!(border.contains_chunk(5, -6));
+        assert!(!border.contains_chunk(6, 0)); // X = 96..=111
+        assert!(!border.contains_chunk(0, -7)); // Z = -112..=-97
     }
 }

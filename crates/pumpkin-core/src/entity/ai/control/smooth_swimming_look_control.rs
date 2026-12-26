@@ -18,6 +18,10 @@ impl SmoothSwimmingLookControl {
 }
 
 impl LookControlTrait for SmoothSwimmingLookControl {
+    fn is_looking_at_target(&self) -> bool {
+        self.look.is_looking_at_target()
+    }
+
     fn look_at_with_range(
         &mut self,
         x: f64,

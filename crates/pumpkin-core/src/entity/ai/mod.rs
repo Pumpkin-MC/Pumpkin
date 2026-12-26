@@ -18,6 +18,7 @@ pub(crate) mod test_support {
         AdvancedConfiguration, BasicConfiguration, TelemetryConfig, world::LevelConfig,
     };
     use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::math::vector2::Vector2;
     use pumpkin_util::world_seed::Seed;
     use pumpkin_world::{level::Level, world_info::LevelData};
 
@@ -27,6 +28,14 @@ pub(crate) mod test_support {
 
     pub async fn server(
         folder: &tempfile::TempDir,
+    ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
+        server_with(folder, |_| {}).await
+    }
+
+    /// [`server`] with `configure` applied to the advanced config.
+    pub async fn server_with(
+        folder: &tempfile::TempDir,
+        configure: impl FnOnce(&mut AdvancedConfiguration),
     ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
         let basic_config = BasicConfiguration {
             default_level_name: folder.path().to_string_lossy().into_owned(),
@@ -40,6 +49,7 @@ pub(crate) mod test_support {
         advanced_config.networking.java.online_mode = false;
         advanced_config.networking.bedrock.enabled = false;
         advanced_config.networking.bedrock.authentication.enabled = false;
+        configure(&mut advanced_config);
         Server::new(
             basic_config,
             advanced_config,
@@ -103,22 +113,85 @@ pub(crate) mod test_support {
         Ok((player, peer))
     }
 
+    pub async fn read_java_packets_through_marker(
+        decoder: &mut pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder<
+            tokio::io::BufReader<tokio::io::DuplexStream>,
+        >,
+        version: pumpkin_util::version::JavaMinecraftVersion,
+        marker: i64,
+    ) -> Result<Vec<pumpkin_protocol::RawPacket>, Box<dyn std::error::Error>> {
+        use pumpkin_protocol::{
+            MultiVersionJavaPacket, java::client::play::CKeepAlive, ser::NetworkReadExt,
+        };
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut packets = Vec::new();
+            loop {
+                let packet = decoder.get_raw_packet().await?;
+                if packet.id == CKeepAlive::to_id(version) {
+                    assert_eq!(packet.payload.as_ref().get_i64_be()?, marker);
+                    return Ok(packets);
+                }
+                packets.push(packet);
+            }
+        })
+        .await?
+    }
+
+    pub async fn wait_for_java_packets(
+        player: &crate::entity::player::Player,
+        peer: &mut tokio::io::DuplexStream,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::packet::clientbound::play::KEEP_ALIVE;
+        use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
+
+        const MARKER_ID: i64 = i64::MIN;
+
+        let client = player.client.java().ok_or("Expected Java client")?;
+        let marker = client.serialize_packet(&CKeepAlive::new(MARKER_ID))?;
+        if !client.try_enqueue_packet_data_unobserved(marker) {
+            return Err("Could not queue the packet marker".into());
+        }
+        let mut decoder = TCPNetworkDecoder::new(peer);
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let packet = decoder.get_raw_packet().await?;
+                if packet.id == KEEP_ALIVE.0 && packet.payload.as_ref() == MARKER_ID.to_be_bytes() {
+                    return Ok(());
+                }
+            }
+        })
+        .await?
+    }
+
+    /// Makes a chunk's entities live, so its scheduled ticks run (vanilla `areEntitiesLoaded`).
+    /// Tests that insert chunks directly skip the async activation of the real loading path.
+    pub fn load_entities(world: &Arc<World>, pos: Vector2<i32>) {
+        world.level.spawn_entity_generation(pos);
+        if let Some(chunk) = world.level.get_entity_chunk_sync(&pos) {
+            world.activate_entity_chunk(&chunk);
+        }
+    }
+
     pub fn world(folder: &tempfile::TempDir) -> Arc<World> {
         world_in_dimension(folder, Dimension::OVERWORLD.clone())
     }
 
     pub fn world_in_dimension(folder: &tempfile::TempDir, dimension: Dimension) -> Arc<World> {
-        Arc::new(World::load(
+        let world = Arc::new(World::load(
             Level::from_root_folder(
                 &LevelConfig::default(),
                 folder.path().to_path_buf(),
                 0,
                 dimension.clone(),
-            ),
+            )
+            .expect("open test level"),
             Arc::new(ArcSwap::from_pointee(LevelData::default(Seed(0)))),
             dimension,
             default_registry(),
             Weak::new(),
-        ))
+        ));
+        world.attach_level_hooks();
+        world
     }
 }

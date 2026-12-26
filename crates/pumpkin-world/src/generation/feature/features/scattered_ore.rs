@@ -41,18 +41,16 @@ impl ScatteredOreFeature {
 
             let block_state = GenerationCache::get_block_state(chunk, &target_pos.0);
 
-            for target in &self.targets {
-                if OreFeature::should_place(
+            if let Some(target) =
+                OreFeature::matching_target(&self.targets, block_state, random, target_pos.0.y)
+                && OreFeature::check_air_exposure(
                     self.discard_chance_on_air_exposure,
                     chunk,
-                    block_state,
                     random,
-                    target,
                     &target_pos,
-                ) {
-                    chunk.set_block_state(&target_pos.0, target.state);
-                    break;
-                }
+                )
+            {
+                chunk.set_block_state(&target_pos.0, target.state);
             }
         }
 
@@ -62,6 +60,6 @@ impl ScatteredOreFeature {
     fn get_random_offset(random: &mut RandomGenerator, max_dist: i32) -> i32 {
         let f1 = random.next_f32();
         let f2 = random.next_f32();
-        ((f1 - f2) * max_dist as f32).round() as i32
+        ((f1 - f2) * max_dist as f32 + 0.5).floor() as i32
     }
 }

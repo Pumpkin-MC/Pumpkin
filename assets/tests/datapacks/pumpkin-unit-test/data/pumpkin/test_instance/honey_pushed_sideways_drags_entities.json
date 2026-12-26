@@ -1,0 +1,6 @@
+{
+  "type": "minecraft:block_based",
+  "environment": "minecraft:default",
+  "structure": "pumpkin:honey_pushed_sideways_drags_entities",
+  "max_ticks": 40
+}

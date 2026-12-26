@@ -1,6 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use pumpkin_data::game_rules::{GameRule, GameRuleValue};
+use pumpkin_data::game_rules::GameRuleValue;
 use pumpkin_protocol::java::server::play::SSetGameRule;
 
 impl JavaClient {
@@ -15,15 +15,7 @@ impl JavaClient {
 
         let world = player.world();
         for entry in &packet.entries {
-            let key = entry
-                .game_rule_key
-                .strip_prefix("minecraft:")
-                .unwrap_or(entry.game_rule_key);
-            let Some(rule) = GameRule::all().iter().find(|r| r.to_string() == key) else {
-                warn!("Unknown game rule: {}", entry.game_rule_key);
-                continue;
-            };
-
+            let rule = &entry.game_rule;
             let value = match world.get_game_rule(rule) {
                 GameRuleValue::Int(_) => entry.value.parse::<i64>().ok().map(GameRuleValue::Int),
                 GameRuleValue::Bool(_) => entry.value.parse::<bool>().ok().map(GameRuleValue::Bool),
@@ -31,7 +23,7 @@ impl JavaClient {
             let Some(value) = value else {
                 warn!(
                     "Player {} tried to set invalid value '{}' for gamerule {}",
-                    player.gameprofile.name, entry.value, key
+                    player.gameprofile.name, entry.value, rule
                 );
                 continue;
             };
@@ -41,7 +33,7 @@ impl JavaClient {
                 // TODO vanilla `broadcastGameRuleChangeToOperators`: send `commands.gamerule.set` to ops.
                 info!(
                     "Player {} set gamerule {} to {}",
-                    player.gameprofile.name, key, entry.value
+                    player.gameprofile.name, rule, entry.value
                 );
             }
         }

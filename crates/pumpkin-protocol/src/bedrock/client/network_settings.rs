@@ -1,4 +1,4 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use pumpkin_macros::packet;
 
@@ -21,4 +21,12 @@ pub struct CNetworkSettings {
     pub client_throttle_threshold: u8,
     /// Fraction of players ticked per frame when throttling is engaged.
     pub client_throttle_scalar: f32,
+    /// Recovery profile used when retrying lost SCTP data (`0` = Default, `1` = Fast, `2` = Balanced).
+    pub sctp_recovery_profile: u8,
+}
+
+impl CNetworkSettings {
+    pub const SCTP_RECOVERY_PROFILE_DEFAULT: u8 = 0;
+    pub const SCTP_RECOVERY_PROFILE_FAST: u8 = 1;
+    pub const SCTP_RECOVERY_PROFILE_BALANCED: u8 = 2;
 }

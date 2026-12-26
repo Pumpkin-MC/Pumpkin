@@ -149,7 +149,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bitset_26_3_byte_array_round_trip() {
+    fn bitset_byte_array_round_trip() {
         let mut bitset = BitSet::default();
         bitset.set_bit(0, true);
         bitset.set_bit(8, true);
@@ -157,14 +157,14 @@ mod tests {
 
         let mut bytes = Vec::new();
         bitset
-            .encode_with_version(&mut bytes, &JavaMinecraftVersion::V_26_3)
+            .encode_with_version(&mut bytes, &JavaMinecraftVersion::V_26_4)
             .expect("encoding failed");
 
         // A var int length followed by the little endian bytes, trailing zero bytes trimmed
         assert_eq!(bytes, vec![9, 0x01, 0x01, 0, 0, 0, 0, 0, 0, 0x40]);
 
         let decoded =
-            BitSet::decode_with_version(&mut bytes.as_slice(), &JavaMinecraftVersion::V_26_3)
+            BitSet::decode_with_version(&mut bytes.as_slice(), &JavaMinecraftVersion::V_26_4)
                 .expect("decoding failed");
         assert!(decoded.get_bit(0));
         assert!(decoded.get_bit(8));
@@ -173,16 +173,16 @@ mod tests {
     }
 
     #[test]
-    fn bitset_26_3_empty_encodes_as_an_empty_byte_array() {
+    fn bitset_empty_encodes_as_an_empty_byte_array() {
         let mut bytes = Vec::new();
         BitSet::default()
-            .encode_with_version(&mut bytes, &JavaMinecraftVersion::V_26_3)
+            .encode_with_version(&mut bytes, &JavaMinecraftVersion::V_26_4)
             .expect("encoding failed");
 
         assert_eq!(bytes, vec![0]);
 
         let decoded =
-            BitSet::decode_with_version(&mut bytes.as_slice(), &JavaMinecraftVersion::V_26_3)
+            BitSet::decode_with_version(&mut bytes.as_slice(), &JavaMinecraftVersion::V_26_4)
                 .expect("decoding failed");
         assert!(!decoded.get_bit(0));
     }
@@ -204,7 +204,11 @@ mod tests {
         // Negative when read as a var int
         let negative = [0xFF, 0xFF, 0xFF, 0xFF, 0x0F];
 
-        for version in [JavaMinecraftVersion::V_26_3, JavaMinecraftVersion::V_26_2] {
+        for version in [
+            JavaMinecraftVersion::V_26_4,
+            JavaMinecraftVersion::V_26_3,
+            JavaMinecraftVersion::V_26_2,
+        ] {
             let err = BitSet::decode_with_version(&mut negative.as_slice(), &version)
                 .expect_err("a negative length should be rejected");
             assert!(matches!(err, ReadingError::TooLarge(_)), "got {err:?}");

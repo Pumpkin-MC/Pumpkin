@@ -244,7 +244,7 @@ impl Mob for PigEntity {
                 .set_rotation(yaw, entity.pitch.load() * 0.5);
             self.get_entity().body_yaw.store(yaw);
             self.get_entity().head_yaw.store(yaw);
-            self.steering.tick_boost();
+            self.steering.tick_boost(self.get_entity());
         }
     }
 
@@ -304,11 +304,13 @@ impl Mob for PigEntity {
             "sound_variant",
             format!("minecraft:{}", self.sound_variant().to_name()),
         );
+        self.steering.save(nbt);
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
         self.mob_entity
             .read_legacy_saddle(nbt.get_bool("Saddle") == Some(true));
+        self.steering.load(self.get_entity(), nbt);
         if let Some(variant_str) = nbt.get_string("variant") {
             self.mob_set_variant_name(variant_str);
         }
@@ -397,17 +399,16 @@ impl ItemSteerable for PigEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
     use pumpkin_util::math::vector3::Vector3;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test]
     async fn read_nbt_syncs_variant_and_sound_variant() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let pig = PigEntity::new(Entity::new(
-            world,
+            world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
             &EntityType::PIG,
         ));

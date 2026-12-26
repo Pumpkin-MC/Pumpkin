@@ -7,6 +7,7 @@ use rand::seq::IndexedRandom;
 use uuid::Uuid;
 
 use crate::entity::lightning::LightningBoltEntity;
+use crate::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::world::World;
@@ -49,6 +50,7 @@ impl SummonEntityEffect {
         let entity_type = self.select_random_entity_type()?;
         let spawned =
             crate::entity::r#type::from_type(entity_type, position, world, Uuid::new_v4());
+        finalize_spawn(&spawned, world, EntitySpawnReason::Triggered, None);
 
         if let Some(bolt) = spawned.cast_any().downcast_ref::<LightningBoltEntity>()
             && let Some(player) = owner

@@ -94,10 +94,8 @@ impl<'a> ServerPacket<'a> for CUpdateEntityPos {
         };
         let on_ground = if let Some(on_ground) = packed_on_ground {
             on_ground
-        } else if *version >= JavaMinecraftVersion::V_1_8 {
-            bytebuf.get_bool()?
         } else {
-            false
+            *version >= JavaMinecraftVersion::V_1_8 && bytebuf.get_bool()?
         };
         Ok(Self {
             entity_id,
@@ -122,8 +120,8 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_at_26_3() {
-        round_trip(JavaMinecraftVersion::V_26_3);
+    fn round_trips_at_26_4() {
+        round_trip(JavaMinecraftVersion::V_26_4);
     }
 
     #[test]
@@ -146,7 +144,7 @@ mod tests {
         buf.write_i16_be(2).unwrap();
         buf.write_i16_be(3).unwrap();
         assert!(
-            CUpdateEntityPos::read(&mut buf.as_slice(), &JavaMinecraftVersion::V_26_3).is_err()
+            CUpdateEntityPos::read(&mut buf.as_slice(), &JavaMinecraftVersion::V_26_4).is_err()
         );
     }
 }

@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:redstone_parity_analog_comparator_memory_loop",
+  "max_ticks": 60,
+  "setup_ticks": 0
+}

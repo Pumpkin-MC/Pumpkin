@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:function",
+  "environment": {
+    "type": "minecraft:all_of",
+    "definitions": [
+      { "type": "minecraft:game_rules", "rules": { "minecraft:players_sleeping_percentage": 0 } },
+      { "type": "minecraft:clock_time", "clock": "minecraft:overworld", "time": 6000 },
+      { "type": "minecraft:weather", "weather": "thunder" }
+    ]
+  },
+  "structure": "minecraft:empty",
+  "function": "pumpkin:sleep_skips_daytime_thunderstorm",
+  "max_ticks": 200,
+  "setup_ticks": 0
+}

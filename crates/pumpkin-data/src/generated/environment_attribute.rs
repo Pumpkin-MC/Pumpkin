@@ -14,6 +14,7 @@ pub enum EnvironmentAttributeType {
     AmbientParticles,
     BackgroundMusic,
     AmbientSounds,
+    MobSpawnSettings,
     Integer,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -35,6 +36,7 @@ pub enum EnvironmentAttribute {
     VisualStarAngle,
     VisualMoonPhase,
     VisualStarBrightness,
+    VisualHasSkyOccluder,
     VisualBlockLightTint,
     VisualSkyLightColor,
     VisualSkyLightFactor,
@@ -50,6 +52,7 @@ pub enum EnvironmentAttribute {
     GameplayCanStartRaid,
     GameplayWaterEvaporates,
     GameplayBedRule,
+    GameplayStrawBedRule,
     GameplayRespawnAnchorWorks,
     GameplayNetherPortalSpawnsPiglin,
     GameplayFastLava,
@@ -64,6 +67,8 @@ pub enum EnvironmentAttribute {
     GameplayBeesStayInHive,
     GameplayMonstersBurn,
     GameplayCanPillagerPatrolSpawn,
+    GameplayNaturalMobSpawns,
+    GameplayCreatureWorldGenSpawnProbability,
     GameplayVillagerActivity,
     GameplayBabyVillagerActivity,
 }
@@ -88,37 +93,41 @@ impl EnvironmentAttribute {
             Self::VisualStarAngle => 14u8,
             Self::VisualMoonPhase => 15u8,
             Self::VisualStarBrightness => 16u8,
-            Self::VisualBlockLightTint => 17u8,
-            Self::VisualSkyLightColor => 18u8,
-            Self::VisualSkyLightFactor => 19u8,
-            Self::VisualNightVisionColor => 20u8,
-            Self::VisualAmbientLightColor => 21u8,
-            Self::VisualDefaultDripstoneParticle => 22u8,
-            Self::VisualAmbientParticles => 23u8,
-            Self::AudioBackgroundMusic => 24u8,
-            Self::AudioMusicVolume => 25u8,
-            Self::AudioAmbientSounds => 26u8,
-            Self::AudioFireflyBushSounds => 27u8,
-            Self::GameplaySkyLightLevel => 28u8,
-            Self::GameplayCanStartRaid => 29u8,
-            Self::GameplayWaterEvaporates => 30u8,
-            Self::GameplayBedRule => 31u8,
-            Self::GameplayRespawnAnchorWorks => 32u8,
-            Self::GameplayNetherPortalSpawnsPiglin => 33u8,
-            Self::GameplayFastLava => 34u8,
-            Self::GameplayIncreasedFireBurnout => 35u8,
-            Self::GameplayEyeblossomOpen => 36u8,
-            Self::GameplayTurtleEggHatchChance => 37u8,
-            Self::GameplayPiglinsZombify => 38u8,
-            Self::GameplaySnowGolemMelts => 39u8,
-            Self::GameplayCreakingActive => 40u8,
-            Self::GameplaySurfaceSlimeSpawnChance => 41u8,
-            Self::GameplayCatWakingUpGiftChance => 42u8,
-            Self::GameplayBeesStayInHive => 43u8,
-            Self::GameplayMonstersBurn => 44u8,
-            Self::GameplayCanPillagerPatrolSpawn => 45u8,
-            Self::GameplayVillagerActivity => 46u8,
-            Self::GameplayBabyVillagerActivity => 47u8,
+            Self::VisualHasSkyOccluder => 17u8,
+            Self::VisualBlockLightTint => 18u8,
+            Self::VisualSkyLightColor => 19u8,
+            Self::VisualSkyLightFactor => 20u8,
+            Self::VisualNightVisionColor => 21u8,
+            Self::VisualAmbientLightColor => 22u8,
+            Self::VisualDefaultDripstoneParticle => 23u8,
+            Self::VisualAmbientParticles => 24u8,
+            Self::AudioBackgroundMusic => 25u8,
+            Self::AudioMusicVolume => 26u8,
+            Self::AudioAmbientSounds => 27u8,
+            Self::AudioFireflyBushSounds => 28u8,
+            Self::GameplaySkyLightLevel => 29u8,
+            Self::GameplayCanStartRaid => 30u8,
+            Self::GameplayWaterEvaporates => 31u8,
+            Self::GameplayBedRule => 32u8,
+            Self::GameplayStrawBedRule => 33u8,
+            Self::GameplayRespawnAnchorWorks => 34u8,
+            Self::GameplayNetherPortalSpawnsPiglin => 35u8,
+            Self::GameplayFastLava => 36u8,
+            Self::GameplayIncreasedFireBurnout => 37u8,
+            Self::GameplayEyeblossomOpen => 38u8,
+            Self::GameplayTurtleEggHatchChance => 39u8,
+            Self::GameplayPiglinsZombify => 40u8,
+            Self::GameplaySnowGolemMelts => 41u8,
+            Self::GameplayCreakingActive => 42u8,
+            Self::GameplaySurfaceSlimeSpawnChance => 43u8,
+            Self::GameplayCatWakingUpGiftChance => 44u8,
+            Self::GameplayBeesStayInHive => 45u8,
+            Self::GameplayMonstersBurn => 46u8,
+            Self::GameplayCanPillagerPatrolSpawn => 47u8,
+            Self::GameplayNaturalMobSpawns => 48u8,
+            Self::GameplayCreatureWorldGenSpawnProbability => 49u8,
+            Self::GameplayVillagerActivity => 50u8,
+            Self::GameplayBabyVillagerActivity => 51u8,
         }
     }
     #[must_use]
@@ -141,6 +150,7 @@ impl EnvironmentAttribute {
             Self::VisualStarAngle => "visual/star_angle",
             Self::VisualMoonPhase => "visual/moon_phase",
             Self::VisualStarBrightness => "visual/star_brightness",
+            Self::VisualHasSkyOccluder => "visual/has_sky_occluder",
             Self::VisualBlockLightTint => "visual/block_light_tint",
             Self::VisualSkyLightColor => "visual/sky_light_color",
             Self::VisualSkyLightFactor => "visual/sky_light_factor",
@@ -156,6 +166,7 @@ impl EnvironmentAttribute {
             Self::GameplayCanStartRaid => "gameplay/can_start_raid",
             Self::GameplayWaterEvaporates => "gameplay/water_evaporates",
             Self::GameplayBedRule => "gameplay/bed_rule",
+            Self::GameplayStrawBedRule => "gameplay/straw_bed_rule",
             Self::GameplayRespawnAnchorWorks => "gameplay/respawn_anchor_works",
             Self::GameplayNetherPortalSpawnsPiglin => "gameplay/nether_portal_spawns_piglin",
             Self::GameplayFastLava => "gameplay/fast_lava",
@@ -170,6 +181,10 @@ impl EnvironmentAttribute {
             Self::GameplayBeesStayInHive => "gameplay/bees_stay_in_hive",
             Self::GameplayMonstersBurn => "gameplay/monsters_burn",
             Self::GameplayCanPillagerPatrolSpawn => "gameplay/can_pillager_patrol_spawn",
+            Self::GameplayNaturalMobSpawns => "gameplay/natural_mob_spawns",
+            Self::GameplayCreatureWorldGenSpawnProbability => {
+                "gameplay/creature_world_gen_spawn_probability"
+            }
             Self::GameplayVillagerActivity => "gameplay/villager_activity",
             Self::GameplayBabyVillagerActivity => "gameplay/baby_villager_activity",
         }
@@ -194,6 +209,7 @@ impl EnvironmentAttribute {
             Self::VisualStarAngle => "minecraft:visual/star_angle",
             Self::VisualMoonPhase => "minecraft:visual/moon_phase",
             Self::VisualStarBrightness => "minecraft:visual/star_brightness",
+            Self::VisualHasSkyOccluder => "minecraft:visual/has_sky_occluder",
             Self::VisualBlockLightTint => "minecraft:visual/block_light_tint",
             Self::VisualSkyLightColor => "minecraft:visual/sky_light_color",
             Self::VisualSkyLightFactor => "minecraft:visual/sky_light_factor",
@@ -209,6 +225,7 @@ impl EnvironmentAttribute {
             Self::GameplayCanStartRaid => "minecraft:gameplay/can_start_raid",
             Self::GameplayWaterEvaporates => "minecraft:gameplay/water_evaporates",
             Self::GameplayBedRule => "minecraft:gameplay/bed_rule",
+            Self::GameplayStrawBedRule => "minecraft:gameplay/straw_bed_rule",
             Self::GameplayRespawnAnchorWorks => "minecraft:gameplay/respawn_anchor_works",
             Self::GameplayNetherPortalSpawnsPiglin => {
                 "minecraft:gameplay/nether_portal_spawns_piglin"
@@ -227,6 +244,10 @@ impl EnvironmentAttribute {
             Self::GameplayBeesStayInHive => "minecraft:gameplay/bees_stay_in_hive",
             Self::GameplayMonstersBurn => "minecraft:gameplay/monsters_burn",
             Self::GameplayCanPillagerPatrolSpawn => "minecraft:gameplay/can_pillager_patrol_spawn",
+            Self::GameplayNaturalMobSpawns => "minecraft:gameplay/natural_mob_spawns",
+            Self::GameplayCreatureWorldGenSpawnProbability => {
+                "minecraft:gameplay/creature_world_gen_spawn_probability"
+            }
             Self::GameplayVillagerActivity => "minecraft:gameplay/villager_activity",
             Self::GameplayBabyVillagerActivity => "minecraft:gameplay/baby_villager_activity",
         }
@@ -251,6 +272,7 @@ impl EnvironmentAttribute {
             Self::VisualStarAngle => EnvironmentAttributeType::AngleDegrees,
             Self::VisualMoonPhase => EnvironmentAttributeType::MoonPhase,
             Self::VisualStarBrightness => EnvironmentAttributeType::Float,
+            Self::VisualHasSkyOccluder => EnvironmentAttributeType::Boolean,
             Self::VisualBlockLightTint => EnvironmentAttributeType::RgbColor,
             Self::VisualSkyLightColor => EnvironmentAttributeType::RgbColor,
             Self::VisualSkyLightFactor => EnvironmentAttributeType::Float,
@@ -266,6 +288,7 @@ impl EnvironmentAttribute {
             Self::GameplayCanStartRaid => EnvironmentAttributeType::Boolean,
             Self::GameplayWaterEvaporates => EnvironmentAttributeType::Boolean,
             Self::GameplayBedRule => EnvironmentAttributeType::BedRule,
+            Self::GameplayStrawBedRule => EnvironmentAttributeType::BedRule,
             Self::GameplayRespawnAnchorWorks => EnvironmentAttributeType::Boolean,
             Self::GameplayNetherPortalSpawnsPiglin => EnvironmentAttributeType::Boolean,
             Self::GameplayFastLava => EnvironmentAttributeType::Boolean,
@@ -280,6 +303,8 @@ impl EnvironmentAttribute {
             Self::GameplayBeesStayInHive => EnvironmentAttributeType::Boolean,
             Self::GameplayMonstersBurn => EnvironmentAttributeType::Boolean,
             Self::GameplayCanPillagerPatrolSpawn => EnvironmentAttributeType::Boolean,
+            Self::GameplayNaturalMobSpawns => EnvironmentAttributeType::MobSpawnSettings,
+            Self::GameplayCreatureWorldGenSpawnProbability => EnvironmentAttributeType::Float,
             Self::GameplayVillagerActivity => EnvironmentAttributeType::Activity,
             Self::GameplayBabyVillagerActivity => EnvironmentAttributeType::Activity,
         }
@@ -304,6 +329,7 @@ impl EnvironmentAttribute {
             Self::VisualStarAngle => true,
             Self::VisualMoonPhase => true,
             Self::VisualStarBrightness => true,
+            Self::VisualHasSkyOccluder => true,
             Self::VisualBlockLightTint => true,
             Self::VisualSkyLightColor => true,
             Self::VisualSkyLightFactor => true,
@@ -319,6 +345,7 @@ impl EnvironmentAttribute {
             Self::GameplayCanStartRaid => false,
             Self::GameplayWaterEvaporates => true,
             Self::GameplayBedRule => false,
+            Self::GameplayStrawBedRule => false,
             Self::GameplayRespawnAnchorWorks => false,
             Self::GameplayNetherPortalSpawnsPiglin => false,
             Self::GameplayFastLava => true,
@@ -333,6 +360,8 @@ impl EnvironmentAttribute {
             Self::GameplayBeesStayInHive => false,
             Self::GameplayMonstersBurn => false,
             Self::GameplayCanPillagerPatrolSpawn => false,
+            Self::GameplayNaturalMobSpawns => false,
+            Self::GameplayCreatureWorldGenSpawnProbability => false,
             Self::GameplayVillagerActivity => false,
             Self::GameplayBabyVillagerActivity => false,
         }
@@ -357,6 +386,7 @@ impl EnvironmentAttribute {
             Self::VisualStarAngle => true,
             Self::VisualMoonPhase => true,
             Self::VisualStarBrightness => true,
+            Self::VisualHasSkyOccluder => true,
             Self::VisualBlockLightTint => true,
             Self::VisualSkyLightColor => true,
             Self::VisualSkyLightFactor => true,
@@ -372,6 +402,7 @@ impl EnvironmentAttribute {
             Self::GameplayCanStartRaid => true,
             Self::GameplayWaterEvaporates => true,
             Self::GameplayBedRule => true,
+            Self::GameplayStrawBedRule => true,
             Self::GameplayRespawnAnchorWorks => true,
             Self::GameplayNetherPortalSpawnsPiglin => true,
             Self::GameplayFastLava => false,
@@ -386,6 +417,8 @@ impl EnvironmentAttribute {
             Self::GameplayBeesStayInHive => true,
             Self::GameplayMonstersBurn => true,
             Self::GameplayCanPillagerPatrolSpawn => true,
+            Self::GameplayNaturalMobSpawns => true,
+            Self::GameplayCreatureWorldGenSpawnProbability => true,
             Self::GameplayVillagerActivity => true,
             Self::GameplayBabyVillagerActivity => true,
         }
@@ -410,6 +443,7 @@ impl EnvironmentAttribute {
             Self::VisualStarAngle => true,
             Self::VisualMoonPhase => false,
             Self::VisualStarBrightness => true,
+            Self::VisualHasSkyOccluder => false,
             Self::VisualBlockLightTint => true,
             Self::VisualSkyLightColor => true,
             Self::VisualSkyLightFactor => true,
@@ -425,6 +459,7 @@ impl EnvironmentAttribute {
             Self::GameplayCanStartRaid => false,
             Self::GameplayWaterEvaporates => false,
             Self::GameplayBedRule => false,
+            Self::GameplayStrawBedRule => false,
             Self::GameplayRespawnAnchorWorks => false,
             Self::GameplayNetherPortalSpawnsPiglin => false,
             Self::GameplayFastLava => false,
@@ -439,6 +474,8 @@ impl EnvironmentAttribute {
             Self::GameplayBeesStayInHive => false,
             Self::GameplayMonstersBurn => false,
             Self::GameplayCanPillagerPatrolSpawn => false,
+            Self::GameplayNaturalMobSpawns => false,
+            Self::GameplayCreatureWorldGenSpawnProbability => false,
             Self::GameplayVillagerActivity => false,
             Self::GameplayBabyVillagerActivity => false,
         }
@@ -483,6 +520,9 @@ impl EnvironmentAttribute {
             "visual/star_brightness" | "minecraft:visual/star_brightness" => {
                 Some(Self::VisualStarBrightness)
             }
+            "visual/has_sky_occluder" | "minecraft:visual/has_sky_occluder" => {
+                Some(Self::VisualHasSkyOccluder)
+            }
             "visual/block_light_tint" | "minecraft:visual/block_light_tint" => {
                 Some(Self::VisualBlockLightTint)
             }
@@ -524,6 +564,9 @@ impl EnvironmentAttribute {
                 Some(Self::GameplayWaterEvaporates)
             }
             "gameplay/bed_rule" | "minecraft:gameplay/bed_rule" => Some(Self::GameplayBedRule),
+            "gameplay/straw_bed_rule" | "minecraft:gameplay/straw_bed_rule" => {
+                Some(Self::GameplayStrawBedRule)
+            }
             "gameplay/respawn_anchor_works" | "minecraft:gameplay/respawn_anchor_works" => {
                 Some(Self::GameplayRespawnAnchorWorks)
             }
@@ -568,6 +611,13 @@ impl EnvironmentAttribute {
             | "minecraft:gameplay/can_pillager_patrol_spawn" => {
                 Some(Self::GameplayCanPillagerPatrolSpawn)
             }
+            "gameplay/natural_mob_spawns" | "minecraft:gameplay/natural_mob_spawns" => {
+                Some(Self::GameplayNaturalMobSpawns)
+            }
+            "gameplay/creature_world_gen_spawn_probability"
+            | "minecraft:gameplay/creature_world_gen_spawn_probability" => {
+                Some(Self::GameplayCreatureWorldGenSpawnProbability)
+            }
             "gameplay/villager_activity" | "minecraft:gameplay/villager_activity" => {
                 Some(Self::GameplayVillagerActivity)
             }
@@ -597,37 +647,41 @@ impl EnvironmentAttribute {
             14u8 => Some(Self::VisualStarAngle),
             15u8 => Some(Self::VisualMoonPhase),
             16u8 => Some(Self::VisualStarBrightness),
-            17u8 => Some(Self::VisualBlockLightTint),
-            18u8 => Some(Self::VisualSkyLightColor),
-            19u8 => Some(Self::VisualSkyLightFactor),
-            20u8 => Some(Self::VisualNightVisionColor),
-            21u8 => Some(Self::VisualAmbientLightColor),
-            22u8 => Some(Self::VisualDefaultDripstoneParticle),
-            23u8 => Some(Self::VisualAmbientParticles),
-            24u8 => Some(Self::AudioBackgroundMusic),
-            25u8 => Some(Self::AudioMusicVolume),
-            26u8 => Some(Self::AudioAmbientSounds),
-            27u8 => Some(Self::AudioFireflyBushSounds),
-            28u8 => Some(Self::GameplaySkyLightLevel),
-            29u8 => Some(Self::GameplayCanStartRaid),
-            30u8 => Some(Self::GameplayWaterEvaporates),
-            31u8 => Some(Self::GameplayBedRule),
-            32u8 => Some(Self::GameplayRespawnAnchorWorks),
-            33u8 => Some(Self::GameplayNetherPortalSpawnsPiglin),
-            34u8 => Some(Self::GameplayFastLava),
-            35u8 => Some(Self::GameplayIncreasedFireBurnout),
-            36u8 => Some(Self::GameplayEyeblossomOpen),
-            37u8 => Some(Self::GameplayTurtleEggHatchChance),
-            38u8 => Some(Self::GameplayPiglinsZombify),
-            39u8 => Some(Self::GameplaySnowGolemMelts),
-            40u8 => Some(Self::GameplayCreakingActive),
-            41u8 => Some(Self::GameplaySurfaceSlimeSpawnChance),
-            42u8 => Some(Self::GameplayCatWakingUpGiftChance),
-            43u8 => Some(Self::GameplayBeesStayInHive),
-            44u8 => Some(Self::GameplayMonstersBurn),
-            45u8 => Some(Self::GameplayCanPillagerPatrolSpawn),
-            46u8 => Some(Self::GameplayVillagerActivity),
-            47u8 => Some(Self::GameplayBabyVillagerActivity),
+            17u8 => Some(Self::VisualHasSkyOccluder),
+            18u8 => Some(Self::VisualBlockLightTint),
+            19u8 => Some(Self::VisualSkyLightColor),
+            20u8 => Some(Self::VisualSkyLightFactor),
+            21u8 => Some(Self::VisualNightVisionColor),
+            22u8 => Some(Self::VisualAmbientLightColor),
+            23u8 => Some(Self::VisualDefaultDripstoneParticle),
+            24u8 => Some(Self::VisualAmbientParticles),
+            25u8 => Some(Self::AudioBackgroundMusic),
+            26u8 => Some(Self::AudioMusicVolume),
+            27u8 => Some(Self::AudioAmbientSounds),
+            28u8 => Some(Self::AudioFireflyBushSounds),
+            29u8 => Some(Self::GameplaySkyLightLevel),
+            30u8 => Some(Self::GameplayCanStartRaid),
+            31u8 => Some(Self::GameplayWaterEvaporates),
+            32u8 => Some(Self::GameplayBedRule),
+            33u8 => Some(Self::GameplayStrawBedRule),
+            34u8 => Some(Self::GameplayRespawnAnchorWorks),
+            35u8 => Some(Self::GameplayNetherPortalSpawnsPiglin),
+            36u8 => Some(Self::GameplayFastLava),
+            37u8 => Some(Self::GameplayIncreasedFireBurnout),
+            38u8 => Some(Self::GameplayEyeblossomOpen),
+            39u8 => Some(Self::GameplayTurtleEggHatchChance),
+            40u8 => Some(Self::GameplayPiglinsZombify),
+            41u8 => Some(Self::GameplaySnowGolemMelts),
+            42u8 => Some(Self::GameplayCreakingActive),
+            43u8 => Some(Self::GameplaySurfaceSlimeSpawnChance),
+            44u8 => Some(Self::GameplayCatWakingUpGiftChance),
+            45u8 => Some(Self::GameplayBeesStayInHive),
+            46u8 => Some(Self::GameplayMonstersBurn),
+            47u8 => Some(Self::GameplayCanPillagerPatrolSpawn),
+            48u8 => Some(Self::GameplayNaturalMobSpawns),
+            49u8 => Some(Self::GameplayCreatureWorldGenSpawnProbability),
+            50u8 => Some(Self::GameplayVillagerActivity),
+            51u8 => Some(Self::GameplayBabyVillagerActivity),
             _ => None,
         }
     }

@@ -86,7 +86,7 @@ impl CopperGolemStatueBlockEntity {
         let mut components = NbtCompound::new();
         components.put(
             CUSTOM_NAME_COMPONENT,
-            name.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3),
+            name.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4),
         );
         Some(components)
     }
