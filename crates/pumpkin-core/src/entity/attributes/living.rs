@@ -330,20 +330,30 @@ impl LivingEntity {
                 }
             }
         }
-        for (index, (update, desired)) in updates.iter().zip(desired).enumerate() {
+        for (index, update) in updates.iter().enumerate() {
             if superseded(update) {
                 continue;
             }
-            for (attribute, modifier, cause) in desired {
+            for (attribute, modifier, cause) in desired[index].iter().cloned() {
                 let requested = modifier_value(modifier.amount, modifier.operation);
+                // What this one replaces: an earlier slot's of this batch, else the current one.
+                let batched = answers
+                    .additions
+                    .iter()
+                    .rev()
+                    .find(|(other, tracked, _, approved)| {
+                        approved.is_some()
+                            && tracked.is(attribute.id, &modifier.id)
+                            && !superseded(&updates[*other])
+                    })
+                    .and_then(|(.., approved)| approved.as_ref())
+                    .map(|modifier| (modifier.amount, modifier.operation));
+                let old = batched.or_else(|| self.get_attribute_modifier(attribute, &modifier.id));
                 // The same request as last time (a durability-only change) keeps its outcome:
                 // an amount a plugin rewrote stays, a veto is not asked again.
                 if let Some(same) = previous[index].iter().find(|previous| {
                     previous.is(attribute.id, &modifier.id) && previous.requested == requested
-                }) && (!same.installed
-                    || self
-                        .get_attribute_modifier(attribute, &modifier.id)
-                        .is_some())
+                }) && (!same.installed || (batched.is_none() && old.is_some()))
                 {
                     answers.kept.push((index, same.clone()));
                     continue;
@@ -360,7 +370,26 @@ impl LivingEntity {
                     installed: false,
                     cause,
                 };
-                let approved = self.approve_modifier_add(attribute, modifier, cause);
+                // Moved here from another slot, the same request keeps its outcome as well.
+                let moved = previous
+                    .iter()
+                    .zip(&desired)
+                    .filter(|_| hand_over && batched.is_none())
+                    .flat_map(|(previous, desired)| {
+                        previous.iter().filter(|previous| !wants(desired, previous))
+                    })
+                    .find(|previous| {
+                        previous.is(attribute.id, &modifier.id) && previous.requested == requested
+                    });
+                let approved = match (moved, old) {
+                    (Some(moved), _) if !moved.installed => None,
+                    (Some(_), Some((amount, operation))) => Some(Modifier {
+                        amount,
+                        operation,
+                        ..modifier
+                    }),
+                    _ => self.approve_modifier_over(attribute, modifier, cause, old),
+                };
                 answers
                     .additions
                     .push((index, tracked, attribute, approved));
@@ -906,6 +935,17 @@ impl LivingEntity {
         cause: AttributeCause,
     ) -> Option<Modifier> {
         let old = self.get_attribute_modifier(attribute, &modifier.id);
+        self.approve_modifier_over(attribute, modifier, cause, old)
+    }
+
+    /// Like [`Self::approve_modifier_add`], with the modifier it replaces.
+    fn approve_modifier_over(
+        &self,
+        attribute: &Attributes,
+        modifier: Modifier,
+        cause: AttributeCause,
+        old: Option<(f64, ModifierOperation)>,
+    ) -> Option<Modifier> {
         // Re-adding the same modifier changes nothing, so plugins are not asked.
         if old.map(|(amount, operation)| modifier_value(amount, operation))
             == Some(modifier_value(modifier.amount, modifier.operation))
@@ -2166,6 +2206,88 @@ mod tests {
             armor.to_bits()
         );
         server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_later_slot_wins_a_shared_id_and_is_asked_about_what_it_replaces() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                log.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((event.old_value, event.value));
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        let (four, six, empty) = (hand_item(4.0), hand_item(6.0), ItemStack::EMPTY.clone());
+        // The six moves over from the main hand, or was in the off hand already.
+        for from_main in [true, false] {
+            let living = test_support::living(&world, &EntityType::PLAYER);
+            if from_main {
+                hold(&living, &six, &empty);
+            } else {
+                hold(&living, &empty, &six);
+            }
+            asked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+            hold(&living, &four, &six);
+            assert_eq!(hand_modifier(&living), Some(6.0));
+            assert_eq!(
+                *asked
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                [(Some(6.0), 4.0), (Some(4.0), 6.0)]
+            );
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_moved_modifier_keeps_what_a_plugin_decided() -> TestResult {
+        use std::sync::atomic::AtomicUsize;
+
+        for veto in [false, true] {
+            let folder = tempfile::tempdir()?;
+            let server = test_support::server(&folder).await?;
+            let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+            let asked = Arc::new(AtomicUsize::new(0));
+            let counter = asked.clone();
+            server.plugin_manager.register_blocking(
+                Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                    if counter.fetch_add(1, Ordering::Relaxed) == 0 {
+                        event.value = 1.0;
+                        event.cancelled = veto;
+                    }
+                })),
+                EventPriority::Normal,
+                None,
+            );
+            let living = test_support::living(&world, &EntityType::PLAYER);
+            let (item, empty) = (hand_item(4.0), ItemStack::EMPTY.clone());
+            let decided = (!veto).then_some(1.0);
+            hold(&living, &item, &empty);
+            hold(&living, &empty, &item);
+            assert_eq!(hand_modifier(&living), decided);
+            hold(&living, &item, &empty);
+            assert_eq!(hand_modifier(&living), decided);
+            assert_eq!(asked.load(Ordering::Relaxed), 1);
+
+            // Taken off and put on again, it is a new request.
+            hold(&living, &empty, &empty);
+            assert_eq!(hand_modifier(&living), None);
+            hold(&living, &item, &empty);
+            assert_eq!(hand_modifier(&living), Some(4.0));
+            server.shutdown().await;
+        }
         Ok(())
     }
 }
