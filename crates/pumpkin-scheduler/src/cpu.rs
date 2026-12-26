@@ -1,0 +1,697 @@
+//! Runs simulation, chunk generation and compute jobs on separate Rayon pools.
+//!
+//! A simulation worker may need a chunk before it can finish a tick. If all
+//! workers waited for chunks on the same pool that generates them, no worker
+//! would be available to finish generation.
+//!
+//! # Sharing CPU time
+//!
+//! A simulation job may divide its work among all simulation workers. While
+//! such a job is running, the dispatcher limits how many new background jobs
+//! can start. If the only simulation jobs use one worker each, background work
+//! can use the remaining capacity. Jobs already running finish normally.
+//!
+//! Generation and compute share a limit, but each pool can start its first
+//! job even when the other fills the limit. A single chunk generator can
+//! use every worker in its pool through a parallel iterator. Packet
+//! compression must still be able to run while those workers are busy.
+
+use std::{
+    collections::VecDeque,
+    num::NonZeroUsize,
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
+};
+
+use futures::channel::oneshot;
+
+use crate::SchedulerError;
+
+const MIN_BACKGROUND_WORKERS: usize = 2;
+
+/// Selects a job queue and the worker pool that serves it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CpuWorkClass {
+    /// Synchronous gameplay that contributes to a server tick.
+    Simulation,
+    /// Other CPU work, such as encryption and packet compression.
+    Compute,
+    /// Chunk generation and lighting, leaving capacity for other background work.
+    Generation,
+}
+
+impl CpuWorkClass {
+    const fn index(self) -> usize {
+        match self {
+            Self::Simulation => 0,
+            Self::Compute => 1,
+            Self::Generation => 2,
+        }
+    }
+}
+
+struct Job {
+    work: Box<dyn FnOnce() + Send + 'static>,
+    single_threaded: bool,
+}
+
+#[derive(Default)]
+struct WorkQueues {
+    jobs: [VecDeque<Job>; 3],
+    running: [usize; 3],
+    single_threaded_simulations: usize,
+    foreground_dispatches: usize,
+}
+
+struct WorkerPools {
+    simulation: rayon::ThreadPool,
+    compute: rayon::ThreadPool,
+    generation: rayon::ThreadPool,
+    queues: Mutex<WorkQueues>,
+    background_reserve: usize,
+}
+
+impl WorkerPools {
+    const fn pool(&self, class: CpuWorkClass) -> &rayon::ThreadPool {
+        match class {
+            CpuWorkClass::Simulation => &self.simulation,
+            CpuWorkClass::Compute => &self.compute,
+            CpuWorkClass::Generation => &self.generation,
+        }
+    }
+
+    fn reserve_install(self: &Arc<Self>) -> RunningJobGuard {
+        self.queues
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .running[0] += 1;
+        RunningJobGuard {
+            pools: self.clone(),
+            class: 0,
+            single_threaded: false,
+        }
+    }
+
+    fn next_job(&self, queues: &mut WorkQueues) -> Option<(CpuWorkClass, Job)> {
+        let simulation_ready =
+            !queues.jobs[0].is_empty() && queues.running[0] < self.simulation.current_num_threads();
+        // A simulation job can use the whole pool through nested Rayon work.
+        let background_limit = if queues.running[0] == queues.single_threaded_simulations
+            && queues.jobs[0].is_empty()
+        {
+            self.compute.current_num_threads() - queues.single_threaded_simulations
+        } else {
+            self.background_reserve
+        };
+        let background_running = queues.running[1..].iter().sum::<usize>();
+        // Compute jobs can block in install() on simulations that need generation.
+        // Let either idle pool start one job even if the other has filled the limit.
+        let compute_ready = queues.running[1] == 0 || background_running < background_limit;
+        let generation_ready = (queues.running[2] == 0 || background_running < background_limit)
+            && queues.running[2] < background_limit - 1
+            && !queues.jobs[2].is_empty();
+        let class = if simulation_ready {
+            CpuWorkClass::Simulation
+        } else if generation_ready && queues.foreground_dispatches >= 8 {
+            CpuWorkClass::Generation
+        } else if compute_ready && !queues.jobs[1].is_empty() {
+            CpuWorkClass::Compute
+        } else if generation_ready {
+            CpuWorkClass::Generation
+        } else {
+            return None;
+        };
+        let job = queues.jobs[class.index()].pop_front()?;
+        queues.running[class.index()] += 1;
+        queues.single_threaded_simulations += usize::from(job.single_threaded);
+        if class == CpuWorkClass::Generation {
+            queues.foreground_dispatches = 0;
+        } else {
+            queues.foreground_dispatches = queues.foreground_dispatches.saturating_add(1);
+        }
+        Some((class, job))
+    }
+
+    fn dispatch(self: &Arc<Self>, mut queues: MutexGuard<'_, WorkQueues>) {
+        let Some(first) = self.next_job(&mut queues) else {
+            return;
+        };
+        // A simulation finishing can free several workers for generation.
+        // Reserve their slots together, then release the lock before waking Rayon.
+        let mut additional = Vec::new();
+        while let Some(job) = self.next_job(&mut queues) {
+            additional.push(job);
+        }
+        drop(queues);
+        for (class, job) in std::iter::once(first).chain(additional) {
+            let pools = self.clone();
+            self.pool(class).spawn_fifo(move || {
+                let _finished = RunningJobGuard {
+                    pools,
+                    class: class.index(),
+                    single_threaded: job.single_threaded,
+                };
+                (job.work)();
+            });
+        }
+    }
+}
+
+struct RunningJobGuard {
+    pools: Arc<WorkerPools>,
+    class: usize,
+    single_threaded: bool,
+}
+
+impl Drop for RunningJobGuard {
+    fn drop(&mut self) {
+        let mut queues = self
+            .pools
+            .queues
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        queues.running[self.class] -= 1;
+        queues.single_threaded_simulations -= usize::from(self.single_threaded);
+        self.pools.dispatch(queues);
+    }
+}
+
+static CPU_WORKERS: OnceLock<Result<Arc<WorkerPools>, String>> = OnceLock::new();
+
+/// Submits synchronous jobs to the shared Rayon pools.
+///
+/// Choose a [`CpuWorkClass`] with [`shared`](Self::shared). A simulation job
+/// submitted with [`run`](Self::run) can use the entire simulation pool. For
+/// work such as draining a lighting queue on one worker, use
+/// [`run_single_threaded`](Self::run_single_threaded) so generation can use
+/// the remaining CPU time.
+///
+/// Queued jobs retain their inputs. The caller must bound the memory they hold.
+#[derive(Clone)]
+pub struct CpuExecutor {
+    pools: Arc<WorkerPools>,
+    class: CpuWorkClass,
+}
+
+impl CpuExecutor {
+    pub fn shared(class: CpuWorkClass) -> Result<Self, SchedulerError> {
+        let pools = CPU_WORKERS
+            .get_or_init(|| {
+                let threads = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+                Self::build(threads).map_err(|err| err.to_string())
+            })
+            .as_ref()
+            .map_err(|err| SchedulerError::Backend(err.clone()))?;
+        Ok(Self {
+            pools: pools.clone(),
+            class,
+        })
+    }
+
+    fn build(threads: usize) -> Result<Arc<WorkerPools>, rayon::ThreadPoolBuildError> {
+        // Even on a single core, generation and compute must both make progress.
+        let background_reserve = (threads / 3).max(MIN_BACKGROUND_WORKERS);
+        let simulation_threads = threads.saturating_sub(background_reserve).max(1);
+        let background_threads = simulation_threads + background_reserve;
+        // Rayon aborts on a detached panic unless the pool handles it.
+        let log_worker_panic = |payload: Box<dyn std::any::Any + Send>| {
+            let message = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("unknown panic");
+            tracing::error!("CPU job panicked: {message}");
+        };
+        Ok(Arc::new(WorkerPools {
+            simulation: rayon::ThreadPoolBuilder::new()
+                .num_threads(simulation_threads)
+                .thread_name(|index| format!("Simulation-{index}"))
+                .panic_handler(log_worker_panic)
+                .build()?,
+            compute: rayon::ThreadPoolBuilder::new()
+                .num_threads(background_threads)
+                .thread_name(|index| format!("Compute-{index}"))
+                .panic_handler(log_worker_panic)
+                .build()?,
+            generation: rayon::ThreadPoolBuilder::new()
+                .num_threads(background_threads - 1)
+                .thread_name(|index| format!("Generation-{index}"))
+                .panic_handler(log_worker_panic)
+                .build()?,
+            queues: Mutex::new(WorkQueues::default()),
+            background_reserve,
+        }))
+    }
+
+    /// Queues a job whose caller has already checked its memory limits and region access.
+    ///
+    /// A background job holds its slot until it returns. Use nested Rayon work
+    /// for dependent steps instead of waiting for another job on the same queue.
+    pub fn spawn(&self, job: impl FnOnce() + Send + 'static) {
+        self.enqueue(job, false);
+    }
+
+    fn enqueue(&self, job: impl FnOnce() + Send + 'static, single_threaded: bool) {
+        let job = Job {
+            work: Box::new(job),
+            single_threaded,
+        };
+        let mut queues = self
+            .pools
+            .queues
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        queues.jobs[self.class.index()].push_back(job);
+        self.pools.dispatch(queues);
+    }
+
+    /// Runs worker-local maintenance once on every thread in this executor's pool.
+    ///
+    /// A normal queued job may keep using the same worker. This reaches every worker's
+    /// local caches and runs without access to any gameplay region.
+    pub fn spawn_broadcast(&self, job: impl Fn() + Send + Sync + 'static) {
+        let pool = self.pools.pool(self.class);
+        pool.spawn_broadcast(move |_| job());
+    }
+
+    /// Queues a job and waits for its result without blocking the calling worker.
+    ///
+    /// Once the job is queued, dropping the future discards the result. The
+    /// worker still runs the job to completion.
+    pub async fn run<T: Send + 'static>(
+        &self,
+        job: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, SchedulerError> {
+        self.run_job(job, false).await
+    }
+
+    /// Runs a simulation job that uses only one worker. The job must not start
+    /// additional Rayon work because generation can use the other cores.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on an executor other than `CpuWorkClass::Simulation`.
+    pub async fn run_single_threaded<T: Send + 'static>(
+        &self,
+        job: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, SchedulerError> {
+        assert_eq!(self.class, CpuWorkClass::Simulation);
+        self.run_job(job, true).await
+    }
+
+    async fn run_job<T: Send + 'static>(
+        &self,
+        job: impl FnOnce() -> T + Send + 'static,
+        single_threaded: bool,
+    ) -> Result<T, SchedulerError> {
+        let (send, receive) = oneshot::channel();
+        self.enqueue(
+            move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                    .map_err(|_| SchedulerError::Backend("CPU job panicked".into()));
+                let _ = send.send(result);
+            },
+            single_threaded,
+        );
+        receive.await.map_err(|_| SchedulerError::Stopped)?
+    }
+
+    /// Runs a job on the simulation pool and blocks the caller until it returns.
+    ///
+    /// A background worker keeps its slot during this call. The simulation
+    /// must not wait for another job on that worker's queue.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on an executor other than [`CpuWorkClass::Simulation`].
+    pub fn install<T: Send>(&self, job: impl FnOnce() -> T + Send) -> T {
+        assert_eq!(self.class, CpuWorkClass::Simulation);
+        let pools = &self.pools;
+        if pools.simulation.current_thread_index().is_some() {
+            return job();
+        }
+        // An install can wait behind worker-local maintenance. Reserve its share
+        // before Rayon queues it, just as we do for queued simulation jobs.
+        let slot = pools.reserve_install();
+        pools.simulation.install(move || {
+            // The caller can still be running stolen work when this job finishes.
+            let _finished = slot;
+            job()
+        })
+    }
+
+    #[must_use]
+    pub fn current_num_threads(&self) -> usize {
+        self.pools.pool(self.class).current_num_threads()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use std::{sync::mpsc, time::Duration};
+
+    #[tokio::test]
+    async fn single_threaded_simulation_leaves_capacity_for_generation() {
+        let pools = CpuExecutor::build(6).unwrap();
+        let simulation = CpuExecutor {
+            pools: pools.clone(),
+            class: CpuWorkClass::Simulation,
+        };
+        let generation = CpuExecutor {
+            pools,
+            class: CpuWorkClass::Generation,
+        };
+        simulation
+            .run_single_threaded(move || {
+                let (started, ready) = mpsc::channel();
+                let mut releases: Vec<mpsc::Sender<()>> = Vec::new();
+                for _ in 0..5 {
+                    let (release, wait) = mpsc::channel();
+                    releases.push(release);
+                    let started = started.clone();
+                    generation.spawn(move || {
+                        let _ = started.send(());
+                        let _ = wait.recv_timeout(Duration::from_secs(10));
+                    });
+                }
+                for _ in 0..4 {
+                    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+                let queues = generation.pools.queues.lock().unwrap();
+                assert_eq!(queues.running[2], 4);
+                assert_eq!(queues.jobs[2].len(), 1);
+                drop(queues);
+                for release in releases {
+                    release.send(()).unwrap();
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn generation_uses_idle_capacity_and_returns_it_to_foreground_work() {
+        let pools = CpuExecutor::build(6).unwrap();
+        let executor = |class| CpuExecutor {
+            pools: pools.clone(),
+            class,
+        };
+        let generation = executor(CpuWorkClass::Generation);
+        let simulation = executor(CpuWorkClass::Simulation);
+        let compute = executor(CpuWorkClass::Compute);
+        let (started, ready) = mpsc::channel();
+        let block = |executor: &CpuExecutor| {
+            let (release, wait) = mpsc::channel();
+            let started = started.clone();
+            executor.spawn(move || {
+                started.send(()).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(10));
+            });
+            release
+        };
+        let mut generators: Vec<_> = (0..5).map(|_| block(&generation)).collect();
+        for _ in 0..5 {
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        let (sent, received) = mpsc::channel();
+        compute.spawn(move || sent.send(()).unwrap());
+        received.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // One simulation entry can occupy its entire pool through nested Rayon work.
+        let (simulations, waits): (Vec<_>, Vec<_>) = (0..4).map(|_| mpsc::channel()).unzip();
+        let started = started.clone();
+        simulation.spawn(move || {
+            rayon::scope(|scope| {
+                for wait in waits {
+                    let started = started.clone();
+                    scope.spawn(move |_| {
+                        started.send(()).unwrap();
+                        let _ = wait.recv_timeout(Duration::from_secs(10));
+                    });
+                }
+            });
+        });
+        for _ in 0..4 {
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        let (generated, generated_result) = mpsc::channel();
+        generation.spawn(move || generated.send(()).unwrap());
+        let (foreground, foreground_result) = mpsc::channel();
+        let (release_foreground, wait_foreground) = mpsc::channel();
+        compute.spawn(move || {
+            foreground.send(()).unwrap();
+            let _ = wait_foreground.recv_timeout(Duration::from_secs(10));
+        });
+        foreground_result
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        for _ in 0..4 {
+            generators.pop().unwrap().send(()).unwrap();
+        }
+        // A release only wakes the worker. Wait until all four completions
+        // have gone through dispatch before checking the queued generator.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let generation_index = CpuWorkClass::Generation.index();
+        loop {
+            {
+                let queues = pools.queues.lock().unwrap();
+                assert_eq!(queues.jobs[generation_index].len(), 1);
+                if queues.running[generation_index] == 1 {
+                    break;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "generation workers did not finish"
+            );
+            std::thread::yield_now();
+        }
+        for release in simulations {
+            release.send(()).unwrap();
+        }
+        let generated = generated_result.recv_timeout(Duration::from_secs(5));
+        for release in generators {
+            release.send(()).unwrap();
+        }
+        release_foreground.send(()).unwrap();
+        generated.unwrap();
+    }
+
+    fn check_compute_reserve(start: impl FnOnce(&CpuExecutor, Box<dyn Fn() + Send + Sync>)) {
+        let pools = CpuExecutor::build(3).unwrap();
+        let generation = CpuExecutor {
+            pools: pools.clone(),
+            class: CpuWorkClass::Generation,
+        };
+        let compute = CpuExecutor {
+            pools,
+            class: CpuWorkClass::Compute,
+        };
+        let (started, ready) = mpsc::channel();
+        start(
+            &generation,
+            Box::new(move || {
+                let (release, wait) = mpsc::channel::<()>();
+                started.send(release).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(10));
+            }),
+        );
+        // Keep every generation worker busy until the compute job has run.
+        let releases: Vec<_> = (0..generation.current_num_threads())
+            .map(|_| ready.recv_timeout(Duration::from_secs(5)).unwrap())
+            .collect();
+        let (sent, received) = mpsc::channel();
+        compute.spawn(move || sent.send(()).unwrap());
+        let result = received.recv_timeout(Duration::from_secs(5));
+        drop(releases);
+        result.unwrap();
+    }
+
+    #[test]
+    fn nested_generation_leaves_a_worker_for_compute() {
+        check_compute_reserve(|generation, work| {
+            let workers = generation.current_num_threads();
+            generation.spawn(move || {
+                rayon::scope(|scope| {
+                    for _ in 0..workers {
+                        scope.spawn(|_| work());
+                    }
+                });
+            });
+        });
+    }
+
+    #[test]
+    fn generation_broadcast_leaves_a_worker_for_compute() {
+        check_compute_reserve(CpuExecutor::spawn_broadcast);
+    }
+
+    #[test]
+    fn detached_simulation_panic_does_not_stop_the_pool() {
+        let simulation = CpuExecutor {
+            pools: CpuExecutor::build(1).unwrap(),
+            class: CpuWorkClass::Simulation,
+        };
+        let (sent, received) = mpsc::channel();
+        simulation.spawn(|| panic!("detached simulation failed"));
+        simulation.spawn(move || sent.send(()).unwrap());
+        received.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn panic_releases_the_worker_and_reports_failure() {
+        let executor = CpuExecutor {
+            pools: CpuExecutor::build(1).unwrap(),
+            class: CpuWorkClass::Generation,
+        };
+        assert!(executor.run(|| panic!("failed calculation")).await.is_err());
+        assert_eq!(executor.run(|| 42).await.unwrap(), 42);
+    }
+
+    #[test]
+    fn a_queued_install_reserves_background_capacity_before_its_worker_starts() {
+        let pools = CpuExecutor::build(4).unwrap();
+        let simulation = CpuExecutor {
+            pools: pools.clone(),
+            class: CpuWorkClass::Simulation,
+        };
+        let (started, ready) = mpsc::channel();
+        simulation.spawn_broadcast(move || {
+            let (resume, wait) = mpsc::channel::<()>();
+            started.send(resume).unwrap();
+            let _ = wait.recv_timeout(Duration::from_secs(10));
+        });
+        let timeout = Duration::from_secs(5);
+        let workers: Vec<_> = (0..simulation.current_num_threads())
+            .map(|_| ready.recv_timeout(timeout).unwrap())
+            .collect();
+        let pending = std::thread::spawn(move || simulation.install(|| ()));
+        let deadline = std::time::Instant::now() + timeout;
+        while pools.queues.lock().unwrap().running[0] == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "install did not reserve its slot"
+            );
+            std::thread::yield_now();
+        }
+        let compute = CpuExecutor {
+            pools: pools.clone(),
+            class: CpuWorkClass::Compute,
+        };
+        let holds: Vec<_> = (0..3)
+            .map(|_| {
+                let (release, wait) = mpsc::channel::<()>();
+                compute.spawn(move || {
+                    let _ = wait.recv_timeout(Duration::from_secs(10));
+                });
+                release
+            })
+            .collect();
+        assert_eq!(pools.queues.lock().unwrap().jobs[1].len(), 1);
+        drop(workers);
+        pending.join().unwrap();
+        drop(holds);
+    }
+
+    #[test]
+    fn simulation_progresses_while_the_install_caller_runs_stolen_work() {
+        let pools = CpuExecutor::build(1).unwrap();
+        let simulation = CpuExecutor {
+            pools: pools.clone(),
+            class: CpuWorkClass::Simulation,
+        };
+        let compute = CpuExecutor {
+            pools,
+            class: CpuWorkClass::Compute,
+        };
+        let timeout = Duration::from_secs(5);
+        // Leave only the install caller free to pick up another compute job.
+        let (started, ready) = mpsc::channel();
+        compute.spawn_broadcast(move || {
+            if rayon::current_thread_index() != Some(0) {
+                let (release, wait) = mpsc::channel::<()>();
+                started.send(release).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(10));
+            }
+        });
+        let _holds: Vec<_> = (1..compute.current_num_threads())
+            .map(|_| ready.recv_timeout(timeout).unwrap())
+            .collect();
+        let (stolen, running) = mpsc::channel();
+        let (completed, result) = mpsc::channel();
+        let (release, wait) = mpsc::channel::<()>();
+        let other = compute.clone();
+        compute.spawn(move || {
+            let next = simulation.clone();
+            simulation.install(move || {
+                other.spawn(move || {
+                    next.spawn(move || completed.send(()).unwrap());
+                    stolen.send(()).unwrap();
+                    let _ = wait.recv_timeout(Duration::from_secs(10));
+                });
+                running.recv_timeout(timeout).unwrap();
+            });
+        });
+        result.recv_timeout(timeout).unwrap();
+        drop(release);
+    }
+
+    #[test]
+    fn generation_progresses_when_compute_jobs_wait_on_simulation() {
+        let pools = CpuExecutor::build(4).unwrap();
+        let executor = |class| CpuExecutor {
+            pools: pools.clone(),
+            class,
+        };
+        let compute = executor(CpuWorkClass::Compute);
+        let generation = executor(CpuWorkClass::Generation);
+        let (request, requests) = mpsc::channel();
+        let (done, results) = mpsc::channel();
+        for _ in 0..2 {
+            let simulation = executor(CpuWorkClass::Simulation);
+            let request = request.clone();
+            let done = done.clone();
+            compute.spawn(move || {
+                let result = simulation.install(|| {
+                    let (generated, chunk) = mpsc::channel();
+                    request.send(generated).unwrap();
+                    chunk.recv_timeout(Duration::from_secs(10))
+                });
+                let _ = done.send(result);
+            });
+        }
+
+        // Both compute jobs must still occupy the background reserve when generation starts.
+        let timeout = Duration::from_secs(5);
+        let first = requests.recv_timeout(timeout).unwrap();
+        let second = requests.recv_timeout(timeout).unwrap();
+        for generated in [first, second] {
+            generation.spawn(move || generated.send(()).unwrap());
+        }
+        for _ in 0..2 {
+            results.recv_timeout(timeout).unwrap().unwrap();
+        }
+    }
+
+    #[test]
+    fn synchronous_simulation_can_wait_for_background_work_on_a_small_machine() {
+        let pools = CpuExecutor::build(1).unwrap();
+        let simulation = CpuExecutor {
+            pools: pools.clone(),
+            class: CpuWorkClass::Simulation,
+        };
+        let generation = CpuExecutor {
+            pools,
+            class: CpuWorkClass::Generation,
+        };
+        let value = simulation.install(|| {
+            let (send, receive) = mpsc::channel();
+            generation.spawn(move || {
+                send.send(42).unwrap();
+            });
+            receive.recv_timeout(Duration::from_secs(5)).unwrap()
+        });
+        assert_eq!(value, 42);
+    }
+}
