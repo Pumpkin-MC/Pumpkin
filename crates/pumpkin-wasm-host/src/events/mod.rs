@@ -10,13 +10,14 @@ use crate::pumpkin::{
 };
 use crate::{plugin::WasmPlugin, state::PluginHostState};
 use pumpkin_core::{
-    plugin::{BoxFuture, DynEventHandler, EventPriority, Payload, QueuedEvent},
+    plugin::{BoxFuture, DynEventHandler, EventPriority, HandlerFailed, Payload, QueuedEvent},
     server::Server,
 };
 
 pub mod cleanup;
 pub mod dialog;
 pub mod enchantment;
+mod login;
 pub mod server;
 pub mod world;
 
@@ -340,7 +341,11 @@ impl From<pumpkin::plugin::common::ClickType> for ClickType {
 }
 
 impl DynEventHandler for WasmPluginEventHandler {
-    fn handle_dyn<'a>(&'a self, server: &'a Arc<Server>, event: QueuedEvent) -> BoxFuture<'a, ()> {
+    fn handle_dyn<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        event: QueuedEvent,
+    ) -> BoxFuture<'a, Result<(), HandlerFailed>> {
         Box::pin(async move {
             let server = Arc::clone(server);
             let handler_id = self.handler_id;
@@ -373,9 +378,10 @@ impl DynEventHandler for WasmPluginEventHandler {
                     })
                 })
                 .await;
-            if let Err(error) = result {
+            result.map_err(|error| {
                 tracing::error!(handler_id, %error, "Wasm event dispatch failed");
-            }
+                HandlerFailed
+            })
         })
     }
 
@@ -395,8 +401,11 @@ impl DynEventHandler for WasmPluginEventHandler {
 #[cfg(test)]
 mod tests {
     use super::{CleanupEvent, PluginHostState, ToFromWasmEvent};
+    use crate::pumpkin::plugin::event::{LoginDecision as WitLoginDecision, LoginIdentity};
     use pumpkin_core::plugin::{
-        server::server_broadcast::ServerBroadcastEvent, vehicle::vehicle_move::VehicleMoveEvent,
+        events::player::{LoginDecision, LoginQueryAnswer, PlayerAuthenticationFailedEvent},
+        server::server_broadcast::ServerBroadcastEvent,
+        vehicle::vehicle_move::VehicleMoveEvent,
     };
     use pumpkin_util::{math::vector3::Vector3, text::TextComponent};
 
@@ -455,6 +464,43 @@ mod tests {
         event.apply_wasm_event(data, &mut state)?;
         assert_eq!(event.message, TextComponent::text("server"));
         assert_eq!(event.sender, TextComponent::text("hello"));
+        assert!(state.resource_table.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn login_writeback_only_changes_the_decision() -> wasmtime::Result<()> {
+        let mut state = PluginHostState::new();
+        let mut event = PlayerAuthenticationFailedEvent {
+            connection_id: 7,
+            player_name: "Alice".into(),
+            player_uuid: uuid::Uuid::from_u128(1),
+            ip_address: ([127, 0, 0, 1], 25565).into(),
+            server_hash: "hash".into(),
+            answer: Some(LoginQueryAnswer {
+                channel: "test:auth".into(),
+                data: Some(vec![1, 2].into()),
+            }),
+            decision: LoginDecision::Deny,
+            kick_message: TextComponent::text("denied"),
+        };
+        let mut data = event.to_wasm_event(&mut state)?;
+        assert_eq!(data.answer.take().unwrap().data, Some(vec![1, 2]));
+        data.player_name = "Mallory".into();
+        data.decision = WitLoginDecision::Accept(LoginIdentity {
+            id: uuid::Uuid::from_u128(2).into(),
+            name: "Bob".into(),
+        });
+        event.apply_wasm_event(data, &mut state)?;
+        assert_eq!(event.player_name, "Alice");
+        assert!(event.answer.is_some());
+        assert_eq!(
+            event.decision,
+            LoginDecision::Accept {
+                uuid: uuid::Uuid::from_u128(2),
+                name: "Bob".into(),
+            }
+        );
         assert!(state.resource_table.is_empty());
         Ok(())
     }

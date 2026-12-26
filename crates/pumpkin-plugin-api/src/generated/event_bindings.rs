@@ -243,6 +243,7 @@ event_kinds! {
         LightningStrikeEvent => LightningStrike, get_lightning_strike, set_lightning_strike;
         PlayerChatRenderEvent => PlayerChatRender, get_player_chat_render, set_player_chat_render;
         PlayerChatViewerEvent => PlayerChatViewer, get_player_chat_viewer, set_player_chat_viewer;
+        PlayerAuthenticationFailedEvent => PlayerAuthenticationFailed, get_player_authentication_failed, set_player_authentication_failed;
     }
     by_ref {
         ServerCommandEvent => ServerCommand, get_server_command, set_server_command;

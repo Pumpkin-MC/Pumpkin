@@ -288,5 +288,6 @@
   "raid-trigger",
   "lightning-strike",
   "player-chat-render",
-  "player-chat-viewer"
+  "player-chat-viewer",
+  "player-authentication-failed"
 ]

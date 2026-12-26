@@ -121,6 +121,10 @@ fn scalar(path: &str) -> Result<(Wit, Conversion), String> {
         | "pumpkin_core::plugin::api::events::server::list_ping::ServerListPingAddress" => {
             (wit_name(path), C::Record)
         }
+        "pumpkin_core::plugin::api::events::player::player_authentication_failed::LoginDecision"
+        | "pumpkin_core::plugin::api::events::player::player_authentication_failed::LoginQueryAnswer" => {
+            (wit_name(path), C::OwnedValue)
+        }
         "pumpkin_protocol::java::client::dialog::Dialog" => (wit_name(path), C::Dialog),
         "std::net::SocketAddr" => (Wit::String, C::SocketAddress),
         "pumpkin_data::BlockDirection"
