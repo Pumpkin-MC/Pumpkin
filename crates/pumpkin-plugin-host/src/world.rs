@@ -719,6 +719,55 @@ impl EntityHandle {
         self.0.get_entity().remove_passenger(passenger_id);
     }
 
+    #[must_use]
+    pub fn is_leashed(&self) -> bool {
+        self.0.get_entity().is_leashed()
+    }
+
+    #[must_use]
+    pub fn get_leash_holder(&self) -> Option<Entity> {
+        self.0.get_entity().get_leash_holder()
+    }
+
+    /// Returns every entity and player in this world leashed to this entity, without the 32
+    /// block gameplay proximity limit of the core `leashable_leashed_to` helper.
+    #[must_use]
+    pub fn get_leashed_entities(&self) -> Vec<Entity> {
+        let entity = self.0.get_entity();
+        let holder_id = entity.entity_id;
+        let world = entity.world.load_full();
+        let held_by = |candidate: &Arc<dyn EntityBase>| {
+            candidate
+                .get_entity()
+                .get_leash_holder()
+                .is_some_and(|holder| holder.get_entity().entity_id == holder_id)
+        };
+
+        let entities = world.entities.load();
+        let players = world.players.load();
+        entities
+            .iter()
+            .filter(|candidate| held_by(candidate))
+            .cloned()
+            .chain(
+                players
+                    .iter()
+                    .filter(|player| held_by(&(Arc::clone(player) as Arc<dyn EntityBase>)))
+                    .map(|player| player.clone() as Arc<dyn EntityBase>),
+            )
+            .collect()
+    }
+
+    /// Returns whether the leash holder was set or cleared. Setting a holder fires
+    /// `PlayerLeashEntityEvent`, but only when the holder is a player, and clearing fires the
+    /// unleash events. A plugin can cancel either, which returns `false` here.
+    #[must_use]
+    #[api(blocking)]
+    pub fn set_leash_holder(&self, holder: Option<Entity>) -> bool {
+        let entity = self.0.get_entity();
+        holder.map_or_else(|| entity.unleash(), |holder| entity.leash_to(holder))
+    }
+
     #[api(blocking)]
     pub fn eject_passengers(&self) {
         let passenger_ids: Vec<i32> = self
