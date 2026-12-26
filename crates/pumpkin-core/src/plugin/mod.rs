@@ -2393,10 +2393,11 @@ impl PluginManager {
                 return Arc::clone(handlers);
             }
             let mut new_handlers = (**handlers).clone();
-            new_handlers
-                .entry(event_type)
-                .or_default()
-                .push(handler.clone());
+            let handlers = new_handlers.entry(event_type).or_default();
+            // EventPriority declares Highest first. Insert after ties so higher priorities run last.
+            let priority = handler.get_priority();
+            let index = handlers.partition_point(|existing| existing.get_priority() >= priority);
+            handlers.insert(index, Arc::clone(handler));
             Arc::new(new_handlers)
         });
     }
@@ -2417,6 +2418,7 @@ impl PluginManager {
         server: &Arc<Server>,
         event: E,
         handlers: &[Arc<dyn DynEventHandler>],
+        mut update: Option<&mut (dyn FnMut(&mut E) + Send)>,
     ) -> E {
         let slot = Arc::new(RwLock::new(Some(event)));
 
@@ -2429,6 +2431,14 @@ impl PluginManager {
                     QueuedEvent(QueuedEventInner::ReadWrite(slot_clone.write_owned().await)),
                 )
                 .await;
+            if let Some(update) = &mut update {
+                update(
+                    slot.write()
+                        .await
+                        .as_mut()
+                        .expect("dispatch owns the event"),
+                );
+            }
         }
 
         join_all(
@@ -2456,6 +2466,16 @@ impl PluginManager {
 
     /// Returns the event after blocking handlers and notifications have finished.
     pub async fn fire<E: Payload + 'static>(&self, server: &Arc<Server>, event: E) -> E {
+        self.fire_with_update(server, event, None).await
+    }
+
+    /// Refreshes derived fields after each blocking handler, before the next reader.
+    pub(crate) async fn fire_with_update<E: Payload + 'static>(
+        &self,
+        server: &Arc<Server>,
+        event: E,
+        update: Option<&mut (dyn FnMut(&mut E) + Send)>,
+    ) -> E {
         let snapshot = self.handlers.load();
         let Some(handlers) = snapshot
             .get(E::get_name_static())
@@ -2463,7 +2483,7 @@ impl PluginManager {
         else {
             return event;
         };
-        Self::dispatch_event(server, event, handlers).await
+        Self::dispatch_event(server, event, handlers, update).await
     }
 
     /// Runs handlers synchronously, returning immediately when none are registered.
@@ -2484,7 +2504,7 @@ impl PluginManager {
         Self::block_on_dispatch(
             server,
             pin!(async {
-                result = Some(Self::dispatch_event(server, event, handlers).await);
+                result = Some(Self::dispatch_event(server, event, handlers, None).await);
             }),
         );
         result.expect("blocking dispatch returned the event")

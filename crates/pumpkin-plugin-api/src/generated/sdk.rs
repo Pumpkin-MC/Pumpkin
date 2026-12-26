@@ -360,12 +360,12 @@ macro_rules! sdk_exports {
         pub use $crate::host::player:: { PlayerWeather, ProjectileType, ClientGameEvent,
         KnownServerLink, ServerLinkLabel, ServerLink, PlayerAbilities, PlayerSkin,
         SkinParts, BedrockAbility, BedrockStatusFlag, JavaMinecraftVersion,
-        BedrockMinecraftVersion, ChatMode, JavaPlayerSettings, BedrockDeviceOs,
-        BedrockInputMode, BedrockUiProfile, BedrockGraphicsMode, BedrockPlayerSettings,
-        BedrockDisconnectReason, SocketTeardownPolicy, JavaKickOptions,
-        BedrockKickOptions, BanPlayerOptions, BanIpOptions, JavaResourcePack,
-        BedrockResourcePackEntry, BedrockResourcePacksInfo, BedrockPlayer, JavaPlayer,
-        Player };
+        BedrockMinecraftVersion, ChatError, ChatMode, JavaPlayerSettings,
+        BedrockDeviceOs, BedrockInputMode, BedrockUiProfile, BedrockGraphicsMode,
+        BedrockPlayerSettings, BedrockDisconnectReason, SocketTeardownPolicy,
+        JavaKickOptions, BedrockKickOptions, BanPlayerOptions, BanIpOptions,
+        JavaResourcePack, BedrockResourcePackEntry, BedrockResourcePacksInfo,
+        BedrockPlayer, JavaPlayer, Player };
     };
     (player) => {
         sdk_exports!(types player); pub use $crate::host::player:: { get_world_players };
@@ -376,38 +376,6 @@ macro_rules! sdk_exports {
     };
     (boss_bar) => {
         sdk_exports!(types boss_bar);
-    };
-    (types datapack) => {
-        pub use $crate::host::datapack:: { DatapackInfo, EnablePosition, DatapackManager
-        };
-    };
-    (datapack) => {
-        sdk_exports!(types datapack);
-    };
-    (types recipe) => {
-        pub use $crate::host::recipe:: { RecipeCategory, Ingredient, ShapedRecipe,
-        ShapelessRecipe, CookingRecipe, CookingType, RecipeManager };
-    };
-    (recipe) => {
-        sdk_exports!(types recipe);
-    };
-    (types server) => {
-        pub use $crate::host::server:: { CustomBiomeConfig, OpEntry, BannedPlayerEntry,
-        BannedIpEntry, WhitelistEntry, Difficulty, Dimension, SysInfo, ServerTickInfo,
-        SoundEntry, CommandSender, BanManager, OpManager, Server, WhitelistManager };
-    };
-    (server) => {
-        sdk_exports!(types server);
-    };
-    (types command) => {
-        pub use $crate::host::command:: { CommandError, SuggestionRequest,
-        CommandSuggestion, CommandSuggestions, EntityArgument, CommandSenderType,
-        PermissionLevel, StringType, ArgumentType, SuggestionType, BossbarColor,
-        BossbarStyle, SoundCategory, EntityAnchor, Number, NotInBounds, Arg, Command,
-        CommandNode, CommandSender, ConsumedArgs };
-    };
-    (command) => {
-        sdk_exports!(types command);
     };
     (types event) => {
         pub use $crate::host::event:: { ServerboundPacket, ClientboundPacket,
@@ -501,16 +469,56 @@ macro_rules! sdk_exports {
         PlayerRecipeDiscoverEvent, PlayerRegisterChannelEvent,
         PlayerResourcePackStatusEvent, PlayerSpawnLocationEvent,
         PlayerUnregisterChannelEvent, RaidFinishEvent, RaidSpawnWaveEvent, RaidStopEvent,
-        RaidTriggerEvent, LightningStrikeEvent, EventType, Event };
+        RaidTriggerEvent, LightningStrikeEvent, PlayerChatRenderEvent,
+        PlayerChatViewerEvent, EventType, Event };
     };
     (event) => {
         sdk_exports!(types event);
+    };
+    (types datapack) => {
+        pub use $crate::host::datapack:: { DatapackInfo, EnablePosition, DatapackManager
+        };
+    };
+    (datapack) => {
+        sdk_exports!(types datapack);
+    };
+    (types recipe) => {
+        pub use $crate::host::recipe:: { RecipeCategory, Ingredient, ShapedRecipe,
+        ShapelessRecipe, CookingRecipe, CookingType, RecipeManager };
+    };
+    (recipe) => {
+        sdk_exports!(types recipe);
+    };
+    (types server) => {
+        pub use $crate::host::server:: { CustomBiomeConfig, OpEntry, BannedPlayerEntry,
+        BannedIpEntry, WhitelistEntry, Difficulty, Dimension, SysInfo, ServerTickInfo,
+        SoundEntry, CommandSender, BanManager, OpManager, Server, WhitelistManager };
+    };
+    (server) => {
+        sdk_exports!(types server);
+    };
+    (types command) => {
+        pub use $crate::host::command:: { CommandError, SuggestionRequest,
+        CommandSuggestion, CommandSuggestions, EntityArgument, CommandSenderType,
+        PermissionLevel, StringType, ArgumentType, SuggestionType, BossbarColor,
+        BossbarStyle, SoundCategory, EntityAnchor, Number, NotInBounds, Arg, Command,
+        CommandNode, CommandSender, ConsumedArgs };
+    };
+    (command) => {
+        sdk_exports!(types command);
     };
     (types context) => {
         pub use $crate::host::context:: { MarketplaceMetadata, Context };
     };
     (context) => {
         sdk_exports!(types context);
+    };
+    (types chat) => {
+        pub use $crate::host::chat:: { ChatRenderer, Audience };
+    };
+    (chat) => {
+        sdk_exports!(types chat); pub use $crate::host::chat:: { register_renderer,
+        send_to_audience };
     };
     (types display) => {
         pub use $crate::host::display:: { BillboardMode, ItemDisplayMode, TextAlignment,

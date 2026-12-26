@@ -125,10 +125,9 @@ pub trait Cancellable: Send + Sync {
     /// - `cancelled`: A boolean indicating the new cancellation state.
     fn set_cancelled(&mut self, cancelled: bool);
 }
-/// An enumeration representing the priority levels of events.
-///
-/// Events with lower priority values are executed first, allowing higher priority events
-/// to override their changes.
+
+/// Blocking handlers run from Lowest to Highest, in registration order for ties.
+/// Read-only handlers run concurrently after all blocking handlers finish.
 #[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Clone)]
 pub enum EventPriority {
     /// Highest priority level.

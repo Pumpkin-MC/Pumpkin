@@ -20,6 +20,7 @@ world plugin {
     import advancement;
     import block-entity;
     import boss-bar;
+    import chat;
     import command;
     import common;
     import context;
