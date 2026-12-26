@@ -3,7 +3,7 @@ use pumpkin_core::world::World as CoreWorld;
 use pumpkin_macros::api;
 use pumpkin_util::math::{position::BlockPos as InternalBlockPos, vector2::Vector2};
 use pumpkin_world::{
-    chunk::{CHUNK_WIDTH, ChunkData},
+    chunk::{CHUNK_WIDTH, ChunkData, palette::BlockPalette},
     level::SyncChunk,
 };
 use std::sync::Arc;
@@ -77,7 +77,11 @@ impl BlockRegion {
     }
 
     /// Copies block state IDs from the portion of the chunk intersecting this region.
-    fn copy_chunk_states(&mut self, chunk: &ChunkData) -> Result<(), String> {
+    fn copy_chunk_states(
+        &mut self,
+        chunk: &ChunkData,
+        sections: &[BlockPalette],
+    ) -> Result<(), String> {
         let width = CHUNK_WIDTH as i32;
         let origin_x = chunk.x * width;
         let origin_z = chunk.z * width;
@@ -87,12 +91,6 @@ impl BlockRegion {
 
         let end_x = self.max.x.min(origin_x + width);
         let end_z = self.max.z.min(origin_z + width);
-
-        let sections = chunk
-            .section
-            .block_sections
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         for y in self.min.y..self.max.y {
             let relative_y = (y - chunk.section.min_y) as usize;
@@ -107,11 +105,15 @@ impl BlockRegion {
                 let local_z = (z - origin_z) as usize;
                 let row_start = self.index_of(start_x, y, z);
 
-                for (offset, x) in (start_x..end_x).enumerate() {
-                    let local_x = (x - origin_x) as usize;
-                    let state = section.get(local_x, local_y, local_z);
-
-                    self.states[row_start + offset] = state.as_u16();
+                let row = &mut self.states[row_start..row_start + (end_x - start_x) as usize];
+                if let BlockPalette::Homogeneous(state) = section {
+                    row.fill(state.as_u16());
+                } else {
+                    for (dst, x) in row.iter_mut().zip(start_x..end_x) {
+                        *dst = section
+                            .get((x - origin_x) as usize, local_y, local_z)
+                            .as_u16();
+                    }
                 }
             }
         }
@@ -131,19 +133,20 @@ impl BlockRegion {
             }
         };
 
+        // Match World::write_block_state_checked's lock order: sections, pending, live.
+        let pending = chunk
+            .pending_block_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
-        if let Some(entities) = world.block_entities.get(&chunk_pos) {
+        let live = world.block_entities.get(&chunk_pos);
+        for pos in pending.keys() {
+            add_position(pos);
+        }
+        if let Some(entities) = live {
             for pos in entities.keys() {
                 add_position(pos);
             }
-        }
-        for pos in chunk
-            .pending_block_entities
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-        {
-            add_position(pos);
         }
     }
 }
@@ -153,6 +156,7 @@ pub(crate) fn read_region(
     world: &CoreWorld,
     min: BlockPos,
     max: BlockPos,
+    expected_chunk: Option<&SyncChunk>,
 ) -> Result<BlockRegion, String> {
     if min.x >= max.x || min.y >= max.y || min.z >= max.z {
         return Err("min must be strictly less than max on every axis".to_string());
@@ -175,34 +179,7 @@ pub(crate) fn read_region(
         ));
     }
 
-    let chunks = collect_chunks(world, min_internal, max_inclusive)?;
-
-    let mut region = BlockRegion {
-        min,
-        max,
-        states: vec![0; vol as usize],
-        block_entities: Vec::new(),
-    };
-
-    for chunk in chunks {
-        region.copy_chunk_states(&chunk)?;
-        region.collect_block_entities(world, &chunk);
-    }
-
-    region.block_entities.sort_unstable();
-    region.block_entities.dedup();
-
-    Ok(region)
-}
-
-/// Collects all loaded chunks intersecting the inclusive bounds.
-/// Returns an error if any required chunk is unloaded or the chunk limit is exceeded.
-fn collect_chunks(
-    world: &CoreWorld,
-    min: InternalBlockPos,
-    max_inclusive: InternalBlockPos,
-) -> Result<Vec<SyncChunk>, String> {
-    let first = min.chunk_position();
+    let first = min_internal.chunk_position();
     let last = max_inclusive.chunk_position();
 
     let chunks_x = first.x.abs_diff(last.x) + 1;
@@ -216,20 +193,77 @@ fn collect_chunks(
         ));
     }
 
-    let mut chunks = Vec::with_capacity(chunk_count);
+    let mut region = BlockRegion {
+        min,
+        max,
+        states: vec![0; vol as usize],
+        block_entities: Vec::new(),
+    };
 
     for z in first.y..=last.y {
         for x in first.x..=last.x {
             let pos = Vector2::new(x, z);
-
             let chunk = world
                 .level
-                .read_chunk_sync(&pos, Arc::clone)
+                .loaded_chunks
+                .get(&pos)
                 .ok_or_else(|| format!("Chunk ({x}, {z}) is not loaded"))?;
+            if expected_chunk.is_some_and(|expected| !Arc::ptr_eq(expected, chunk.value())) {
+                return Err("Chunk unloaded".to_string());
+            }
 
-            chunks.push(chunk);
+            chunk.section.with_blocks(|sections| {
+                region.copy_chunk_states(&chunk, sections)?;
+                region.collect_block_entities(world, &chunk);
+                Ok::<_, String>(())
+            })?;
         }
     }
 
-    Ok(chunks)
+    region.block_entities.sort_unstable();
+    region.block_entities.dedup();
+
+    Ok(region)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::Block;
+
+    #[test]
+    fn clipped_rows_cross_chunk_and_section_boundaries() -> Result<(), String> {
+        let mut region = BlockRegion {
+            min: BlockPos {
+                x: -1,
+                y: -1,
+                z: 15,
+            },
+            max: BlockPos { x: 2, y: 1, z: 17 },
+            states: vec![u16::MAX; 12],
+            block_entities: Vec::new(),
+        };
+        let stone = Block::STONE.default_state.id;
+        let dirt = Block::DIRT.default_state.id;
+        let air = Block::AIR.default_state.id.as_u16();
+        for (x, z) in [(-1, 0), (0, 0), (-1, 1), (0, 1)] {
+            let chunk = ChunkData::empty(x, z);
+            if (x, z) == (-1, 0) {
+                chunk.set_block_absolute_y(15, -1, 15, stone);
+            } else if (x, z) == (0, 1) {
+                chunk.set_block_absolute_y(1, 0, 0, dirt);
+                chunk.set_block_absolute_y(0, -1, 0, stone);
+            }
+            chunk
+                .section
+                .with_blocks(|sections| region.copy_chunk_states(&chunk, sections))?;
+        }
+
+        let mut expected = [air; 12];
+        expected[0] = stone.as_u16();
+        expected[4] = stone.as_u16();
+        expected[11] = dirt.as_u16();
+        assert_eq!(region.states, expected);
+        Ok(())
+    }
 }

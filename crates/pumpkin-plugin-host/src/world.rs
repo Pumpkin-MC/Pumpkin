@@ -2312,6 +2312,6 @@ impl WorldHandle {
     /// Concurrent world changes may be reflected inconsistently across the region.
     #[api(blocking, since = "0.3.0")]
     pub fn get_region(&self, min: BlockPos, max: BlockPos) -> Result<BlockRegion, String> {
-        world_bulk::read_region(&self.0, min, max)
+        world_bulk::read_region(&self.0, min, max, None)
     }
 }

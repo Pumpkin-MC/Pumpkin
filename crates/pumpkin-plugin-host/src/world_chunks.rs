@@ -135,7 +135,7 @@ impl ChunkHandle {
             z: z + width,
         };
 
-        world_bulk::read_region(&self.0.0, min, max)
+        world_bulk::read_region(&self.0.0, min, max, Some(&chunk))
     }
 }
 
