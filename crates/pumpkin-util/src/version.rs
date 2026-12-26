@@ -217,6 +217,15 @@ impl JavaMinecraftVersion {
         }
     }
 
+    /// The protocol version as plugins see it, 0 for an unknown one.
+    #[must_use]
+    pub const fn protocol_number(&self) -> u32 {
+        match self {
+            Self::Unknown => 0,
+            version => version.protocol_version() as u32,
+        }
+    }
+
     #[inline]
     #[must_use]
     pub const fn supports_configuration_state(&self) -> bool {

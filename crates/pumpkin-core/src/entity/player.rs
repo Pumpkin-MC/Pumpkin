@@ -380,7 +380,7 @@ use crate::plugin::player::player_gamemode_change::PlayerGamemodeChangeEvent;
 use crate::plugin::player::player_permission_check::PlayerPermissionCheckEvent;
 use crate::plugin::player::player_teleport::{PlayerTeleportEvent, TeleportCause};
 use crate::plugin::player::player_transfer::PlayerTransferEvent;
-use crate::plugin::server::packet::PacketSentEvent;
+use crate::plugin::server::packet::{PacketReceivedEvent, PacketSentEvent, packets_to_handle};
 use crate::plugin::world::chunk_send::ChunkSend;
 use crate::server::Server;
 use crate::world::{BlockBreakingProgress, World, chunker};
@@ -864,6 +864,8 @@ pub struct Player {
     pub post_effects: std::sync::Mutex<Vec<String>>,
     /// Inbound packets waiting to be processed during player tick.
     pub inbound_packets: SegQueue<RawPacket>,
+    /// Packets whose event was fired, and the ones it added. Handled before `inbound_packets`.
+    packets_after_event: SegQueue<RawPacket>,
     shoulders: Mutex<shoulders::Shoulders>,
 }
 
@@ -1216,6 +1218,7 @@ impl Player {
             spawn_extra_particles_on_fall: AtomicBool::new(false),
             post_effects: std::sync::Mutex::new(Vec::new()),
             inbound_packets: SegQueue::new(),
+            packets_after_event: SegQueue::new(),
         }
     }
 
@@ -3519,7 +3522,7 @@ impl Player {
             self.send_block_change_ack(client);
         }
 
-        if self.inbound_packets.is_empty() {
+        if self.inbound_packets.is_empty() && self.packets_after_event.is_empty() {
             return;
         }
 
@@ -3533,70 +3536,82 @@ impl Player {
             return;
         };
 
-        let mut count = 0;
-
-        while let Some(mut packet) = self.inbound_packets.pop() {
+        // Extra packets are work like the client's own, and a cancelled one had its event
+        for _ in 0..MAX_PACKETS_PER_TICK {
             if self.client.closed() {
                 break;
             }
-
-            match self.client.as_ref() {
-                ClientPlatform::Java(client) => {
-                    if let Err(e) = client.handle_play_packet(&player_arc, &server_arc, &packet) {
-                        if e.is_kick() {
-                            if let Some(kick_reason) = e.client_kick_reason() {
-                                client.try_kick(&TextComponent::text(kick_reason));
-                            } else {
-                                client.try_kick(&TextComponent::text(format!(
-                                    "Error while handling incoming packet {e}"
-                                )));
-                            }
-                        }
-                        log_at_level!(
-                            e.severity(),
-                            "Failed to handle play packet id {} (payload {} bytes): {}",
-                            packet.id,
-                            packet.payload.len(),
-                            e
-                        );
-                    }
+            if self.packets_after_event.is_empty() {
+                let Some(packet) = self.inbound_packets.pop() else {
+                    break;
+                };
+                let (packet, extras) = Self::fire_packet_received(&player_arc, &server_arc, packet);
+                let Some(packets) = packets_to_handle(packet, extras) else {
+                    // Vanilla `onPacketError`
+                    let reason = TextComponent::translate("disconnect.packetError", vec![]);
+                    self.client.try_kick(DisconnectReason::BadPacket, &reason);
+                    break;
+                };
+                for packet in packets {
+                    self.packets_after_event.push(packet);
                 }
-                ClientPlatform::Bedrock(client) => {
-                    let cancelled = if server_arc
-                        .plugin_manager
-                        .has_handlers::<crate::plugin::server::packet::PacketReceivedEvent>(
-                    ) {
-                        let mut event = crate::plugin::server::packet::PacketReceivedEvent::new(
-                            player_arc.clone(),
-                            packet.id,
-                            packet.payload.clone(),
-                        );
-                        event = server_arc.plugin_manager.fire_blocking(&server_arc, event);
-                        if !event.cancelled {
-                            packet = RawPacket {
-                                id: event.packet_id,
-                                payload: event.payload,
-                            };
+            }
+            // Handlers of the event may have closed the connection
+            if !self.client.closed()
+                && let Some(packet) = self.packets_after_event.pop()
+            {
+                self.handle_play_packet(&player_arc, &server_arc, &packet);
+            }
+        }
+    }
+
+    /// `PacketReceivedEvent` with the client's packet, which handlers rewrite to the current format.
+    /// The packet is `None` when cancelled.
+    fn fire_packet_received(
+        player: &Arc<Self>,
+        server: &Arc<Server>,
+        packet: RawPacket,
+    ) -> (Option<RawPacket>, Vec<(i32, Bytes)>) {
+        if !server.plugin_manager.has_handlers::<PacketReceivedEvent>() {
+            return (Some(packet), Vec::new());
+        }
+        let event = PacketReceivedEvent::new(player.clone(), packet.id, packet.payload);
+        let event = server.plugin_manager.fire_blocking(server, event);
+        let packet = (!event.cancelled).then_some(RawPacket {
+            id: event.packet_id,
+            payload: event.payload,
+        });
+        (packet, event.extra_packets)
+    }
+
+    fn handle_play_packet(&self, player: &Arc<Self>, server: &Arc<Server>, packet: &RawPacket) {
+        match self.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                if let Err(e) = client.handle_play_packet(player, server, packet) {
+                    if e.is_kick() {
+                        if let Some(kick_reason) = e.client_kick_reason() {
+                            client.try_kick(&TextComponent::text(kick_reason));
+                        } else {
+                            client.try_kick(&TextComponent::text(format!(
+                                "Error while handling incoming packet {e}"
+                            )));
                         }
-                        event.cancelled
-                    } else {
-                        false
-                    };
-                    if !cancelled
-                        && let Err(err) =
-                            client.handle_play_packet(&player_arc, &server_arc, &packet)
-                    {
-                        tracing::error!("Failed to handle Bedrock play packet: {err}");
                     }
+                    log_at_level!(
+                        e.severity(),
+                        "Failed to handle play packet id {} (payload {} bytes): {}",
+                        packet.id,
+                        packet.payload.len(),
+                        e
+                    );
                 }
-
-                ClientPlatform::SimulatedPlayer(_) => {}
             }
-
-            count += 1;
-            if count >= MAX_PACKETS_PER_TICK {
-                break;
+            ClientPlatform::Bedrock(client) => {
+                if let Err(err) = client.handle_play_packet(player, server, packet) {
+                    tracing::error!("Failed to handle Bedrock play packet: {err}");
+                }
             }
+            ClientPlatform::SimulatedPlayer(_) => {}
         }
     }
 

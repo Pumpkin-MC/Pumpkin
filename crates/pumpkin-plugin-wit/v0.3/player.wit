@@ -431,84 +431,6 @@ interface player {
         rotation-locked-to-vehicle,
     }
 
-    /// Represents a specific version of the Minecraft Java Edition protocol.
-    enum java-minecraft-version {
-        /// 1.7.2: The Update That Changed The World.
-        v-1-7-2,
-        v-1-7-6,
-        /// 1.8: The Bountiful Update.
-        v-1-8,
-        /// 1.9: The Combat Update.
-        v-1-9,
-        v-1-9-1,
-        v-1-9-2,
-        v-1-9-3,
-        /// 1.10: The Frostburn Update.
-        v-1-10,
-        /// 1.11: The Exploration Update.
-        v-1-11,
-        v-1-11-1,
-        /// 1.12: The World of Color Update.
-        v-1-12,
-        v-1-12-1,
-        v-1-12-2,
-        /// 1.13: Update Aquatic.
-        v-1-13,
-        v-1-13-1,
-        v-1-13-2,
-        /// 1.14: Village & Pillage.
-        v-1-14,
-        v-1-14-1,
-        v-1-14-2,
-        v-1-14-3,
-        v-1-14-4,
-        /// 1.15: Buzzy Bees.
-        v-1-15,
-        v-1-15-1,
-        v-1-15-2,
-        /// 1.16: Nether Update.
-        v-1-16,
-        v-1-16-1,
-        v-1-16-2,
-        v-1-16-3,
-        v-1-16-4,
-        /// 1.17: Caves & Cliffs: Part I.
-        v-1-17,
-        v-1-17-1,
-        /// 1.18: Caves & Cliffs: Part II.
-        v-1-18,
-        v-1-18-2,
-        /// 1.19: The Wild Update.
-        v-1-19,
-        v-1-19-1,
-        v-1-19-3,
-        v-1-19-4,
-        /// 1.20: Trails & Tales.
-        v-1-20,
-        v-1-20-2,
-        v-1-20-3,
-        /// 1.20.5: Armored Paws.
-        v-1-20-5,
-        /// 1.21: Tricky Trials.
-        v-1-21,
-        v-1-21-2,
-        v-1-21-4,
-        /// 1.21.5: Bundles of Bravery.
-        v-1-21-5,
-        v-1-21-6,
-        v-1-21-7,
-        v-1-21-9,
-        v-1-21-11,
-        v-26-1,
-        v-26-2,
-        /// 26.3: Wilderness Bound
-        v-26-3,
-        /// 26.4: Deep Freeze
-        v-26-4,
-        /// Fallback for unrecognized protocol versions.
-        unknown,
-    }
-
     /// Represents a specific version of the Minecraft Bedrock Edition protocol.
     enum bedrock-minecraft-version {
         v-1-21,
@@ -979,8 +901,8 @@ interface player {
     }
 
     resource java-player {
-        /// Returns the Minecraft Java Edition version of the player.
-        get-version: func() -> java-minecraft-version;
+        /// Returns the raw Java network protocol version spoken by the client.
+        get-protocol-version: func() -> u32;
         /// Returns the network connection ID assigned when the client connected.
         get-connection-id: func() -> u64;
         /// Returns the brand of the player's client (e.g., "vanilla", "fabric").

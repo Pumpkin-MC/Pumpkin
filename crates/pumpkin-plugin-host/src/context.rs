@@ -1,6 +1,7 @@
 use crate::{HostResult, permission::Permission};
 use pumpkin_core::{command::argument_builder::ArgumentBuilder, plugin::DynEventHandler};
 use pumpkin_macros::api;
+use pumpkin_util::version::JavaMinecraftVersion;
 use ref_cast::RefCast;
 use std::sync::{Arc, Weak};
 
@@ -14,8 +15,6 @@ pub type EventType = &'static str;
 pub type EventPriority = pumpkin_core::plugin::api::events::EventPriority;
 #[api(import = "command")]
 pub type Command = crate::command::Command;
-#[api(import = "player")]
-pub type JavaMinecraftVersion = pumpkin_util::version::JavaMinecraftVersion;
 
 /// Verified marketplace metadata for signed plugins.
 #[api]
@@ -129,11 +128,22 @@ impl Context {
         self.0.core.register_permission(permission.into())
     }
 
-    /// Admits Java clients on these versions besides the server's own. The plugin
-    /// translates their packets in the connection and packet events. Replaces this
-    /// plugin's earlier list; dropped when it unloads.
-    pub fn register_java_versions(&self, versions: Vec<JavaMinecraftVersion>) {
+    /// Admits Java clients on these raw network protocol versions besides the server's own.
+    /// Replaces this plugin's earlier list, unless the server does not know one. Dropped on unload.
+    pub fn register_java_versions(&self, protocols: Vec<u32>) -> Result<(), String> {
+        let versions = protocols
+            .into_iter()
+            .map(
+                |protocol| match JavaMinecraftVersion::from_protocol(protocol) {
+                    JavaMinecraftVersion::Unknown => {
+                        Err(format!("Unknown Java protocol {protocol}"))
+                    }
+                    version => Ok(version),
+                },
+            )
+            .collect::<Result<Vec<_>, _>>()?;
         self.0.core.register_java_versions(versions);
+        Ok(())
     }
 
     /// Admits Bedrock clients on these raw network protocol versions besides the server's own.

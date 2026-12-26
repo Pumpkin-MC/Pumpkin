@@ -5,9 +5,17 @@ use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig}
 use pumpkin_protocol::{
     ClientPacket, RawPacket, ServerPacket, VarInt,
     java::{
-        client::login::{CLoginDisconnect, CLoginPluginRequest, CSetCompression},
+        client::{
+            config::CFinishConfig,
+            login::{CLoginDisconnect, CLoginPluginRequest, CLoginSuccess, CSetCompression},
+            status::CStatusResponse,
+        },
         packet_decoder::TCPNetworkDecoder,
-        server::login::SOptionsApplied,
+        server::{
+            config::SAcknowledgeFinishConfig,
+            login::{SLoginAcknowledged, SOptionsApplied},
+            status::SStatusRequest,
+        },
     },
     packet::MultiVersionJavaPacket,
     ser::NetworkReadExt,
@@ -30,7 +38,10 @@ use crate::{
             player::player_authentication_failed::{
                 LoginDecision, PlayerAuthenticationFailedEvent,
             },
-            server::packet::JavaConnectionPacketSentEvent,
+            server::packet::{
+                JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent,
+                MAX_EXTRA_RECEIVED_PACKETS,
+            },
         },
     },
 };
@@ -43,13 +54,14 @@ const SECRET: [u8; 16] = [7; 16];
 async fn encrypting_server(
     folder: &tempfile::TempDir,
 ) -> Result<Arc<Server>, Box<dyn std::error::Error>> {
-    login_server(folder, None).await
+    login_server(folder, None, true).await
 }
 
 /// Authenticates against `session_server`, or is offline without one.
 async fn login_server(
     folder: &tempfile::TempDir,
     session_server: Option<String>,
+    encryption: bool,
 ) -> Result<Arc<Server>, Box<dyn std::error::Error>> {
     let basic = BasicConfiguration {
         default_level_name: folder.path().to_string_lossy().into_owned(),
@@ -60,7 +72,7 @@ async fn login_server(
     let mut advanced = AdvancedConfiguration::default();
     advanced.networking.java.online_mode = session_server.is_some();
     advanced.networking.java.authentication.url = session_server;
-    advanced.networking.java.encryption = true;
+    advanced.networking.java.encryption = encryption;
     advanced.networking.bedrock.online_mode = false;
     Ok(Server::new(
         basic,
@@ -310,7 +322,7 @@ async fn plugin_decides_on_unverified_logins() -> TestResult {
         }
     });
     let folder = tempfile::tempdir()?;
-    let server = login_server(&folder, Some(session_server)).await?;
+    let server = login_server(&folder, Some(session_server), true).await?;
     register_accept_echo(&server);
 
     for accepted in [true, false] {
@@ -572,6 +584,214 @@ async fn failed_handlers_deny_the_login_in_any_order() -> TestResult {
         for world in server.worlds.load().iter() {
             world.level.shutdown().await;
         }
+    }
+    Ok(())
+}
+
+/// Replaces every packet with `packets`.
+struct Replace(Vec<(i32, Bytes)>);
+
+impl EventRwHandler<JavaConnectionPacketReceivedEvent> for Replace {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut JavaConnectionPacketReceivedEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            event.cancelled = true;
+            event.extra_packets.clone_from(&self.0);
+        })
+    }
+}
+
+/// More extra packets than allowed refuse the received packet with a disconnect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn too_many_extra_login_packets_disconnect() -> TestResult {
+    use crate::plugin::server::packet::MAX_EXTRA_RECEIVED_PACKETS;
+
+    let folder = tempfile::tempdir()?;
+    let server = login_server(&folder, None, false).await?;
+    // Ignored one by one
+    let unknown = (i32::MAX, Bytes::new());
+    server.plugin_manager.register_blocking(
+        Arc::new(Replace(vec![unknown; MAX_EXTRA_RECEIVED_PACKETS + 1])),
+        EventPriority::Normal,
+        None,
+    );
+
+    let (mut connection, _client) = login_connection(&server, JavaMinecraftVersion::V_26_3);
+    let unknown = RawPacket {
+        id: i32::MAX,
+        payload: Bytes::new(),
+    };
+    let result = connection.handle_packet(&server, &unknown).await?;
+    assert!(matches!(result, Some(PacketHandlerResult::Stop)));
+    assert!(connection.is_closed());
+    assert_eq!(connection.connection_state.load(), ConnectionState::Login);
+
+    for world in server.worlds.load().iter() {
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+/// A plugin can answer for a client that does not know a part of the login.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn extra_packets_continue_the_login() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = login_server(&folder, None, false).await?;
+    let start = SLoginStart {
+        name: "Steve".into(),
+        uuid: Uuid::from_u128(1),
+    };
+    let start = serverbound(&start, CURRENT_MC_VERSION)?;
+    let acknowledged = (SLoginAcknowledged::to_id(CURRENT_MC_VERSION), Bytes::new());
+    server.plugin_manager.register_blocking(
+        Arc::new(Replace(vec![(start.id, start.payload), acknowledged])),
+        EventPriority::Normal,
+        None,
+    );
+
+    let (mut connection, _client) = login_connection(&server, JavaMinecraftVersion::V_26_3);
+    let unknown = RawPacket {
+        id: i32::MAX,
+        payload: Bytes::new(),
+    };
+    assert!(connection.handle_packet(&server, &unknown).await?.is_none());
+    assert!(!connection.is_closed());
+    // The acknowledgement is only valid after the login start
+    assert_eq!(connection.connection_state.load(), ConnectionState::Config);
+
+    for world in server.worlds.load().iter() {
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+/// Answers packets with the id `to` in `state` with `replies`.
+struct Reply {
+    to: i32,
+    state: ConnectionState,
+    replies: Vec<(i32, Bytes)>,
+}
+
+impl EventRwHandler<JavaConnectionPacketSentEvent> for Reply {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut JavaConnectionPacketSentEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if event.packet_id == self.to && event.state == self.state {
+                event.replies.extend_from_slice(&self.replies);
+            }
+        })
+    }
+}
+
+/// Logs in a client without a configuration state, whose packets `replies` answer. Also returns
+/// whether it went through the configuration.
+async fn login_with_replies(
+    replies: Vec<Reply>,
+) -> Result<(Option<PacketHandlerResult>, bool), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let server = login_server(&folder, None, false).await?;
+    for reply in replies {
+        server
+            .plugin_manager
+            .register_blocking(Arc::new(reply), EventPriority::Normal, None);
+    }
+
+    let (mut connection, mut client) = login_connection(&server, JavaMinecraftVersion::V_1_20);
+    let start = SLoginStart {
+        name: "Steve".into(),
+        uuid: Uuid::from_u128(1),
+    };
+    let start = serverbound(&start, CURRENT_MC_VERSION)?;
+    let read = tokio::spawn(async move { while client.get_raw_packet().await.is_ok() {} });
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        connection.handle_packet(&server, &start),
+    )
+    .await??;
+    read.abort();
+
+    for world in server.worlds.load().iter() {
+        world.level.shutdown().await;
+    }
+    Ok((result, connection.finish_config_sent))
+}
+
+/// A plugin can go through the configuration for clients that do not have one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replies_to_sent_packets_continue_the_login() -> TestResult {
+    let acknowledged = SLoginAcknowledged::to_id(CURRENT_MC_VERSION);
+    let finished = SAcknowledgeFinishConfig::to_id(CURRENT_MC_VERSION);
+    let (result, configured) = login_with_replies(vec![
+        Reply {
+            to: CLoginSuccess::to_id(CURRENT_MC_VERSION),
+            state: ConnectionState::Login,
+            replies: vec![(acknowledged, Bytes::new())],
+        },
+        Reply {
+            to: CFinishConfig::to_id(CURRENT_MC_VERSION),
+            state: ConnectionState::Config,
+            replies: vec![(finished, Bytes::new())],
+        },
+    ])
+    .await?;
+    assert!(matches!(result, Some(PacketHandlerResult::ReadyToPlay(..))));
+    assert!(configured);
+    Ok(())
+}
+
+/// The limit also holds for the packet that would let the client into play.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn too_many_replies_to_the_login_success_disconnect() -> TestResult {
+    let (result, _) = login_with_replies(vec![Reply {
+        to: CLoginSuccess::to_id(CURRENT_MC_VERSION),
+        state: ConnectionState::Login,
+        replies: vec![(0, Bytes::new()); MAX_EXTRA_RECEIVED_PACKETS + 1],
+    }])
+    .await?;
+    assert!(matches!(result, Some(PacketHandlerResult::Stop)));
+    Ok(())
+}
+
+/// A reply that causes the packet it answers again must not go on forever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn endless_replies_disconnect() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = login_server(&folder, None, false).await?;
+    let request = SStatusRequest::to_id(CURRENT_MC_VERSION);
+    server.plugin_manager.register_blocking(
+        Arc::new(Reply {
+            to: CStatusResponse::to_id(CURRENT_MC_VERSION),
+            state: ConnectionState::Status,
+            replies: vec![(request, Bytes::new())],
+        }),
+        EventPriority::Normal,
+        None,
+    );
+
+    let (mut connection, mut client) = login_connection(&server, JavaMinecraftVersion::V_26_3);
+    connection.connection_state.store(ConnectionState::Status);
+    let request = RawPacket {
+        id: request,
+        payload: Bytes::new(),
+    };
+    let read = tokio::spawn(async move { while client.get_raw_packet().await.is_ok() {} });
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        connection.handle_packet(&server, &request),
+    )
+    .await??;
+    assert!(matches!(result, Some(PacketHandlerResult::Stop)));
+    assert!(connection.is_closed());
+    read.abort();
+
+    for world in server.worlds.load().iter() {
+        world.level.shutdown().await;
     }
     Ok(())
 }

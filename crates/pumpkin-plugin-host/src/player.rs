@@ -771,11 +771,6 @@ impl BedrockStatusFlag {
     }
 }
 
-/// Represents a specific version of the Minecraft Java Edition protocol.
-// WIT 0.2.1 predates 26.4.1. Plugins still register 26.4 for translation.
-#[api(structural(V_26_4_1 = "v-26-4"))]
-pub type JavaMinecraftVersion = pumpkin_util::version::JavaMinecraftVersion;
-
 /// Represents a specific version of the Minecraft Bedrock Edition protocol.
 // Keeps `v-1-26-30` for v0.2 ABI compatibility even though core dropped it.
 #[api]
@@ -3243,10 +3238,10 @@ impl<'a> From<&'a Arc<CorePlayer>> for &'a JavaPlayer {
 
 #[api(resource, mapped)]
 impl JavaPlayer {
-    /// Returns the Minecraft Java Edition version of the player.
-    pub fn get_version(&self) -> HostResult<JavaMinecraftVersion> {
+    /// Returns the raw Java network protocol version spoken by the client.
+    pub fn get_protocol_version(&self) -> HostResult<u32> {
         let client = self.0.client.java().ok_or("Not a java player")?;
-        Ok(client.version.load())
+        Ok(client.version.load().protocol_number())
     }
 
     /// Returns the network connection ID assigned when the client connected.

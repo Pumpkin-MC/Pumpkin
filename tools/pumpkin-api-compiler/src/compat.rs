@@ -21,7 +21,8 @@ use wit_parser::Resolve;
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Rules {
-    /// Deliberate ABI breaks. Guests importing a removed operation fail at link time.
+    /// Deliberate ABI breaks, of operations that are gone or changed. Guests importing the
+    /// historical one fail at link time.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub removed: BTreeSet<String>,
     /// Entire historical imports that only ever reported "not implemented".
@@ -657,7 +658,11 @@ fn adjacent(
     issues: &mut BTreeSet<String>,
 ) -> Result<Vec<Route>, String> {
     for path in &rules.removed {
-        let operation = old.operations.contains_key(path) && !new.operations.contains_key(path);
+        let operation = old.operations.get(path).is_some_and(|old| {
+            new.operations
+                .get(path)
+                .is_none_or(|new| old.change(new).is_some())
+        });
         let import = path.contains("/world:plugin/import/")
             && old.declarations.contains_key(path)
             && !new.declarations.contains_key(path);
@@ -666,7 +671,7 @@ fn adjacent(
             || rules.adapters.contains_key(path)
         {
             issues.insert(format!(
-                "{path}: expected a removed operation or world import without an adapter"
+                "{path}: expected a removed or changed operation or a removed world import without an adapter"
             ));
         }
     }
