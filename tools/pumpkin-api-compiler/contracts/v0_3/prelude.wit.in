@@ -122,5 +122,35 @@ interface event {
         level: u32
     }
 
+    /// A login plugin request on a custom channel.
+    record login-query {
+        channel: string,
+        data: list<u8>,
+    }
+
+    /// The client's answer to a `login-query`.
+    record login-query-answer {
+        channel: string,
+        /// None when the client does not know the channel.
+        data: option<list<u8>>,
+    }
+
+    /// The identity a plugin gives a player it accepts.
+    record login-identity {
+        id: uuid,
+        name: string,
+    }
+
+    /// What a plugin does with a login the session server rejected.
+    variant login-decision {
+        /// Kick the player.
+        deny,
+        /// Send a login plugin request. The event fires again with the answer. Clients from 26.4
+        /// on are not encrypted yet at this point, so neither may contain secrets.
+        query(login-query),
+        /// Let the player in. Bans, the whitelist and the other join checks still apply.
+        accept(login-identity),
+    }
+
     // Generated declarations
 }
