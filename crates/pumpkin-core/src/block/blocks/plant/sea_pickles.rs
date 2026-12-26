@@ -137,8 +137,10 @@ impl BlockBehaviour for SeaPickleBlock {
 
 impl PlantBlockBase for SeaPickleBlock {
     fn can_plant_on_top(&self, block_accessor: &dyn BlockAccessor, pos: &BlockPos) -> bool {
-        block_accessor
-            .get_block_state(pos)
-            .is_center_solid(BlockDirection::Up)
+        let support = block_accessor.get_block_state(pos);
+        support.is_side_solid(BlockDirection::Up)
+            || support
+                .get_block_collision_shapes()
+                .any(|shape| shape.min.y < 1.0 && shape.max.y >= 1.0)
     }
 }
