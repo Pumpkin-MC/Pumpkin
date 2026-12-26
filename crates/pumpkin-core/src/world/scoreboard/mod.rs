@@ -1,3 +1,4 @@
+use pumpkin_protocol::bedrock::types::ScoreboardId;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{
@@ -1505,22 +1506,22 @@ fn bedrock_score_batches(
         .peekable();
     std::iter::from_fn(move || {
         let (first, mut size) = entries.next()?;
-        let mut batch = vec![ScoreInfo::ChangeFakePlayer(first)];
+        let mut batch = vec![ScoreInfo::from(first)];
         while let Some((entry, entry_size)) =
             entries.next_if(|(_, next_size)| size + next_size <= PAYLOAD_BUDGET)
         {
             size += entry_size;
-            batch.push(ScoreInfo::ChangeFakePlayer(entry));
+            batch.push(ScoreInfo::from(entry));
         }
         Some(BSetScore { entries: batch })
     })
 }
 
-fn bedrock_scoreboard_id(entity_name: &str, objective_name: &str) -> i64 {
+fn bedrock_scoreboard_id(entity_name: &str, objective_name: &str) -> ScoreboardId {
     // IDs must survive string reallocations, score changes and scoreboard replay.
     let mut hasher = DefaultHasher::new();
     (entity_name, objective_name).hash(&mut hasher);
-    i64::from_ne_bytes(hasher.finish().to_ne_bytes())
+    i64::from_ne_bytes(hasher.finish().to_ne_bytes()).into()
 }
 
 fn bedrock_score_entry(
@@ -1538,19 +1539,18 @@ fn bedrock_score_entry(
 }
 
 fn bedrock_score_removal(entity_name: &str, objective_name: &str) -> ScoreInfo {
-    ScoreInfo::Remove(RemoveScore::new(
+    RemoveScore::new(
         bedrock_scoreboard_id(entity_name, objective_name),
         (!objective_name.is_empty()).then(|| objective_name.to_owned()),
-    ))
+    )
+    .into()
 }
 
 fn bedrock_score_update(score: &ScoreboardScore) -> BSetScore {
     BSetScore {
-        entries: vec![ScoreInfo::ChangeFakePlayer(bedrock_score_entry(
-            &score.entity_name,
-            &score.objective_name,
-            score.value.0,
-        ))],
+        entries: vec![
+            bedrock_score_entry(&score.entity_name, &score.objective_name, score.value.0).into(),
+        ],
     }
 }
 
@@ -1774,11 +1774,7 @@ impl BedrockScoreboard {
             None,
         );
         let be_score = BSetScore {
-            entries: vec![ScoreInfo::ChangeFakePlayer(bedrock_score_entry(
-                entity_name,
-                objective_name,
-                value,
-            ))],
+            entries: vec![bedrock_score_entry(entity_name, objective_name, value).into()],
         };
         ScoreboardTarget::send_editioned(
             player,
@@ -2115,7 +2111,7 @@ mod tests {
             encoder.write_packet(batch, &mut frame)?;
             assert!(frame.len() - 1 <= MAX_FRAME_SIZE);
             scores.extend(batch.entries.iter().filter_map(|entry| match entry {
-                ScoreInfo::ChangeFakePlayer(score) => Some(score.score_value),
+                ScoreInfo::ChangeFakePlayerScore(score) => Some(score.score_value),
                 _ => None,
             }));
         }
@@ -2206,7 +2202,7 @@ mod tests {
             assert_eq!(scores.entries.len(), rows.len());
             let mut ids = FxHashMap::default();
             for entry in &scores.entries {
-                let ScoreInfo::ChangeFakePlayer(entry) = entry else {
+                let ScoreInfo::ChangeFakePlayerScore(entry) = entry else {
                     return Err("Expected a fake player score row".into());
                 };
                 assert_eq!(entry.objective_name, "voxel_board");

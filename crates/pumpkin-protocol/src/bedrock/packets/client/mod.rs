@@ -112,7 +112,7 @@ pub use set_display_objective::*;
 pub use set_health::*;
 pub use set_passenger_of_block::*;
 pub use set_player_game_type::*;
-pub use set_score::*;
+pub use set_score::CSetScore;
 pub use set_spawn_position::*;
 pub use set_time::*;
 pub use set_title::*;
