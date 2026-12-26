@@ -24,6 +24,7 @@ pub mod ipc;
 pub mod item_stack;
 pub mod java_dialogs;
 pub mod logging;
+pub mod login_admission;
 pub mod permission;
 pub mod player;
 pub mod recipe;

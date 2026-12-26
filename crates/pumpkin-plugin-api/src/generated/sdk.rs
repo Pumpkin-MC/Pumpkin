@@ -555,6 +555,13 @@ macro_rules! sdk_exports {
         sdk_exports!(types logging); pub use $crate::host::logging:: { log, log_tracing
         };
     };
+    (types login_admission) => {
+        pub use $crate::host::login_admission:: { PendingAdmission };
+    };
+    (login_admission) => {
+        sdk_exports!(types login_admission); pub use $crate::host::login_admission:: {
+        defer, resolve };
+    };
     (types scheduler) => {
         pub use $crate::host::scheduler:: {};
     };
