@@ -1105,7 +1105,7 @@ impl WorldHandle {
         if !generate && !self.0.level.is_chunk_generated(pos).await {
             return None;
         }
-        let chunk = self.0.level.try_get_or_fetch_chunk(pos, Arc::clone).await?;
+        let chunk = self.0.level.try_get_plugin_chunk(pos).await?;
         Some((Arc::clone(&self.0), Arc::downgrade(&chunk)))
     }
 
@@ -1115,7 +1115,7 @@ impl WorldHandle {
         let chunk = self
             .0
             .level
-            .try_get_or_fetch_chunk(pos, Arc::clone)
+            .try_get_plugin_chunk(pos)
             .await
             .ok_or("chunk could not be loaded")?;
         Ok((Arc::clone(&self.0), Arc::downgrade(&chunk)))
@@ -1957,17 +1957,21 @@ impl WorldHandle {
     }
 
     /// Sets a custom chunk generator for this world using a registered generator ID.
-    pub fn set_chunk_generator(&self, ctx: &HostContext<'_>, generator_id: u32) {
+    pub fn set_chunk_generator(
+        &self,
+        ctx: &HostContext<'_>,
+        generator_id: u32,
+    ) -> HostResult<(), String> {
         let Some(backend) = ctx.generators.as_ref().and_then(Weak::upgrade) else {
-            return;
+            return Ok(());
         };
         let Some(server) = ctx.server.cloned() else {
-            return;
+            return Ok(());
         };
         let generator = backend.callback(&self.0, server, generator_id);
         self.0
             .level
-            .set_world_gen(Arc::new(WorldGenerator::Custom(generator)));
+            .set_world_gen(Arc::new(WorldGenerator::Custom(generator)))
     }
 
     /// Sets a dedicated synchronous worldgen worker module with per-phase vanilla/custom routing.
@@ -1983,6 +1987,14 @@ impl WorldHandle {
         config: Vec<u8>,
         phases: GeneratorPhases,
     ) -> HostResult<Result<(), String>> {
+        let server = ctx.require_server()?;
+        let Some(context) = ctx
+            .name
+            .and_then(|name| server.plugin_manager.active_plugin_context(name))
+        else {
+            return Ok(Err("the plugin is unloading".to_string()));
+        };
+        let snapshot = self.0.level.world_gen_snapshot();
         let backend = ctx
             .generators
             .as_ref()
@@ -2001,7 +2013,7 @@ impl WorldHandle {
         };
         // An existing world keeps its vanilla generator even when no phase uses it now, so a later
         // worker that does use it gets the world's own noise settings back.
-        let vanilla = self.0.level.world_gen().vanilla().cloned().or_else(|| {
+        let vanilla = snapshot.generator.vanilla().cloned().or_else(|| {
             phases.uses_vanilla().then(|| {
                 Arc::new(VanillaGenerator::new_with_settings(
                     pumpkin_util::world_seed::Seed(self.0.level.seed.0),
@@ -2010,16 +2022,21 @@ impl WorldHandle {
                 ))
             })
         });
-        self.0.level.world_gen.rcu(|current| {
-            let next = match &**current {
-                WorldGenerator::Hybrid(hybrid) => {
-                    hybrid.with_base(vanilla.clone(), Some(worker.clone()), phases)
+        Ok(self
+            .0
+            .level
+            .update_world_gen_sync(Some(snapshot.revision), move |current| {
+                if context.is_sealed() {
+                    return Err("the plugin is unloading".to_string());
                 }
-                _ => HybridChunkGenerator::new(vanilla.clone(), Some(worker.clone()), phases),
-            };
-            Arc::new(WorldGenerator::Hybrid(Box::new(next)))
-        });
-        Ok(Ok(()))
+                let next = match current.as_ref() {
+                    WorldGenerator::Hybrid(hybrid) => {
+                        hybrid.with_base(vanilla, Some(worker), phases)
+                    }
+                    _ => HybridChunkGenerator::new(vanilla, Some(worker), phases),
+                };
+                Ok((Arc::new(WorldGenerator::Hybrid(Box::new(next))), ()))
+            }))
     }
 
     /// Adds a worldgen worker as an overlay and returns its ID.
@@ -2062,74 +2079,48 @@ impl WorldHandle {
             Err(err) => return Ok(Err(err)),
         };
         let phases: pumpkin_world::generation::generator::OverlayPhases = phases.into();
-        let mut id = Err("flat worlds can't take worldgen overlays".to_string());
-        self.0.level.world_gen.rcu(|current| {
-            // Checked per attempt on this plugin instance's context, so an overlay can't land
-            // after the unload's last sweep even if the same plugin name reloads meanwhile.
+        Ok(self.0.level.update_world_gen_sync(None, move |current| {
+            // Unload seals the context before taking this same publication
+            // lock to remove overlays installed before the seal.
             if context.is_sealed() {
-                id = Err("the plugin is unloading".to_string());
-                return Arc::clone(current);
+                return Err("the plugin is unloading".to_string());
             }
             let Some(hybrid) = HybridChunkGenerator::from_world_generator(current) else {
-                id = Err("flat worlds can't take worldgen overlays".to_string());
-                return Arc::clone(current);
+                return Err("flat worlds can't take worldgen overlays".to_string());
             };
-            let (next, overlay_id) =
-                hybrid.with_overlay(priority, owner.clone(), worker.clone(), phases);
-            id = Ok(overlay_id);
-            Arc::new(WorldGenerator::Hybrid(Box::new(next)))
-        });
-        // The unload sweep can run between the check above and the publish, so take the
-        // overlay back out if the plugin got sealed meanwhile.
-        if let Ok(overlay_id) = id
-            && context.is_sealed()
-        {
-            self.0.level.world_gen.rcu(|current| match &**current {
-                WorldGenerator::Hybrid(hybrid) => hybrid
-                    .without_overlays(|overlay| {
-                        overlay.id == overlay_id && Arc::ptr_eq(&overlay.generator, &worker)
-                    })
-                    .map_or_else(
-                        || Arc::clone(current),
-                        |next| Arc::new(WorldGenerator::Hybrid(Box::new(next))),
-                    ),
-                _ => Arc::clone(current),
-            });
-            return Ok(Err("the plugin is unloading".to_string()));
-        }
-        Ok(id)
+            let (next, id) = hybrid.with_overlay(priority, owner, worker, phases);
+            Ok((Arc::new(WorldGenerator::Hybrid(Box::new(next))), id))
+        }))
     }
 
     /// Removes an overlay this plugin added with `add-worldgen-worker`.
     #[api(since = "0.2.1", blocking)]
-    pub fn remove_worldgen_worker(&self, ctx: &HostContext<'_>, id: u32) -> Result<(), String> {
-        let Some(owner) = ctx.name else {
-            return Err(format!(
-                "this plugin has no worldgen overlay {id} on this world"
-            ));
+    pub fn remove_worldgen_worker(
+        &self,
+        ctx: &HostContext<'_>,
+        id: u32,
+    ) -> HostResult<Result<(), String>> {
+        let server = ctx.require_server()?;
+        let Some(context) = ctx
+            .name
+            .and_then(|name| server.plugin_manager.active_plugin_context(name))
+        else {
+            return Ok(Err("the plugin is unloading".to_string()));
         };
-        let mut removed = false;
-        self.0.level.world_gen.rcu(|current| {
-            // A plugin can only remove its own overlays.
-            let next = match &**current {
+        Ok(self.0.level.update_world_gen_sync(None, move |current| {
+            if context.is_sealed() {
+                return Err("the plugin is unloading".to_string());
+            }
+            let owner = context.get_metadata().name.as_str();
+            let next = match current.as_ref() {
                 WorldGenerator::Hybrid(hybrid) => hybrid.without_overlays(|overlay| {
                     overlay.id == id && overlay.owner.as_deref() == Some(owner)
                 }),
                 _ => None,
             };
-            removed = next.is_some();
-            next.map_or_else(
-                || Arc::clone(current),
-                |next| Arc::new(WorldGenerator::Hybrid(Box::new(next))),
-            )
-        });
-        if removed {
-            Ok(())
-        } else {
-            Err(format!(
-                "this plugin has no worldgen overlay {id} on this world"
-            ))
-        }
+            next.map(|next| (Arc::new(WorldGenerator::Hybrid(Box::new(next))), ()))
+                .ok_or_else(|| format!("this plugin has no worldgen overlay {id} on this world"))
+        }))
     }
 
     /// Sets a namespaced custom data value on this world.
