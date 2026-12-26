@@ -4,12 +4,17 @@ use pumpkin_util::text::TextComponent;
 use std::net::SocketAddr;
 use uuid::Uuid;
 
-/// An event that occurs when the session server does not know a joining Java player.
+/// An event that occurs when no session server confirms a joining Java player and at least one
+/// answers that it does not know them.
 ///
 /// A blocking handler can take over the login through `decision`. Every
 /// [`LoginDecision::Query`] fires the event again with the client's `answer`.
 ///
-/// It does not fire when the session servers are unreachable, or behind a proxy.
+/// If a blocking handler fails, the login is denied whatever the others decided.
+///
+/// With fallback session servers configured, one that does not know the player is enough, even if
+/// the others are unreachable. The event does not fire when none of them gives that answer, or
+/// behind a proxy, which authenticates the players itself.
 #[derive(Event, Clone)]
 #[event(writeback = "selective")]
 pub struct PlayerAuthenticationFailedEvent {
