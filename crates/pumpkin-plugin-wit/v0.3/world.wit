@@ -633,6 +633,14 @@ interface %world {
         remove-custom-data: func(namespace: string, key: string);
         /// Returns whether this entity has a namespaced custom data value.
         has-custom-data: func(namespace: string, key: string) -> bool;
+        /// Returns the data this entity saves, as `/data get entity` shows it.
+        @since(version = 0.3.0)
+        get-nbt: func() -> nbt-tree;
+        /// Merges a compound into the data of this entity and loads the result, like `/data merge entity`.
+        /// Nested compounds are merged, lists are replaced and the UUID is kept.
+        /// Returns an error for players and for a tag that isn't a compound.
+        @since(version = 0.3.0)
+        merge-nbt: async func(nbt: nbt-tree) -> result<_, string>;
         /// Returns this entity as a living-entity if it has health and attributes, or none otherwise.
         as-living: func() -> option<living-entity>;
         /// Returns this entity as a mob if it is an AI-driven mob entity, or none otherwise.

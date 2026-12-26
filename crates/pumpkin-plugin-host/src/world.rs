@@ -20,6 +20,7 @@ use pumpkin_data::{
     entity::EntityType as InternalEntityType,
 };
 use pumpkin_macros::api;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::{
     boundingbox::BoundingBox as InternalBoundingBox, position::BlockPos as InternalBlockPos,
     vector2::Vector2, vector3::Vector3,
@@ -920,6 +921,38 @@ impl EntityHandle {
     #[must_use]
     pub fn has_custom_data(&self, namespace: &str, key: &str) -> bool {
         self.0.get_entity().has_custom_data(namespace, key)
+    }
+
+    /// Returns the data this entity saves, as `/data get entity` shows it.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn get_nbt(&self) -> NbtOutput {
+        let mut nbt = NbtCompound::new();
+        self.0.write_nbt(&mut nbt);
+        NbtTag::Compound(nbt)
+    }
+
+    /// Merges a compound into the data of this entity and loads the result, like `/data merge entity`.
+    /// Nested compounds are merged, lists are replaced and the UUID is kept.
+    /// Returns an error for players and for a tag that isn't a compound.
+    #[api(blocking, since = "0.3.0")]
+    pub fn merge_nbt(&self, nbt: NbtInput) -> Result<(), String> {
+        if self.0.get_player().is_some() {
+            return Err("Cannot change the data of a player".to_string());
+        }
+        let NbtTag::Compound(nbt) = nbt? else {
+            return Err("Expected a compound".to_string());
+        };
+        // Reading resets the keys that are missing, so start from the full data.
+        let mut merged = NbtCompound::new();
+        self.0.write_nbt(&mut merged);
+        // The entity may move meanwhile, so only place it when asked to.
+        for key in ["Pos", "Motion", "Rotation"] {
+            merged.child_tags.remove(key);
+        }
+        merged.merge(&nbt);
+        self.0.read_nbt_non_mut(&merged);
+        Ok(())
     }
 
     /// Returns this entity as a living-entity if it has health and attributes, or none otherwise.
