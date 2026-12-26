@@ -644,6 +644,14 @@ pub fn get_entity_types_in_tag(tag: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Returns the protocol id of `entity-type-name`, for spawning client-only entities with `send-packet`.
+#[api(since = "0.3.0")]
+#[must_use]
+pub fn get_entity_type_network_id(entity_type_name: &str) -> Option<i32> {
+    pumpkin_data::entity::EntityType::from_name(entity_type_name)
+        .map(|entity_type| i32::from(entity_type.id))
+}
+
 /// Returns all entity type tags that `entity-type-name` belongs to.
 #[api]
 #[must_use]

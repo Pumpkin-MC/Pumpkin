@@ -189,7 +189,7 @@ macro_rules! sdk_exports {
         get_default_state_from_block, get_default_state_from_block_id,
         get_block_state_by_id, is_block_in_tag, is_block_id_in_tag, get_blocks_in_tag,
         get_block_ids_in_tag, get_block_tags, is_entity_type_in_tag,
-        get_entity_types_in_tag, get_entity_type_tags };
+        get_entity_types_in_tag, get_entity_type_network_id, get_entity_type_tags };
     };
     (types screens) => {
         pub use $crate::host::screens:: { Screen };
