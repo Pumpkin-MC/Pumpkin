@@ -5708,20 +5708,12 @@ impl LivingEntity {
         let world = self.entity.world.load();
         let pos = self.entity.pos.load();
         let category = caller.sound_source();
-        if let Some(sound) = caller.get_mob().and_then(|mob| mob.mob_consume_sound(item)) {
-            world.play_sound_fine(sound, category, &pos, volume, pitch);
-        } else if let Some(sound_event) = &consumable.sound_event {
-            // `Player.playSound`: the eater's client plays its own chewing.
-            match caller.get_player() {
-                Some(player) => world.play_sound_event_fine_expect(
-                    player,
-                    sound_event,
-                    category,
-                    &pos,
-                    volume,
-                    pitch,
-                ),
-                None => world.play_sound_event_fine(sound_event, category, &pos, volume, pitch),
+        match caller.get_mob().and_then(|mob| mob.mob_consume_sound(item)) {
+            Some(sound) => world.play_sound_fine(sound, category, &pos, volume, pitch),
+            None => {
+                if let Some(sound_event) = &consumable.sound_event {
+                    world.play_sound_event_fine(sound_event, category, &pos, volume, pitch);
+                }
             }
         }
     }
@@ -5734,11 +5726,14 @@ impl LivingEntity {
             let world = self.entity.world.load();
             let pos = self.entity.pos.load();
             let mut rng = rand::rng();
+            // `FoodProperties.onConsume` uses `Player.playSound`: the eater's client plays
+            // both sounds itself when it finishes eating.
             if let Some(sound_event) = item
                 .get_data_component::<ConsumableImpl>()
                 .and_then(|consumable| consumable.sound_event.as_ref())
             {
-                world.play_sound_event_fine(
+                world.play_sound_event_fine_expect(
+                    player,
                     sound_event,
                     SoundCategory::Neutral,
                     &pos,
@@ -5749,8 +5744,9 @@ impl LivingEntity {
             player
                 .hunger_manager
                 .eat(player, food.nutrition as u8, food.saturation);
-            world.play_sound_fine(
-                Sound::EntityPlayerBurp,
+            world.play_sound_raw_expect(
+                player,
+                Sound::EntityPlayerBurp as u16,
                 SoundCategory::Players,
                 &pos,
                 0.5,
