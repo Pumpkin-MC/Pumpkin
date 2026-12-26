@@ -255,6 +255,10 @@ mod tests {
                 packet_id: 0x03,
                 payload: vec![60],
             }],
+            replies: vec![RawPacket {
+                packet_id: 0x04,
+                payload: vec![70],
+            }],
             cancelled: true,
         };
 
@@ -266,6 +270,7 @@ mod tests {
         assert_eq!(event.extra_packets.len(), 1);
         assert_eq!(event.extra_packets[0].0, 0x03);
         assert_eq!(&event.extra_packets[0].1[..], &[60]);
+        assert_eq!(event.replies, [(0x04, vec![70].into())]);
         assert!(event.cancelled);
     }
 

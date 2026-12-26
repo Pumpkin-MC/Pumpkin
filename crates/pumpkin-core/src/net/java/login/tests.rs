@@ -5,9 +5,15 @@ use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig}
 use pumpkin_protocol::{
     ClientPacket, RawPacket, ServerPacket, VarInt,
     java::{
-        client::login::{CLoginDisconnect, CLoginPluginRequest, CSetCompression},
+        client::{
+            login::{CLoginDisconnect, CLoginPluginRequest, CLoginSuccess, CSetCompression},
+            status::CStatusResponse,
+        },
         packet_decoder::TCPNetworkDecoder,
-        server::login::{SLoginAcknowledged, SOptionsApplied},
+        server::{
+            login::{SLoginAcknowledged, SOptionsApplied},
+            status::SStatusRequest,
+        },
     },
     packet::MultiVersionJavaPacket,
     ser::NetworkReadExt,
@@ -650,6 +656,93 @@ async fn extra_packets_continue_the_login() -> TestResult {
     assert!(!connection.is_closed());
     // The acknowledgement is only valid after the login start
     assert_eq!(connection.connection_state.load(), ConnectionState::Config);
+
+    for world in server.worlds.load().iter() {
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+/// Answers packets with the id `to` with `reply`.
+struct Reply {
+    to: i32,
+    reply: (i32, Bytes),
+}
+
+impl EventRwHandler<JavaConnectionPacketSentEvent> for Reply {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut JavaConnectionPacketSentEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if event.packet_id == self.to {
+                event.replies.push(self.reply.clone());
+            }
+        })
+    }
+}
+
+/// A plugin can answer the login success for clients that send nothing after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replies_to_sent_packets_continue_the_login() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = login_server(&folder, None, false).await?;
+    server.plugin_manager.register_blocking(
+        Arc::new(Reply {
+            to: CLoginSuccess::to_id(CURRENT_MC_VERSION),
+            reply: (SLoginAcknowledged::to_id(CURRENT_MC_VERSION), Bytes::new()),
+        }),
+        EventPriority::Normal,
+        None,
+    );
+
+    let (mut connection, _client) = login_connection(&server, JavaMinecraftVersion::V_26_3);
+    let start = SLoginStart {
+        name: "Steve".into(),
+        uuid: Uuid::from_u128(1),
+    };
+    let start = serverbound(&start, CURRENT_MC_VERSION)?;
+    assert!(connection.handle_packet(&server, &start).await?.is_none());
+    assert!(!connection.is_closed());
+    assert_eq!(connection.connection_state.load(), ConnectionState::Config);
+
+    for world in server.worlds.load().iter() {
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+/// A reply that causes the packet it answers again must not go on forever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn endless_replies_disconnect() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = login_server(&folder, None, false).await?;
+    let request = SStatusRequest::to_id(CURRENT_MC_VERSION);
+    server.plugin_manager.register_blocking(
+        Arc::new(Reply {
+            to: CStatusResponse::to_id(CURRENT_MC_VERSION),
+            reply: (request, Bytes::new()),
+        }),
+        EventPriority::Normal,
+        None,
+    );
+
+    let (mut connection, mut client) = login_connection(&server, JavaMinecraftVersion::V_26_3);
+    connection.connection_state.store(ConnectionState::Status);
+    let request = RawPacket {
+        id: request,
+        payload: Bytes::new(),
+    };
+    let read = tokio::spawn(async move { while client.get_raw_packet().await.is_ok() {} });
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        connection.handle_packet(&server, &request),
+    )
+    .await??;
+    assert!(matches!(result, Some(PacketHandlerResult::Stop)));
+    assert!(connection.is_closed());
+    read.abort();
 
     for world in server.worlds.load().iter() {
         world.level.shutdown().await;

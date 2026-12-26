@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     net::SocketAddr,
     num::NonZero,
     sync::{Arc, Weak},
@@ -41,7 +42,8 @@ use crate::{
         can_not_join,
     },
     plugin::server::packet::{
-        JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent, packets_to_handle,
+        JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent,
+        MAX_EXTRA_RECEIVED_PACKETS, packets_to_handle,
     },
     server::{
         Server,
@@ -98,6 +100,8 @@ pub struct PendingConnection {
     /// Whether `CLoginSuccess` has been sent, mirroring vanilla's
     /// `State::PROTOCOL_SWITCHING`. Login acknowledgement is only valid after it.
     pub login_success_sent: bool,
+    /// Packets plugins answered sent ones with, handled after the one that is being handled.
+    replies: Vec<(i32, Bytes)>,
     /// The verified stream keys, switched on once the client answers `CApplyOptions`.
     pub pending_stream_keys: Option<StreamKeys>,
     /// Compression announced to the client, switched on at login acknowledgement.
@@ -157,6 +161,7 @@ impl PendingConnection {
             packet_limiter,
             login_started: false,
             login_success_sent: false,
+            replies: Vec::new(),
             known_packs_started: false,
             awaiting_known_packs: false,
             finish_config_sent: false,
@@ -339,7 +344,7 @@ impl PendingConnection {
     }
 
     /// `JavaConnectionPacketSentEvent` with the 26.3 packet. `(None, extras)` when cancelled.
-    async fn translate_outgoing(&self, packet_data: Bytes) -> (Option<Bytes>, Vec<Bytes>) {
+    async fn translate_outgoing(&mut self, packet_data: Bytes) -> (Option<Bytes>, Vec<Bytes>) {
         let Some(server) = self.translating_server() else {
             return (Some(packet_data), Vec::new());
         };
@@ -363,6 +368,7 @@ impl PendingConnection {
             payload,
         );
         event = server.plugin_manager.fire(&server, event).await;
+        self.replies.append(&mut event.replies);
         let extras = event
             .extra_packets
             .iter()
@@ -529,12 +535,11 @@ impl PendingConnection {
     ) -> Result<Option<PacketHandlerResult>, ReadingError> {
         let (packet, extras) = self.translate_incoming(packet).await;
         let Some(packets) = packets_to_handle(packet, extras) else {
-            // Vanilla `onPacketError`
-            self.kick(TextComponent::translate("disconnect.packetError", vec![]))
-                .await;
-            return Ok(Some(PacketHandlerResult::Stop));
+            return Ok(Some(self.refuse_packet().await));
         };
-        for packet in packets {
+        let mut packets: VecDeque<_> = packets.collect();
+        let mut replied = 0;
+        while let Some(packet) = packets.pop_front() {
             if self.is_closed() {
                 break;
             }
@@ -542,8 +547,22 @@ impl PendingConnection {
             if result.is_some() {
                 return Ok(result);
             }
+            // Counted together, as handling a reply can send packets that get one again
+            replied += self.replies.len();
+            let replies = packets_to_handle(None, std::mem::take(&mut self.replies));
+            match replies {
+                Some(replies) if replied <= MAX_EXTRA_RECEIVED_PACKETS => packets.extend(replies),
+                _ => return Ok(Some(self.refuse_packet().await)),
+            }
         }
         Ok(None)
+    }
+
+    /// Vanilla `onPacketError`
+    async fn refuse_packet(&mut self) -> PacketHandlerResult {
+        self.kick(TextComponent::translate("disconnect.packetError", vec![]))
+            .await;
+        PacketHandlerResult::Stop
     }
 
     /// Handles a packet in the current format, in the state the one before left.

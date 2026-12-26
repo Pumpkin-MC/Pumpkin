@@ -127,6 +127,10 @@ pub struct JavaConnectionPacketSentEvent {
     pub payload: Bytes,
     #[event(writable)]
     pub extra_packets: Vec<(i32, Bytes)>,
+    /// Handled as if the client had answered with them, until one ends the login. In the current
+    /// format, without events. More than 64 packets or 8 MiB disconnect the client.
+    #[event(writable)]
+    pub replies: Vec<(i32, Bytes)>,
 }
 
 impl JavaConnectionPacketSentEvent {
@@ -144,6 +148,7 @@ impl JavaConnectionPacketSentEvent {
             packet_id,
             payload,
             extra_packets: Vec::new(),
+            replies: Vec::new(),
             cancelled: false,
         }
     }

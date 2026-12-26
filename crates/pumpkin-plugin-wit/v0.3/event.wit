@@ -840,6 +840,9 @@ interface event {
         packet-id: s32,
         raw-payload: list<u8>,
         extra-packets: list<raw-packet>,
+        /// Handled as if the client had answered with them, until one ends the login. In the current
+        /// format, without events. More than 64 packets or 8 MiB disconnect the client.
+        replies: list<raw-packet>,
         cancelled: bool
     }
 
