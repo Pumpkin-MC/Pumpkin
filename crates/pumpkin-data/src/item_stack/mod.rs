@@ -147,6 +147,10 @@ impl ItemStack {
 
     #[must_use]
     pub fn get_data_component<T: DataComponentImpl + 'static>(&self) -> Option<&T> {
+        // Vanilla `ItemStack.getPrototype`/`getComponents`: empty stacks expose no components.
+        if self.is_empty() {
+            return None;
+        }
         let to_get_id = &T::get_enum();
         for (id, component) in &self.patch {
             if id == to_get_id {
@@ -168,6 +172,9 @@ impl ItemStack {
         &self,
         to_get_id: DataComponent,
     ) -> Option<&dyn DataComponentImpl> {
+        if self.is_empty() {
+            return None;
+        }
         for (id, component) in &self.patch {
             if *id == to_get_id {
                 return component.as_deref();
@@ -227,6 +234,9 @@ impl ItemStack {
 
     #[must_use]
     pub fn has_data_component(&self, to_get_id: DataComponent) -> bool {
+        if self.is_empty() {
+            return false;
+        }
         for (id, component) in &self.patch {
             if *id == to_get_id {
                 return component.is_some();
@@ -1180,6 +1190,25 @@ mod tests {
         assert!(!used_up.are_items_and_components_equal(&coal));
         assert!(!coal.are_items_and_components_equal(&used_up));
         assert!(used_up.are_items_and_components_equal(ItemStack::EMPTY));
+    }
+
+    /// Vanilla `ItemStack.getComponents()` is empty for an empty stack, whatever id is left on it.
+    #[test]
+    fn consumed_stack_exposes_no_components() {
+        let mut seeds = ItemStack::new(1, &Item::WHEAT_SEEDS);
+        assert!(
+            seeds
+                .get_data_component::<crate::data_component_impl::CompostableImpl>()
+                .is_some()
+        );
+        seeds.decrement(1);
+        assert!(seeds.is_empty());
+        assert!(
+            seeds
+                .get_data_component::<crate::data_component_impl::CompostableImpl>()
+                .is_none()
+        );
+        assert!(!seeds.has_data_component(DataComponent::Compostable));
     }
 
     #[test]

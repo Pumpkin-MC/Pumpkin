@@ -418,8 +418,6 @@ impl ItemEntity {
             if stack.is_empty() {
                 return;
             }
-            // Claims the item -> a pickup waiting on the lock sees an empty stack.
-            stack.set_count(0);
             let mut contents = Vec::new();
             if let Some(container) = stack.get_data_component::<ContainerImpl>()
                 && !container.items.is_empty()
@@ -433,6 +431,8 @@ impl ItemEntity {
                 contents.extend(bundle.items.iter().cloned());
                 stack.set_data_component(BundleContentsImpl::EMPTY);
             }
+            // Claims the item -> a pickup waiting on the lock sees an empty stack.
+            stack.set_count(0);
             contents
         };
 
@@ -1105,6 +1105,45 @@ mod tests {
         let mut tagged = plain.clone();
         tagged.set_data_component(CustomDataImpl::new(data));
         assert!(!ItemEntity::are_mergeable(&plain, &tagged));
+    }
+
+    #[tokio::test]
+    async fn destroyed_bundle_spills_contents() -> Result<(), Box<dyn std::error::Error>> {
+        use super::{Entity, ItemEntity};
+        use crate::entity::ai::test_support;
+        use pumpkin_data::data_component_impl::BundleContentsImpl;
+        use pumpkin_data::entity::EntityType;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let pos = pumpkin_util::math::vector3::Vector3::new(0.5, 64.0, 0.5);
+        let mut stack = ItemStack::new(1, &Item::BUNDLE);
+        stack.set_data_component(BundleContentsImpl {
+            items: vec![ItemStack::new(2, &Item::STONE)],
+            selected_item: BundleContentsImpl::NO_SELECTED_ITEM_INDEX,
+        });
+        let entity = ItemEntity::new(Entity::new(world.clone(), pos, &EntityType::ITEM), stack);
+
+        entity.on_destroyed(&world);
+
+        let entities = world.entities.load();
+        assert_eq!(entities.len(), 1);
+        let spilled = entities[0]
+            .cast_any()
+            .downcast_ref::<ItemEntity>()
+            .ok_or("spilled entity is not an item")?;
+        let (spilled_item, spilled_count) = {
+            let stack = spilled
+                .get_item_stack()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (stack.item, stack.item_count)
+        };
+        assert_eq!(spilled_item, &Item::STONE);
+        assert_eq!(spilled_count, 2);
+        drop(entities);
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[test]
