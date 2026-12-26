@@ -3,13 +3,14 @@ use std::{num::NonZero, sync::Arc};
 
 use pumpkin_protocol::{
     bedrock::client::network_chunk_publisher_update::CNetworkChunkPublisherUpdate,
-    java::client::play::CCenterChunk,
+    java::client::play::CCenterChunk, packet::Packet,
 };
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 
 use crate::{
     entity::{EntityBase, player::Player},
     net::ClientPlatform,
+    world::World,
 };
 
 pub fn get_view_distance(player: &Player) -> NonZero<u8> {
@@ -47,51 +48,68 @@ pub fn update_position(player: &Arc<Player>) {
     }
     let entity = &player.get_entity();
     let new_chunk_center = entity.chunk_pos.load();
-    let old_cylindrical = player.watched_section.load();
 
     // Vanilla `ChunkMap.move` -> re-pair on every move, not only on a view change.
     let world = player.world();
     world.entity_tracker.update_player_position(player, &world);
 
-    // This does break when a new player spawns
-    // if old_cylindrical.center == new_chunk_center {
-    //     return;
-    // }
-
     let view_distance = get_view_distance(player);
     let new_cylindrical = Cylindrical::new(new_chunk_center, view_distance);
 
+    if player.watched_section.load() == new_cylindrical {
+        return;
+    }
+
+    let lock_current_view = || {
+        let sender = player
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (!entity.is_removed()
+            && player
+                .client
+                .java()
+                .is_none_or(|client| client.world_transfers.is_empty())
+            && entity.chunk_pos.load() == new_chunk_center
+            && Arc::ptr_eq(&player.world(), &world)
+            && get_view_distance(player) == view_distance)
+            .then_some(sender)
+    };
+
+    // Bedrock packet handlers can call back into the player synchronously.
+    if let ClientPlatform::Bedrock(client) = player.client.as_ref()
+        && let Ok(data) = client.serialize_packet(&CNetworkChunkPublisherUpdate::new(
+            entity.block_pos.load(),
+            u32::from(view_distance.get()) * 16,
+        ))
+    {
+        client.try_enqueue_packet_data_filtering(
+            data,
+            |_| lock_current_view(),
+            |extra| {
+                let stale = crate::net::bedrock::split_raw_packet(&extra).is_some_and(|(id, _)| {
+                    i32::from(id) == CNetworkChunkPublisherUpdate::PACKET_ID
+                });
+                (!stale).then_some(extra)
+            },
+        );
+    }
+
+    let Some(mut sender) = lock_current_view() else {
+        return;
+    };
+    let old_cylindrical = player.watched_section.load();
     if old_cylindrical == new_cylindrical {
         return;
     }
 
-    match player.client.as_ref() {
-        ClientPlatform::Java(java_client) => {
-            java_client.try_send_packet(&CCenterChunk {
-                chunk_x: new_chunk_center.x.into(),
-                chunk_z: new_chunk_center.y.into(),
-            });
-        }
-        ClientPlatform::Bedrock(bedrock_client) => {
-            if let Ok(data) = bedrock_client.serialize_packet(&CNetworkChunkPublisherUpdate::new(
-                player.get_entity().block_pos.load(),
-                u32::from(view_distance.get()) * 16,
-            )) {
-                bedrock_client.try_enqueue_packet(data);
-            }
-        }
-        ClientPlatform::SimulatedPlayer(_) => {}
+    if let Some(client) = player.client.java() {
+        client.try_send_packet(&CCenterChunk {
+            chunk_x: new_chunk_center.x.into(),
+            chunk_z: new_chunk_center.y.into(),
+        });
     }
-    let (loading_iter, unloading_iter) =
-        Cylindrical::changed_chunks(old_cylindrical, new_cylindrical);
-    let loading_chunks: Vec<_> = loading_iter.collect();
-    let unloading_chunks: Vec<_> = unloading_iter.collect();
-
     let level = &world.level;
-    let mut held_tickets = player
-        .held_chunk_tickets
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let is_spectator = player.is_spectator();
     let spectators_generate_chunks = world
@@ -119,6 +137,11 @@ pub fn update_position(player: &Arc<Player>) {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        let mut held_tickets = player
+            .held_chunk_tickets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
         if let Some(view) = new_view_level {
             lock.add_ticket(new_chunk_center, view);
         }
@@ -138,47 +161,43 @@ pub fn update_position(player: &Arc<Player>) {
         }
         lock.send_change();
     };
-    drop(held_tickets);
 
-    {
-        let mut sender = player
-            .chunk_sender
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for pos in &unloading_chunks {
-            sender.unload_chunk(&player.client, *pos);
-        }
-        for pos in &loading_chunks {
-            sender.enqueue_chunk(*pos);
-        }
+    let (loading, unloading) = Cylindrical::changed_chunks(old_cylindrical, new_cylindrical);
+    let loading_chunks: Vec<_> = loading.collect();
+    let unloading_chunks: Vec<_> = unloading.collect();
+    for pos in &unloading_chunks {
+        sender.unload_chunk(&player.client, *pos);
     }
+    for pos in &loading_chunks {
+        sender.enqueue_chunk(*pos);
+    }
+    level.mark_chunks_as_newly_watched(&loading_chunks);
+    let chunks_to_clean = level.mark_chunks_as_not_watched(unloading_chunks);
     player.watched_section.store(new_cylindrical);
+    drop(sender);
 
-    // Make sure the watched section and the chunk watcher updates are async atomic. We want to
-    // ensure what we unload when the player disconnects is correct.
-    if !loading_chunks.is_empty() || !unloading_chunks.is_empty() {
-        let level = world.level.clone();
-        let world_clone = world.clone();
-        let loading_chunks_clone = loading_chunks.clone();
-        let unloading_chunks_clone = unloading_chunks;
-
-        if let Some(server) = world.server.upgrade() {
-            server.spawn_task(async move {
-                level.mark_chunks_as_newly_watched(&loading_chunks_clone);
-                let mut chunks_to_clean = level.mark_chunks_as_not_watched(&unloading_chunks_clone);
-                world_clone.retain_active_raid_entity_chunks(&mut chunks_to_clean);
-
-                if !chunks_to_clean.is_empty() {
-                    world_clone
-                        .remove_entities_in_chunks(&chunks_to_clean)
-                        .await;
-                    world_clone.level.clean_entity_chunks(&chunks_to_clean);
-                }
-            });
-        }
-    }
+    schedule_chunk_cleanup(&world, chunks_to_clean);
 
     if !loading_chunks.is_empty() {
         world.spawn_world_entity_chunks(player.clone(), loading_chunks);
+    }
+}
+
+pub(crate) fn schedule_chunk_cleanup(world: &Arc<World>, chunks_to_clean: Vec<Vector2<i32>>) {
+    if !chunks_to_clean.is_empty()
+        && let Some(server) = world.server.upgrade()
+    {
+        let world = world.clone();
+        server.spawn_task(async move {
+            clean_unwatched_chunks(&world, chunks_to_clean).await;
+        });
+    }
+}
+
+pub(crate) async fn clean_unwatched_chunks(world: &Arc<World>, mut chunks: Vec<Vector2<i32>>) {
+    world.retain_active_raid_entity_chunks(&mut chunks);
+    if !chunks.is_empty() {
+        world.remove_entities_in_chunks(&chunks).await;
+        world.level.clean_entity_chunks(&chunks);
     }
 }

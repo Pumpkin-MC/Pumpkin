@@ -1,7 +1,8 @@
 use pumpkin_data::attributes::Attributes;
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::cancellable;
 
 use crate::entity::attributes::ModifierOperation;
+use crate::plugin::Payload;
 
 /// What changes on the attribute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,8 +55,9 @@ pub enum AttributeMobCause {
 ///
 /// Cancelling keeps the attribute as it is. `value` is the new base value, or the
 /// modifier's amount; it may be changed for `SetBase` and `AddModifier`.
+// TODO: derive `Event` to give it to Wasm plugins, once the API compiler maps its types.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(Clone)]
 pub struct EntityAttributeChangeEvent {
     /// The ID of the entity.
     pub entity_id: i32,
@@ -70,6 +72,24 @@ pub struct EntityAttributeChangeEvent {
     pub operation: Option<ModifierOperation>,
     /// The base value before, or the amount of the modifier being replaced or removed.
     pub old_value: Option<f64>,
+}
+
+impl Payload for EntityAttributeChangeEvent {
+    fn get_name_static() -> &'static str {
+        "EntityAttributeChangeEvent"
+    }
+
+    fn get_name(&self) -> &'static str {
+        Self::get_name_static()
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
 }
 
 impl EntityAttributeChangeEvent {

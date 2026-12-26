@@ -12,19 +12,7 @@ pub const PUMPKIN_MARKET_PUBLIC_KEY_URL: &str =
 
 static MARKET_PUBLIC_KEY_CACHE: Mutex<Option<String>> = Mutex::new(None);
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct PumpkinMetadata {
-    pub marketplace_url: String,
-    pub plugin_id: i64,
-    pub plugin_name: String,
-    pub version: String,
-    pub dev_id: i64,
-    pub dev_name: String,
-    pub is_paid: bool,
-    pub user_id: i64,
-    pub license_key: Option<String>,
-    pub issued_at: String,
-}
+pub use pumpkin_plugin_host::context::MarketplaceMetadata as PumpkinMetadata;
 
 /// Standard W3C Wasm-Sign signature envelope structure
 #[derive(Debug, Serialize, Deserialize, Clone)]

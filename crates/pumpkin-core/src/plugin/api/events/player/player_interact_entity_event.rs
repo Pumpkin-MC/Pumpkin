@@ -15,20 +15,25 @@ use super::PlayerEvent;
 /// It can be cancelled to prevent the default interaction behavior.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerInteractEntityEvent {
     /// The player who performed the interaction.
     pub player: Arc<Player>,
 
     /// The entity that was interacted with.
+    #[event(writable)]
     pub target: Arc<dyn EntityBase>,
 
     /// The type of interaction (Interact, Attack, or `InteractAt`).
+    #[event(writable)]
     pub action: ActionType,
 
     /// The position on the entity that was clicked (only for `InteractAt`).
+    #[event(hidden = "none")]
     pub target_position: Option<Vector3<f64>>,
 
     /// Whether the player was sneaking during the interaction.
+    #[event(writable)]
     pub sneaking: bool,
 }
 

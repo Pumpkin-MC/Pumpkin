@@ -2,7 +2,9 @@ use crate::block::blocks::beehive::BeehiveBlock;
 use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
+use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
+use crate::block::entities::potent_sulfur::PotentSulfurBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
@@ -443,7 +445,7 @@ pub struct World {
     /// Moving blocks, for their tick order and collisions.
     pub(crate) moving_blocks: redstone::moving_blocks::MovingBlocks,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
-    wet_vein_retries: crossbeam::queue::SegQueue<ChunkPos>,
+    generation_retries: crossbeam::queue::SegQueue<ChunkPos>,
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Persistent custom data for block entities at specific positions
@@ -476,6 +478,7 @@ struct BlockChange {
 fn detach_before_callbacks(old: &Block, new: &Block) -> bool {
     old == &Block::CREAKING_HEART
         || old == &Block::SCULK_SHRIEKER
+        || old == &Block::DECORATED_POT
         // A moving block must not be saved without its entity.
         || old == &Block::MOVING_PISTON
         || (old.has_block_entity() && old.block_entity_type == new.block_entity_type)
@@ -637,7 +640,7 @@ impl World {
             ticking_block_entities: DashMap::default(),
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
-            wet_vein_retries: crossbeam::queue::SegQueue::new(),
+            generation_retries: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::default(),
             encoded_chunk_cache: DashMap::new(),
@@ -645,8 +648,8 @@ impl World {
         }
     }
 
-    fn finish_sculk_veins(self: &Arc<Self>, loaded: &FxHashSet<ChunkPos>) {
-        if loaded.is_empty() && self.wet_vein_retries.is_empty() {
+    fn finish_generated_blocks(self: &Arc<Self>, loaded: &FxHashSet<ChunkPos>) {
+        if loaded.is_empty() && self.generation_retries.is_empty() {
             return;
         }
         let Some(water) = self.block_registry.get_pumpkin_fluid(Fluid::WATER.id) else {
@@ -654,7 +657,7 @@ impl World {
         };
         let mut owners = FxHashSet::default();
         // Drain before processing, so a competing writer costs at most one retry per tick.
-        while let Some(owner) = self.wet_vein_retries.pop() {
+        while let Some(owner) = self.generation_retries.pop() {
             owners.insert(owner);
         }
         for pos in loaded {
@@ -666,6 +669,7 @@ impl World {
         }
         for owner in owners {
             if let Some(chunk) = self.level.read_chunk_sync(&owner, Arc::clone) {
+                self.post_process_generation(&chunk);
                 self.finish_chunk_veins(&chunk, |pos| {
                     water.on_scheduled_tick(self, &Fluid::WATER, &pos);
                 });
@@ -689,7 +693,8 @@ impl World {
         }
         let Some(_owner) = self.level.reserve_vein_owner(chunk) else {
             // Another flow may be using this owner as its outlet.
-            self.wet_vein_retries.push(ChunkPos::new(chunk.x, chunk.z));
+            self.generation_retries
+                .push(ChunkPos::new(chunk.x, chunk.z));
             return;
         };
         let (mut pending, mut ticked) = {
@@ -850,7 +855,7 @@ impl World {
             })
         };
         let Some(residual) = self.tick_vein_water(pos, initial, &region, ticked, tick_water) else {
-            self.wet_vein_retries.push(pos.chunk_position());
+            self.generation_retries.push(pos.chunk_position());
             return false;
         };
         if !still_loaded() {
@@ -898,7 +903,7 @@ impl World {
                 )
                 .is_none()
         {
-            self.wet_vein_retries.push(pos.chunk_position());
+            self.generation_retries.push(pos.chunk_position());
             return false;
         }
         if !still_loaded() {
@@ -1047,7 +1052,7 @@ impl World {
 
         // A newly loaded neighbor can unblock a pending fluid tick even outside
         // simulation distance. No tracker or chunk guard may span fluid callbacks.
-        self.finish_sculk_veins(&loaded_for_poi);
+        self.finish_generated_blocks(&loaded_for_poi);
         for pos in forced_chunks {
             if !self.level.is_chunk_loaded(&pos)
                 || self
@@ -1731,13 +1736,19 @@ impl World {
         self.encoded_chunk_cache.clear();
         // Vanilla `ServerPlayer.pushEntities`: one player after another, not while frozen
         if server.tick_rate_manager.runs_normally() {
-            for player in players.iter() {
+            for player in players
+                .iter()
+                .filter(|player| !player.client.spawn_pending())
+            {
                 player.push_entities();
             }
         }
         // One player after another, before entities move, like vanilla `doTick` after the
         // level tick
-        for player in players.iter() {
+        for player in players
+            .iter()
+            .filter(|player| !player.client.spawn_pending())
+        {
             touch_entities(self, player);
         }
         let player_elapsed = t_players.elapsed();
@@ -1904,7 +1915,7 @@ impl World {
         if self.moving_blocks.is_empty() {
             ticking_block_entities.par_chunks(16).for_each(|batch| {
                 for be in batch {
-                    if be.game_event_listener().is_none() {
+                    if !be.requires_serial_tick() {
                         be.tick(self);
                     }
                 }
@@ -1915,7 +1926,7 @@ impl World {
                 .partition(|be| MovingBlocks::is_moving_block(be.as_ref()));
             other_block_entities.par_chunks(16).for_each(|batch| {
                 for be in batch {
-                    if be.game_event_listener().is_none() {
+                    if !be.requires_serial_tick() {
                         be.tick(self);
                     }
                 }
@@ -1924,7 +1935,7 @@ impl World {
             self.moving_blocks.tick(self, moving_blocks);
         }
         for be in &ticking_block_entities {
-            if be.game_event_listener().is_some() {
+            if be.requires_serial_tick() {
                 be.tick(self);
             }
         }
@@ -3041,6 +3052,19 @@ impl World {
         let mut event = PlayerJoinEvent::new(player.clone(), msg_comp);
         event = server.plugin_manager.fire(server, event).await;
 
+        if let Some(client) = player.client.java()
+            && player.client.spawn_pending()
+        {
+            use crate::net::java::JoinEventState;
+            // End-of-hook changes must persist even if the hook disconnected the player.
+            client.join_event.store(JoinEventState::Finished);
+            if client.is_closed() || server.stop_token.is_cancelled() {
+                return;
+            }
+            if !event.cancelled {
+                client.join_event.store(JoinEventState::Announced);
+            }
+        }
         if !event.cancelled {
             server.broadcast_editioned(
                 &CSystemChatMessage::new(&event.join_message, false),
@@ -3060,7 +3084,7 @@ impl World {
         base_config: &BasicConfiguration,
         player: &Arc<Player>,
         server: &Arc<Server>,
-    ) {
+    ) -> bool {
         let dimensions: Vec<ResourceLocation> = server
             .dimensions
             .iter()
@@ -3076,8 +3100,11 @@ impl World {
         );
 
         let Some(client) = player.client.java() else {
-            return;
+            return false;
         };
+        if client.is_closed() || server.stop_token.is_cancelled() {
+            return false;
+        }
         let last_death_location = player
             .last_death_location
             .lock()
@@ -3187,7 +3214,10 @@ impl World {
             let info = &self.level_info.load();
             let spawn_position = Vector2::new(info.spawn_x, info.spawn_z);
             let chunk_pos = Vector2::new(info.spawn_x >> 4, info.spawn_z >> 4);
-            self.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
+            tokio::select! {
+                () = client.await_close_interrupt() => return false,
+                () = self.level.get_or_fetch_chunk(chunk_pos, |_| ()) => {}
+            }
             let pos_y = self.spawn_y_at(spawn_position, info.spawn_y);
 
             let position = Vector3::new(
@@ -3202,9 +3232,15 @@ impl World {
         player.living_entity.entity.set_pos(position);
         player.living_entity.entity.set_rotation(yaw, pitch);
         player.living_entity.entity.last_pos.store(position);
+        if client.is_closed() || server.stop_token.is_cancelled() {
+            return false;
+        }
         chunker::update_position(player);
-        if !self.send_center_chunk(player).await {
-            return;
+        if !self.send_center_chunk(player).await
+            || client.is_closed()
+            || server.stop_token.is_cancelled()
+        {
+            return false;
         }
 
         debug!("Sending player teleport to {}", player.gameprofile.name);
@@ -3422,7 +3458,11 @@ impl World {
                 java_client.send_packet_now(data).await;
             }
         }
+        if client.is_closed() || server.stop_token.is_cancelled() {
+            return false;
+        }
         self.announce_player_join(player, server).await;
+        !client.is_closed() && !server.stop_token.is_cancelled()
     }
 
     fn send_player_equipment(&self, from: &Player) {
@@ -4255,7 +4295,10 @@ impl World {
                 if let Some(server) = self.server.upgrade() {
                     event = server.plugin_manager.fire(&server, event).await;
 
-                    if !event.cancelled {
+                    let announced = player.client.java().is_some_and(|client| {
+                        client.join_event.load() == crate::net::java::JoinEventState::Announced
+                    });
+                    if !event.cancelled && (!player.client.spawn_pending() || announced) {
                         for recipient in server
                             .player_list()
                             .iter()
@@ -5332,23 +5375,23 @@ impl World {
         false
     }
 
-    fn player_will_destroy(
+    fn will_destroy(
         self: &Arc<Self>,
         position: &BlockPos,
-        broken_block: &'static Block,
         broken_block_state: &'static BlockState,
         cause: Option<&Arc<Player>>,
+        breaker: Option<&dyn EntityBase>,
         mining: bool,
     ) -> Option<&'static BlockState> {
+        // Both tool and projectile shattering must wait for the break veto.
         let broken_block_state =
-            crate::block::blocks::decorated_pot::DecoratedPotBlock::player_will_destroy(
+            crate::block::blocks::decorated_pot::DecoratedPotBlock::will_destroy(
                 self,
                 position,
-                broken_block,
                 broken_block_state,
                 cause,
-            );
-
+                breaker,
+            )?;
         // Block.playerWillDestroy runs after the break veto and before removal.
         if let Some(player) = cause.filter(|_| mining) {
             self.emit_game_event_with_context(
@@ -5384,22 +5427,14 @@ impl World {
         }
 
         let mut flags = flags;
-        let heart = if broken_block == &Block::CREAKING_HEART {
-            match self.get_block_entity_if_chunk_loaded(position) {
-                BlockEntityLookup::Loaded(heart) => heart,
-                BlockEntityLookup::Unloaded => return None,
-            }
-        } else {
-            None
-        };
         let state_id = broken_block_state.id;
-        let experience =
+        let (experience, heart) =
             self.fire_block_break_event(position, broken_block, state_id, cause, &mut flags)?;
-        let state = self.player_will_destroy(
+        let state = self.will_destroy(
             position,
-            broken_block,
             broken_block_state,
             cause,
+            breaker,
             mining_tool.is_some(),
         )?;
         let infested = broken_block.id.host_by_infested().is_some();
@@ -5420,10 +5455,10 @@ impl World {
             return None;
         }
         // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
-        let rolled = (infested && cause.is_none() && drops)
+        let guarded_pot = broken_block == &Block::DECORATED_POT && expected.is_some();
+        let rolled = ((infested || guarded_pot) && cause.is_none() && drops)
             .then(|| crate::block::roll_loot(self, broken_block, &params));
-        let block_entity = cause
-            .filter(|player| !player.is_creative())
+        let block_entity = player
             .filter(|_| broken_block != &Block::CREAKING_HEART && broken_block.has_block_entity())
             .and_then(|player| {
                 self.get_block_entity(position)
@@ -5443,9 +5478,9 @@ impl World {
         } else {
             None
         };
-        let committed = if let Some(expected) = expected.filter(|_| removed.is_none()) {
-            let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
-            let previous = self.write_block_state_if(position, replacement, |id| id == expected)?;
+        let committed = if expected.is_some() && removed.is_none() {
+            let replacement = Fluid::fluid_state_of(state.id).1.block_state_id;
+            let previous = self.write_block_state_if(position, replacement, |id| id == state.id)?;
             Some((previous, replacement))
         } else {
             None
@@ -5457,9 +5492,12 @@ impl World {
             None
         };
         let pending = (removed.is_none() && committed.is_none()).then_some(state.id);
+        let outgoing = committed
+            .as_ref()
+            .and_then(|(change, _)| change.outgoing_entity.as_deref());
         if drops
             && creative_beehive_drop.is_none()
-            && !self.drop_break_loot(position, broken_block, &params, rolled, pending)
+            && !self.drop_break_loot(position, broken_block, &params, rolled, pending, outgoing)
         {
             return None;
         }
@@ -5523,9 +5561,24 @@ impl World {
         params: &loot::LootContextParameters,
         rolled: Option<Vec<ItemStack>>,
         pending: Option<BlockStateId>,
+        outgoing: Option<&dyn BlockEntity>,
     ) -> bool {
         let items = rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, params));
-        crate::block::drop_rolled_loot(self, broken_block, position, true, params, items);
+        if broken_block == &Block::DECORATED_POT && outgoing.is_some() {
+            // The committed write already detached the pot that owns the decorations.
+            for stack in crate::block::finish_loot_with_entity(
+                self,
+                broken_block,
+                position,
+                params.tool.as_ref(),
+                items,
+                outgoing,
+            ) {
+                self.drop_stack(position, stack);
+            }
+        } else {
+            crate::block::drop_rolled_loot(self, broken_block, position, true, params, items);
+        }
         pending.is_none_or(|state| self.get_block_state_id(position) == state)
     }
 
@@ -5599,7 +5652,18 @@ impl World {
         state: BlockStateId,
         cause: Option<&Arc<Player>>,
         flags: &mut BlockFlags,
-    ) -> Option<u32> {
+    ) -> Option<(u32, Option<Arc<dyn BlockEntity>>)> {
+        let heart = if broken_block == &Block::CREAKING_HEART {
+            match self.get_block_entity_if_chunk_loaded(position) {
+                BlockEntityLookup::Loaded(heart) => heart,
+                BlockEntityLookup::Unloaded => return None,
+            }
+        } else {
+            None
+        };
+        let original_pot = (broken_block == &Block::DECORATED_POT && cause.is_none())
+            .then(|| self.get_block_entity(position))
+            .flatten();
         if flags.contains(BlockFlags::SKIP_DROPS)
             && cause.is_some_and(|p| p.gamemode.load() == pumpkin_util::GameMode::Creative)
             && (self
@@ -5630,6 +5694,11 @@ impl World {
         // handlers may also replace the block or move the player
         if event.cancelled
             || self.get_block_state_id(position) != state
+            || original_pot.is_some_and(|original| {
+                !self
+                    .get_live_block_entity(position)
+                    .is_some_and(|live| Arc::ptr_eq(&original, &live))
+            })
             || cause.is_some_and(|player| !Arc::ptr_eq(&player.world(), self))
         {
             return None;
@@ -5639,7 +5708,7 @@ impl World {
         } else {
             flags.insert(BlockFlags::SKIP_DROPS);
         }
-        Some(event.exp)
+        Some((event.exp, heart))
     }
 
     fn destroy_particles_event(block: &Block) -> WorldEvent {
@@ -6146,6 +6215,9 @@ impl World {
         let reloaded = if let Some(beacon) = existing.as_any().downcast_ref::<BeaconBlockEntity>() {
             beacon.load_additional(&load_nbt);
             existing.clone()
+        } else if let Some(sulfur) = existing.as_any().downcast_ref::<PotentSulfurBlockEntity>() {
+            sulfur.load_additional(&load_nbt);
+            existing.clone()
         } else if let Some(command) = existing.as_any().downcast_ref::<CommandBlockEntity>() {
             // A running command can edit its own block and still has to report its result.
             let was_auto = command.auto.load(Ordering::Relaxed);
@@ -6155,6 +6227,9 @@ impl World {
             );
             existing.clone()
         } else {
+            if let Some(pot) = existing.as_any().downcast_ref::<DecoratedPotBlockEntity>() {
+                pot.exclude_active_roll(&mut load_nbt);
+            }
             block_entity_from_nbt(&load_nbt)?
         };
 
@@ -7215,6 +7290,10 @@ impl World {
 }
 
 impl BlockAccessor for World {
+    fn moving_piston_collision_shapes(&self, pos: &BlockPos) -> Vec<BoundingBox> {
+        Self::moving_piston_collision_shapes(self, pos)
+    }
+
     fn get_block(&self, position: &BlockPos) -> &'static Block {
         self.get_block_state_id_if_loaded(position)
             .map_or(&Block::AIR, Block::from_state_id)

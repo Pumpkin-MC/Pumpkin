@@ -6,6 +6,7 @@ use uuid::Uuid;
 /// An event that occurs synchronously when a player pre-logins.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerPreLoginEvent {
     /// The player username.
     pub player_name: String,
@@ -17,5 +18,6 @@ pub struct PlayerPreLoginEvent {
     pub ip_address: SocketAddr,
 
     /// The kick message if rejected.
+    #[event(writable)]
     pub kick_message: TextComponent,
 }
