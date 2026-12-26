@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 pumpkin-nbt.workspace = true
+pumpkin-scheduler.workspace = true
 pumpkin-util.workspace = true
 pumpkin-config.workspace = true
 pumpkin-data = { workspace = true, features = ["default"] }
@@ -19,6 +20,7 @@ bytes.workspace = true
 
 tokio = { workspace = true, features = [
     "macros",
+    "rt-multi-thread",
     "sync",
     "fs",
     "io-util",
@@ -54,6 +56,7 @@ rustc-hash.workspace = true
 slotmap.workspace = true
 
 [dev-dependencies]
+futures = { workspace = true, features = ["executor"] }
 tempfile.workspace = true
 criterion = { workspace = true, features = ["html_reports", "async_tokio"] }
 
