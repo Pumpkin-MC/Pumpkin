@@ -1,13 +1,12 @@
 use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashSet};
 use std::sync::{Arc, Mutex, Weak, atomic::Ordering as AtomicOrdering};
 
 use crate::plugin::WasmPlugin;
-use crate::pumpkin::plugin::scheduler;
-use crate::state::PluginHostState;
-use pumpkin_core::server::Server;
-use std::collections::{BinaryHeap, HashSet};
-
 use crate::runtime::guest_exports;
+use pumpkin_core::server::Server;
+use pumpkin_plugin_host::scheduler::TaskOwner;
+
 pub type TaskId = u32;
 
 pub struct ScheduledTask {
@@ -248,52 +247,35 @@ fn run_task(server: &Arc<Server>, task: &ScheduledTask) {
     });
 }
 
-impl scheduler::Host for PluginHostState {
-    fn schedule_delayed_task(&mut self, handler_id: u32, delay: u64) -> wasmtime::Result<u32> {
-        let plugin = self
-            .plugin
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| wasmtime::Error::msg("Plugin not found"))?;
-        let server = self
-            .server
-            .as_ref()
-            .ok_or_else(|| wasmtime::Error::msg("Server not found"))?;
-        let tick_count = server.tick_count.load(AtomicOrdering::Relaxed) as u64;
-        let task_scheduler = Arc::clone(&plugin.task_scheduler);
-        let task_id = task_scheduler.schedule_delayed_task(plugin, handler_id, delay, tick_count);
-        Ok(task_id)
+impl TaskOwner for WasmPlugin {
+    fn schedule_delayed_task(
+        self: Arc<Self>,
+        handler_id: u32,
+        delay_ticks: u64,
+        current_tick: u64,
+    ) -> u32 {
+        let task_scheduler = Arc::clone(&self.task_scheduler);
+        task_scheduler.schedule_delayed_task(self, handler_id, delay_ticks, current_tick)
     }
 
     fn schedule_repeating_task(
-        &mut self,
+        self: Arc<Self>,
         handler_id: u32,
-        delay: u64,
-        period: u64,
-    ) -> wasmtime::Result<u32> {
-        let plugin = self
-            .plugin
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| wasmtime::Error::msg("Plugin not found"))?;
-        let server = self
-            .server
-            .as_ref()
-            .ok_or_else(|| wasmtime::Error::msg("Server not found"))?;
-        let tick_count = server.tick_count.load(AtomicOrdering::Relaxed) as u64;
-        let task_scheduler = Arc::clone(&plugin.task_scheduler);
-        let task_id =
-            task_scheduler.schedule_repeating_task(plugin, handler_id, delay, period, tick_count);
-        Ok(task_id)
+        delay_ticks: u64,
+        period_ticks: u64,
+        current_tick: u64,
+    ) -> u32 {
+        let task_scheduler = Arc::clone(&self.task_scheduler);
+        task_scheduler.schedule_repeating_task(
+            self,
+            handler_id,
+            delay_ticks,
+            period_ticks,
+            current_tick,
+        )
     }
 
-    fn cancel_task(&mut self, task_id: u32) -> wasmtime::Result<()> {
-        let plugin = self
-            .plugin
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| wasmtime::Error::msg("Plugin not found"))?;
-        plugin.task_scheduler.cancel_task(task_id);
-        Ok(())
+    fn cancel_task(&self, task_id: u32) {
+        self.task_scheduler.cancel_task(task_id);
     }
 }

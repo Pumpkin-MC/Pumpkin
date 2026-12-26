@@ -3,6 +3,7 @@ use pumpkin_macros::{Event, cancellable};
 /// An event that occurs when two item entities merge.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct ItemMergeEvent {
     /// The ID of the primary item entity.
     pub entity_id: i32,

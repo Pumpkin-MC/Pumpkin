@@ -7,6 +7,7 @@ use crate::entity::player::Player;
 /// An event that occurs when a player leashes an entity.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PlayerLeashEntityEvent {
     /// The player leashing the entity.
     pub player: Arc<Player>,

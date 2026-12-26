@@ -1,17 +1,17 @@
 @since(version = 0.1.0)
 interface event {
-    use common.{block-pos, game-mode, hand, position, click-type};
-    use item-stack.{item-stack};
-    use enchantments.{enchantment};
+    use bedrock-packets.{clientbound-packet as bedrock-clientbound-packet, serverbound-packet as bedrock-serverbound-packet};
+    use common.{block-pos, click-type, game-mode, hand, position};
     use damage-types.{damage-type};
-    use screens.{screen};
-    use player.{player, java-minecraft-version, bedrock-minecraft-version};
-    use text.{text-component};
-    use %world.{%world, block-direction};
-    use java-packets.{serverbound-packet as java-serverbound-packet, clientbound-packet as java-clientbound-packet};
-    use bedrock-packets.{serverbound-packet as bedrock-serverbound-packet, clientbound-packet as bedrock-clientbound-packet};
-    use uuid.{uuid};
+    use enchantments.{enchantment};
+    use item-stack.{item-stack};
     use java-dialogs.{dialog};
+    use java-packets.{clientbound-packet as java-clientbound-packet, serverbound-packet as java-serverbound-packet};
+    use player.{bedrock-minecraft-version, java-minecraft-version, player};
+    use screens.{screen};
+    use text.{text-component};
+    use uuid.{uuid};
+    use %world.{%world, block-direction};
 
     variant serverbound-packet {
         java(java-serverbound-packet),
@@ -33,59 +33,66 @@ interface event {
         lowest,
     }
 
-    record player-join-event {
-        player: player,
-        join-message: text-component,
-        cancelled: bool
+    enum player-fish-state {
+        fishing,
+        caught-fish,
+        caught-entity,
+        in-ground,
+        failed-attempt,
+        reel-in,
+        bite,
     }
 
-    record player-leave-event {
-        player: player,
-        leave-message: text-component,
-        cancelled: bool
+    enum entity-interaction-action {
+        interact,
+        attack,
+        interact-at,
     }
 
-    /// A transfer request that a blocking handler can cancel or redirect.
-    record player-transfer-event {
-        player: player,
+    enum interact-action {
+        left-click-block,
+        left-click-air,
+        right-click-air,
+        right-click-block,
+    }
+
+    record server-list-ping-address {
         host: string,
-        port: u16,
-        cancelled: bool
+        port: u16
     }
 
-    record player-login-event {
-        player: player,
-        kick-message: text-component,
-        cancelled: bool
+    enum server-load-type {
+        startup,
+        reload,
     }
 
-    record player-chat-event {
-        player: player,
-        message: string,
-        recipients: list<player>,
-        signature: option<list<u8>>,
-        cancelled: bool
+    /// A packet already in the client's format.
+    record raw-packet {
+        packet-id: s32,
+        payload: list<u8>,
     }
 
-    /// Fired when the list of available server commands is sent to a player.
-    /// Blocking handlers may remove entries from `commands` to hide them from
-    /// the client's command graph; added entries are ignored.
-    record player-command-send-event {
-        player: player,
-        commands: list<string>,
+    enum java-connection-state {
+        handshake,
+        status,
+        login,
+        config,
+        play,
     }
 
-    record player-permission-check-event {
-        player: player,
-        permission: string,
-        permission-result: bool
-    }
-
-    record player-move-event {
-        player: player,
-        from-position: position,
-        to-position: position,
-        cancelled: bool
+    enum target-reason {
+        closest-player,
+        closest-entity,
+        random-target,
+        target-attacked-entity,
+        target-attacked-nearby-entity,
+        target-attacked-owner,
+        owner-attacked-target,
+        pig-zombie-target,
+        angry,
+        forgot-target,
+        fleeing,
+        unknown,
     }
 
     /// Why a player is teleported.
@@ -104,185 +111,447 @@ interface event {
         unknown,
     }
 
-    record player-teleport-event {
+    record enchantment-offer {
+        cost: s32,
+        enchantment-id: s32,
+        enchantment-level: s32
+    }
+
+    record enchantment-value {
+        enchantment: enchantment,
+        level: u32
+    }
+
+    /// An event that occurs when a player is spawned and joined the game.
+    ///
+    /// This event contains information about the player joining and a message to display upon joining.
+    record player-join-event {
+        /// The player who is joining the game.
         player: player,
+        /// The message to display when the player joins.
+        join-message: text-component,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player leaves the game.
+    ///
+    /// This event contains information about the player leaving and a message to display upon leaving.
+    record player-leave-event {
+        /// The player who is leaving the game.
+        player: player,
+        /// The message to display when the player leaves.
+        leave-message: text-component,
+        cancelled: bool
+    }
+
+    /// A transfer request that a blocking handler can cancel or redirect.
+    record player-transfer-event {
+        player: player,
+        host: string,
+        port: u16,
+        cancelled: bool
+    }
+
+    /// An event that occurs before a player joins the game.
+    ///
+    /// If the event is cancelled, the player will be kicked from the server.
+    ///
+    /// This event contains information about the player joining and has the option to set a kick message.
+    record player-login-event {
+        /// The player who is joining the game.
+        player: player,
+        /// The kick message to display if the event is cancelled.
+        kick-message: text-component,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player sends a chat message.
+    ///
+    /// This event contains information about the sender, message, and recipients.
+    record player-chat-event {
+        /// The player who sent the message.
+        player: player,
+        /// The message being sent.
+        message: string,
+        /// The recipients of the message. If empty, the message is broadcasted to all players.
+        recipients: list<player>,
+        /// The optional 256-byte cryptographic signature of the message.
+        signature: option<list<u8>>,
+        cancelled: bool
+    }
+
+    /// Fired when the list of available server commands is sent to a player.
+    ///
+    /// Blocking handlers may remove entries from `commands` to hide them from the
+    /// client's command graph; added entries are ignored.
+    record player-command-send-event {
+        player: player,
+        commands: list<string>
+    }
+
+    record player-permission-check-event {
+        player: player,
+        permission: string,
+        permission-result: bool
+    }
+
+    /// An event that occurs when a player moves.
+    ///
+    /// If the event is cancelled, the player will not be allowed to move.
+    ///
+    /// This event contains information about the player, the position from which the player moved, and the position to which the player moved.
+    record player-move-event {
+        /// The player who moved.
+        player: player,
+        /// The position from which the player moved.
         from-position: position,
+        /// The position to which the player moved.
+        to-position: position,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player teleports.
+    ///
+    /// If the event is cancelled, the teleportation will not happen.
+    ///
+    /// This event contains information about the player, the position from which the player teleported, and the position to which the player teleported.
+    record player-teleport-event {
+        /// The player who teleported.
+        player: player,
+        /// The position from which the player teleported.
+        from-position: position,
+        /// The position to which the player teleported.
         to-position: position,
         cancelled: bool
     }
 
     record teleport-details {
-        /// The yaw the player ends up with; none keeps the player's own view.
+        /// The yaw the player ends up with. `None` keeps the player's own view.
         yaw: option<f32>,
-        /// The pitch the player ends up with; none keeps the player's own view.
+        /// The pitch the player ends up with. `None` keeps the player's own view.
         pitch: option<f32>,
+        /// Why the player is teleported.
         cause: teleport-cause
     }
 
+    /// An event that occurs when a player gets teleported to another world.
+    ///
+    /// `new_world` and the position/yaw/pitch fields are mutable; when not
+    /// cancelled the modified values are applied as-is to the transfer and the
+    /// following [`PlayerRespawnEvent`](super::player_respawn::PlayerRespawnEvent).
+    /// Cancelling drops the whole event: the world stays unchanged and any edits
+    /// are dropped, with the respawn using the values resolved before the event
+    /// fired. To keep the player in the current world at a chosen position, don't
+    /// cancel — set `new_world` to `previous_world` (matching UUID) and override
+    /// the position/yaw/pitch fields; the transfer is skipped but those values
+    /// take effect. When redirecting to a different world, set position/yaw/pitch
+    /// valid for it.
+    ///
+    /// On a cross-dimension respawn this fires before the non-cancellable
+    /// [`PlayerRespawnEvent`](super::player_respawn::PlayerRespawnEvent), which
+    /// then observes the resolved world.
     record player-change-world-event {
+        /// The player who is teleporting to another world.
         player: player,
+        /// The previous world the player was in.
         previous-world: %world,
+        /// The new world the player is in.
         new-world: %world,
+        /// The position the player is teleported to.
         position: position,
+        /// The yaw of the player after teleportation.
         yaw: f32,
+        /// The pitch of the player after teleportation.
         pitch: f32,
         cancelled: bool
     }
 
+    /// An event that occurs when a player respawns.
+    ///
+    /// This is a notification fired once a respawn destination (world, position and
+    /// rotation) has been determined. It is not cancellable.
+    ///
+    /// On a cross-dimension respawn the cancellable
+    /// [`PlayerChangeWorldEvent`](super::player_change_world::PlayerChangeWorldEvent)
+    /// fires first, before the world transfer; this event fires after the transfer
+    /// and reflects the world the player actually ended up in — including
+    /// `PlayerChangeWorldEvent` redirects and the no-op fallback (player stays in
+    /// the previous world) when that event is cancelled. See that event's docs for
+    /// the mutation-vs-cancellation semantics; in particular, edits made by a
+    /// cancelled `PlayerChangeWorldEvent` do not carry over here.
     record player-respawn-event {
+        /// The player who respawned.
         player: player,
+        /// The world the player respawned from (where they died).
         previous-world: %world,
+        /// The world the player respawned into.
         respawned-world: %world,
+        /// The position the player respawned at.
         position: position,
+        /// The yaw the player respawned with.
         yaw: f32,
+        /// The pitch the player respawned with.
         pitch: f32,
+        /// Whether the player kept their data (`true` when respawning while still
+        /// alive, e.g. when leaving the End).
         alive: bool
     }
 
+    /// An event that occurs when a player gains experience points.
     record player-exp-change-event {
+        /// The player gaining experience.
         player: player,
+        /// The amount of experience to add.
         amount: s32
     }
 
+    /// An event that occurs when a player changes their held hotbar slot.
     record player-item-held-event {
+        /// The player who changed the held slot.
         player: player,
+        /// The previous hotbar slot.
         previous-slot: u8,
+        /// The new hotbar slot.
         new-slot: u8,
         cancelled: bool
     }
 
+    /// An event that occurs when a player changes their main hand.
     record player-changed-main-hand-event {
+        /// The player whose main hand changed.
         player: player,
+        /// The player's new main hand.
         main-hand: hand
     }
 
+    /// An event that occurs when a player changes gamemode.
+    ///
+    /// This event contains information about
     record player-gamemode-change-event {
+        /// The player whose gamemode is changing.
         player: player,
+        /// The previous gamemode of the player.
         previous-gamemode: game-mode,
+        /// The new gamemode of the player.
         new-gamemode: game-mode,
         cancelled: bool
     }
 
+    /// An event that occurs when a player sends a custom payload packet.
     record player-custom-payload-event {
+        /// The player who sent the custom payload.
         player: player,
+        /// The payload channel identifier (e.g. `voicechat:request_secret`).
         channel: string,
+        /// The raw payload data.
         data: list<u8>
     }
 
-    enum player-fish-state {
-        fishing,
-        caught-fish,
-        caught-entity,
-        in-ground,
-        failed-attempt,
-        reel-in,
-        bite,
-    }
-
+    /// An event that occurs when a player fishes.
     record player-fish-event {
+        /// The player who is fishing.
         player: player,
+        /// The UUID of the caught entity, if any.
         caught-uuid: option<uuid>,
+        /// The caught entity type (registry key).
         caught-type: string,
+        /// The UUID of the fishing hook.
         hook-uuid: uuid,
+        /// The fish event state.
         state: player-fish-state,
+        /// The hand used for fishing.
         hand: hand,
+        /// Experience to drop.
         exp-to-drop: s32,
         cancelled: bool
     }
 
+    /// An event that occurs when a player's egg hits something.
     record player-egg-throw-event {
+        /// The player who threw the egg.
         player: player,
+        /// The UUID of the egg entity.
         egg-uuid: uuid,
+        /// Whether the egg should hatch.
         hatching: bool,
+        /// The number of entities that should hatch.
         num-hatches: u8,
+        /// The entity type that should hatch.
         hatching-type: string,
         cancelled: bool
     }
 
-    enum entity-interaction-action {
-        interact,
-        attack,
-        interact-at,
-    }
-
-    enum interact-action {
-        left-click-block,
-        left-click-air,
-        right-click-air,
-        right-click-block,
-    }
-
-    record player-interact-event {
-        player: player,
-        action: interact-action,
-        clicked-pos: option<block-pos>,
-        clicked-face: option<block-direction>,
-        hand: hand,
-        block: string,
-        cancelled: bool
-    }
-
-    record player-toggle-sneak-event {
-        player: player,
-        is-sneaking: bool,
-        cancelled: bool
-    }
-
-    record player-toggle-flight-event {
-        player: player,
-        is-flying: bool,
-        cancelled: bool
-    }
-
-    record player-toggle-sprint-event {
-        player: player,
-        is-sprinting: bool,
-        cancelled: bool
-    }
-
+    /// Event that is triggered when a player interacts with an entity that was not found in the world.
+    ///
+    /// This can occur when the target entity has been removed or is otherwise unknown to the server.
+    /// It can be cancelled to prevent the default behavior (e.g., kicking the player).
     record player-interact-unknown-entity-event {
+        /// The player who performed the interaction.
         player: player,
+        /// The entity ID that was targeted.
         entity-id: s32,
+        /// The type of interaction (Interact, Attack, or `InteractAt`).
         action: entity-interaction-action,
         cancelled: bool
     }
 
-    record inventory-click-event {
+    /// Event that is triggered when a player interacts with an entity.
+    ///
+    /// This event is fired for all entity interaction types: interact (right-click),
+    /// attack (left-click), and interact-at (right-click at specific position).
+    /// It can be cancelled to prevent the default interaction behavior.
+    record player-interact-entity-event {
+        /// The player who performed the interaction.
         player: player,
+        /// The entity that was interacted with.
+        entity-id: s32,
+        /// The type of interaction (Interact, Attack, or `InteractAt`).
+        action: entity-interaction-action,
+        /// Whether the player was sneaking during the interaction.
+        sneaking: bool,
+        cancelled: bool
+    }
+
+    /// Event that is triggered when a player interacts with a block or air.
+    ///
+    /// This event includes information about the player, the action performed,
+    /// the item in the player's hand, the block interacted with, and the position clicked (if any).
+    /// It can be cancelled to prevent the default interaction behavior.
+    record player-interact-event {
+        /// The player who performed the interaction.
+        player: player,
+        /// The type of action the player performed.
+        action: interact-action,
+        /// The position of the block that was clicked, if any.
+        clicked-pos: option<block-pos>,
+        /// The block face that was clicked, if any.
+        clicked-face: option<block-direction>,
+        /// The hand used to perform the interaction.
+        hand: hand,
+        /// The block that was interacted with.
+        block: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player toggles their sneak state.
+    ///
+    /// This event contains the player and their new sneak state.
+    /// It is cancellable to prevent the sneak state change.
+    record player-toggle-sneak-event {
+        /// The player who toggled their sneak state.
+        player: player,
+        /// The new sneak state of the player.
+        is-sneaking: bool,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player toggles their flight state.
+    ///
+    /// This event contains the player and their new flight state.
+    /// It is cancellable to prevent the flight state change.
+    record player-toggle-flight-event {
+        /// The player who toggled their flight state.
+        player: player,
+        /// The new flight state of the player.
+        is-flying: bool,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player toggles their sprint state.
+    ///
+    /// This event contains the player and their new sprint state.
+    /// It is cancellable to prevent the sprint state change.
+    record player-toggle-sprint-event {
+        /// The player who toggled their sprint state.
+        player: player,
+        /// The new sprint state of the player.
+        is-sprinting: bool,
+        cancelled: bool
+    }
+
+    /// Event that is triggered when a player clicks in an inventory.
+    record inventory-click-event {
+        /// The player who performed the interaction.
+        player: player,
+        /// The window type of the inventory being interacted with.
         window-type: option<screen>,
+        /// The type of click performed.
         click-type: click-type,
+        /// The slot index that was clicked.
         slot: s16,
+        /// The raw slot number clicked, ready for passing to #getItem(int)
+        /// This slot number is unique for the view.
         raw-slot: s16,
+        /// The item stack that was in the slot being clicked.
         clicked-item: option<item-stack>,
+        /// The current `ItemStack` on the cursor.
         cursor: option<item-stack>,
+        /// If the `ClickType` is `NUMBER_KEY`, this field will return the index of the pressed key (0-8).
         hotbar-button: s32,
         cancelled: bool
     }
 
+    /// Event that is triggered when a player closes an inventory.
     record inventory-close-event {
+        /// The player who closed the inventory.
         player: player,
+        /// The window type of the inventory that was closed.
         window-type: option<screen>
     }
 
+    /// An event that occurs when a block's redstone level changes.
     record block-redstone-event {
+        /// The world where the redstone level changed.
         target-world: %world,
+        /// The block state id whose redstone power changed.
         state-id: u16,
+        /// The position of the block.
         block-pos: block-pos,
+        /// The old redstone current.
         old-current: s32,
+        /// The new redstone current.
         new-current: s32,
         cancelled: bool
     }
 
+    /// An event that occurs when a block is broken.
+    ///
+    /// This event contains information about the player breaking the block, the block itself,
+    /// the experience gained, and whether the block should drop items.
     record block-break-event {
+        /// The world in which the block is being broken.
         target-world: %world,
+        /// The player who is breaking the block, if applicable.
         player: option<player>,
+        /// The block that is being broken.
         block: string,
+        /// The position of the block that is being broken.
         block-pos: block-pos,
+        /// The amount of experience gained from breaking the block.
         exp: u32,
+        /// A boolean indicating whether the block should drop items.
         should-drop: bool,
         cancelled: bool
     }
 
+    /// An event that occurs when a block is burned.
+    ///
+    /// This event contains information about the world the block is in, its position, the block that
+    /// ignited the fire and the block that is burning.
+    record block-burn-event {
+        /// The block that is igniting the fire.
+        igniting-block: string,
+        /// The block that is burning.
+        block: string,
+        /// The position of the burning block.
+        block-pos: block-pos,
+        /// The world the block is burning in.
+        target-world: %world,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a block is destroyed because its supporting block was removed
+    /// or its neighbor state became invalid (e.g. signs, torches, doors, rails).
     record block-destroy-event {
         target-world: %world,
         block: string,
@@ -291,140 +560,206 @@ interface event {
         cancelled: bool
     }
 
-    record block-burn-event {
-        igniting-block: string,
-        block: string,
-        block-pos: block-pos,
-        target-world: %world,
-        cancelled: bool
-    }
-
+    /// An event that occurs when a player attempts to build on a block.
+    ///
+    /// This event contains information about the block to build, whether building is allowed,
+    /// the player attempting to build, and the block being built upon.
     record block-can-build-event {
+        /// The block that the player is attempting to build.
         block-to-build: string,
+        /// A boolean indicating whether building is allowed.
         buildable: bool,
+        /// The player attempting to build.
         player: player,
+        /// The block being built upon.
         block: string,
         cancelled: bool
     }
 
+    /// An event that occurs when a block grows.
+    ///
+    /// Scope:
+    /// - Fired for crop random-tick growth.
+    /// - Not fired yet for bonemeal growth, sapling/tree growth, kelp/cactus/sugar cane growth,
+    ///   mushroom spread, or other non-crop growth paths.
     record block-grow-event {
+        /// The world where growth is happening.
         target-world: %world,
+        /// The original block before growth.
         old-block: string,
+        /// The original block state id.
         old-state-id: u16,
+        /// The new block targeted by growth.
         new-block: string,
+        /// The new block state id to apply.
         new-state-id: u16,
+        /// The position of the growing block.
         block-pos: block-pos,
         cancelled: bool
     }
 
+    /// An event that occurs when a block is placed.
+    ///
+    /// This event contains information about the player placing the block, the block being placed,
+    /// the block being placed against, and whether the player can build.
     record block-place-event {
+        /// The player placing the block.
         player: player,
+        /// The block that is being placed.
         block-placed: string,
+        /// The block that the new block is being placed against.
         block-placed-against: string,
+        /// The position where the block is being placed.
         block-pos: block-pos,
+        /// A boolean indicating whether the player can build.
         can-build: bool,
         cancelled: bool
     }
 
+    /// An event that occurs when a player responds to a Bedrock custom form.
     record bedrock-form-response-event {
+        /// The player who responded to the form.
         player: player,
+        /// The ID of the form.
         form-id: u32,
-        response-data: option<string>,
+        /// The response data as a JSON string. None if the form was closed.
+        response-data: option<string>
     }
 
+    /// An event that occurs when a player clicks a custom dialog button.
     record dialog-click-action-event {
+        /// The player who clicked the button.
         player: player,
+        /// The unique identifier for the action.
         id: string,
+        /// Optional binary data associated with the action.
         payload: option<list<u8>>,
-        cancelled: bool,
+        cancelled: bool
     }
 
+    /// An event that occurs when a dialog is shown to a player.
     record dialog-show-event {
+        /// The player receiving the dialog.
         player: player,
+        /// The dialog being shown.
         dialog: dialog,
-        cancelled: bool,
+        cancelled: bool
     }
 
+    /// An event that occurs when a dialog is cleared for a player.
     record dialog-clear-event {
+        /// The player whose dialog is being cleared.
         player: player,
-        cancelled: bool,
+        cancelled: bool
     }
 
+    /// An event that occurs when a command is sent to the server console.
+    ///
+    /// This event contains information about the command being executed.
     record server-command-event {
+        /// The command being executed.
         command: string,
         cancelled: bool
     }
 
-    record server-list-ping-address {
-        host: string,
-        port: u16
-    }
-
+    /// An event that occurs when the server responds to a status ping.
     record server-list-ping-event {
+        /// The hostname the client used to ping the server.
         hostname: string,
+        /// The address the ping came from.
         address: server-list-ping-address,
+        /// The MOTD shown in the server list.
         motd: text-component,
+        /// The maximum player count.
         max-players: u32,
+        /// The current online player count.
         num-players: u32,
+        /// The favicon as a data URI (if any).
         favicon: option<string>
     }
 
-    enum server-load-type {
-        startup,
-        reload,
-    }
-
+    /// An event that fires once the server has finished loading.
     record server-load-event {
+        /// Why the server load event was emitted.
         load-type: server-load-type
     }
 
+    /// An event that occurs when the world spawn point changes.
     record spawn-change-event {
+        /// The world whose spawn point changed.
         target-world: %world,
+        /// The previous spawn position.
         previous-position: block-pos,
+        /// The previous spawn yaw.
         previous-yaw: f32,
+        /// The previous spawn pitch.
         previous-pitch: f32,
+        /// The new spawn position.
         new-position: block-pos,
+        /// The new spawn yaw.
         new-yaw: f32,
+        /// The new spawn pitch.
         new-pitch: f32
     }
 
+    /// An event that occurs when something tries to broadcast a message to the server.
+    ///
+    /// This event contains information about the message being broadcast.
     record server-broadcast-event {
+        /// The message being broadcast.
         message: text-component,
+        /// The name of the sender as a `TextComponent`.
         sender: text-component,
         cancelled: bool
     }
 
+    /// An event that fires at the start of every server tick.
     record server-tick-start-event {
+        /// 0-indexed number of the tick about to run.
         tick: s32
     }
 
+    /// An event that fires at the end of every server tick.
     record server-tick-end-event {
+        /// 0-indexed number of the tick that just finished.
         tick: s32,
+        /// Duration (in nanoseconds) of the tick that just finished.
         duration-nanos: s64
     }
 
+    /// An event that occurs when tab completions are requested.
     record tab-complete-event {
+        /// Buffer / text being completed.
         buffer: string,
+        /// Completion suggestions.
         completions: list<string>,
         cancelled: bool
     }
 
+    /// An event that occurs when a plugin is enabled.
     record plugin-enable-event {
+        /// Name of the plugin being enabled.
         plugin-name: string,
         cancelled: bool
     }
 
+    /// An event that occurs when a plugin is disabled.
     record plugin-disable-event {
+        /// Name of the plugin being disabled.
         plugin-name: string,
         cancelled: bool
     }
 
+    /// An event that occurs when a service is registered.
     record service-register-event {
+        /// Name of the service.
         service-name: string,
         cancelled: bool
     }
 
+    /// An event that occurs when a service is unregistered.
     record service-unregister-event {
+        /// Name of the service.
         service-name: string,
         cancelled: bool
     }
@@ -437,12 +772,6 @@ interface event {
         cancelled: bool
     }
 
-    /// A packet already in the client's format.
-    record raw-packet {
-        packet-id: s32,
-        payload: list<u8>,
-    }
-
     record packet-sent-event {
         player: player,
         packet: clientbound-packet,
@@ -453,14 +782,7 @@ interface event {
         cancelled: bool
     }
 
-    enum java-connection-state {
-        handshake,
-        status,
-        login,
-        config,
-        play,
-    }
-
+    /// A Java packet from a client below `CURRENT_MC_VERSION` before play, in the client's format.
     record java-connection-packet-received-event {
         connection-id: u64,
         version: java-minecraft-version,
@@ -470,6 +792,8 @@ interface event {
         cancelled: bool
     }
 
+    /// A Java packet to a client below `CURRENT_MC_VERSION` before play, in the current format.
+    /// The login encryption request and response are in the 26.3 format, which has the RSA fields.
     record java-connection-packet-sent-event {
         connection-id: u64,
         version: java-minecraft-version,
@@ -480,6 +804,7 @@ interface event {
         cancelled: bool
     }
 
+    /// A Bedrock packet from a client on a non-current protocol before play, in the client's format.
     record bedrock-connection-packet-received-event {
         connection-id: u64,
         protocol-version: u32,
@@ -489,6 +814,7 @@ interface event {
         cancelled: bool
     }
 
+    /// A Bedrock packet to a client on a non-current protocol before play, in the current server format.
     record bedrock-connection-packet-sent-event {
         connection-id: u64,
         protocol-version: u32,
@@ -499,974 +825,394 @@ interface event {
         cancelled: bool
     }
 
-    record player-interact-entity-event {
-        player: player,
-        entity-id: s32,
-        action: entity-interaction-action,
-        sneaking: bool,
-        cancelled: bool
-    }
-
+    /// An event that occurs when a chunk is loaded in a world.
+    ///
+    /// This event contains information about the world and the chunk being loaded.
     record chunk-load-event {
+        /// The world in which the chunk is being loaded.
         target-world: %world,
         chunk-x: s32,
         chunk-z: s32,
         cancelled: bool
     }
 
+    /// An event that occurs when a chunk is saved in a world.
+    ///
+    /// This event contains information about the world and the chunk being saved.
     record chunk-save-event {
+        /// The world in which the chunk is being saved.
         target-world: %world,
         chunk-x: s32,
         chunk-z: s32,
         cancelled: bool
     }
 
+    /// An event that occurs when a chunk is sent to a client.
+    ///
+    /// This event contains information about the world and the chunk being sent.
+    /// Cancelling holds the chunk back -> it is offered again about a second later.
     record chunk-send-event {
+        /// The world from which the chunk is being sent.
         target-world: %world,
         chunk-x: s32,
         chunk-z: s32,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity takes damage.
     record entity-damage-event {
         target-world: %world,
+        /// The ID of the entity taking damage.
         entity-id: s32,
+        /// The amount of damage taken.
         damage: f32,
+        /// The damage type.
         damage-type: damage-type,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity dies.
     record entity-death-event {
+        /// The ID of the entity that died.
         entity-id: s32,
+        /// The amount of experience dropped by the entity.
         dropped-exp: s32
     }
 
+    /// An event that occurs when a player dies.
     record player-death-event {
+        /// The player that died.
         player: player,
+        /// The death message to be broadcasted.
         death-message: text-component,
+        /// The amount of experience dropped by the player.
         dropped-exp: s32,
+        /// Whether the player keeps their inventory upon death.
         keep-inventory: bool,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity is spawned into a world.
     record entity-spawn-event {
+        /// The ID of the spawned entity.
         entity-id: s32,
+        /// The registry name of the entity type.
         entity-type: string,
+        /// The position where the entity is spawned.
         position: position,
+        /// The world in which the entity is spawned.
         target-world: %world,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity catches fire.
     record entity-combust-event {
+        /// The ID of the entity that caught fire.
         entity-id: s32,
+        /// The duration in seconds the entity will burn.
         duration-secs: f32,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity regains health.
     record entity-regain-health-event {
+        /// The ID of the entity regaining health.
         entity-id: s32,
+        /// The amount of health regained.
         amount: f32,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity's remaining air supply changes.
     record entity-air-change-event {
+        /// The ID of the entity.
         entity-id: s32,
+        /// The new air amount.
         amount: s32,
         cancelled: bool
     }
 
+    /// An event that occurs when two entities breed to create a child.
     record entity-breed-event {
+        /// The ID of the parent 1 entity.
         father-id: s32,
+        /// The ID of the parent 2 entity.
         mother-id: s32,
+        /// The ID of the child entity, `-1` when breeding spawns none (frogs lay spawn instead).
         child-id: s32,
+        /// Experience the parents drop. Modifiable.
         experience: s32,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity dismounts another entity.
     record entity-dismount-event {
+        /// The ID of the dismounting entity.
         entity-id: s32,
+        /// The ID of the vehicle entity being dismounted.
         dismounted-id: s32,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity is dyed.
     record entity-dye-event {
+        /// The ID of the dyed entity.
         entity-id: s32,
+        /// The color applied.
         color: string,
+        /// The player dyeing the entity, if any.
         player: option<player>,
         cancelled: bool
     }
 
+    /// An event that occurs when an animal enters love mode for breeding.
     record entity-enter-love-mode-event {
+        /// The ID of the animal entering love mode.
         entity-id: s32,
+        /// The ID of the human player that fed the animal, if any.
         human-entity-id: option<s32>,
+        /// The duration of love mode in ticks.
         ticks-in-love: s32,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity explodes.
     record entity-explode-event {
         target-world: %world,
+        /// The ID of the exploding entity.
         entity-id: s32,
+        /// The position where the explosion occurred.
         position: position,
+        /// The yield rate of blocks destroyed.
         yield-rate: f32,
+        /// The list of block positions affected by the explosion.
         affected-blocks: list<block-pos>,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity mounts another entity.
     record entity-mount-event {
+        /// The ID of the mounting entity.
         entity-id: s32,
+        /// The ID of the vehicle entity being mounted.
         mounted-id: s32,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity picks up an item stack.
     record entity-pickup-item-event {
+        /// The ID of the picking entity.
         entity-id: s32,
+        /// The registry name of the item.
         item-name: string,
+        /// The count of items picked up.
         count: u8,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity enters a portal to travel between dimensions.
     record entity-portal-event {
+        /// The ID of the entity entering the portal.
         entity-id: s32,
+        /// The position of the portal block.
         portal-pos: block-pos,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity is saved from death by Totem of Undying.
     record entity-resurrect-event {
+        /// The ID of the resurrected entity.
         entity-id: s32,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity shoots a bow or crossbow.
     record entity-shoot-bow-event {
+        /// The ID of the shooting entity.
         entity-id: s32,
+        /// The registry name of the weapon item.
         weapon-name: string,
+        /// The shot force/velocity factor.
         force: f32,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity is tamed by a player.
     record entity-tame-event {
+        /// The ID of the tamed entity.
         entity-id: s32,
+        /// The player taming the entity.
         owner: player,
         cancelled: bool
     }
 
-    enum target-reason {
-        closest-player,
-        closest-entity,
-        random-target,
-        target-attacked-entity,
-        target-attacked-nearby-entity,
-        target-attacked-owner,
-        owner-attacked-target,
-        pig-zombie-target,
-        angry,
-        forgot-target,
-        fleeing,
-        unknown,
-    }
-
+    /// An event that occurs when a mob targets another entity or drops its target.
+    ///
+    /// Cancelling keeps the old target. `target_id` may be changed to any living entity.
     record entity-target-event {
+        /// The ID of the targeting entity.
         entity-id: s32,
+        /// The ID of the target entity, if any.
         target-id: option<s32>,
         reason: target-reason,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity teleports.
     record entity-teleport-event {
+        /// The entity ID.
         entity-id: s32,
+        /// The origin position.
         from-position: position,
+        /// The destination position.
         to-position: position,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity starts or stops gliding with an elytra.
     record entity-toggle-glide-event {
+        /// The ID of the entity.
         entity-id: s32,
+        /// Whether the entity is now gliding.
         is-gliding: bool,
         cancelled: bool
     }
 
+    /// An event that occurs when an entity transforms into another entity.
     record entity-transform-event {
+        /// The ID of the original entity.
         entity-id: s32,
+        /// The ID of the new transformed entity.
         new-entity-id: s32,
+        /// The reason for transformation.
         transform-reason: string,
         cancelled: bool
     }
 
-    record creature-spawn-event {
-        entity-id: s32,
-        entity-type: string,
-        position: position,
-        target-world: %world,
-        spawn-reason: string,
-        player: option<player>,
-        cancelled: bool
-    }
-
-    record ender-dragon-change-phase-event {
-        entity-id: s32,
-        current-phase: string,
-        new-phase: string,
-        cancelled: bool
-    }
-
-    record entity-break-door-event {
-        entity-id: s32,
-        block-pos: block-pos,
-        cancelled: bool
-    }
-
-    record entity-change-block-event {
-        entity-id: s32,
-        block-pos: block-pos,
-        new-block: string,
-        cancelled: bool
-    }
-
-    record entity-damage-by-block-event {
-        target-world: %world,
-        entity-id: s32,
-        damager-pos: option<block-pos>,
-        damage: f32,
-        cause: string,
-        cancelled: bool
-    }
-
-    record entity-damage-by-entity-event {
-        target-world: %world,
-        entity-id: s32,
-        damager-id: s32,
-        shooter-uuid: option<uuid>,
-        damage: f32,
-        cause: string,
-        cancelled: bool
-    }
-
-    record entity-drop-item-event {
-        entity-id: s32,
-        item-name: string,
-        count: u8,
-        cancelled: bool
-    }
-
-    record entity-enter-block-event {
-        entity-id: s32,
-        block-pos: block-pos,
-        cancelled: bool
-    }
-
-    record entity-exhaustion-event {
-        entity-id: s32,
-        exhaustion: f32,
-        cancelled: bool
-    }
-
-    record entity-interact-event {
-        entity-id: s32,
-        block-pos: block-pos,
-        cancelled: bool
-    }
-
-    record entity-knockback-event {
-        entity-id: s32,
-        hit-by-id: option<s32>,
-        knockback: position,
-        cancelled: bool
-    }
-
-    record entity-place-event {
-        entity-id: s32,
-        block-pos: block-pos,
-        block-name: string,
-        cancelled: bool
-    }
-
-    record entity-pose-change-event {
-        entity-id: s32,
-        pose: string,
-        cancelled: bool
-    }
-
-    record entity-potion-effect-event {
-        entity-id: s32,
-        effect-name: string,
-        duration: s32,
-        amplifier: u8,
-        cancelled: bool
-    }
-
-    record entity-spell-cast-event {
-        entity-id: s32,
-        spell: string,
-        cancelled: bool
-    }
-
-    record entity-target-living-entity-event {
-        entity-id: s32,
-        target-id: option<s32>,
-        reason: string,
-        cancelled: bool
-    }
-
-    record entity-toggle-sit-event {
-        entity-id: s32,
-        sitting: bool,
-        cancelled: bool
-    }
-
-    record entity-toggle-swim-event {
-        entity-id: s32,
-        is-swimming: bool,
-        cancelled: bool
-    }
-
-    record explosion-prime-event {
-        entity-id: s32,
-        radius: f32,
-        fire: bool,
-        cancelled: bool
-    }
-
-    record firework-explode-event {
-        entity-id: s32,
-        cancelled: bool
-    }
-
-    record food-level-change-event {
-        entity-id: s32,
-        food-level: u8,
-        cancelled: bool
-    }
-
-    record item-despawn-event {
-        entity-id: s32,
-        cancelled: bool
-    }
-
-    record item-merge-event {
-        entity-id: s32,
-        target-id: s32,
-        cancelled: bool
-    }
-
-    record item-spawn-event {
-        entity-id: s32,
-        position: position,
-        item-name: string,
-        cancelled: bool
-    }
-
-    record piglin-barter-event {
-        entity-id: s32,
-        input-item: item-stack,
-        outcome: list<item-stack>,
-        cancelled: bool
-    }
-
-    record projectile-hit-event {
-        entity-id: s32,
-        hit-position: position,
-        hit-entity-id: option<s32>,
-        cancelled: bool
-    }
-
-    record projectile-launch-event {
-        entity-id: s32,
-        shooter-id: option<s32>,
-        cancelled: bool
-    }
-
-    record sheep-dye-wool-event {
-        entity-id: s32,
-        dye-color: u8,
-        player-id: option<s32>,
-        cancelled: bool
-    }
-
-    record sheep-regrow-wool-event {
-        entity-id: s32,
-        cancelled: bool
-    }
-
-    record slime-split-event {
-        entity-id: s32,
-        count: s32,
-        cancelled: bool
-    }
-
-    record strider-temperature-change-event {
-        entity-id: s32,
-        is-shivering: bool,
-        cancelled: bool
-    }
-
-    record villager-acquire-trade-event {
-        entity-id: s32,
-        recipe-index: s32,
-        cancelled: bool
-    }
-
-    record villager-career-change-event {
-        entity-id: s32,
-        profession: string,
-        reason: string,
-        cancelled: bool
-    }
-
-    record villager-replenish-trade-event {
-        entity-id: s32,
-        restock-quantity: s32,
-        cancelled: bool
-    }
-
-    record warden-anger-change-event {
-        entity-id: s32,
-        target-id: s32,
-        old-anger: s32,
-        new-anger: s32,
-        cancelled: bool
-    }
-
-    record area-effect-cloud-apply-event {
-        entity-id: s32,
-        affected-entities: list<s32>,
-        cancelled: bool
-    }
-
-    record arrow-body-count-change-event {
-        entity-id: s32,
-        old-amount: u32,
-        new-amount: u32,
-        cancelled: bool
-    }
-
-    record bat-toggle-sleep-event {
-        entity-id: s32,
-        is-awake: bool,
-        cancelled: bool
-    }
-
-    record creeper-power-event {
-        entity-id: s32,
-        lightning-id: option<s32>,
-        cause: string,
-        cancelled: bool
-    }
-
-    record entity-combust-by-block-event {
-        entity-id: s32,
-        combuster: block-pos,
-        duration: f32,
-        cancelled: bool
-    }
-
-    record entity-combust-by-entity-event {
-        entity-id: s32,
-        combuster-id: s32,
-        duration: f32,
-        cancelled: bool
-    }
-
-    record entity-knockback-by-entity-event {
-        entity-id: s32,
-        hit-by-id: s32,
-        force: f64,
-        x: f64,
-        y: f64,
-        z: f64,
-        cancelled: bool
-    }
-
-    record entity-portal-enter-event {
-        entity-id: s32,
-        location: block-pos,
-        cancelled: bool
-    }
-
-    record entity-portal-exit-event {
-        entity-id: s32,
-        from-pos: block-pos,
-        to-pos: option<block-pos>,
-        cancelled: bool
-    }
-
-    record entity-remove-event {
-        entity-id: s32,
-        cause: string,
-        cancelled: bool
-    }
-
-    record entity-target-block-event {
-        entity-id: s32,
-        block-pos: block-pos,
-        cancelled: bool
-    }
-
-    record entity-unleash-event {
-        entity-id: s32,
-        reason: string,
-        cancelled: bool
-    }
-
-    record exp-bottle-event {
-        entity-id: s32,
-        experience: s32,
-        location: block-pos,
-        show-effect: bool,
-        cancelled: bool
-    }
-
-    record horse-jump-event {
-        entity-id: s32,
-        power: f32,
-        cancelled: bool
-    }
-
-    record lingering-potion-splash-event {
-        entity-id: s32,
-        location: block-pos,
-        potion-item: string,
-        cancelled: bool
-    }
-
-    record pig-zap-event {
-        entity-id: s32,
-        lightning-id: s32,
-        pig-zombie-id: s32,
-        cancelled: bool
-    }
-
-    record pig-zombie-anger-event {
-        entity-id: s32,
-        target-id: option<s32>,
-        new-anger: s32,
-        cancelled: bool
-    }
-
-    record potion-splash-event {
-        entity-id: s32,
-        location: block-pos,
-        potion-item: string,
-        affected-entities: list<s32>,
-        cancelled: bool
-    }
-
-    record spawner-spawn-event {
-        entity-id: s32,
-        spawner-pos: block-pos,
-        cancelled: bool
-    }
-
-    record trial-spawner-spawn-event {
-        entity-id: s32,
-        spawner-pos: block-pos,
-        cancelled: bool
-    }
-
-    record villager-reputation-change-event {
-        entity-id: s32,
-        target-id: s32,
-        reputation-change: s32,
-        cancelled: bool
-    }
-
+    /// An event that occurs when a player consumes an item (food, potion, etc.).
     record player-item-consume-event {
+        /// The player consuming the item.
         player: player,
+        /// The registry name of the item being consumed.
         item-name: string,
         cancelled: bool
     }
 
+    /// An event that occurs when an item held or worn by a player takes durability damage.
     record player-item-damage-event {
+        /// The player whose item is taking damage.
         player: player,
+        /// The registry name of the item taking damage.
         item-name: string,
+        /// The amount of durability damage.
         damage: s32,
         cancelled: bool
     }
 
+    /// An event that occurs when a player drops an item.
     record player-drop-item-event {
+        /// The player dropping the item.
         player: player,
+        /// The registry name of the dropped item.
         item-name: string,
+        /// The stack count of dropped items.
         count: u8,
         cancelled: bool
     }
 
+    /// An event that occurs when a player enters a bed.
     record player-bed-enter-event {
+        /// The player entering the bed.
         player: player,
+        /// The position of the bed.
         bed-pos: block-pos,
         cancelled: bool
     }
 
+    /// An event that occurs when a player leaves a bed.
     record player-bed-leave-event {
+        /// The player leaving the bed.
         player: player,
+        /// The position of the bed.
         bed-pos: block-pos
     }
 
+    /// An event that occurs when a player empties a bucket.
     record player-bucket-empty-event {
         target-world: %world,
+        /// The player emptying the bucket.
         player: player,
+        /// The target block position where the bucket is emptied.
         block-pos: block-pos,
+        /// The bucket item used.
         bucket: string,
         cancelled: bool
     }
 
+    /// An event that occurs when a player fills a bucket.
     record player-bucket-fill-event {
         target-world: %world,
+        /// The player filling the bucket.
         player: player,
+        /// The target block position being targeted for filling.
         block-pos: block-pos,
+        /// The bucket item used.
         bucket: string,
         cancelled: bool
     }
 
-    record async-player-chat-event {
-        player: player,
-        message: string,
-        format: text-component,
-        cancelled: bool
-    }
-
-    record async-player-pre-login-event {
-        player-name: string,
-        player-uuid: string,
-        ip-address: string,
-        kick-message: text-component,
-        cancelled: bool
-    }
-
-    record player-advancement-done-event {
-        player: player,
-        advancement-id: string,
-        cancelled: bool
-    }
-
-    record player-animation-event {
-        player: player,
-        animation-type: string,
-        cancelled: bool
-    }
-
-    record player-armor-stand-manipulate-event {
-        player: player,
-        armor-stand-id: s32,
-        slot: u8,
-        cancelled: bool
-    }
-
-    record player-bucket-entity-event {
-        player: player,
-        entity-id: s32,
-        bucket-item: string,
-        cancelled: bool
-    }
-
-    record player-changed-world-event {
-        player: player,
-        from-world: %world,
-        to-world: %world,
-        cancelled: bool
-    }
-
-    record player-channel-event {
-        player: player,
-        channel: string,
-        cancelled: bool
-    }
-
-    /// Fired before a player command is executed, allowing a blocking handler
-    /// to modify or cancel it.
-    record player-command-preprocess-event {
-        player: player,
-        command: string,
-        cancelled: bool
-    }
-
-    record player-edit-book-event {
-        player: player,
-        slot: u32,
-        pages: list<string>,
-        title: option<string>,
-        signing: bool,
-        cancelled: bool
-    }
-
-    record player-elytra-boost-event {
-        player: player,
-        firework-id: s32,
-        cancelled: bool
-    }
-
-    record player-exp-cooldown-change-event {
-        player: player,
-        new-cooldown: s32,
-        cancelled: bool
-    }
-
-    record player-harvest-block-event {
-        player: player,
-        block-pos: block-pos,
-        harvested-items: list<item-stack>,
-        cancelled: bool
-    }
-
-    record player-hide-entity-event {
-        player: player,
-        entity-id: s32,
-        cancelled: bool
-    }
-
-    record player-item-break-event {
-        player: player,
-        item-name: string
-    }
-
-    record player-item-mend-event {
-        player: player,
-        item-name: string,
-        repair-amount: s32,
-        exp-consumed: s32,
-        cancelled: bool
-    }
-
-    record player-kick-event {
-        player: player,
-        reason: string,
-        cancelled: bool
-    }
-
-    record player-leash-entity-event {
-        player: player,
-        entity-id: s32,
-        holder-id: s32,
-        cancelled: bool
-    }
-
-    record player-level-change-event {
-        player: player,
-        old-level: s32,
-        new-level: s32
-    }
-
-    record player-locale-change-event {
-        player: player,
-        new-locale: string,
-        cancelled: bool
-    }
-
-    record player-name-entity-event {
-        player: player,
-        entity-id: s32,
-        name: text-component,
-        cancelled: bool
-    }
-
-    record player-open-sign-event {
-        player: player,
-        block-pos: block-pos,
-        is-front: bool,
-        cancelled: bool
-    }
-
-    record player-portal-event {
-        player: player,
-        from-pos: block-pos,
-        to-pos: option<block-pos>,
-        cancelled: bool
-    }
-
-    record player-pre-login-event {
-        player-name: string,
-        player-uuid: string,
-        ip-address: string,
-        kick-message: text-component,
-        cancelled: bool
-    }
-
-    record player-riptide-event {
-        player: player,
-        item-name: string,
-        cancelled: bool
-    }
-
-    record player-shear-entity-event {
-        player: player,
-        entity-id: s32,
-        hand: u8,
-        cancelled: bool
-    }
-
-    record player-show-entity-event {
-        player: player,
-        entity-id: s32,
-        cancelled: bool
-    }
-
-    record player-spawn-change-event {
-        player: player,
-        new-spawn: option<block-pos>,
-        forced: bool,
-        cancelled: bool
-    }
-
-    record player-statistic-increment-event {
-        player: player,
-        statistic-id: string,
-        amount: s32,
-        cancelled: bool
-    }
-
-    record player-swap-hands-event {
-        player: player,
-        cancelled: bool
-    }
-
-    record player-take-lectern-book-event {
-        player: player,
-        block-pos: block-pos,
-        book: item-stack,
-        cancelled: bool
-    }
-
-    record player-unleash-entity-event {
-        player: player,
-        entity-id: s32,
-        cancelled: bool
-    }
-
-    record player-velocity-event {
-        player: player,
-        velocity: position,
-        cancelled: bool
-    }
-
-    record player-input-event {
-        player: player,
-        input: string,
-        cancelled: bool
-    }
-
-    record player-interact-at-entity-event {
-        player: player,
-        entity-id: s32,
-        clicked-x: f64,
-        clicked-y: f64,
-        clicked-z: f64,
-        hand: u8,
-        cancelled: bool
-    }
-
-    record player-links-send-event {
-        player: player,
-        links: list<string>,
-        cancelled: bool
-    }
-
-    record player-pickup-arrow-event {
-        player: player,
-        arrow-id: s32,
-        cancelled: bool
-    }
-
-    record player-recipe-book-click-event {
-        player: player,
-        recipe-id: string,
-        make-all: bool,
-        cancelled: bool
-    }
-
-    record player-recipe-book-settings-change-event {
-        player: player,
-        book-type: string,
-        is-open: bool,
-        is-filtering: bool,
-        cancelled: bool
-    }
-
-    record player-recipe-discover-event {
-        player: player,
-        recipe-id: string,
-        cancelled: bool
-    }
-
-    record player-register-channel-event {
-        player: player,
-        channel: string,
-        cancelled: bool
-    }
-
-    record player-resource-pack-status-event {
-        player: player,
-        pack-id: string,
-        status: string,
-        cancelled: bool
-    }
-
-    record player-spawn-location-event {
-        player: player,
-        spawn-pos: position,
-        cancelled: bool
-    }
-
-    record player-unregister-channel-event {
-        player: player,
-        channel: string,
-        cancelled: bool
-    }
-
-    record raid-finish-event {
-        victory: bool,
-        cancelled: bool
-    }
-
-    record raid-spawn-wave-event {
-        wave: u32,
-        pos: block-pos,
-        cancelled: bool
-    }
-
-    record raid-stop-event {
-        reason: string,
-        cancelled: bool
-    }
-
-    record raid-trigger-event {
-        pos: block-pos,
-        cancelled: bool
-    }
-
+    /// An event that occurs when a player damages / breaks a block.
     record block-damage-event {
+        /// The player damaging the block.
         player: player,
+        /// The position of the block.
         block-pos: block-pos,
+        /// Whether the block is instantly broken.
         insta-break: bool,
         cancelled: bool
     }
 
+    /// An event that occurs when a block ignites.
     record block-ignite-event {
+        /// The position of the ignited block.
         block-pos: block-pos,
         cancelled: bool
     }
 
+    /// An event that occurs when a block (such as fluid) spreads/flows from one location to another.
     record block-from-to-event {
         target-world: %world,
+        /// The source block position.
         from-pos: block-pos,
+        /// The destination block position.
         to-pos: block-pos,
         cancelled: bool
     }
 
+    /// An event that occurs when a block forms naturally (e.g. ice, snow, cobblestone).
     record block-form-event {
         target-world: %world,
+        /// The position where the block forms.
         block-pos: block-pos,
         cancelled: bool
     }
 
+    /// An event that occurs when a block fades or melts away (e.g. ice, snow).
     record block-fade-event {
         target-world: %world,
+        /// The position of the fading block.
         block-pos: block-pos,
         cancelled: bool
     }
 
+    /// An event that occurs when a block dispenses an item.
     record block-dispense-event {
         block-pos: block-pos,
         item-name: string,
         cancelled: bool
     }
 
+    /// An event that occurs when a block explodes.
     record block-explode-event {
         target-world: %world,
         block-pos: block-pos,
@@ -1475,6 +1221,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a block physics check is run.
     record block-physics-event {
         target-world: %world,
         block-pos: block-pos,
@@ -1482,6 +1229,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a piston extends.
     record block-piston-extend-event {
         target-world: %world,
         block-pos: block-pos,
@@ -1490,6 +1238,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a piston retracts.
     record block-piston-retract-event {
         target-world: %world,
         block-pos: block-pos,
@@ -1498,6 +1247,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a note block plays.
     record note-play-event {
         block-pos: block-pos,
         instrument: string,
@@ -1505,6 +1255,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a sign's text is changed.
     record sign-change-event {
         target-world: %world,
         player: player,
@@ -1514,51 +1265,527 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a sponge absorbs water.
     record sponge-absorb-event {
         target-world: %world,
         block-pos: block-pos,
         cancelled: bool
     }
 
+    /// An event that occurs when TNT is primed.
     record tnt-prime-event {
         block-pos: block-pos,
         prime-reason: string,
         cancelled: bool
     }
 
+    /// An event that occurs when weather (raining) changes in a world.
+    record weather-change-event {
+        /// The world where weather is changing.
+        target-world: %world,
+        /// The new weather state (true = raining, false = clear).
+        to-weather-state: bool,
+        cancelled: bool
+    }
+
+    /// An event that occurs when thundering state changes in a world.
+    record thunder-change-event {
+        /// The world where thunder state is changing.
+        target-world: %world,
+        /// The new thunder state (true = thundering, false = clear).
+        to-thunder-state: bool,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a world is loaded.
+    record world-load-event {
+        /// The world that was loaded.
+        target-world: %world
+    }
+
+    /// An event that occurs when a world is unloaded.
+    record world-unload-event {
+        /// The world being unloaded.
+        target-world: %world,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a structure is asynchronously generated.
+    record async-structure-generate-event {
+        world-name: string,
+        structure-name: string,
+        pos: block-pos,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a structure is asynchronously spawned.
+    record async-structure-spawn-event {
+        world-name: string,
+        structure-name: string,
+        pos: block-pos,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a chunk is populated / generated.
+    record chunk-populate-event {
+        chunk-x: s32,
+        chunk-z: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a chunk is unloaded.
+    record chunk-unload-event {
+        chunk-x: s32,
+        chunk-z: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when entities in a chunk are loaded.
+    record entities-load-event {
+        chunk-x: s32,
+        chunk-z: s32,
+        /// Entity count.
+        entity-count: u32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when entities in a chunk are unloaded.
+    record entities-unload-event {
+        chunk-x: s32,
+        chunk-z: s32,
+        /// Entity count.
+        entity-count: u32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a generic game event is triggered in a world.
+    record generic-game-event {
+        /// The key or type of the game event.
+        event-id: string,
+        /// The position where the game event occurred.
+        pos: position,
+        cancelled: bool
+    }
+
+    /// An event that occurs when loot is generated.
+    record loot-generate-event {
+        /// Loot table identifier.
+        loot-table: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a nether or end portal frame/block is created.
+    record portal-create-event {
+        /// The block position of the portal creation.
+        pos: block-pos,
+        /// The type of portal created.
+        portal-type: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a structure (like a tree or mushroom) grows.
+    record structure-grow-event {
+        /// The origin block position where growth started.
+        pos: block-pos,
+        /// The type of structure growing.
+        species: string,
+        /// Whether bone meal was used.
+        bone-meal: bool,
+        cancelled: bool
+    }
+
+    /// An event that occurs when world time is skipped.
+    record time-skip-event {
+        /// Ticks skipped.
+        skip-amount: s64,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a world is initialized.
+    record world-init-event {
+        /// The world being initialized.
+        target-world: %world
+    }
+
+    /// An event that occurs when a world is saved.
+    record world-save-event {
+        /// World name.
+        world-name: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player opens an inventory.
+    record inventory-open-event {
+        /// The world in which the inventory is being opened.
+        target-world: %world,
+        /// The player opening the inventory.
+        player: player,
+        /// The block position of the container being opened, if applicable.
+        block-pos: option<block-pos>,
+        /// The screen/window type being opened, if applicable.
+        window-type: option<screen>,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player drags items across inventory slots.
+    record inventory-drag-event {
+        /// The player dragging items.
+        player: player,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player crafts an item.
+    record craft-item-event {
+        /// The player crafting the item.
+        player: player,
+        /// The recipe identifier.
+        recipe-id: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a furnace smelts an item.
+    record furnace-smelt-event {
+        /// The position of the furnace block.
+        block-pos: block-pos,
+        /// The source item being smelted.
+        source-item: string,
+        /// The resulting smelted item.
+        result-item: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a brewing stand finishes brewing potion(s).
+    record brew-event {
+        /// The block position of the brewing stand.
+        block-pos: block-pos,
+        /// The remaining fuel power.
+        fuel-level: u8,
+        cancelled: bool
+    }
+
+    /// An event that occurs when fuel is refilled or consumed in a brewing stand.
+    record brewing-stand-fuel-event {
+        /// The block position of the brewing stand.
+        block-pos: block-pos,
+        /// The fuel power amount.
+        fuel-power: u16,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an item is consumed as fuel in a furnace.
+    record furnace-burn-event {
+        /// The position of the furnace block.
+        block-pos: block-pos,
+        /// The registry key of the fuel item.
+        fuel-item: string,
+        /// The burn time in ticks.
+        burn-time: u32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player extracts items from a furnace output slot.
+    record furnace-extract-event {
+        /// The player taking the item.
+        player: player,
+        /// The position of the furnace block.
+        block-pos: block-pos,
+        /// The registry key of the extracted item.
+        item-id: string,
+        /// The amount of item extracted.
+        item-amount: u32,
+        /// The experience gained from extracting.
+        exp-gained: f32
+    }
+
+    /// An event that occurs when a furnace starts smelting an item.
+    record furnace-start-smelt-event {
+        /// The position of the furnace block.
+        block-pos: block-pos,
+        /// The registry key of the item to smelt.
+        source-item: string,
+        /// Total cooking time required in ticks.
+        cooking-time: u32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a hopper searches for a container inventory.
+    record hopper-inventory-search-event {
+        /// The block position of the hopper.
+        block-pos: block-pos,
+        /// The target search position.
+        search-pos: block-pos,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a creative mode player sets an inventory slot.
+    record inventory-creative-event {
+        /// The player taking creative action.
+        player: player,
+        /// The target slot index.
+        slot: s16,
+        /// The item ID set into the slot.
+        item-id: string,
+        /// The item count set.
+        item-count: u8,
+        cancelled: bool
+    }
+
+    /// Base event triggered during inventory interaction.
+    record inventory-interact-event {
+        /// The player interacting with the inventory.
+        player: player,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an item is moved between inventories.
+    record inventory-move-item-event {
+        target-world: %world,
+        /// The source inventory position.
+        source-pos: block-pos,
+        /// The destination inventory position.
+        target-pos: block-pos,
+        /// The registry key of the item moved.
+        item-id: string,
+        /// The quantity of item moved.
+        item-amount: u32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a container (like a hopper) picks up an item entity.
+    record inventory-pickup-item-event {
+        /// The block position of the container.
+        block-pos: block-pos,
+        /// The entity ID of the picked up item.
+        item-entity-id: s32,
+        /// The registry key of the item.
+        item-id: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an item is prepared in an anvil.
+    record prepare-anvil-event {
+        /// The player using the anvil.
+        player: player,
+        /// The name prepared in the anvil input text field.
+        rename-text: string,
+        /// The repair cost in experience levels.
+        repair-cost: u32
+    }
+
+    /// An event that occurs when items are placed into a grindstone.
+    record prepare-grindstone-event {
+        /// The player using the grindstone.
+        player: player,
+        /// The resulting item ID prepared in the output slot.
+        result-item: option<string>
+    }
+
+    /// Generalized event that occurs when an inventory result slot item is prepared.
+    record prepare-inventory-result-event {
+        /// The player interacting with the inventory.
+        player: player,
+        /// The result item ID, if any.
+        result-item: option<string>
+    }
+
+    /// An event that occurs when a recipe is prepared in a crafting matrix.
+    record prepare-item-craft-event {
+        /// The player crafting the item.
+        player: player,
+        /// The recipe ID prepared.
+        recipe-id: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when items are placed into a smithing table.
+    record prepare-smithing-event {
+        /// The player using the smithing table.
+        player: player,
+        /// The resulting item ID prepared in the output slot.
+        result-item: option<string>
+    }
+
+    /// An event that occurs when an item is crafted/upgraded in a smithing table.
+    record smith-item-event {
+        /// The player taking the item from the smithing output.
+        player: player,
+        /// The recipe ID used for smithing.
+        recipe-id: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player selects a trade recipe with a merchant.
+    record trade-select-event {
+        /// The player selecting the trade.
+        player: player,
+        /// The index of the selected trade slot.
+        slot-index: u8,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a vehicle collides with a block.
+    record vehicle-block-collision-event {
+        /// The ID of the vehicle entity.
+        vehicle-id: s32,
+        /// Position of the collided block.
+        block-pos: block-pos,
+        cancelled: bool
+    }
+
+    /// Base event triggered when a vehicle collides.
+    record vehicle-collision-event {
+        /// The ID of the vehicle entity.
+        vehicle-id: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a vehicle is created.
+    record vehicle-create-event {
+        /// The ID of the vehicle entity.
+        vehicle-id: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a vehicle takes damage.
+    record vehicle-damage-event {
+        /// The ID of the vehicle entity.
+        vehicle-id: s32,
+        /// The damage amount.
+        damage: f32,
+        /// ID of attacker if applicable.
+        attacker-id: option<s32>,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a vehicle is destroyed.
+    record vehicle-destroy-event {
+        /// The ID of the vehicle entity.
+        vehicle-id: s32,
+        /// ID of attacker if applicable.
+        attacker-id: option<s32>,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity enters a vehicle.
+    record vehicle-enter-event {
+        /// The ID of the vehicle entity.
+        vehicle-id: s32,
+        /// The ID of the entering entity.
+        entered-id: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a vehicle collides with another entity.
+    record vehicle-entity-collision-event {
+        /// The ID of the vehicle entity.
+        vehicle-id: s32,
+        /// The ID of the collided entity.
+        collided-entity-id: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity exits a vehicle.
+    record vehicle-exit-event {
+        /// The ID of the vehicle entity.
+        vehicle-id: s32,
+        /// The ID of the exiting entity.
+        exited-id: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a vehicle moves.
+    record vehicle-move-event {
+        /// The ID of the vehicle entity.
+        vehicle-id: s32,
+        /// Starting position.
+        from-position: position,
+        /// Target position.
+        to-position: position,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a vehicle is updated per tick.
+    record vehicle-update-event {
+        /// The ID of the vehicle entity.
+        vehicle-id: s32,
+        cancelled: bool
+    }
+
+    /// An event triggered when an item is prepared for enchanting in an enchanting table.
+    record prepare-item-enchant-event {
+        /// The player preparing the enchantment.
+        player: player,
+        /// The item being enchanted.
+        item: item-stack,
+        offers: list<enchantment-offer>,
+        /// The bookshelf count surrounding the enchanting table.
+        bookshelf-count: s32,
+        cancelled: bool
+    }
+
+    /// An event triggered when an item is enchanted at an enchanting table.
+    record enchant-item-event {
+        /// The player enchanting the item.
+        player: player,
+        /// The item being enchanted.
+        item: item-stack,
+        /// The button index selected (0, 1, or 2).
+        %option: s32,
+        /// The cost in experience levels for the enchantment.
+        cost: s32,
+        /// The list of enchantments and levels to apply.
+        enchantments-to-add: list<enchantment-value>,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a map is initialized.
     record map-initialize-event {
+        /// The ID of the initialized map.
         map-id: s32
     }
 
+    /// An event that occurs when a hanging entity (e.g. painting, item frame) is broken.
     record hanging-break-event {
         target-world: %world,
+        /// The hanging entity that was broken.
         entity-id: s32,
+        /// The entity that caused the break, if any.
         remover-entity-id: option<s32>,
         cancelled: bool
     }
 
+    /// An event that occurs when a hanging entity is broken by another entity.
     record hanging-break-by-entity-event {
         target-world: %world,
+        /// The hanging entity that was broken.
         entity-id: s32,
+        /// The entity that broke the hanging entity.
         remover-entity-id: s32,
         cancelled: bool
     }
 
+    /// An event that occurs when a hanging entity is placed.
     record hanging-place-event {
         target-world: %world,
+        /// The hanging entity being placed.
         entity-id: s32,
+        /// The player placing the entity, if placed by a player.
         player: option<player>,
+        /// The position of the block against which the entity is placed.
         block-pos: block-pos,
+        /// The face of the block where the entity is placed.
         block-face: string,
         cancelled: bool
     }
 
+    /// An event that occurs when a bell resonates and highlights nearby raiders.
     record bell-resonate-event {
         block-pos: block-pos,
         target-world: %world,
         cancelled: bool
     }
 
+    /// An event that occurs when a bell is rung.
     record bell-ring-event {
         block-pos: block-pos,
         target-world: %world,
@@ -1567,6 +1794,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a player brushes a brushable block (e.g. suspicious sand/gravel).
     record block-brush-event {
         block-pos: block-pos,
         target-world: %world,
@@ -1575,6 +1803,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a block cooks an item (e.g. campfire).
     record block-cook-event {
         block-pos: block-pos,
         target-world: %world,
@@ -1583,6 +1812,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a player stops damaging/mining a block before breaking it.
     record block-damage-abort-event {
         player: player,
         block-pos: block-pos,
@@ -1590,6 +1820,7 @@ interface event {
         item-in-hand: item-stack
     }
 
+    /// An event that occurs when a dispenser equips armor on an entity.
     record block-dispense-armor-event {
         block-pos: block-pos,
         target-world: %world,
@@ -1598,6 +1829,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a block dispenses loot (e.g. vault, trial spawner).
     record block-dispense-loot-event {
         block-pos: block-pos,
         target-world: %world,
@@ -1605,6 +1837,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a block drops items into the world.
     record block-drop-item-event {
         block-pos: block-pos,
         target-world: %world,
@@ -1613,12 +1846,14 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a block gives experience (e.g. mining ore).
     record block-exp-event {
         block-pos: block-pos,
         target-world: %world,
         exp: s32
     }
 
+    /// An event that occurs when a block is fertilized.
     record block-fertilize-event {
         block-pos: block-pos,
         target-world: %world,
@@ -1627,6 +1862,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when multiple blocks are placed at once (e.g. bed, door).
     record block-multi-place-event {
         player: player,
         target-world: %world,
@@ -1634,6 +1870,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a block receives a game event (e.g. sculk sensor).
     record block-receive-game-event {
         block-pos: block-pos,
         target-world: %world,
@@ -1642,6 +1879,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a dispenser shears an entity.
     record block-shear-entity-event {
         block-pos: block-pos,
         target-world: %world,
@@ -1650,6 +1888,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a block spreads to another position based on world conditions (e.g. grass, mycelium, fire).
     record block-spread-event {
         source-pos: block-pos,
         target-pos: block-pos,
@@ -1658,6 +1897,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a brewing stand starts brewing.
     record brewing-start-event {
         block-pos: block-pos,
         target-world: %world,
@@ -1665,6 +1905,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a campfire starts cooking an item.
     record campfire-start-event {
         block-pos: block-pos,
         target-world: %world,
@@ -1674,6 +1915,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a cauldron's level changes.
     record cauldron-level-change-event {
         block-pos: block-pos,
         target-world: %world,
@@ -1684,6 +1926,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when an automated crafter crafts an item.
     record crafter-craft-event {
         block-pos: block-pos,
         target-world: %world,
@@ -1691,6 +1934,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a block forms as a result of an entity's actions (e.g. frost walker, snow golem).
     record entity-block-form-event {
         entity-id: s32,
         block-pos: block-pos,
@@ -1699,6 +1943,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a fluid's level changes.
     record fluid-level-change-event {
         block-pos: block-pos,
         target-world: %world,
@@ -1706,17 +1951,20 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when an inventory block starts an operation.
     record inventory-block-start-event {
         block-pos: block-pos,
         target-world: %world
     }
 
+    /// An event that occurs when leaves decay naturally.
     record leaves-decay-event {
         block-pos: block-pos,
         target-world: %world,
         cancelled: bool
     }
 
+    /// An event that occurs when farmland moisture level changes.
     record moisture-change-event {
         block-pos: block-pos,
         target-world: %world,
@@ -1724,6 +1972,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a sculk catalyst blooms.
     record sculk-bloom-event {
         block-pos: block-pos,
         target-world: %world,
@@ -1731,6 +1980,7 @@ interface event {
         cancelled: bool
     }
 
+    /// An event that occurs when a vault displays an item.
     record vault-display-item-event {
         block-pos: block-pos,
         target-world: %world,
@@ -1738,328 +1988,1082 @@ interface event {
         cancelled: bool
     }
 
-    record weather-change-event {
-        target-world: %world,
-        to-weather-state: bool,
-        cancelled: bool
-    }
-
-    record thunder-change-event {
-        target-world: %world,
-        to-thunder-state: bool,
-        cancelled: bool
-    }
-
-    record world-load-event {
-        target-world: %world
-    }
-
-    record world-unload-event {
-        target-world: %world,
-        cancelled: bool
-    }
-
-    record async-structure-generate-event {
-        world-name: string,
-        structure-name: string,
-        pos: block-pos,
-        cancelled: bool
-    }
-
-    record async-structure-spawn-event {
-        world-name: string,
-        structure-name: string,
-        pos: block-pos,
-        cancelled: bool
-    }
-
-    record chunk-populate-event {
-        chunk-x: s32,
-        chunk-z: s32,
-        cancelled: bool
-    }
-
-    record chunk-unload-event {
-        chunk-x: s32,
-        chunk-z: s32,
-        cancelled: bool
-    }
-
-    record entities-load-event {
-        chunk-x: s32,
-        chunk-z: s32,
-        entity-count: u32,
-        cancelled: bool
-    }
-
-    record entities-unload-event {
-        chunk-x: s32,
-        chunk-z: s32,
-        entity-count: u32,
-        cancelled: bool
-    }
-
-    record generic-game-event {
-        event-id: string,
-        pos: position,
-        cancelled: bool
-    }
-
-    record loot-generate-event {
-        loot-table: string,
-        cancelled: bool
-    }
-
-    record portal-create-event {
-        pos: block-pos,
-        portal-type: string,
-        cancelled: bool
-    }
-
-    record structure-grow-event {
-        pos: block-pos,
-        species: string,
-        bone-meal: bool,
-        cancelled: bool
-    }
-
-    record time-skip-event {
-        skip-amount: s64,
-        cancelled: bool
-    }
-
-    record world-init-event {
-        target-world: %world
-    }
-
-    record world-save-event {
-        world-name: string,
-        cancelled: bool
-    }
-
-    record inventory-open-event {
-        target-world: %world,
-        player: player,
-        block-pos: option<block-pos>,
-        window-type: option<screen>,
-        cancelled: bool
-    }
-
-    record inventory-drag-event {
-        player: player,
-        cancelled: bool
-    }
-
-    record craft-item-event {
-        player: player,
-        recipe-id: string,
-        cancelled: bool
-    }
-
-    record furnace-smelt-event {
-        block-pos: block-pos,
-        source-item: string,
-        result-item: string,
-        cancelled: bool
-    }
-
-    record brew-event {
-        block-pos: block-pos,
-        fuel-level: u8,
-        cancelled: bool
-    }
-
-    record brewing-stand-fuel-event {
-        block-pos: block-pos,
-        fuel-power: u16,
-        cancelled: bool
-    }
-
-    record furnace-burn-event {
-        block-pos: block-pos,
-        fuel-item: string,
-        burn-time: u32,
-        cancelled: bool
-    }
-
-    record furnace-extract-event {
-        player: player,
-        block-pos: block-pos,
-        item-id: string,
-        item-amount: u32,
-        exp-gained: f32
-    }
-
-    record furnace-start-smelt-event {
-        block-pos: block-pos,
-        source-item: string,
-        cooking-time: u32,
-        cancelled: bool
-    }
-
-    record hopper-inventory-search-event {
-        block-pos: block-pos,
-        search-pos: block-pos,
-        cancelled: bool
-    }
-
-    record inventory-creative-event {
-        player: player,
-        slot: s16,
-        item-id: string,
-        item-count: u8,
-        cancelled: bool
-    }
-
-    record inventory-interact-event {
-        player: player,
-        cancelled: bool
-    }
-
-    record inventory-move-item-event {
-        target-world: %world,
-        source-pos: block-pos,
-        target-pos: block-pos,
-        item-id: string,
-        item-amount: u32,
-        cancelled: bool
-    }
-
-    record inventory-pickup-item-event {
-        block-pos: block-pos,
-        item-entity-id: s32,
-        item-id: string,
-        cancelled: bool
-    }
-
-    record prepare-anvil-event {
-        player: player,
-        rename-text: string,
-        repair-cost: u32
-    }
-
-    record prepare-grindstone-event {
-        player: player,
-        result-item: option<string>
-    }
-
-    record prepare-inventory-result-event {
-        player: player,
-        result-item: option<string>
-    }
-
-    record prepare-item-craft-event {
-        player: player,
-        recipe-id: string,
-        cancelled: bool
-    }
-
-    record prepare-smithing-event {
-        player: player,
-        result-item: option<string>
-    }
-
-    record smith-item-event {
-        player: player,
-        recipe-id: string,
-        cancelled: bool
-    }
-
-    record trade-select-event {
-        player: player,
-        slot-index: u8,
-        cancelled: bool
-    }
-
-    record vehicle-block-collision-event {
-        vehicle-id: s32,
-        block-pos: block-pos,
-        cancelled: bool
-    }
-
-    record vehicle-collision-event {
-        vehicle-id: s32,
-        cancelled: bool
-    }
-
-    record vehicle-create-event {
-        vehicle-id: s32,
-        cancelled: bool
-    }
-
-    record vehicle-damage-event {
-        vehicle-id: s32,
-        damage: f32,
-        attacker-id: option<s32>,
-        cancelled: bool
-    }
-
-    record vehicle-destroy-event {
-        vehicle-id: s32,
-        attacker-id: option<s32>,
-        cancelled: bool
-    }
-
-    record vehicle-enter-event {
-        vehicle-id: s32,
-        entered-id: s32,
-        cancelled: bool
-    }
-
-    record vehicle-entity-collision-event {
-        vehicle-id: s32,
-        collided-entity-id: s32,
-        cancelled: bool
-    }
-
-    record vehicle-exit-event {
-        vehicle-id: s32,
-        exited-id: s32,
-        cancelled: bool
-    }
-
-    record vehicle-move-event {
-        vehicle-id: s32,
-        from-position: position,
-        to-position: position,
-        cancelled: bool
-    }
-
-    record vehicle-update-event {
-        vehicle-id: s32,
-        cancelled: bool
-    }
-
-    record enchantment-offer {
-        cost: s32,
-        enchantment-id: s32,
-        enchantment-level: s32
-    }
-
-    record prepare-item-enchant-event {
-        player: player,
-        item: item-stack,
-        offers: list<enchantment-offer>,
-        bookshelf-count: s32,
-        cancelled: bool
-    }
-
-    record enchantment-value {
-        enchantment: enchantment,
-        level: u32
-    }
-
-    record enchant-item-event {
-        player: player,
-        item: item-stack,
-        %option: s32,
-        cost: s32,
-        enchantments-to-add: list<enchantment-value>,
-        cancelled: bool
-    }
-
-    record lightning-strike-event {
+    /// An event that occurs when a creature spawns.
+    record creature-spawn-event {
+        /// The ID of the spawned creature.
+        entity-id: s32,
+        /// The registry name of the entity type.
+        entity-type: string,
+        /// The position where the creature spawned.
         position: position,
+        /// The world in which the creature spawned.
+        target-world: %world,
+        /// The reason why the creature spawned, see [`CreatureSpawnReason`].
+        spawn-reason: string,
+        /// The player who caused the spawn, `None` for other sources such as a dispenser.
+        player: option<player>,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an Ender Dragon changes its phase.
+    record ender-dragon-change-phase-event {
+        /// The ID of the Ender Dragon.
+        entity-id: s32,
+        /// The current dragon phase.
+        current-phase: string,
+        /// The new dragon phase.
+        new-phase: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity breaks a door.
+    record entity-break-door-event {
+        /// The ID of the entity.
+        entity-id: s32,
+        /// Position of the door block.
+        block-pos: block-pos,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity changes a block in the world.
+    record entity-change-block-event {
+        /// The ID of the entity.
+        entity-id: s32,
+        /// Position of the block.
+        block-pos: block-pos,
+        /// The new block state identifier.
+        new-block: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity takes damage from a block.
+    record entity-damage-by-block-event {
+        target-world: %world,
+        /// The ID of the entity taking damage.
+        entity-id: s32,
+        /// The position of the damaging block, if known.
+        damager-pos: option<block-pos>,
+        /// The amount of damage dealt.
+        damage: f32,
+        /// The damage cause.
+        cause: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity takes damage from another entity.
+    record entity-damage-by-entity-event {
+        target-world: %world,
+        /// The ID of the entity taking damage.
+        entity-id: s32,
+        /// The ID of the damaging entity.
+        damager-id: s32,
+        /// The UUID of the projectile shooter / indirect owner, if different from the direct damager.
+        shooter-uuid: option<uuid>,
+        /// The amount of damage dealt.
+        damage: f32,
+        /// The damage cause.
+        cause: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity drops an item.
+    record entity-drop-item-event {
+        /// The ID of the entity.
+        entity-id: s32,
+        /// Registry name of the item.
+        item-name: string,
+        /// Amount dropped.
+        count: u8,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity enters a block.
+    record entity-enter-block-event {
+        /// The ID of the entity.
+        entity-id: s32,
+        /// Position of the block entered.
+        block-pos: block-pos,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity experiences hunger exhaustion.
+    record entity-exhaustion-event {
+        /// The ID of the entity.
+        entity-id: s32,
+        /// The amount of exhaustion added.
+        exhaustion: f32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity interacts with a block.
+    record entity-interact-event {
+        /// The ID of the entity.
+        entity-id: s32,
+        /// Position of the interacted block.
+        block-pos: block-pos,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity receives knockback.
+    record entity-knockback-event {
+        /// The ID of the entity receiving knockback.
+        entity-id: s32,
+        /// The ID of the entity that caused the knockback, if any.
+        hit-by-id: option<s32>,
+        /// The knockback vector.
+        knockback: position,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity places a block.
+    record entity-place-event {
+        /// The ID of the entity.
+        entity-id: s32,
+        /// Position of the placed block.
+        block-pos: block-pos,
+        /// The placed block state identifier.
+        block-name: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity's pose changes.
+    record entity-pose-change-event {
+        /// The ID of the entity.
+        entity-id: s32,
+        /// The new pose name.
+        pose: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a potion status effect is applied to an entity.
+    record entity-potion-effect-event {
+        /// The ID of the entity.
+        entity-id: s32,
+        /// Effect name.
+        effect-name: string,
+        /// Duration in ticks.
+        duration: s32,
+        /// Amplifier.
+        amplifier: u8,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a spellcasting entity casts a spell.
+    record entity-spell-cast-event {
+        /// The ID of the spellcaster entity.
+        entity-id: s32,
+        /// The spell name being cast.
+        spell: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity targets a living entity.
+    record entity-target-living-entity-event {
+        /// The ID of the targeting entity.
+        entity-id: s32,
+        /// The ID of the target living entity, if any.
+        target-id: option<s32>,
+        /// The targeting reason.
+        reason: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a tamed animal is ordered to sit or to stand up.
+    ///
+    /// Cancelling keeps the previous order.
+    record entity-toggle-sit-event {
+        /// The ID of the animal.
+        entity-id: s32,
+        /// Whether the animal is now ordered to sit.
+        sitting: bool,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity starts or stops swimming.
+    record entity-toggle-swim-event {
+        /// The ID of the entity.
+        entity-id: s32,
+        /// Whether the entity is swimming.
+        is-swimming: bool,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity is primed to explode.
+    record explosion-prime-event {
+        /// The ID of the entity.
+        entity-id: s32,
+        /// The explosion radius.
+        radius: f32,
+        /// Whether it creates fire.
+        fire: bool,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a firework rocket explodes.
+    record firework-explode-event {
+        /// The ID of the firework entity.
+        entity-id: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity's food level changes.
+    record food-level-change-event {
+        /// Entity ID.
+        entity-id: s32,
+        /// The new food level.
+        food-level: u8,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an item entity despawns after aging.
+    record item-despawn-event {
+        /// The ID of the item entity.
+        entity-id: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when two item entities merge.
+    record item-merge-event {
+        /// The ID of the primary item entity.
+        entity-id: s32,
+        /// The ID of the target item entity being merged into the primary.
+        target-id: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an item entity spawns in the world.
+    record item-spawn-event {
+        /// The ID of the item entity.
+        entity-id: s32,
+        /// Position of the item entity.
+        position: position,
+        /// Item registry name.
+        item-name: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a piglin barters.
+    record piglin-barter-event {
+        /// The ID of the piglin entity.
+        entity-id: s32,
+        /// The item given to the piglin.
+        input-item: item-stack,
+        /// The outcome item stacks produced by the barter.
+        outcome: list<item-stack>,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a projectile hits an entity or block.
+    record projectile-hit-event {
+        /// The ID of the projectile entity.
+        entity-id: s32,
+        /// Hit position.
+        hit-position: position,
+        /// ID of hit entity if applicable.
+        hit-entity-id: option<s32>,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a projectile is launched.
+    record projectile-launch-event {
+        /// The ID of the projectile entity.
+        entity-id: s32,
+        /// The ID of the shooter entity if applicable.
+        shooter-id: option<s32>,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a sheep has its wool dyed.
+    record sheep-dye-wool-event {
+        /// The ID of the sheep.
+        entity-id: s32,
+        /// The new dye color index.
+        dye-color: u8,
+        /// The player ID who dyed the sheep, if any.
+        player-id: option<s32>,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a sheep regrows its wool.
+    record sheep-regrow-wool-event {
+        /// The ID of the sheep entity.
+        entity-id: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a slime, magma cube or sulfur cube splits into smaller ones.
+    record slime-split-event {
+        /// The ID of the parent entity.
+        entity-id: s32,
+        /// The number of smaller cubes created.
+        count: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a strider's shivering status changes.
+    record strider-temperature-change-event {
+        /// The ID of the strider entity.
+        entity-id: s32,
+        /// Whether the strider is now shivering.
+        is-shivering: bool,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a villager acquires a new trade.
+    record villager-acquire-trade-event {
+        /// The ID of the villager entity.
+        entity-id: s32,
+        /// The trade recipe index.
+        recipe-index: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a villager changes its profession.
+    record villager-career-change-event {
+        /// The ID of the villager entity.
+        entity-id: s32,
+        /// The new profession name.
+        profession: string,
+        /// The reason for the change.
+        reason: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a villager replenishes its trades.
+    record villager-replenish-trade-event {
+        /// The ID of the villager entity.
+        entity-id: s32,
+        /// The number of times the trade was restocked.
+        restock-quantity: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a warden's anger towards an entity changes.
+    record warden-anger-change-event {
+        /// The ID of the warden entity.
+        entity-id: s32,
+        /// The ID of the target entity.
+        target-id: s32,
+        /// The previous anger level.
+        old-anger: s32,
+        /// The new anger level.
+        new-anger: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an area effect cloud applies its effect to entities.
+    record area-effect-cloud-apply-event {
+        /// Entity ID of the area effect cloud.
+        entity-id: s32,
+        /// List of affected entity IDs.
+        affected-entities: list<s32>,
+        cancelled: bool
+    }
+
+    /// An event that occurs when the number of arrows stuck in an entity changes.
+    record arrow-body-count-change-event {
+        /// Entity ID.
+        entity-id: s32,
+        /// Old arrow count.
+        old-amount: u32,
+        /// New arrow count.
+        new-amount: u32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a bat toggles its sleep state.
+    record bat-toggle-sleep-event {
+        /// Bat entity ID.
+        entity-id: s32,
+        /// Whether the bat is now awake.
+        is-awake: bool,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a creeper is powered.
+    record creeper-power-event {
+        /// Creeper entity ID.
+        entity-id: s32,
+        /// Lightning bolt entity ID if caused by lightning.
+        lightning-id: option<s32>,
+        /// Power cause.
+        cause: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity is set on fire by a block.
+    record entity-combust-by-block-event {
+        /// Entity ID.
+        entity-id: s32,
+        /// Combuster block pos.
+        combuster: block-pos,
+        /// Combust duration in seconds.
+        duration: f32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity is set on fire by another entity.
+    record entity-combust-by-entity-event {
+        /// Entity ID being combusted.
+        entity-id: s32,
+        /// Combuster entity ID.
+        combuster-id: s32,
+        /// Combust duration in seconds.
+        duration: f32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity is knocked back by another entity.
+    record entity-knockback-by-entity-event {
+        /// Entity ID receiving knockback.
+        entity-id: s32,
+        /// Entity ID causing knockback.
+        hit-by-id: s32,
+        /// Knockback force.
+        force: f64,
+        /// X velocity change.
+        x: f64,
+        /// Y velocity change.
+        y: f64,
+        /// Z velocity change.
+        z: f64,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity enters a portal.
+    record entity-portal-enter-event {
+        /// Entity ID.
+        entity-id: s32,
+        /// Location of the portal block entered.
+        location: block-pos,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity exits a portal.
+    record entity-portal-exit-event {
+        /// Entity ID.
+        entity-id: s32,
+        /// Portal from position.
+        from-pos: block-pos,
+        /// Destination position.
+        to-pos: option<block-pos>,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity is removed from the world.
+    record entity-remove-event {
+        /// Entity ID.
+        entity-id: s32,
+        /// Removal cause.
+        cause: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity targets a block.
+    record entity-target-block-event {
+        /// Entity ID.
+        entity-id: s32,
+        /// Targeted block position.
+        block-pos: block-pos,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity is unleashed.
+    record entity-unleash-event {
+        /// Entity ID being unleashed.
+        entity-id: s32,
+        /// Unleash reason.
+        reason: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an experience bottle breaks.
+    record exp-bottle-event {
+        /// Bottle entity ID.
+        entity-id: s32,
+        /// Experience amount.
+        experience: s32,
+        /// Location of the bottle break.
+        location: block-pos,
+        /// Whether to show the particle effect.
+        show-effect: bool,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a horse jumps.
+    record horse-jump-event {
+        /// Horse entity ID.
+        entity-id: s32,
+        /// Jump power.
+        power: f32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a lingering potion splashes.
+    record lingering-potion-splash-event {
+        /// Potion entity ID.
+        entity-id: s32,
+        /// Location of the splash.
+        location: block-pos,
+        /// Potion item name.
+        potion-item: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a pig is struck by lightning and transforms.
+    record pig-zap-event {
+        /// Pig entity ID.
+        entity-id: s32,
+        /// Lightning bolt entity ID.
+        lightning-id: s32,
+        /// Resulting pig zombie entity ID.
+        pig-zombie-id: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a pig zombie becomes angry.
+    record pig-zombie-anger-event {
+        /// Pig zombie entity ID.
+        entity-id: s32,
+        /// Target entity ID that caused anger.
+        target-id: option<s32>,
+        /// New anger level.
+        new-anger: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a splash potion impacts and applies effects.
+    record potion-splash-event {
+        /// Potion entity ID.
+        entity-id: s32,
+        /// Splash location.
+        location: block-pos,
+        /// Potion item name.
+        potion-item: string,
+        /// Affected entity IDs.
+        affected-entities: list<s32>,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a monster spawner spawns an entity.
+    record spawner-spawn-event {
+        /// Spawned entity ID.
+        entity-id: s32,
+        /// Spawner block position.
+        spawner-pos: block-pos,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a trial spawner spawns an entity.
+    record trial-spawner-spawn-event {
+        /// Spawned entity ID.
+        entity-id: s32,
+        /// Trial spawner block position.
+        spawner-pos: block-pos,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a villager's reputation changes for a player.
+    record villager-reputation-change-event {
+        /// Villager entity ID.
+        entity-id: s32,
+        /// Target player entity ID.
+        target-id: s32,
+        /// Reputation change amount.
+        reputation-change: s32,
+        cancelled: bool
+    }
+
+    /// An asynchronous event that occurs when a player sends a chat message.
+    record async-player-chat-event {
+        /// The player sending the message.
+        player: player,
+        /// The chat message content.
+        message: string,
+        /// The formatted chat message.
+        format: text-component,
+        cancelled: bool
+    }
+
+    /// An asynchronous event that occurs when a connection attempts to pre-login.
+    record async-player-pre-login-event {
+        /// The player username.
+        player-name: string,
+        /// The player unique ID.
+        player-uuid: string,
+        /// The remote IP address.
+        ip-address: string,
+        /// The kick message if the connection is rejected.
+        kick-message: text-component,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player completes an advancement.
+    record player-advancement-done-event {
+        /// The player who completed the advancement.
+        player: player,
+        /// The advancement identifier.
+        advancement-id: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player performs an animation.
+    record player-animation-event {
+        /// The player performing the animation.
+        player: player,
+        /// The type of animation.
+        animation-type: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player manipulates an armor stand.
+    record player-armor-stand-manipulate-event {
+        /// The player manipulating the armor stand.
+        player: player,
+        /// The ID of the armor stand entity.
+        armor-stand-id: s32,
+        /// The armor stand slot.
+        slot: u8,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player captures an entity with a bucket.
+    record player-bucket-entity-event {
+        /// The player using the bucket.
+        player: player,
+        /// The ID of the captured entity.
+        entity-id: s32,
+        /// The resulting bucket item name.
+        bucket-item: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs after a player has changed worlds.
+    record player-changed-world-event {
+        /// The player who changed worlds.
+        player: player,
+        /// The world the player came from.
+        from-world: %world,
+        /// The world the player arrived in.
+        to-world: %world,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player changes/registers a plugin messaging channel.
+    record player-channel-event {
+        /// The player involved.
+        player: player,
+        /// The plugin message channel name.
+        channel: string,
+        cancelled: bool
+    }
+
+    /// Fired before a player command is executed, allowing a blocking handler
+    /// to modify or cancel it.
+    record player-command-preprocess-event {
+        /// The player sending the command.
+        player: player,
+        /// The raw command string.
+        command: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player edits or signs a book.
+    record player-edit-book-event {
+        /// The player editing the book.
+        player: player,
+        /// The inventory slot of the book.
+        slot: u32,
+        /// The book pages.
+        pages: list<string>,
+        /// The book title, if signing.
+        title: option<string>,
+        /// Whether the book is being signed.
+        signing: bool,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player boosts their elytra flight using a firework.
+    record player-elytra-boost-event {
+        /// The gliding player.
+        player: player,
+        /// The ID of the firework entity.
+        firework-id: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player's experience cooldown changes.
+    record player-exp-cooldown-change-event {
+        /// The player involved.
+        player: player,
+        /// The new cooldown ticks.
+        new-cooldown: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player harvests a block (e.g. sweet berry bush, bee hive).
+    record player-harvest-block-event {
+        /// The player harvesting the block.
+        player: player,
+        /// The position of the harvested block.
+        block-pos: block-pos,
+        /// The items harvested.
+        harvested-items: list<item-stack>,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity is hidden from a player.
+    record player-hide-entity-event {
+        /// The player from whom the entity is hidden.
+        player: player,
+        /// The ID of the hidden entity.
+        entity-id: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player breaks an item.
+    record player-item-break-event {
+        /// The player whose item broke.
+        player: player,
+        /// The registry key of the broken item.
+        item-name: string
+    }
+
+    /// An event that occurs when a player's item is mended with experience.
+    record player-item-mend-event {
+        /// The player owning the item.
+        player: player,
+        /// The name of the item repaired.
+        item-name: string,
+        /// The durability points repaired.
+        repair-amount: s32,
+        /// The experience points consumed.
+        exp-consumed: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player is kicked from the server.
+    record player-kick-event {
+        /// The player being kicked.
+        player: player,
+        /// The reason for the kick.
+        reason: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player leashes an entity.
+    record player-leash-entity-event {
+        /// The player leashing the entity.
+        player: player,
+        /// The ID of the leashed entity.
+        entity-id: s32,
+        /// The ID of the holder entity or fence.
+        holder-id: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player's experience level changes.
+    record player-level-change-event {
+        /// The player whose level changed.
+        player: player,
+        /// The old level.
+        old-level: s32,
+        /// The new level.
+        new-level: s32
+    }
+
+    /// An event that occurs when a player changes their client language/locale setting.
+    record player-locale-change-event {
+        /// The player involved.
+        player: player,
+        /// The new locale code (e.g. "`en_us`").
+        new-locale: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player names an entity using a name tag.
+    record player-name-entity-event {
+        /// The player naming the entity.
+        player: player,
+        /// The ID of the named entity.
+        entity-id: s32,
+        /// The custom name applied.
+        name: text-component,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a sign editor is opened for a player.
+    record player-open-sign-event {
+        /// The player opening the sign.
+        player: player,
+        /// The sign block position.
+        block-pos: block-pos,
+        /// Whether the front side is being edited.
+        is-front: bool,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player uses a portal.
+    record player-portal-event {
+        /// The player using the portal.
+        player: player,
+        /// The portal position where the player entered.
+        from-pos: block-pos,
+        /// The destination position, if known.
+        to-pos: option<block-pos>,
+        cancelled: bool
+    }
+
+    /// An event that occurs synchronously when a player pre-logins.
+    record player-pre-login-event {
+        /// The player username.
+        player-name: string,
+        /// The player unique ID.
+        player-uuid: string,
+        /// The remote IP address.
+        ip-address: string,
+        /// The kick message if rejected.
+        kick-message: text-component,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player activates the riptide trident enchantment.
+    record player-riptide-event {
+        /// The player activating riptide.
+        player: player,
+        /// The riptide item name.
+        item-name: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player shears an entity.
+    record player-shear-entity-event {
+        /// The shearing player.
+        player: player,
+        /// The sheared entity ID.
+        entity-id: s32,
+        /// Hand used (0 = main hand, 1 = off hand).
+        hand: u8,
+        cancelled: bool
+    }
+
+    /// An event that occurs when an entity is made visible to a player.
+    record player-show-entity-event {
+        /// The observing player.
+        player: player,
+        /// The entity ID revealed.
+        entity-id: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player's spawn location changes (e.g. bed/respawn anchor).
+    record player-spawn-change-event {
+        /// The player whose spawn changed.
+        player: player,
+        /// The new spawn position, if set.
+        new-spawn: option<block-pos>,
+        /// Whether this spawn point is forced.
+        forced: bool,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player's statistic is incremented.
+    record player-statistic-increment-event {
+        /// The player whose statistic changed.
+        player: player,
+        /// The statistic identifier name.
+        statistic-id: string,
+        /// The amount incremented.
+        amount: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player swaps items between main hand and offhand.
+    record player-swap-hands-event {
+        /// The player swapping hand items.
+        player: player,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player takes a book from a lectern.
+    record player-take-lectern-book-event {
+        /// The player taking the book.
+        player: player,
+        /// The position of the lectern.
+        block-pos: block-pos,
+        /// The book item stack.
+        book: item-stack,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player unleashes an entity.
+    record player-unleash-entity-event {
+        /// The player unleashing the entity.
+        player: player,
+        /// The ID of the unleashed entity.
+        entity-id: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player's velocity changes.
+    record player-velocity-event {
+        /// The player involved.
+        player: player,
+        /// The new velocity vector.
+        velocity: position,
+        cancelled: bool
+    }
+
+    /// An event that occurs when player inputs are received.
+    record player-input-event {
+        /// The player.
+        player: player,
+        /// Input descriptor.
+        input: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player interacts at a specific location on an entity.
+    record player-interact-at-entity-event {
+        /// The player.
+        player: player,
+        /// Target entity ID.
+        entity-id: s32,
+        /// Clicked X.
+        clicked-x: f64,
+        /// Clicked Y.
+        clicked-y: f64,
+        /// Clicked Z.
+        clicked-z: f64,
+        /// Hand used (0 = main hand, 1 = off hand).
+        hand: u8,
+        cancelled: bool
+    }
+
+    /// An event that occurs when server links are sent to a player.
+    record player-links-send-event {
+        /// The player.
+        player: player,
+        /// Links sent.
+        links: list<string>,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player picks up an arrow.
+    record player-pickup-arrow-event {
+        /// The player.
+        player: player,
+        /// Arrow entity ID.
+        arrow-id: s32,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player clicks a recipe in the recipe book.
+    record player-recipe-book-click-event {
+        /// The player.
+        player: player,
+        /// Recipe identifier.
+        recipe-id: string,
+        /// Whether Shift was held (craft max).
+        make-all: bool,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player changes recipe book settings.
+    record player-recipe-book-settings-change-event {
+        /// The player.
+        player: player,
+        /// Recipe book type (crafting, furnace, etc.).
+        book-type: string,
+        /// Whether book is open.
+        is-open: bool,
+        /// Whether filter is active.
+        is-filtering: bool,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player discovers a recipe.
+    record player-recipe-discover-event {
+        /// The player.
+        player: player,
+        /// Recipe ID.
+        recipe-id: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a plugin channel is registered for a player.
+    record player-register-channel-event {
+        /// The player.
+        player: player,
+        /// Channel name.
+        channel: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a player responds to a resource pack request.
+    record player-resource-pack-status-event {
+        /// The player.
+        player: player,
+        /// Pack ID.
+        pack-id: string,
+        /// Status description.
+        status: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when determining player spawn position.
+    record player-spawn-location-event {
+        /// The player.
+        player: player,
+        /// Spawn position.
+        spawn-pos: position,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a plugin channel is unregistered for a player.
+    record player-unregister-channel-event {
+        /// The player.
+        player: player,
+        /// Channel name.
+        channel: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a raid finishes.
+    record raid-finish-event {
+        /// Whether victory was achieved by players.
+        victory: bool,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a wave of a raid spawns.
+    record raid-spawn-wave-event {
+        /// Wave number.
+        wave: u32,
+        /// Spawn position.
+        pos: block-pos,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a raid stops.
+    record raid-stop-event {
+        /// Reason for raid stopping.
+        reason: string,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a raid is triggered.
+    record raid-trigger-event {
+        /// Raid center block position.
+        pos: block-pos,
+        cancelled: bool
+    }
+
+    /// An event that occurs when a lightning bolt strikes in a world.
+    record lightning-strike-event {
+        /// The location of the strike.
+        position: position,
+        /// Whether this strike was spawned by an effect.
         is-effect: bool,
         cancelled: bool
     }
@@ -2442,6 +3446,7 @@ interface event {
 
         get-block-burn: func() -> result<block-burn-event>;
         set-block-burn: func(data: block-burn-event) -> result;
+
         get-block-destroy: func() -> result<block-destroy-event>;
         set-block-destroy: func(data: block-destroy-event) -> result;
 
