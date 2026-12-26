@@ -3830,6 +3830,16 @@ interface common {
         setinel,
     }
 
+    /// One entry of a player's game profile, such as a skin texture or a cape.
+    record profile-property {
+        /// The property name, for example `textures`.
+        name: string,
+        /// The property value, usually base64 encoded.
+        value: string,
+        /// The Mojang signature for `value`, when the property is signed.
+        signature: option<string>,
+    }
+
     /// Represents one entry in an NBT compound tag.
     record nbt-entry {
         key: string,
@@ -13654,6 +13664,7 @@ interface player {
     use common.{game-mode};
     use common.{hand};
     use common.{position};
+    use common.{profile-property};
     use damage-types.{damage-type};
     use entity-statuses.{entity-status};
     use forms.{form};
@@ -14674,6 +14685,8 @@ interface player {
         get-id: func() -> uuid;
         /// Returns the player's username.
         get-name: func() -> string;
+        /// Returns the player's game profile properties, including skin and cape textures.
+        get-profile-properties: func() -> list<profile-property>;
         /// Returns the player's current position in the world.
         get-position: func() -> position;
         /// Returns the player's current yaw (horizontal rotation).

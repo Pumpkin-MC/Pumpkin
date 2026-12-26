@@ -6,6 +6,7 @@ interface player {
     use common.{game-mode};
     use common.{hand};
     use common.{position};
+    use common.{profile-property};
     use damage-types.{damage-type};
     use entity-statuses.{entity-status};
     use forms.{form};
@@ -1026,6 +1027,8 @@ interface player {
         get-id: func() -> uuid;
         /// Returns the player's username.
         get-name: func() -> string;
+        /// Returns the player's game profile properties, including skin and cape textures.
+        get-profile-properties: func() -> list<profile-property>;
         /// Returns the player's current position in the world.
         get-position: func() -> position;
         /// Returns the player's current yaw (horizontal rotation).

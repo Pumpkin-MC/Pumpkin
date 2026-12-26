@@ -19,6 +19,18 @@ pub enum InexpressibleHostType {
 #[api(since = "0.1.0", deprecated = "0.1.0")]
 pub type RawTextComponent = Vec<u8>;
 
+/// One entry of a player's game profile, such as a skin texture or a cape.
+#[api]
+#[derive(Clone)]
+pub struct ProfileProperty {
+    /// The property name, for example `textures`.
+    pub name: String,
+    /// The property value, usually base64 encoded.
+    pub value: String,
+    /// The Mojang signature for `value`, when the property is signed.
+    pub signature: Option<String>,
+}
+
 /// Represents one entry in an NBT compound tag.
 #[api]
 #[derive(Clone)]

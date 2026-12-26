@@ -3,7 +3,7 @@
 use crate::{
     HostContext, HostResult,
     advancement::{AdvancementProgress, find_advancement},
-    common::{BlockPos, GameMode, Hand, Position},
+    common::{BlockPos, GameMode, Hand, Position, ProfileProperty},
     permission::PermissionLevel,
     status_effect::{StatusEffectInstance, StatusEffectType},
     uuid::Uuid,
@@ -1346,6 +1346,22 @@ impl Player {
     #[must_use]
     pub fn get_name(&self) -> String {
         self.0.gameprofile.name.clone()
+    }
+
+    /// Returns the player's game profile properties, including skin and cape textures.
+    #[must_use]
+    pub fn get_profile_properties(&self) -> Vec<ProfileProperty> {
+        self.0
+            .gameprofile
+            .properties
+            .load()
+            .iter()
+            .map(|property| ProfileProperty {
+                name: property.name.to_string(),
+                value: property.value.to_string(),
+                signature: property.signature.as_deref().map(str::to_string),
+            })
+            .collect()
     }
 
     /// Returns the player's current position in the world.

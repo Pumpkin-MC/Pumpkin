@@ -14,6 +14,16 @@ interface common {
         setinel,
     }
 
+    /// One entry of a player's game profile, such as a skin texture or a cape.
+    record profile-property {
+        /// The property name, for example `textures`.
+        name: string,
+        /// The property value, usually base64 encoded.
+        value: string,
+        /// The Mojang signature for `value`, when the property is signed.
+        signature: option<string>,
+    }
+
     /// Represents one entry in an NBT compound tag.
     record nbt-entry {
         key: string,
