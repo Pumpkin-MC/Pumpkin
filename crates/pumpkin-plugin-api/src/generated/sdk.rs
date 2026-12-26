@@ -172,13 +172,13 @@ macro_rules! sdk_exports {
     (types world) => {
         pub use $crate::host::world:: { ExplosionInteraction, WorldDifficulty,
         HeightmapType, WorldSpawnLocation, BlockDirection, RaycastResult,
-        RayTraceBlockResult, PistonBehavior, BlockFlags, Flammable, BoundingBox,
-        NoteblockInstrument, BlockState, Block, BlockStateId, BlockStateInfo, PhaseMode,
-        OverlayPhases, GeneratorPhases, EquipmentSlot, BuiltinAiGoal, PathNodeType,
-        DyeColor, VillagerProfession, SheepData, WolfData, CatData, VillagerData,
-        CreeperData, SlimeData, EndermanData, IronGolemData, FoxData, AgeableData,
-        ZombieData, ShulkerData, MobData, Entity, RayTraceEntityResult, World, Chunk,
-        WorldBorder, LivingEntity, Mob };
+        RayTraceBlockResult, EntityDimensions, PistonBehavior, BlockFlags, Flammable,
+        BoundingBox, NoteblockInstrument, BlockState, Block, BlockStateId,
+        BlockStateInfo, PhaseMode, OverlayPhases, GeneratorPhases, EquipmentSlot,
+        BuiltinAiGoal, PathNodeType, DyeColor, VillagerProfession, SheepData, WolfData,
+        CatData, VillagerData, CreeperData, SlimeData, EndermanData, IronGolemData,
+        FoxData, AgeableData, ZombieData, ShulkerData, MobData, Entity,
+        RayTraceEntityResult, World, Chunk, WorldBorder, LivingEntity, Mob };
     };
     (world) => {
         sdk_exports!(types world); pub use $crate::host::world:: { resolve_block_state,

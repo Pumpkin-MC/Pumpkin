@@ -1937,6 +1937,8 @@ pub struct Entity {
     pub entity_dimension: AtomicCell<EntityDimensions>,
     /// Vanilla `getDefaultDimensions` when it differs from the type size (baby, slime, ...)
     default_dimensions: AtomicCell<Option<EntityDimensions>>,
+    /// A size set by a plugin. Wins over the pose, the age and the scale.
+    fixed_dimensions: AtomicCell<Option<EntityDimensions>>,
     /// Vanilla `LivingEntity.getScale` (`Attributes.SCALE`). 1.0 for non-living.
     pub scale: AtomicCell<f32>,
     /// Whether this entity is invulnerable to all damage
@@ -2323,6 +2325,7 @@ impl Entity {
             bounding_box,
             entity_dimension: AtomicCell::new(bounding_box_size),
             default_dimensions: AtomicCell::new(None),
+            fixed_dimensions: AtomicCell::new(None),
             behavior: None,
             scale: AtomicCell::new(1.0),
             invulnerable: AtomicBool::new(false),
@@ -2731,6 +2734,9 @@ impl Entity {
     /// Vanilla `LivingEntity.getDimensions`: the pose size from data, else the scaled default.
     #[must_use]
     pub fn get_dimensions(&self, pose: EntityPose) -> EntityDimensions {
+        if let Some(fixed) = self.fixed_dimensions.load() {
+            return fixed;
+        }
         let baby = self.age.load(Relaxed) < 0;
         if let Some(pose_dimensions) = self.entity_type.pose_dimensions(pose, baby) {
             // Vanilla `SLEEPING_DIMENSIONS` is fixed, so it ignores the scale
@@ -2763,14 +2769,20 @@ impl Entity {
         f64::from(self.entity_dimension.load().eye_height)
     }
 
+    /// The box of a type that doesn't build it from its dimensions, unless a plugin fixed the size.
+    fn behavior_bounding_box(&self, position: Vector3<f64>) -> Option<BoundingBox> {
+        if self.has_fixed_dimensions() {
+            return None;
+        }
+        self.behavior.as_ref()?.bounding_box(self, position)
+    }
+
     fn current_bounding_box(
         &self,
         position: Vector3<f64>,
         dimensions: &EntityDimensions,
     ) -> BoundingBox {
-        self.behavior
-            .as_ref()
-            .and_then(|behavior| behavior.bounding_box(self, position))
+        self.behavior_bounding_box(position)
             .unwrap_or_else(|| Self::make_bounding_box(self.entity_type, position, dimensions))
     }
 
@@ -2784,13 +2796,9 @@ impl Entity {
             .behavior
             .as_ref()
             .map_or(position, |behavior| behavior.dismount_position(position));
-        let bounds = self
-            .behavior
-            .as_ref()
-            .and_then(|behavior| behavior.bounding_box(self, position))
-            .unwrap_or_else(|| {
-                BoundingBox::new_from_pos(position.x, position.y, position.z, &dimensions)
-            });
+        let bounds = self.behavior_bounding_box(position).unwrap_or_else(|| {
+            BoundingBox::new_from_pos(position.x, position.y, position.z, &dimensions)
+        });
         (position, bounds)
     }
 
@@ -5364,6 +5372,17 @@ impl Entity {
     /// Vanilla `getDefaultDimensions` changed, e.g. a baby growing up.
     pub fn set_default_dimensions(&self, dimensions: EntityDimensions) {
         self.default_dimensions.store(Some(dimensions));
+        self.refresh_dimensions();
+    }
+
+    pub fn has_fixed_dimensions(&self) -> bool {
+        self.fixed_dimensions.load().is_some()
+    }
+
+    /// Keeps the entity at one size whatever its pose, age and scale, or with `None` gives it its
+    /// own size back. Java clients still use the size of the entity type.
+    pub fn set_fixed_dimensions(&self, dimensions: Option<EntityDimensions>) {
+        self.fixed_dimensions.store(dimensions);
         self.refresh_dimensions();
     }
 
@@ -8427,6 +8446,15 @@ mod dimension_tests {
         assert!(close(f64::from(entity.entity_dimension.load().height), 1.0));
         entity.set_pose(EntityPose::Standing);
         assert!(close(f64::from(entity.entity_dimension.load().height), 2.9));
+
+        // A fixed size outlasts a pose change until it is taken back
+        entity.set_fixed_dimensions(Some(
+            pumpkin_util::math::boundingbox::EntityDimensions::new(2.0, 5.0, 4.0),
+        ));
+        entity.set_pose(EntityPose::Emerging);
+        assert!(close(f64::from(entity.entity_dimension.load().height), 5.0));
+        entity.set_fixed_dimensions(None);
+        assert!(close(f64::from(entity.entity_dimension.load().height), 1.0));
 
         // Sniffer 1.35 high while digging
         let sniffer = SnifferEntity::new(at(&EntityType::SNIFFER));

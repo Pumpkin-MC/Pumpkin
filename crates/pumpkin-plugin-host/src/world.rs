@@ -21,8 +21,12 @@ use pumpkin_data::{
 };
 use pumpkin_macros::api;
 use pumpkin_util::math::{
-    boundingbox::BoundingBox as InternalBoundingBox, position::BlockPos as InternalBlockPos,
-    vector2::Vector2, vector3::Vector3,
+    boundingbox::{
+        BoundingBox as InternalBoundingBox, EntityDimensions as InternalEntityDimensions,
+    },
+    position::BlockPos as InternalBlockPos,
+    vector2::Vector2,
+    vector3::Vector3,
 };
 use pumpkin_world::{
     chunk::{ChunkHeightmapType, io::Dirtiable},
@@ -294,6 +298,15 @@ pub enum BlockDirection {
     South,
     West,
     East,
+}
+
+/// The size of an entity, in blocks.
+#[api(since = "0.3.0")]
+#[derive(Clone, Copy)]
+pub struct EntityDimensions {
+    pub width: f32,
+    pub height: f32,
+    pub eye_height: f32,
 }
 
 /// Cubes only get their size and matching stats when their spawn is finalized.
@@ -574,6 +587,25 @@ impl EntityHandle {
     #[must_use]
     pub fn get_height(&self) -> f32 {
         self.0.get_entity().entity_dimension.load().height
+    }
+
+    /// Keeps this entity at one size on the server, whatever its pose, age and scale, or with none gives it its own
+    /// size back. Java clients are not told and go on using the size of the entity type; Bedrock clients get the new size.
+    /// Not saved with the entity.
+    /// Ignored when a value is not finite or the width or height is negative.
+    #[api(since = "0.3.0")]
+    pub fn set_fixed_dimensions(&self, dimensions: Option<EntityDimensions>) {
+        // A NaN or negative size would drop the entity out of box queries.
+        if dimensions.is_some_and(|d| {
+            !(d.width.is_finite() && d.height.is_finite() && d.eye_height.is_finite())
+                || d.width < 0.0
+                || d.height < 0.0
+        }) {
+            return;
+        }
+        self.0.get_entity().set_fixed_dimensions(
+            dimensions.map(|d| InternalEntityDimensions::new(d.width, d.height, d.eye_height)),
+        );
     }
 
     pub fn set_rotation(&self, yaw: f32, pitch: f32) {
