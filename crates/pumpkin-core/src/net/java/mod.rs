@@ -1208,27 +1208,8 @@ impl JavaClient {
         // The multiversion plugin has converted older clients' packets to 26.3 by now.
         let version = CURRENT_MC_VERSION;
 
-        let event_payload;
-        let (packet_id, mut payload) = if server
-            .plugin_manager
-            .has_handlers::<crate::plugin::server::packet::PacketReceivedEvent>(
-        ) {
-            let mut event = crate::plugin::server::packet::PacketReceivedEvent::new(
-                player.clone(),
-                packet.id,
-                packet.payload.clone(),
-            );
-            event = server.plugin_manager.fire_blocking(server, event);
-            if event.cancelled {
-                return Ok(());
-            }
-            event_payload = event.payload;
-            (event.packet_id, &event_payload[..])
-        } else {
-            (packet.id, &packet.payload[..])
-        };
-
-        match packet_id {
+        let mut payload = &packet.payload[..];
+        match packet.id {
             id if id == SConfirmTeleport::to_id(version) => {
                 self.handle_confirm_teleport(
                     player,
@@ -1715,7 +1696,7 @@ impl JavaClient {
                 self.handle_configuration_acknowledged(player);
             }
             _ => {
-                warn!("Failed to handle player packet id {}", packet_id);
+                warn!("Failed to handle player packet id {}", packet.id);
             }
         }
         Ok(())
