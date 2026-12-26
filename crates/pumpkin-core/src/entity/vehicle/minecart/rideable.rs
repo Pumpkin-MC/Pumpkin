@@ -1,4 +1,4 @@
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::Arc;
 
 use crate::entity::{Entity, EntityBase, player::Player};
 
@@ -11,12 +11,8 @@ impl RideableMinecart {
         if rider.is_sneaking() || entity.has_passengers() {
             return false;
         }
-        let cooling_down = || rider.riding_cooldown.load(Ordering::Relaxed) > 0;
-        if cooling_down() {
-            return true;
-        }
         let mounted = entity.mount_vehicle_by_interaction(player, || true);
         // An empty cart handled the click even when Java's start-riding attempt failed.
-        mounted || player.client.java().is_some() || cooling_down()
+        mounted || player.client.java().is_some()
     }
 }

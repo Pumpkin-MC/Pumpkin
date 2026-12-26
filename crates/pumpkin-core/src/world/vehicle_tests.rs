@@ -811,7 +811,7 @@ async fn ride_mount_reports_failure_if_mount_listener_vetoes_attachment() -> Tes
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cushion_cannot_bypass_the_boarding_cooldown() -> TestResult {
+async fn player_can_board_again_right_after_leaving() -> TestResult {
     use crate::entity::decoration::cushion::CushionEntity;
     use pumpkin_data::item_stack::ItemStack;
     let folder = tempfile::tempdir()?;
@@ -829,7 +829,7 @@ async fn cushion_cannot_bypass_the_boarding_cooldown() -> TestResult {
     assert!(!cushion.interact(&player, &mut hand));
     assert!(player.get_entity().stop_riding());
     assert!(cushion.interact(&player, &mut hand));
-    assert!(!player.get_entity().has_vehicle());
+    assert!(cushion.has_passenger(player.as_ref()));
     world.level.shutdown().await;
     Ok(())
 }

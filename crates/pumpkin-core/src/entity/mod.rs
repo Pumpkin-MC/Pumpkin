@@ -7129,6 +7129,18 @@ impl Entity {
         self.riding.store(current.is_some(), Ordering::Release);
     }
 
+    const BOARDING_COOLDOWN: i32 = 60;
+
+    /// Vanilla `Entity.removePassenger`. `Player.removeVehicle` clears the cooldown again.
+    fn start_boarding_cooldown(&self) {
+        let ticks = if self.entity_type == &EntityType::PLAYER {
+            0
+        } else {
+            Self::BOARDING_COOLDOWN
+        };
+        self.riding_cooldown.store(ticks, Relaxed);
+    }
+
     #[cfg(test)]
     pub(crate) fn set_vehicle(&self, vehicle: Option<Weak<dyn EntityBase>>) {
         let mut current = self
@@ -7544,7 +7556,7 @@ impl Entity {
             };
             source_passengers.remove(index);
             passenger.on_stopped_riding();
-            passenger_entity.riding_cooldown.store(60, Relaxed);
+            passenger_entity.start_boarding_cooldown();
             Some(source_passengers.is_empty())
         } else {
             None
@@ -8203,8 +8215,7 @@ impl Entity {
                     }
                     passengers.remove(idx);
                     rider.set_vehicle_locked(&mut vehicle, None);
-                    // Vanilla prevents immediate re-mounting and clears the rider flag.
-                    rider.riding_cooldown.store(60, Relaxed);
+                    rider.start_boarding_cooldown();
                     rider
                         .bedrock_flags
                         .fetch_and(!(1i64 << entity_data_flag::RIDING), Relaxed);
