@@ -2180,18 +2180,21 @@ async fn voluntary_exit_uses_the_last_java_input_and_immediate_bedrock_input() -
     boat.get_entity()
         .add_passenger_silently(boat.clone(), bedrock.clone());
     assert_mounted(boat.get_entity(), bedrock.get_entity());
-    bedrock
-        .client
-        .bedrock()
-        .ok_or("missing Bedrock client")?
-        .handle_interaction(
+    let client = bedrock.client.bedrock().ok_or("missing Bedrock client")?;
+    let stop_riding = |vehicle: i32| {
+        client.handle_interaction(
             &bedrock,
             &SInteract {
                 action: InteractAction::StopRiding,
-                target_runtime_id: VarULong(boat.get_entity().entity_id as u64),
+                target_runtime_id: VarULong(vehicle as u64),
                 position: None,
             },
         );
+    };
+    // A late request for another vehicle must not end the current ride.
+    stop_riding(java.entity_id());
+    assert_mounted(boat.get_entity(), bedrock.get_entity());
+    stop_riding(boat.get_entity().entity_id);
     assert!(!bedrock.get_entity().has_vehicle());
     assert!(!boat.get_entity().has_passengers());
     world.level.shutdown().await;

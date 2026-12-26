@@ -20,7 +20,13 @@ impl BedrockClient {
                 });
             }
             Action::StopRiding => {
-                player.get_entity().stop_riding();
+                let entity = player.get_entity();
+                // A late packet can still name a vehicle the player already left.
+                if entity.get_vehicle().is_some_and(|vehicle| {
+                    vehicle.get_entity().entity_id as u64 == packet.target_runtime_id.0
+                }) {
+                    entity.stop_riding();
+                }
             }
             _ => {}
         }

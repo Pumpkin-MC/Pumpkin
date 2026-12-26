@@ -122,7 +122,7 @@ pub struct ActorLink {
     pub ridden_unique_id: VarLong,
     /// Unique entity ID of the passenger / rider.
     pub rider_unique_id: VarLong,
-    /// Type of link (e.g. 0 for passenger, 1 for vehicle).
+    /// Type of link: 0 for none, 1 for riding, 2 for passenger.
     pub link_type: u8,
     /// Whether the link takes effect immediately without smooth transition.
     pub immediate: bool,
