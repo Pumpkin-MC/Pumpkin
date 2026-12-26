@@ -417,6 +417,9 @@ pub struct World {
     /// Serializes `save_dimension_data` snapshot capture and disk replacement so concurrent saves
     /// cannot rename an older snapshot over a newer one.
     dimension_data_save_lock: tokio::sync::Mutex<()>,
+    /// Chunks whose portal records were rebuilt this session. Locked while an exit portal is
+    /// found or created, so entities entering together share a new one.
+    portal_checked_chunks: tokio::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
     pub spawn_state: ArcSwap<SpawnState>,
@@ -622,6 +625,7 @@ impl World {
             raids: std::sync::Mutex::new(raids),
             raids_tick_lock: std::sync::Mutex::new(()),
             dimension_data_save_lock: tokio::sync::Mutex::new(()),
+            portal_checked_chunks: tokio::sync::Mutex::default(),
             dragon_fight,
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
@@ -1185,6 +1189,16 @@ impl World {
         self.level.shutdown().await;
     }
 
+    /// Vanilla `ServerLevel.isAllowedToEnterPortal`.
+    pub(crate) fn is_allowed_to_enter_portal(&self, to: &Self) -> bool {
+        to.dimension != Dimension::THE_NETHER
+            || self
+                .level_info
+                .load()
+                .game_rules
+                .allow_entering_nether_using_portals
+    }
+
     // Java's radius 3 portal ticket keeps the central 3x3 entity-ticking for 300 ticks.
     const PORTAL_TICKET_TIMEOUT: i64 = 300;
     const PORTAL_TICKET_LEVEL: i8 =
@@ -1216,7 +1230,7 @@ impl World {
             .map(move |&(x, z)| center.add_raw(i32::from(x), i32::from(z)))
     }
 
-    fn has_portal_ticket(&self, pos: Vector2<i32>) -> bool {
+    pub(crate) fn has_portal_ticket(&self, pos: Vector2<i32>) -> bool {
         let now = self.get_world_age();
         let tickets = self
             .portal_tickets

@@ -5877,6 +5877,7 @@ impl Player {
             yaw,
             pitch,
             missing_respawn_block,
+            portal_ticket,
             ..
         } = transition;
         let current_world = self.living_entity.entity.world.load_full();
@@ -6080,7 +6081,9 @@ impl Player {
                 // TODO: a world change fires both `PlayerChangeWorldEvent` and
                 // `PlayerTeleportEvent`, so plugins see two events for one teleport.
                 player.send_teleport(position, event_yaw, event_pitch, cause);
-                if cause == TeleportCause::EndPortal && current_world.dimension != Dimension::THE_END {
+                if cause == TeleportCause::NetherPortal
+                    || (cause == TeleportCause::EndPortal && current_world.dimension != Dimension::THE_END)
+                {
                     if let Some(client) = player.client.java() {
                         client.try_send_packet(&pumpkin_protocol::java::client::play::CWorldEvent::new(
                             pumpkin_data::world::WorldEvent::SoundPortalTravel as i32,
@@ -6089,7 +6092,9 @@ impl Player {
                             false,
                         ));
                     }
-                    new_world.place_portal_ticket(BlockPos::floored_v(position));
+                    new_world.place_portal_ticket(
+                        portal_ticket.unwrap_or_else(|| BlockPos::floored_v(position)),
+                    );
                 }
 
                 if let Some(vehicle_id) = mount_vehicle_id {
