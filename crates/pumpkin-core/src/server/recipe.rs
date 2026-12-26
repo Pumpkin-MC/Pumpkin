@@ -1,10 +1,36 @@
 use std::sync::RwLock;
 
+use bytes::Bytes;
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 pub use pumpkin_protocol::codec::recipe::DynamicRecipe;
+use pumpkin_protocol::java::client::play::CRecipeBookAdd;
+use pumpkin_protocol::ser::WritingError;
+
+use crate::net::java::JavaClient;
+
+struct RecipeManagerState {
+    dynamic_recipes: Vec<DynamicRecipe>,
+    cached_recipe_book_add_replace: Option<Bytes>,
+    cached_recipe_book_add_append: Option<Bytes>,
+}
+
+impl RecipeManagerState {
+    const fn new() -> Self {
+        Self {
+            dynamic_recipes: Vec::new(),
+            cached_recipe_book_add_replace: None,
+            cached_recipe_book_add_append: None,
+        }
+    }
+
+    fn invalidate_packet_cache(&mut self) {
+        self.cached_recipe_book_add_replace = None;
+        self.cached_recipe_book_add_append = None;
+    }
+}
 
 pub struct RecipeManager {
-    dynamic_recipes: RwLock<Vec<DynamicRecipe>>,
+    state: RwLock<RecipeManagerState>,
 }
 
 impl Default for RecipeManager {
@@ -17,55 +43,195 @@ impl RecipeManager {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            dynamic_recipes: RwLock::new(Vec::new()),
+            state: RwLock::new(RecipeManagerState::new()),
         }
     }
 
     pub fn add_recipe(&self, recipe: DynamicRecipe) {
-        let mut recipes = self
-            .dynamic_recipes
+        let mut state = self
+            .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        recipes.push(recipe);
+        state.dynamic_recipes.push(recipe);
+        state.invalidate_packet_cache();
     }
 
     pub fn add_recipes(&self, new_recipes: impl IntoIterator<Item = DynamicRecipe>) {
-        let mut recipes = self
-            .dynamic_recipes
+        let mut state = self
+            .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        recipes.extend(new_recipes);
+        state.dynamic_recipes.extend(new_recipes);
+        state.invalidate_packet_cache();
     }
 
     pub fn set_recipes(&self, new_recipes: Vec<DynamicRecipe>) {
-        let mut recipes = self
-            .dynamic_recipes
+        let mut state = self
+            .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *recipes = new_recipes;
+        state.dynamic_recipes = new_recipes;
+        state.invalidate_packet_cache();
     }
 
     pub fn clear(&self) {
-        let mut recipes = self
-            .dynamic_recipes
+        let mut state = self
+            .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        recipes.clear();
+        state.dynamic_recipes.clear();
+        state.invalidate_packet_cache();
+    }
+
+    #[must_use]
+    pub fn dynamic_recipe_count(&self) -> usize {
+        self.state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .dynamic_recipes
+            .len()
     }
 
     pub fn get_dynamic_recipes_internal(&self) -> Vec<DynamicRecipe> {
-        self.dynamic_recipes
+        self.state
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .dynamic_recipes
             .clone()
+    }
+
+    /// Returns the pre-encoded `CRecipeBookAdd` packet bytes together with the matching
+    /// dynamic recipe count from the same snapshot, caching the encoded buffer until the
+    /// dynamic recipe list changes.
+    pub fn encoded_recipe_book_add_with_count(
+        &self,
+        replace: bool,
+    ) -> Result<(Bytes, usize), WritingError> {
+        {
+            let state = self
+                .state
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cached = if replace {
+                &state.cached_recipe_book_add_replace
+            } else {
+                &state.cached_recipe_book_add_append
+            };
+            if let Some(bytes) = cached {
+                return Ok((bytes.clone(), state.dynamic_recipes.len()));
+            }
+        }
+
+        let mut state = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cached = if replace {
+            &state.cached_recipe_book_add_replace
+        } else {
+            &state.cached_recipe_book_add_append
+        };
+        if let Some(bytes) = cached {
+            return Ok((bytes.clone(), state.dynamic_recipes.len()));
+        }
+
+        let packet = CRecipeBookAdd::new(replace, &state.dynamic_recipes);
+        let encoded = JavaClient::encode_packet(&packet)?;
+        let count = state.dynamic_recipes.len();
+        if replace {
+            state.cached_recipe_book_add_replace = Some(encoded.clone());
+        } else {
+            state.cached_recipe_book_add_append = Some(encoded.clone());
+        }
+        Ok((encoded, count))
+    }
+
+    /// Returns the pre-encoded `CRecipeBookAdd` packet bytes for all vanilla and dynamic recipes,
+    /// caching the encoded buffer until the dynamic recipe list changes.
+    pub fn encoded_recipe_book_add(&self, replace: bool) -> Result<Bytes, WritingError> {
+        self.encoded_recipe_book_add_with_count(replace)
+            .map(|(bytes, _)| bytes)
     }
 }
 
 impl RecipeProvider for RecipeManager {
     fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
-        self.dynamic_recipes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.get_dynamic_recipes_internal()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::recipes::RecipeCategoryTypes;
+    use pumpkin_protocol::codec::recipe::{
+        OwnedCraftingRecipe, OwnedRecipeIngredient, OwnedRecipeResult,
+    };
+
+    fn sample_dynamic_recipe(id: &str) -> DynamicRecipe {
+        DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
+            recipe_id: Some(id.to_string()),
+            category: RecipeCategoryTypes::Misc,
+            group: None,
+            ingredients: vec![OwnedRecipeIngredient::Simple("minecraft:stick".to_string())],
+            result: OwnedRecipeResult {
+                item_id: "minecraft:torch".to_string(),
+                count: 1,
+            },
+        })
+    }
+
+    #[test]
+    fn cached_recipe_book_add_matches_fresh_encoding_and_reuses_buffer() {
+        let manager = RecipeManager::new();
+
+        for replace in [true, false] {
+            let first = manager.encoded_recipe_book_add(replace).unwrap();
+            let second = manager.encoded_recipe_book_add(replace).unwrap();
+            let expected = JavaClient::encode_packet(&CRecipeBookAdd::new(replace, &[])).unwrap();
+
+            assert_eq!(first, expected);
+            assert_eq!(second, expected);
+            assert_eq!(first.as_ptr(), second.as_ptr());
+        }
+    }
+
+    #[test]
+    fn recipe_mutations_invalidate_cached_recipe_book_add() {
+        let manager = RecipeManager::new();
+        let baseline = manager.encoded_recipe_book_add(true).unwrap();
+
+        let r1 = sample_dynamic_recipe("test:custom_a");
+        manager.add_recipe(r1.clone());
+        let (after_add, add_count) = manager.encoded_recipe_book_add_with_count(true).unwrap();
+        let r1_slice = std::slice::from_ref(&r1);
+        let expected_after_add =
+            JavaClient::encode_packet(&CRecipeBookAdd::new(true, r1_slice)).unwrap();
+        assert_eq!(add_count, 1);
+        assert_eq!(after_add, expected_after_add);
+        assert_ne!(after_add, baseline);
+
+        let r2 = sample_dynamic_recipe("test:custom_b");
+        let (before_extend, before_extend_count) =
+            manager.encoded_recipe_book_add_with_count(false).unwrap();
+        assert_eq!(before_extend_count, 1);
+        manager.add_recipes([r2.clone()]);
+        let (after_extend, extend_count) =
+            manager.encoded_recipe_book_add_with_count(false).unwrap();
+        let expected_after_extend =
+            JavaClient::encode_packet(&CRecipeBookAdd::new(false, &[r1, r2.clone()])).unwrap();
+        assert_eq!(extend_count, 2);
+        assert_eq!(after_extend, expected_after_extend);
+        assert_ne!(after_extend, before_extend);
+
+        manager.set_recipes(vec![r2.clone()]);
+        let after_set = manager.encoded_recipe_book_add(true).unwrap();
+        let expected_after_set =
+            JavaClient::encode_packet(&CRecipeBookAdd::new(true, &[r2])).unwrap();
+        assert_eq!(after_set, expected_after_set);
+
+        manager.clear();
+        let after_clear = manager.encoded_recipe_book_add(true).unwrap();
+        assert_eq!(after_clear, baseline);
     }
 }
