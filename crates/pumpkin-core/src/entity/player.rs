@@ -5974,19 +5974,13 @@ impl Player {
                     self.is_changing_dimension.store(true, Ordering::Relaxed);
                 }
                 let transfer = self.client.java().map(|client| client.world_transfers.token());
-                new_world.players.rcu(|current_list| {
-                    let mut new_list = (**current_list).clone();
-                    new_list.push(player.clone());
-                    new_list
-                });
-                new_world.update_sleeping_player_list();
                 self.unload_watched_chunks(&current_world).await;
 
                 self.change_world_chunks(&current_world.level, &new_world);
                 if cause == TeleportCause::EndPortal && current_world.dimension == Dimension::THE_END {
                     self.living_entity.entity.velocity.store(Vector3::default());
                 }
-                self.living_entity.entity.set_world(new_world.clone());
+                new_world.insert_transferred_player(&player, position, yaw, pitch);
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
                     self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
@@ -6055,10 +6049,6 @@ impl Player {
                 }
 
                 self.send_permission_lvl_update();
-
-                player.get_entity().set_pos(position);
-                player.get_entity().set_rotation(yaw, pitch);
-                player.get_entity().last_pos.store(position);
 
                 // Registered after positioning, so spawns carry the new position.
                 new_world.add_arriving_player(&player);

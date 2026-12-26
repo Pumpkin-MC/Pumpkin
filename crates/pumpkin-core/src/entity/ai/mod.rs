@@ -32,6 +32,12 @@ pub(crate) mod test_support {
         server_with(folder, |_| {}).await
     }
 
+    pub async fn regional_server(
+        folder: &tempfile::TempDir,
+    ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
+        server_with(folder, |config| config.world.region_tick_scheduler = true).await
+    }
+
     /// [`server`] with `configure` applied to the advanced config.
     pub async fn server_with(
         folder: &tempfile::TempDir,
