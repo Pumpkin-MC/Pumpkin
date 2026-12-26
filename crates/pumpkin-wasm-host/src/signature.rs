@@ -9,6 +9,7 @@ pub const WASM_SIGNATURE_SECTION: &str = "wasm_signature";
 pub const PUMPKIN_METADATA_SECTION: &str = "pumpkin.metadata";
 pub const PUMPKIN_MARKET_PUBLIC_KEY_URL: &str =
     "https://market.pumpkinmc.org/api/v1/rest/public-key";
+pub const MARKET_PUBLIC_KEY_ALGORITHM: &str = "Ed25519";
 
 static MARKET_PUBLIC_KEY_CACHE: Mutex<Option<String>> = Mutex::new(None);
 
@@ -194,7 +195,8 @@ pub struct VerificationResult {
 /// # Errors
 ///
 /// Returns an error if the public key cache lock cannot be acquired, if the HTTP request fails,
-/// if the response body cannot be read, or if the returned key is empty.
+/// if the response body cannot be read, or if the returned key is empty, is not valid hex, or
+/// does not decode to 32 bytes.
 pub fn fetch_market_public_key() -> Result<String, String> {
     let mut guard = MARKET_PUBLIC_KEY_CACHE
         .lock()
@@ -242,13 +244,45 @@ pub fn fetch_market_public_key() -> Result<String, String> {
             })?
     };
 
-    let key = body.trim().trim_matches('"').to_string();
-    if key.is_empty() {
-        Err("Fetched public key is empty".into())
-    } else {
-        *guard = Some(key.clone());
-        Ok(key)
+    let key = parse_market_public_key(&body)?;
+    *guard = Some(key.clone());
+    Ok(key)
+}
+
+/// Extracts the Ed25519 public key from the market REST response.
+///
+/// The API returns a JSON object (`{"algorithm":"Ed25519","public_key_hex":"..."}`).
+fn parse_market_public_key(body: &str) -> Result<String, String> {
+    let serde_json::Value::Object(map) = serde_json::from_str(body)
+        .map_err(|e| format!("Public key response is not valid JSON: {e}"))?
+    else {
+        return Err("Public key response has an unexpected format".into());
+    };
+    let algorithm = map
+        .get("algorithm")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "Public key response is missing algorithm".to_string())?;
+    if algorithm != MARKET_PUBLIC_KEY_ALGORITHM {
+        return Err(format!("Unsupported public key algorithm: {algorithm}"));
     }
+    let key = map
+        .get("public_key_hex")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "Public key response is missing public_key_hex".to_string())?
+        .trim()
+        .to_string();
+    if key.is_empty() {
+        return Err("Fetched public key is empty".into());
+    }
+    let decoded =
+        hex::decode(&key).map_err(|e| format!("Fetched public key is not valid hex: {e}"))?;
+    if decoded.len() != 32 {
+        return Err(format!(
+            "Fetched public key has invalid length: expected 32 bytes, got {}",
+            decoded.len()
+        ));
+    }
+    Ok(key)
 }
 
 /// Verifies a WASM binary's pumpkin custom sections against a public key using `wasmsign2`.
@@ -529,6 +563,39 @@ mod tests {
             let mut guard = MARKET_PUBLIC_KEY_CACHE.lock().unwrap();
             *guard = None;
         };
+    }
+
+    #[test]
+    fn parses_market_public_key_response() {
+        let key = "714d50b42cc7c56dabf1fa88735974bc333fe1b5b692e9896222928e09710ff4";
+        let object = format!(r#"{{"algorithm":"Ed25519","public_key_hex":"{key}"}}"#);
+        assert_eq!(parse_market_public_key(&object), Ok(key.to_string()));
+        assert!(
+            parse_market_public_key(&format!(
+                r#"{{"algorithm":"RSA","public_key_hex":"{key}"}}"#
+            ))
+            .is_err()
+        );
+        assert!(parse_market_public_key(&format!(r#"{{"public_key_hex":"{key}"}}"#)).is_err());
+        assert!(parse_market_public_key(key).is_err());
+        assert!(parse_market_public_key(r#"{"algorithm":"Ed25519"}"#).is_err());
+        assert!(
+            parse_market_public_key(r#"{"algorithm":"Ed25519","public_key_hex":"   "}"#).is_err()
+        );
+        assert!(parse_market_public_key("   ").is_err());
+        assert!(
+            parse_market_public_key(r#"{"algorithm":"Ed25519","public_key_hex":"not-hex"}"#)
+                .is_err()
+        );
+        assert!(
+            parse_market_public_key(r#"{"algorithm":"Ed25519","public_key_hex":"abcd"}"#).is_err()
+        );
+        assert!(
+            parse_market_public_key(
+                r#"{"algorithm":"Ed25519","public_key_hex":"714d50b42cc7c56dabf"}"#
+            )
+            .is_err()
+        );
     }
 
     fn test_metadata() -> PumpkinMetadata {
