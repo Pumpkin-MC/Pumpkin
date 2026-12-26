@@ -1029,6 +1029,14 @@ interface %world {
         get-last-damage: func() -> f32;
         /// Sets the amount of damage last received by this living entity.
         set-last-damage: func(damage: f32);
+        /// Returns the number of ticks this living entity has been dying. It stays 0 until the entity dies, unless a
+        /// plugin set it.
+        @since(version = 0.3.0)
+        get-death-ticks: func() -> s32;
+        /// Sets the number of ticks this living entity has been dying, clamped to 0..=255. A dead entity leaves the
+        /// world once this reaches 20. Does nothing on players, who stay until they respawn.
+        @since(version = 0.3.0)
+        set-death-ticks: func(ticks: s32);
         get-absorption: func() -> f32;
         set-absorption: func(amount: f32);
         get-attribute-value: func(attr: attribute) -> f64;
@@ -1054,6 +1062,9 @@ interface %world {
         get-active-effects: func() -> list<status-effect-instance>;
         /// Clears all active status effects and resets modified attributes on this living entity.
         clear-effects: async func();
+        /// Returns whether this living entity is trying to jump or swim up this tick. Not tracked for players.
+        @since(version = 0.3.0)
+        is-jumping: func() -> bool;
         /// Returns whether this living entity is currently climbing (e.g. on a ladder or vine).
         is-climbing: func() -> bool;
         /// Returns whether this living entity is currently gliding (e.g. with an elytra).

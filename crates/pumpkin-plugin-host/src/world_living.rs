@@ -167,6 +167,31 @@ impl LivingEntityHandle {
         }
     }
 
+    /// Returns the number of ticks this living entity has been dying. It stays 0 until the entity dies, unless a
+    /// plugin set it.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn get_death_ticks(&self) -> i32 {
+        self.0.get_living_entity().map_or(0, |living| {
+            i32::from(living.death_time.load(Ordering::Relaxed))
+        })
+    }
+
+    /// Sets the number of ticks this living entity has been dying, clamped to 0..=255. A dead entity leaves the
+    /// world once this reaches 20. Does nothing on players, who stay until they respawn.
+    #[api(since = "0.3.0")]
+    pub fn set_death_ticks(&self, ticks: i32) {
+        // A player's counter also times its removal for Bedrock viewers, so plugins leave it alone.
+        if self.0.get_player().is_some() {
+            return;
+        }
+        if let Some(living) = self.0.get_living_entity() {
+            living
+                .death_time
+                .store(ticks.clamp(0, i32::from(u8::MAX)) as u8, Ordering::Relaxed);
+        }
+    }
+
     #[must_use]
     pub fn get_absorption(&self) -> f32 {
         self.0
@@ -361,6 +386,15 @@ impl LivingEntityHandle {
         if let Some(living) = self.0.get_living_entity() {
             living.reset_effects_and_attributes();
         }
+    }
+
+    /// Returns whether this living entity is trying to jump or swim up this tick. Not tracked for players.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn is_jumping(&self) -> bool {
+        self.0
+            .get_living_entity()
+            .is_some_and(|living| living.jumping.load(Ordering::Relaxed))
     }
 
     /// Returns whether this living entity is currently climbing (e.g. on a ladder or vine).
