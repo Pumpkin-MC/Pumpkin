@@ -18,6 +18,23 @@ use pumpkin_world::world::{BlockAccessor, BlockFlags};
 pub struct SmallDripleafBlock;
 
 impl SmallDripleafBlock {
+    fn other_half(
+        block_accessor: &dyn BlockAccessor,
+        pos: &BlockPos,
+        half: DoubleBlockHalf,
+    ) -> Option<(BlockPos, SmallDripleafLikeProperties)> {
+        let other_pos = match half {
+            DoubleBlockHalf::Upper => pos.down(),
+            DoubleBlockHalf::Lower => pos.up(),
+        };
+        let (block, state) = block_accessor.get_block_and_state(&other_pos);
+        if block != &Block::SMALL_DRIPLEAF {
+            return None;
+        }
+        let other = SmallDripleafLikeProperties::from_state_id(state.id);
+        (other.half != half).then_some((other_pos, other))
+    }
+
     fn can_survive(
         &self,
         block_accessor: &dyn BlockAccessor,
@@ -26,10 +43,7 @@ impl SmallDripleafBlock {
     ) -> bool {
         let props = SmallDripleafLikeProperties::from_state_id(state_id);
         if props.half == DoubleBlockHalf::Upper {
-            let (below_block, below_state) = block_accessor.get_block_and_state(&pos.down());
-            return below_block == &Block::SMALL_DRIPLEAF
-                && SmallDripleafLikeProperties::from_state_id(below_state.id).half
-                    == DoubleBlockHalf::Lower;
+            return Self::other_half(block_accessor, pos, props.half).is_some();
         }
         <Self as PlantBlockBase>::can_plant_on_top(self, block_accessor, &pos.down())
     }
@@ -137,27 +151,22 @@ impl BlockBehaviour for SmallDripleafBlock {
 
     fn broken(&self, args: BrokenArgs<'_>) {
         let props = SmallDripleafLikeProperties::from_state_id(args.state.id);
-        let other_block_pos = match props.half {
-            DoubleBlockHalf::Upper => args.position.down(),
-            DoubleBlockHalf::Lower => args.position.up(),
-        };
-        let (other_block, other_state_id) = args.world.get_block_and_state_id(&other_block_pos);
-        if other_block == &Block::SMALL_DRIPLEAF {
-            let other_props = SmallDripleafLikeProperties::from_state_id(other_state_id);
-            if other_props.half != props.half {
-                args.world.break_block(
-                    &other_block_pos,
-                    None,
-                    BlockFlags::SKIP_DROPS
-                        | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK
-                        | BlockFlags::NOTIFY_ALL,
-                );
-            }
+        if let Some((other_pos, _)) =
+            Self::other_half(args.world.as_ref(), args.position, props.half)
+        {
+            args.world.break_block(
+                &other_pos,
+                None,
+                BlockFlags::SKIP_DROPS
+                    | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK
+                    | BlockFlags::NOTIFY_ALL,
+            );
         }
     }
 
-    fn is_valid_bonemeal_target(&self, _args: BonemealArgs<'_>) -> bool {
-        true
+    fn is_valid_bonemeal_target(&self, args: BonemealArgs<'_>) -> bool {
+        let half = SmallDripleafLikeProperties::from_state_id(args.state_id).half;
+        Self::other_half(args.world.as_ref(), args.position, half).is_some()
     }
 
     fn is_bonemeal_success(&self, _args: BonemealArgs<'_>) -> bool {
@@ -165,32 +174,32 @@ impl BlockBehaviour for SmallDripleafBlock {
     }
 
     fn perform_bonemeal(&self, args: BonemealArgs<'_>) {
-        let props = SmallDripleafLikeProperties::from_state_id(args.state_id);
-        if props.half == DoubleBlockHalf::Lower {
-            let above = args.position.up();
-            let above_state = if is_water_source(args.world.as_ref(), &above) {
-                Block::WATER.default_state.id
-            } else {
-                Block::AIR.default_state.id
-            };
-            args.world.set_block_state(
-                &above,
-                above_state,
-                BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE,
-            );
-            BigDripleafBlock::place_with_random_height(args.world, args.position, props.facing);
-        } else {
-            let below_pos = args.position.down();
-            let (below_block, below_state_id) = args.world.get_block_and_state_id(&below_pos);
-            if below_block == &Block::SMALL_DRIPLEAF {
-                self.perform_bonemeal(BonemealArgs {
-                    world: args.world,
-                    block: below_block,
-                    position: &below_pos,
-                    state_id: below_state_id,
-                });
-            }
+        // A BlockFertilizeEvent listener may have replaced either half.
+        if args.world.get_block_state_id(args.position) != args.state_id {
+            return;
         }
+        let props = SmallDripleafLikeProperties::from_state_id(args.state_id);
+        let Some((other_pos, other)) =
+            Self::other_half(args.world.as_ref(), args.position, props.half)
+        else {
+            return;
+        };
+        let (base, lower, upper) = match props.half {
+            DoubleBlockHalf::Lower => (*args.position, props, other),
+            DoubleBlockHalf::Upper => (other_pos, other, props),
+        };
+        let above_state = if upper.waterlogged {
+            Block::WATER.default_state.id
+        } else {
+            Block::AIR.default_state.id
+        };
+        // Keep the lower half intact until the big dripleaf replaces it.
+        args.world.set_block_state(
+            &base.up(),
+            above_state,
+            BlockFlags::NOTIFY_LISTENERS | BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+        BigDripleafBlock::place_with_random_height(args.world, &base, lower.facing);
     }
 }
 
