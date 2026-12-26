@@ -6,12 +6,15 @@ use std::sync::Arc;
 /// An event that occurs when a player clicks a recipe in the recipe book.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerRecipeBookClickEvent {
     /// The player.
     pub player: Arc<Player>,
     /// Recipe identifier.
+    #[event(writable)]
     pub recipe_id: String,
     /// Whether Shift was held (craft max).
+    #[event(writable)]
     pub make_all: bool,
 }
 

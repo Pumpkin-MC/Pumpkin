@@ -1,16 +1,18 @@
-/// Provides common types and utilities used across the entire plugin API.
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface common {
-    /// Used as a placeholder when codegen can't map a Rust type to a WIT one
-    enum inexpressible-host-type {
-        setinel
-    }
-
     /// Serialized text component as a postcard byte array.
     /// Use the text-component resource from the text interface instead.
     @since(version = 0.1.0)
     @deprecated(version = 0.1.0)
     type raw-text-component = list<u8>;
+    /// A precise coordinate in the world (floats).
+    type position = tuple<f64, f64, f64>;
+
+    /// Used as a placeholder when codegen can't map a Rust type to a WIT one.
+    enum inexpressible-host-type {
+        setinel,
+    }
 
     /// Represents one entry in an NBT compound tag.
     record nbt-entry {
@@ -48,55 +50,81 @@ interface common {
         z: s32,
     }
 
-    /// A precise coordinate in the world (floats).
-    type position = tuple<f64, f64, f64>;
-
     /// Represents the hands of a player.
     enum hand {
+        /// Usually the player's off-hand.
         left,
+        /// Usually the player's primary hand.
         right,
     }
 
     /// Represents the game modes available in Minecraft.
     enum game-mode {
+        /// Standard survival mode: players take damage, gather resources, and interact normally.
         survival,
+        /// Creative mode: players have unlimited resources, can fly, and cannot take damage.
         creative,
+        /// Adventure mode: players cannot break blocks without the proper tools.
         adventure,
+        /// Spectator mode: players can fly through blocks and observe without interacting.
         spectator,
     }
 
     /// The 16 base Minecraft colors.
     enum named-color {
+        /// Black (#000000)
         black,
+        /// Dark Blue (#0000AA)
         dark-blue,
+        /// Dark Green (#00AA00)
         dark-green,
+        /// Dark Aqua (#00AAAA)
         dark-aqua,
+        /// Dark Red (#AA0000)
         dark-red,
+        /// Dark Purple (#AA00AA)
         dark-purple,
+        /// Gold (#FFAA00)
         gold,
+        /// Gray (#AAAAAA)
         gray,
+        /// Dark Gray (#555555)
         dark-gray,
+        /// Blue (#5555FF)
         blue,
+        /// Green (#55FF55)
         green,
+        /// Aqua (#55FFFF)
         aqua,
+        /// Red (#FF5555)
         red,
+        /// Light Purple (#FF55FF)
         light-purple,
+        /// Yellow (#FFFF55)
         yellow,
+        /// White (#FFFFFF)
         white,
     }
 
     /// An RGB color represented by its red, green, and blue components.
     record rgb-color {
+        /// The red component (0-255).
         r: u8,
+        /// The green component (0-255).
         g: u8,
+        /// The blue component (0-255).
         b: u8,
     }
 
     /// An ARGB color with alpha (transparency) channel.
     record argb-color {
+        /// The alpha (transparency) component (0-255).
         a: u8,
+        /// The red component (0-255).
         r: u8,
+        /// The green component (0-255).
         g: u8,
+        /// The blue component (0-255).
         b: u8,
     }
 

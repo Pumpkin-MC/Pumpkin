@@ -3,7 +3,7 @@ use bitflags::bitflags;
 use pumpkin_data::fluid::{Fluid, FluidState};
 use pumpkin_data::{Block, BlockState, BlockStateId, Mirror, Rotation, chunk::Biome};
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos};
 use thiserror::Error;
 
 bitflags! {
@@ -95,6 +95,11 @@ pub trait BlockAccessor: Send + Sync {
 
     fn get_block_and_state(&self, position: &BlockPos) -> (&'static Block, &'static BlockState);
 
+    /// Moving pistons store their collision shapes in the live block entity.
+    fn moving_piston_collision_shapes(&self, _pos: &BlockPos) -> Vec<BoundingBox> {
+        Vec::new()
+    }
+
     /// Clips a ray segment against the block and fluid shapes in this accessor.
     fn clip(&self, context: &crate::clip::ClipContext) -> crate::clip::BlockHitResult {
         crate::clip::clip(self, context)
@@ -135,6 +140,10 @@ impl<T: BlockAccessor + ?Sized> BlockAccessor for std::sync::Arc<T> {
 
     fn get_block_and_state(&self, position: &BlockPos) -> (&'static Block, &'static BlockState) {
         (**self).get_block_and_state(position)
+    }
+
+    fn moving_piston_collision_shapes(&self, pos: &BlockPos) -> Vec<BoundingBox> {
+        (**self).moving_piston_collision_shapes(pos)
     }
 
     fn clip(&self, context: &crate::clip::ClipContext) -> crate::clip::BlockHitResult {

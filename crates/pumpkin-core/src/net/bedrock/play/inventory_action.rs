@@ -10,6 +10,7 @@ use crate::item::{
 };
 use crate::world::World;
 use pumpkin_data::Block;
+use pumpkin_data::item::Item;
 use pumpkin_protocol::bedrock::server::inventory_transaction::HandSlot;
 use pumpkin_protocol::bedrock::server::inventory_transaction::UseItemTransactionData;
 
@@ -647,7 +648,10 @@ impl BedrockClient {
                         if let Some(used) =
                             player.commit_used_hand_stack(slot, &before_use, &held_item)
                         {
-                            if before_use.is_damageable() && used.is_empty() {
+                            if before_use.is_damageable()
+                                && used.is_empty()
+                                && held_item.item == &Item::AIR
+                            {
                                 player.increment_stat(
                                     pumpkin_data::statistic::StatisticCategory::Broken,
                                     i32::from(before_use.item.id),

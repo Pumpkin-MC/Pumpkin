@@ -165,7 +165,7 @@ impl ServerPlayerData {
             let mut snapshots = Vec::new();
             for world in server.worlds.load().iter() {
                 for player in world.players.load().iter() {
-                    if !player.client.should_persist_player_data() {
+                    if !player.client.can_save_player_data() {
                         continue;
                     }
                     let Some(save) = self.storage.begin_save(player.gameprofile.id) else {
@@ -215,7 +215,7 @@ impl ServerPlayerData {
                 .players
                 .load()
                 .iter()
-                .filter(|player| player.client.should_persist_player_data())
+                .filter(|player| player.client.can_save_player_data())
             {
                 match self.extract_data_and_save_player(player) {
                     Ok(()) => total_players += 1,
@@ -292,7 +292,7 @@ impl ServerPlayerData {
         player: &Player,
         leaving: bool,
     ) -> Result<bool, PlayerDataError> {
-        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
+        if !self.storage.is_save_enabled() || !player.client.can_save_player_data() {
             return Ok(false);
         }
 
