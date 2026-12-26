@@ -55,6 +55,8 @@ pub enum AttributeMobCause {
 /// Cancelling keeps the attribute as it is. `value` is the new base value, or the
 /// modifier's amount; it may be changed for `SetBase` and `AddModifier`.
 ///
+/// Status effects do not fire it yet when they add or remove their modifiers.
+///
 /// A Wasm plugin is usually not asked about changes its own calls make, as the call waits for
 /// the event.
 #[cancellable]
