@@ -118,6 +118,10 @@ impl<E: Payload + 'static> EventSlot for Option<E> {
     }
 }
 
+/// A handler crashed or could not run. The details are already logged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandlerFailed;
+
 /// A trait for handling events dynamically.
 ///
 /// This trait allows for handling events of any type that implements the `Event` trait.
@@ -126,7 +130,14 @@ pub trait DynEventHandler: Send + Sync {
     ///
     /// # Arguments
     /// - `event`: A reference to the event to handle.
-    fn handle_dyn<'a>(&'a self, server: &'a Arc<Server>, event: QueuedEvent) -> BoxFuture<'a, ()>;
+    ///
+    /// # Errors
+    /// When the handler failed. Changes it made to the event before that are kept.
+    fn handle_dyn<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        event: QueuedEvent,
+    ) -> BoxFuture<'a, Result<(), HandlerFailed>>;
 
     /// Checks if the event handler is blocking.
     ///
@@ -190,17 +201,22 @@ where
     H: EventRoHandler<E>,
 {
     /// Asynchronously handles a dynamic event.
-    fn handle_dyn<'a>(&'a self, server: &'a Arc<Server>, event: QueuedEvent) -> BoxFuture<'a, ()> {
+    fn handle_dyn<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        event: QueuedEvent,
+    ) -> BoxFuture<'a, Result<(), HandlerFailed>> {
         Box::pin(async move {
             let Some(payload) = event.read::<E>() else {
                 tracing::error!(
                     "A handler for `{}` failed. Unable to read access to event. Skipped.",
                     E::get_name_static()
                 );
-                return;
+                return Err(HandlerFailed);
             };
 
             self.handler.handle(server, payload).await;
+            Ok(())
         })
     }
 
@@ -243,17 +259,18 @@ where
         &'a self,
         server: &'a Arc<Server>,
         mut event: QueuedEvent,
-    ) -> BoxFuture<'a, ()> {
+    ) -> BoxFuture<'a, Result<(), HandlerFailed>> {
         Box::pin(async move {
             let Some(payload) = event.write::<E>() else {
                 tracing::error!(
                     "A handler for `{}` failed. Unable to get write access to event. Skipped.",
                     E::get_name_static()
                 );
-                return;
+                return Err(HandlerFailed);
             };
 
             self.handler.handle(server, payload).await;
+            Ok(())
         })
     }
 
@@ -2414,23 +2431,27 @@ impl PluginManager {
         clippy::expect_used,
         reason = "Only the typed dispatch wrapper takes the payload, after handlers finish."
     )]
+    /// Also returns whether every blocking handler succeeded. One that fails does not stop the
+    /// others.
     async fn dispatch_event<E: Payload + 'static>(
         server: &Arc<Server>,
         event: E,
         handlers: &[Arc<dyn DynEventHandler>],
         mut update: Option<&mut (dyn FnMut(&mut E) + Send)>,
-    ) -> E {
+    ) -> (E, Result<(), HandlerFailed>) {
         let slot = Arc::new(RwLock::new(Some(event)));
+        let mut outcome = Ok(());
 
         for handler in handlers.iter().filter(|handler| handler.is_blocking()) {
             let slot_clone: Arc<RwLock<dyn EventSlot>> = slot.clone();
 
-            handler
+            let result = handler
                 .handle_dyn(
                     server,
                     QueuedEvent(QueuedEventInner::ReadWrite(slot_clone.write_owned().await)),
                 )
                 .await;
+            outcome = outcome.and(result);
             if let Some(update) = &mut update {
                 update(
                     slot.write()
@@ -2448,7 +2469,8 @@ impl PluginManager {
                 .map(|handler| {
                     let slot_clone: Arc<RwLock<dyn EventSlot>> = slot.clone();
                     async {
-                        handler
+                        // The failure is logged, and a notification cannot change the event.
+                        let _ = handler
                             .handle_dyn(
                                 server,
                                 QueuedEvent(QueuedEventInner::ReadOnly(
@@ -2461,7 +2483,8 @@ impl PluginManager {
         )
         .await;
 
-        slot.write().await.take().expect("dispatch owns the event")
+        let event = slot.write().await.take().expect("dispatch owns the event");
+        (event, outcome)
     }
 
     /// Returns the event after blocking handlers and notifications have finished.
@@ -2483,7 +2506,27 @@ impl PluginManager {
         else {
             return event;
         };
-        Self::dispatch_event(server, event, handlers, update).await
+        Self::dispatch_event(server, event, handlers, update)
+            .await
+            .0
+    }
+
+    /// [`Self::fire`] for decisions that must not stand when a blocking handler failed, whatever
+    /// the other handlers decided.
+    ///
+    /// # Errors
+    /// When a blocking handler failed.
+    pub async fn try_fire<E: Payload + 'static>(
+        &self,
+        server: &Arc<Server>,
+        event: E,
+    ) -> Result<E, HandlerFailed> {
+        let snapshot = self.handlers.load();
+        let Some(handlers) = snapshot.get(E::get_name_static()) else {
+            return Ok(event);
+        };
+        let (event, outcome) = Self::dispatch_event(server, event, handlers, None).await;
+        outcome.map(|()| event)
     }
 
     /// Runs handlers synchronously, returning immediately when none are registered.
@@ -2504,7 +2547,7 @@ impl PluginManager {
         Self::block_on_dispatch(
             server,
             pin!(async {
-                result = Some(Self::dispatch_event(server, event, handlers, None).await);
+                result = Some(Self::dispatch_event(server, event, handlers, None).await.0);
             }),
         );
         result.expect("blocking dispatch returned the event")

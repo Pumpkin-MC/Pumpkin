@@ -13,7 +13,7 @@ use pumpkin_protocol::{
     codec::var_int::VarInt,
     java::{
         client::config::CConfigDisconnect,
-        client::login::CLoginDisconnect,
+        client::login::{CLoginDisconnect, CLoginPluginRequest},
         client::play::CPlayDisconnect,
         packet_decoder::TCPNetworkDecoder,
         packet_encoder::TCPNetworkEncoder,
@@ -266,9 +266,8 @@ impl PendingConnection {
     }
 
     /// Encoded as `CURRENT_MC_VERSION`. `JavaConnectionPacketSentEvent` can rewrite it.
-    /// Returns false when the packet was not sent, because a plugin cancelled it or writing failed.
-    pub async fn send_packet_now<P: ClientPacket>(&mut self, packet: &P) -> bool {
-        self.send_packet_now_as(packet, CURRENT_MC_VERSION).await
+    pub async fn send_packet_now<P: ClientPacket>(&mut self, packet: &P) {
+        self.send_packet_now_as(packet, CURRENT_MC_VERSION).await;
     }
 
     /// [`Self::send_packet_now`] with the packet encoded as `layout`.
@@ -276,6 +275,30 @@ impl PendingConnection {
         &mut self,
         packet: &P,
         layout: JavaMinecraftVersion,
+    ) {
+        self.send_and_find(packet, layout, |_| true).await;
+    }
+
+    /// Whether the client got `query`. `JavaConnectionPacketSentEvent` can cancel it, or replace it
+    /// with something the client does not answer.
+    pub(super) async fn send_login_query(&mut self, query: &CLoginPluginRequest<'_>) -> bool {
+        let id = CLoginPluginRequest::to_id(self.version.load());
+        self.send_and_find(query, CURRENT_MC_VERSION, |mut packet| {
+            packet.get_var_int().is_ok_and(|found| found.0 == id)
+                && packet.get_var_int().is_ok_and(|id| id == query.message_id)
+                && packet
+                    .get_str()
+                    .is_ok_and(|channel| &*channel == query.channel)
+        })
+        .await
+    }
+
+    /// Whether everything was written and one of the packets the client got `matches`.
+    async fn send_and_find<P: ClientPacket>(
+        &mut self,
+        packet: &P,
+        layout: JavaMinecraftVersion,
+        matches: impl Fn(&[u8]) -> bool,
     ) -> bool {
         let mut packet_buf = Vec::new();
         if let Err(err) = JavaClient::write_packet_for_version(packet, layout, &mut packet_buf) {
@@ -283,12 +306,7 @@ impl PendingConnection {
             return false;
         }
         let (payload, extras) = self.translate_outgoing(Bytes::from(packet_buf)).await;
-        // A plugin can replace a cancelled packet with an extra one of the same kind.
-        let id = P::to_id(self.version.load());
-        let sent = payload.is_some()
-            || extras
-                .iter()
-                .any(|extra| (&extra[..]).get_var_int().is_ok_and(|extra| extra.0 == id));
+        let found = payload.iter().chain(&extras).any(|packet| matches(packet));
         if let Some(payload) = payload
             && let Err(err) = self.network_writer.write_packet(payload).await
         {
@@ -308,7 +326,7 @@ impl PendingConnection {
             self.close();
             return false;
         }
-        sent
+        found
     }
 
     fn frame_raw_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {

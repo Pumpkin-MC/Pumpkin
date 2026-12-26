@@ -22,6 +22,11 @@ impl PendingConnection {
             self.close();
             return Some(PacketHandlerResult::Stop);
         };
+        let kick_message = TextComponent::translate_cross(
+            translation::java::MULTIPLAYER_DISCONNECT_UNVERIFIED_USERNAME,
+            translation::bedrock::DISCONNECT_LOGINFAILEDINFO_INVALIDSESSION,
+            [],
+        );
         let event = PlayerAuthenticationFailedEvent {
             connection_id: self.id,
             player_name: profile.name.clone(),
@@ -30,13 +35,13 @@ impl PendingConnection {
             server_hash: server_hash.clone(),
             answer,
             decision: LoginDecision::Deny,
-            kick_message: TextComponent::translate_cross(
-                translation::java::MULTIPLAYER_DISCONNECT_UNVERIFIED_USERNAME,
-                translation::bedrock::DISCONNECT_LOGINFAILEDINFO_INVALIDSESSION,
-                [],
-            ),
+            kick_message: kick_message.clone(),
         };
-        let event = server.plugin_manager.fire(server, event).await;
+        // Nobody may join on the word of one handler when another one could not have its say.
+        let Ok(event) = server.plugin_manager.try_fire(server, event).await else {
+            self.kick(kick_message).await;
+            return Some(PacketHandlerResult::Stop);
+        };
 
         match event.decision {
             LoginDecision::Deny => {
@@ -46,7 +51,7 @@ impl PendingConnection {
             LoginDecision::Query { channel, data } => {
                 let message_id: i32 = rand::random();
                 let query = CLoginPluginRequest::new(message_id.into(), &channel, &data);
-                if !self.send_packet_now(&query).await {
+                if !self.send_login_query(&query).await {
                     self.kick(event.kick_message).await;
                     return Some(PacketHandlerResult::Stop);
                 }

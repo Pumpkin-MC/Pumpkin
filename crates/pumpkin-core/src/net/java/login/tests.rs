@@ -24,7 +24,8 @@ use crate::{
     data::VanillaData,
     net::PacketRateLimiter,
     plugin::{
-        BoxFuture, EventPriority, EventRwHandler,
+        BoxFuture, DynEventHandler, EventPriority, EventRwHandler, HandlerFailed, Payload,
+        QueuedEvent,
         api::events::{
             player::player_authentication_failed::{
                 LoginDecision, PlayerAuthenticationFailedEvent,
@@ -405,12 +406,12 @@ async fn undecided_logins_cannot_be_finished_by_the_client() -> TestResult {
     Ok(())
 }
 
-const UNRELATED_PACKET: i32 = 5;
+/// Changes how login queries are sent.
+struct RewriteQuery(Rewrite);
 
-/// Sends an unrelated packet instead of login queries.
-struct CancelQueries;
+type Rewrite = fn(&mut JavaConnectionPacketSentEvent);
 
-impl EventRwHandler<JavaConnectionPacketSentEvent> for CancelQueries {
+impl EventRwHandler<JavaConnectionPacketSentEvent> for RewriteQuery {
     fn handle<'a>(
         &'a self,
         _server: &'a Arc<Server>,
@@ -418,52 +419,159 @@ impl EventRwHandler<JavaConnectionPacketSentEvent> for CancelQueries {
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if event.packet_id == CLoginPluginRequest::to_id(CURRENT_MC_VERSION) {
-                event.cancelled = true;
-                event.extra_packets.push((UNRELATED_PACKET, Bytes::new()));
+                (self.0)(event);
             }
         })
     }
 }
 
-/// The client never answers a query it did not get, so the login must not wait for it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cancelled_login_queries_kick_the_player() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = encrypting_server(&folder).await?;
-    register_accept_echo(&server);
-    server
-        .plugin_manager
-        .register_blocking::<JavaConnectionPacketSentEvent, _>(
-            Arc::new(CancelQueries),
-            EventPriority::Normal,
-            None,
-        );
-    let (mut connection, mut client) = login_connection(&server, JavaMinecraftVersion::V_26_3);
+fn rejected_login(server: &Arc<Server>) -> (PendingConnection, TCPNetworkDecoder<DuplexStream>) {
+    let (mut connection, client) = login_connection(server, JavaMinecraftVersion::V_26_3);
     connection.gameprofile = Some(GameProfile {
         id: Uuid::from_u128(1),
         name: "Steve".to_string(),
         properties: ArcSwap::new(Arc::new(Vec::new())),
         profile_actions: None,
     });
+    (connection, client)
+}
 
-    let result = connection
+async fn reject(
+    connection: &mut PendingConnection,
+    server: &Arc<Server>,
+) -> Option<PacketHandlerResult> {
+    connection
         .handle_authentication_failed(
-            &server,
+            server,
             StreamKeys::from_shared_secret(SECRET),
             "hash".to_string(),
             None,
         )
-        .await;
-    assert!(matches!(result, Some(PacketHandlerResult::Stop)));
-    assert!(connection.pending_plugin_login.is_none());
-    assert_eq!(receive(&mut client).await?.id, UNRELATED_PACKET);
-    assert_eq!(
-        receive(&mut client).await?.id,
-        CLoginDisconnect::to_id(CURRENT_MC_VERSION)
-    );
+        .await
+}
 
-    for world in server.worlds.load().iter() {
-        world.level.shutdown().await;
+/// The client never answers a query it did not get, so the login must not wait for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_delivered_login_queries_are_awaited() -> TestResult {
+    const UNRELATED: i32 = 5;
+    let rewrites: [(Rewrite, bool); 5] = [
+        (|event| event.cancelled = true, false),
+        (
+            |event| {
+                event.cancelled = true;
+                event.extra_packets.push((UNRELATED, Bytes::new()));
+            },
+            false,
+        ),
+        (|event| event.packet_id = UNRELATED, false),
+        // Another query. The awaited message id is random.
+        (
+            |event| event.payload = Bytes::from_static(b"\0\x01a"),
+            false,
+        ),
+        (
+            |event| {
+                event.cancelled = true;
+                let query = (event.packet_id, event.payload.clone());
+                event.extra_packets.push(query);
+            },
+            true,
+        ),
+    ];
+    for (rewrite, delivered) in rewrites {
+        let folder = tempfile::tempdir()?;
+        let server = encrypting_server(&folder).await?;
+        register_accept_echo(&server);
+        server
+            .plugin_manager
+            .register_blocking::<JavaConnectionPacketSentEvent, _>(
+                Arc::new(RewriteQuery(rewrite)),
+                EventPriority::Normal,
+                None,
+            );
+        let (mut connection, _client) = rejected_login(&server);
+        assert_eq!(reject(&mut connection, &server).await.is_none(), delivered);
+        assert_eq!(connection.pending_plugin_login.is_some(), delivered);
+
+        for world in server.worlds.load().iter() {
+            world.level.shutdown().await;
+        }
+    }
+    Ok(())
+}
+
+struct Accept;
+
+impl EventRwHandler<PlayerAuthenticationFailedEvent> for Accept {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerAuthenticationFailedEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            event.decision = LoginDecision::Accept {
+                uuid: ACCEPTED_ID,
+                name: "~Steve".to_string(),
+            };
+        })
+    }
+}
+
+struct Crash;
+
+impl DynEventHandler for Crash {
+    fn handle_dyn<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: QueuedEvent,
+    ) -> BoxFuture<'a, Result<(), HandlerFailed>> {
+        Box::pin(async { Err(HandlerFailed) })
+    }
+
+    fn is_blocking(&self) -> bool {
+        true
+    }
+
+    fn get_priority(&self) -> &EventPriority {
+        &EventPriority::Normal
+    }
+}
+
+/// A handler that accepts cannot override the failure of another one, before or after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_handlers_deny_the_login_in_any_order() -> TestResult {
+    // Whether each handler accepts. The others crash.
+    let orders: [&[bool]; 3] = [&[true], &[true, false], &[false, true]];
+    for handlers in orders {
+        let folder = tempfile::tempdir()?;
+        let server = encrypting_server(&folder).await?;
+        let plugins = &server.plugin_manager;
+        for accepts in handlers {
+            if *accepts {
+                plugins.register_blocking::<PlayerAuthenticationFailedEvent, _>(
+                    Arc::new(Accept),
+                    EventPriority::Normal,
+                    None,
+                );
+            } else {
+                let crash: Arc<dyn DynEventHandler> = Arc::new(Crash);
+                plugins.register_dyn(PlayerAuthenticationFailedEvent::get_name_static(), &crash);
+            }
+        }
+        let accepted = !handlers.contains(&false);
+        let (mut connection, mut client) = rejected_login(&server);
+        assert_eq!(reject(&mut connection, &server).await.is_none(), accepted);
+        assert_eq!(connection.login_success_sent, accepted);
+        if !accepted {
+            assert_eq!(
+                receive(&mut client).await?.id,
+                CLoginDisconnect::to_id(CURRENT_MC_VERSION)
+            );
+        }
+
+        for world in server.worlds.load().iter() {
+            world.level.shutdown().await;
+        }
     }
     Ok(())
 }

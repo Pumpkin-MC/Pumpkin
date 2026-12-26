@@ -9,9 +9,8 @@ use crate::pumpkin::{
     plugin::event::{Event as WasmEvent, EventType},
 };
 use crate::{plugin::WasmPlugin, state::PluginHostState};
-use pumpkin_core::plugin::events::player::{LoginDecision, PlayerAuthenticationFailedEvent};
 use pumpkin_core::{
-    plugin::{BoxFuture, DynEventHandler, EventPriority, Payload, QueuedEvent},
+    plugin::{BoxFuture, DynEventHandler, EventPriority, HandlerFailed, Payload, QueuedEvent},
     server::Server,
 };
 
@@ -23,44 +22,6 @@ pub mod server;
 pub mod world;
 
 pub use cleanup::*;
-
-/// The event a guest is handling.
-///
-/// A login must not go on when a guest that decides on it fails, so dropping this without
-/// [`Self::commit`] undoes its changes to a [`PlayerAuthenticationFailedEvent`] and denies the
-/// login, even if an earlier handler accepted it. A trap can drop the whole store before any code
-/// after the guest call runs.
-pub struct GuestEvent {
-    event: QueuedEvent,
-    login_before: Option<PlayerAuthenticationFailedEvent>,
-}
-
-impl GuestEvent {
-    fn new(event: QueuedEvent) -> Self {
-        let login_before = event.read().cloned();
-        Self {
-            event,
-            login_before,
-        }
-    }
-
-    fn commit(mut self) {
-        self.login_before = None;
-    }
-}
-
-impl Drop for GuestEvent {
-    fn drop(&mut self) {
-        if let Some(before) = self.login_before.take()
-            && let Some(login) = self.event.write()
-        {
-            *login = PlayerAuthenticationFailedEvent {
-                decision: LoginDecision::Deny,
-                ..before
-            };
-        }
-    }
-}
 
 fn map_event_resources<I: Iterator, T: CleanupEvent>(
     state: &mut PluginHostState,
@@ -116,7 +77,7 @@ fn take_event_resource<T: crate::state::FromResource>(
 fn take_event(
     state: &mut PluginHostState,
     event: &Resource<WasmEvent>,
-) -> wasmtime::Result<GuestEvent> {
+) -> wasmtime::Result<QueuedEvent> {
     state
         .get_mut(event)?
         .take()
@@ -131,7 +92,6 @@ fn get_event_inner<E: Payload + 'static, W: CleanupEvent>(
     let handle = take_event(state, event)?;
 
     let result = handle
-        .event
         .read::<E>()
         .map_or_else(|| Ok(Err(())), |value| read(value, state).map(Ok));
 
@@ -170,7 +130,7 @@ fn set_event_inner<E: Payload + 'static, W: CleanupEvent>(
         }
     };
 
-    let result = if let Some(value) = handle.event.write::<E>() {
+    let result = if let Some(value) = handle.write::<E>() {
         write(value, data, state).map(Ok)
     } else {
         data.cleanup_event(state);
@@ -381,14 +341,17 @@ impl From<pumpkin::plugin::common::ClickType> for ClickType {
 }
 
 impl DynEventHandler for WasmPluginEventHandler {
-    fn handle_dyn<'a>(&'a self, server: &'a Arc<Server>, event: QueuedEvent) -> BoxFuture<'a, ()> {
+    fn handle_dyn<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        event: QueuedEvent,
+    ) -> BoxFuture<'a, Result<(), HandlerFailed>> {
         Box::pin(async move {
             let server = Arc::clone(server);
             let handler_id = self.handler_id;
             let plugin = Arc::clone(&self.plugin);
             let packet_writer = pumpkin_core::net::bedrock::current_packet_writer();
             let in_chat = pumpkin_core::net::chat::in_chat_callback();
-            let event = GuestEvent::new(event);
             let result = self
                 .plugin
                 .store
@@ -407,7 +370,7 @@ impl DynEventHandler for WasmPluginEventHandler {
                             }
                             Err(error) => Err(error),
                         };
-                        let cleanup = guest.with(|mut store| store.data_mut().take(owned));
+                        let cleanup = guest.with(|mut store| store.data_mut().drop(owned));
                         if let Err(error) = &cleanup {
                             tracing::error!(handler_id, %error, "Failed to remove Wasm event resource");
                         }
@@ -415,13 +378,10 @@ impl DynEventHandler for WasmPluginEventHandler {
                     })
                 })
                 .await;
-            match result {
-                Ok(Some(event)) => event.commit(),
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::error!(handler_id, %error, "Wasm event dispatch failed");
-                }
-            }
+            result.map_err(|error| {
+                tracing::error!(handler_id, %error, "Wasm event dispatch failed");
+                HandlerFailed
+            })
         })
     }
 
