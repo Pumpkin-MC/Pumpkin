@@ -3563,10 +3563,10 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
         }
         BClientboundPacket::CTakeItemActor(data) => {
             let p = pumpkin_protocol::bedrock::packets::client::CTakeItemActor {
-                item_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
+                item_runtime_id: pumpkin_protocol::bedrock::types::ActorRuntimeID(
                     data.item_runtime_id.try_into().unwrap(),
                 ),
-                actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
+                actor_runtime_id: pumpkin_protocol::bedrock::types::ActorRuntimeID(
                     data.actor_runtime_id.try_into().unwrap(),
                 ),
             };

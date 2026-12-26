@@ -1267,8 +1267,8 @@ impl LivingEntity {
                 VarInt(stack_amount as i32),
             ),
             &CTakeItemActor {
-                item_runtime_id: VarULong(item.entity_id as u64),
-                actor_runtime_id: VarULong(self.entity.entity_id as u64),
+                item_runtime_id: (item.entity_id as u64).into(),
+                actor_runtime_id: (self.entity.entity_id as u64).into(),
             },
         );
     }
