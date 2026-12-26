@@ -32,23 +32,21 @@ use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
 use super::{EventPriority, Payload};
 
-/// Observes one plugin load without exposing its registration authority or
-/// keeping its native context alive.
+/// Tracks one plugin load without keeping its [`Context`] alive.
 #[derive(Clone)]
 pub struct PluginLifetime {
     sealed: Arc<Mutex<bool>>,
 }
 
 impl PluginLifetime {
-    /// Whether the plugin manager has started its final registration sweep.
+    /// Returns whether final cleanup has begun for this load.
     #[must_use]
     pub fn is_sealed(&self) -> bool {
         *self.sealed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// The plugin manager issues a separate context for each load. Registrations
-/// belong to that load even if a later plugin reuses the same name.
+/// Each load of a plugin gets its own registration context.
 #[repr(C)]
 pub struct Context {
     metadata: PluginMetadata,
@@ -57,7 +55,6 @@ pub struct Context {
     pub permission_manager: Arc<PermissionManager>,
     pub logger: Arc<OnceLock<LoggerOption>>,
     pub(in crate::plugin) commands: Arc<CommandScope>,
-    /// Serializes the last permission sweep with permission registration.
     pub(in crate::plugin) lifetime: PluginLifetime,
 }
 impl Context {
@@ -82,7 +79,7 @@ impl Context {
         }
     }
 
-    /// Stop admission before waiting for child plugins or invoking `on_unload`.
+    /// Stops new command calls and command registrations before `on_unload`.
     pub(in crate::plugin) fn close(&self) -> Option<Arc<CommandDispatcher>> {
         self.server.command_dispatcher.close(&self.commands)
     }
@@ -92,7 +89,7 @@ impl Context {
         self.commands.is_closed()
     }
 
-    /// Prevent permission registration past the final sweep.
+    /// Closes permission and worldgen overlay registration after `on_unload`.
     pub(in crate::plugin) fn seal(&self) {
         *self
             .lifetime
@@ -212,10 +209,12 @@ impl Context {
         <dyn Payload>::downcast_arc::<T>(service)
     }
 
-    /// Register a command. A leading slash also registers its alternate spelling.
+    /// Registers or extends a command and returns any slash alias skipped due to a conflict.
+    ///
+    /// A name such as `/set` also requests `//set` as an alias, and vice versa.
     ///
     /// # Errors
-    /// See [`Self::register_command_with_aliases`] for conflict and extension rules.
+    /// The same errors apply as for [`Self::register_command_with_aliases`].
     pub fn register_command(
         &self,
         node: impl Into<CommandDetachedNode>,
@@ -224,17 +223,20 @@ impl Context {
         self.register_command_with_aliases(node, &[], permission)
     }
 
-    /// Register a command and return any aliases skipped due to name conflicts.
-    /// Only this load may extend its roots. Extensions share all distinct root
-    /// permissions. Put stricter requirements on individual children.
+    /// Registers or extends a command and returns the aliases skipped due to conflicts.
     ///
-    /// Declare an argument and all its children together. Existing literal paths
-    /// can be extended, but parsers cannot be merged. For redirects use
-    /// `tree.command_global_id(name)`, a builder's global ID or `Redirection::Root`.
+    /// Only the plugin instance that registered a command can extend it.
+    /// Each additional permission applies to the whole command and all its aliases.
+    /// Put branch-specific checks on the child node.
+    /// Unqualified permissions use the plugin's namespace.
+    ///
+    /// Extend literal paths only. Declare an argument and its children together.
+    /// Redirect to `Redirection::Root` or a global ID from `builder.id()` or
+    /// `tree.command_global_id(name)`. Local IDs can change when commands are removed.
     ///
     /// # Errors
-    /// Returns [`RegistrationError`] if the context is closed, the primary is
-    /// occupied, or a node or redirect is invalid. Rejections leave the tree intact.
+    /// Returns [`RegistrationError`] if the context is closed, the primary name is
+    /// unavailable, or a node or redirect is invalid. The tree is unchanged on error.
     pub fn register_command_with_aliases(
         &self,
         node: impl Into<CommandDetachedNode>,
@@ -250,14 +252,15 @@ impl Context {
         } else {
             format!("{}:{permission}", self.metadata.name)
         };
-        // Conversion and destruction of plugin-owned arguments can run user code.
+        // Convert plugin-defined builders before taking the registry's writer lock.
         let node = node.into();
         self.server
             .command_dispatcher
             .register(&self.commands, &node, aliases, Some(&permission))
     }
 
-    /// Remove this load's command and aliases. Foreign names are ignored.
+    /// Removes a command and all its aliases by primary name or alias.
+    /// Returns `false` if this load does not own the named command.
     #[must_use]
     pub fn unregister_command(&self, name: &str) -> bool {
         self.server
@@ -291,22 +294,22 @@ impl Context {
         }
     }
 
-    /// Reloads (resends) all commands for all currently online players.
+    /// Resends each online player's command list.
     pub fn reload_commands_for_everyone(&self) {
         self.server.send_command_lists();
     }
 
-    /// Reloads (resends) all commands for a particular player on the server.
-    ///
-    /// # Arguments
-    /// - `player`: The player for which the commands will be reloaded.
+    /// Resends the player's command list.
     pub fn reload_commands_for(&self, player: &Arc<Player>) {
         client_suggestions::send_commands(player, &self.server);
     }
 
-    /// Register a permission for this plugin
+    /// Registers a permission and requests a command list refresh.
+    ///
+    /// # Errors
+    /// Fails if the permission is outside this plugin's namespace, is already
+    /// registered, or this load has entered final cleanup.
     pub fn register_permission(&self, permission: Permission) -> Result<(), String> {
-        // Ensure the permission has the correct namespace
         if !permission
             .node
             .starts_with(&format!("{}:", self.metadata.name))
@@ -317,7 +320,7 @@ impl Context {
             ));
         }
 
-        // Held across the insert, so the last sweep comes after it
+        // Final cleanup must wait for any registration already in progress.
         let sealed = self
             .lifetime
             .sealed
@@ -408,17 +411,8 @@ impl Context {
         self.register_event_dyn(E::get_name_static(), &handler);
     }
 
-    /// Registers an event handler for a specific event type.
-    ///
-    /// # Type Parameters
-    /// - `H`: The type of the event handler.
-    ///
-    /// # Arguments
-    /// - `handler`: A reference to the event handler.
-    /// - `priority`: The priority of the event handler.
-    ///
-    /// # Constraints
-    /// The handler must implement the `DynEventHandler` trait.
+    /// Registers a dynamic event handler at its declared priority.
+    /// Installing a blocking [`PlayerCommandSendEvent`] handler schedules a command list refresh.
     pub fn register_event_dyn(&self, event_type: &'static str, handler: &Arc<dyn DynEventHandler>) {
         let registered = self
             .plugin_manager

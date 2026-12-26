@@ -52,9 +52,10 @@ pub trait PluginLoader: Send + Sync {
     /// Checks if the plugin can be safely unloaded.
     fn can_unload(&self) -> bool;
 
-    /// Whether even an outstanding callback keeps its own code mapped.
-    /// The default protects native and third-party plugins whose code is in
-    /// loader data. Runtime-backed loaders can release metadata separately.
+    /// Returns whether callbacks can safely outlive the loader data.
+    ///
+    /// Return `true` only if invoking or dropping a callback remains safe after
+    /// [`Self::unload`]. By default, publishing a command retains the library until restart.
     fn callbacks_own_code(&self) -> bool {
         false
     }

@@ -1,5 +1,5 @@
-//! The server publishes immutable command trees. Dispatch and suggestions do
-//! not take the writer lock. A plugin can change only its current load.
+//! Dispatch and completion read snapshots without taking the writer lock.
+//! Removing a command revokes its callbacks across all snapshots.
 use super::{
     detached::CommandDetachedNode,
     dispatcher::CommandDispatcher,
@@ -12,8 +12,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-/// The only writer of a command tree with removable registrations.
-/// Snapshots can be cloned, but only the registry may revoke callbacks.
+/// Serializes command changes and publishes a new snapshot after each successful edit.
 pub struct CommandRegistry<S: CommandSource = DummySource> {
     current: ArcSwap<CommandDispatcher<S>>,
     writer: Mutex<()>,
@@ -21,10 +20,10 @@ pub struct CommandRegistry<S: CommandSource = DummySource> {
 }
 
 impl<S: CommandSource> CommandRegistry<S> {
-    /// Start with a set of permanent commands.
+    /// Creates a registry from a standalone dispatcher.
     ///
     /// # Panics
-    /// Panics if the dispatcher already contains callbacks from a live registry.
+    /// Panics if the dispatcher contains registrations owned by another registry.
     #[must_use]
     pub fn new(dispatcher: CommandDispatcher<S>) -> Self {
         assert!(
@@ -38,31 +37,34 @@ impl<S: CommandSource> CommandRegistry<S> {
         }
     }
 
-    /// Borrow the current immutable snapshot for a dispatch or a query.
+    /// Borrows the current snapshot.
     #[must_use]
     pub fn load(&self) -> Guard<Arc<CommandDispatcher<S>>> {
         self.current.load()
     }
 
-    /// Keep a snapshot across operations. Its callbacks still observe retirement.
+    /// Returns an owned reference to the current snapshot.
     #[must_use]
     pub fn load_full(&self) -> Arc<CommandDispatcher<S>> {
         self.current.load_full()
     }
 
-    /// Validate a prepared command list before sending it. A removal revokes
-    /// callbacks and redirects before swapping the tree, so wait for that
-    /// transaction to finish before comparing snapshot identities.
+    /// Checks whether this snapshot is current, waiting for any write in progress.
     #[must_use]
     pub fn is_current(&self, snapshot: &Arc<CommandDispatcher<S>>) -> bool {
+        // A removal revokes callbacks before publishing the new tree.
         let _writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::ptr_eq(snapshot, &self.current.load())
     }
 
-    /// Publish a complete registration, returning the skipped aliases.
+    /// Registers or extends a command and returns the aliases skipped due to conflicts.
+    ///
+    /// Only the owning scope can extend a command. Each added permission applies
+    /// to the whole command, including its existing aliases.
     ///
     /// # Errors
-    /// Rejected names, declarations or redirects leave the current tree intact.
+    /// Returns [`RegistrationError`] for a closed scope, an occupied primary name,
+    /// an incompatible extension, a duplicate node ID or an invalid redirect.
     pub fn register(
         &self,
         owner: &Arc<CommandScope>,
@@ -70,8 +72,7 @@ impl<S: CommandSource> CommandRegistry<S> {
         aliases: &[String],
         permission: Option<&str>,
     ) -> Result<Vec<String>, RegistrationError> {
-        // Keep both inputs alive until the lock is released. Even a rejected
-        // registration or a replaced executor may own a reentrant destructor.
+        // Keep the input and old tree alive until unlock. Plugin destructors can re-enter here.
         let guard = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = (**self.current.load()).clone();
         let conflicts = next.register_owned(owner, node.clone(), aliases, permission)?;
@@ -83,13 +84,16 @@ impl<S: CommandSource> CommandRegistry<S> {
         Ok(conflicts)
     }
 
-    /// Remove the given command and its aliases if owned by this scope.
+    /// Removes a command and its aliases by primary name or alias.
+    /// Returns `false` if the name is missing or belongs to another scope.
     pub fn unregister(&self, owner: &Arc<CommandScope>, name: &str) -> bool {
         self.remove(owner, Some(name)).is_some()
     }
 
-    /// Close admission and remove all roots in one writer transaction. Hold the
-    /// old tree through `on_unload` so its destructors can rely on the hook.
+    /// Closes the scope and removes its commands and aliases in one write.
+    ///
+    /// Returns the previous snapshot if any commands were removed. Keep it through
+    /// `on_unload` so the hook can stop work that command destructors may wait for.
     pub fn close(&self, owner: &Arc<CommandScope>) -> Option<Arc<CommandDispatcher<S>>> {
         self.remove(owner, None)
     }
@@ -114,19 +118,17 @@ impl<S: CommandSource> CommandRegistry<S> {
         if !removed {
             return None;
         }
-        // No other writer can win after revocation. The new snapshot will
-        // never be visible while a displaced callback can still be admitted.
         let previous = self.current.swap(Arc::new(next));
         self.invalidate();
         Some(previous)
     }
 
-    /// Request a refresh, e.g. after an external permission change.
+    /// Requests a client command list refresh.
     pub fn invalidate(&self) {
         self.refresh_pending.store(true, Ordering::Release);
     }
 
-    /// Consume all pending refresh requests.
+    /// Returns whether a refresh was requested and clears the pending flag.
     #[must_use]
     pub fn take_refresh(&self) -> bool {
         self.refresh_pending.swap(false, Ordering::AcqRel)

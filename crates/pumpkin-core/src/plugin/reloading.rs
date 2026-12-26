@@ -186,7 +186,7 @@ impl PluginManager {
                 .map(|p| p.metadata.name.clone())
         };
 
-        // Its unload takes them along, the new copy's loaders bring them back
+        // Remember child paths before unloading the loaders that supplied them.
         let children = plugin_name
             .as_deref()
             .map_or_else(Vec::new, |name| self.loaded_through(name));
@@ -256,7 +256,7 @@ impl PluginManager {
         }
     }
 
-    /// Active plugins loaded through `owner`'s loaders, or through theirs, owners first.
+    /// Lists active descendants in loader order, parents before children.
     fn loaded_through(&self, owner: &str) -> Vec<(String, PathBuf)> {
         let plugins = self
             .plugins

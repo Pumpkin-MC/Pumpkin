@@ -191,7 +191,7 @@ impl PluginManager {
             .map(|p| (p.token, p.loader_owner, Arc::clone(&p.loader)))
             .collect();
 
-        // Children follow their loader owner. Loader callbacks can re-enter the manager.
+        // Call loaders outside the lock. Visiting children first propagates residency to owners.
         let active = loads.iter().map(|&(token, _, _)| token).collect();
         let mut resident = HashSet::new();
         for (token, owner, loader) in loads.into_iter().rev() {
@@ -229,20 +229,16 @@ impl PluginManager {
         self.unload(&id.name, Some(id.token), false).await
     }
 
-    /// `load`: only that load of `name`.
-    /// `keep_resident`: leave the plugin active if it turned resident.
+    /// Unloads the requested instance, skipping newly resident plugins during reload-all.
     pub(super) async fn unload(
         self: &Arc<Self>,
         name: &str,
         load: Option<u64>,
         keep_resident: bool,
     ) -> Result<(), ManagerError> {
-        // The record is claimed, not removed: it keeps the name until the release attempt, so a
-        // load of the same plugin is refused instead of running next to the old copy. State goes in
-        // the same section, or a load reserving the name would lose its Loading state to this unload
+        // Keep the record until teardown finishes so a replacement cannot claim the name.
         let (token, instance, context, loader, metadata, path) = loop {
-            // on_load runs inside the library, so it must finish before the library is released.
-            // With `load`, only that load's: a later one of the name is not waited on
+            // Wait for this instance's on_load before releasing its library.
             match load {
                 Some(token) => self.wait_for_load(name, token).await?,
                 None => self.wait_for_initialization(name).await?,
@@ -261,7 +257,7 @@ impl PluginManager {
                 .plugins
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // A new child can make its owner resident while the loaders run.
+            // A new child may have made its owner resident during can_unload().
             if reload
                 .as_ref()
                 .is_some_and(|snapshot| !snapshot.is_current(&plugins))
@@ -335,7 +331,7 @@ impl PluginManager {
 
         let retired = self.retire_plugin(token, &context, instance.as_ref()).await;
 
-        // The loader keeps the library, so the record stays as an inactive copy until restart
+        // Keep the inactive record to prevent a second load before restart.
         if !loader.can_unload() {
             self.retain_loader_owner(token);
             return Ok(());
@@ -345,8 +341,7 @@ impl PluginManager {
             .release_library(token, retired, instance, context)
             .await;
 
-        // Listed before the record goes, so a load that reserves the name next replaces the entry
-        // instead of having it written over its own
+        // Publish the final status before freeing the name so a replacement can overwrite it.
         let unloaded = unloaded.map_err(ManagerError::from);
         let status = match &unloaded {
             Ok(()) => PluginStatus::Unloaded,
@@ -354,7 +349,7 @@ impl PluginManager {
             Err(e) => PluginStatus::Failed(e.to_string()),
         };
         self.mark_inactive(&path, Some(&metadata), status);
-        // Also on `LibraryInUse`: the leaked library stays mapped, a new load may start
+        // A retained library can outlive the plugin's name reservation.
         self.plugins
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -363,8 +358,7 @@ impl PluginManager {
         unloaded
     }
 
-    // The record still reserves the name. PendingLibrary keeps code mapped on
-    // cancellation, a panicking destructor or any other premature exit.
+    // The record keeps the name while PendingLibrary guards the loader data.
     fn take_library(&self, token: u64) -> Option<PendingLibrary> {
         let mut plugins = self
             .plugins
@@ -389,8 +383,7 @@ impl PluginManager {
         let Some(library) = self.take_library(token) else {
             return Ok(());
         };
-        // Catch plugin destructors here so both success and failure paths can
-        // remove their record and wake the next load of the same name.
+        // A panicking destructor must not leave the plugin name reserved.
         let release = async move {
             let loader = &library.loader;
             if !loader.can_unload() {
@@ -403,7 +396,7 @@ impl PluginManager {
             if retired.children_resident {
                 return Err(LoaderError::LibraryInUse);
             }
-            // Drop the instance before draining services it may itself own.
+            // Dropping the instance can release the last external reference to a service.
             let drained = tokio::time::timeout(HANDLER_DRAIN_TIMEOUT, async {
                 if let Some(instance) = instance {
                     while Arc::strong_count(&instance) > 1 {
@@ -418,8 +411,8 @@ impl PluginManager {
             .await
             .is_ok();
             drop(retired.registrations);
-            // Even rejected registrations may still be dropping arguments.
-            // Taking the last context also prevents a racing Weak upgrade.
+            // Rejected commands may still be dropping arguments. Taking the last context
+            // prevents a concurrent Weak upgrade before the library is released.
             if !drained || (!managed && Arc::try_unwrap(context).is_err()) {
                 return Err(LoaderError::LibraryInUse);
             }
@@ -443,8 +436,7 @@ impl PluginManager {
         result
     }
 
-    // The retained loader Arc also protects the owner if a task is cancelled.
-    // A known permanent reference need not wait out the drain timeout.
+    // A retained child needs its loader's code even after the owner's unload hook returns.
     fn retain_loader_owner(&self, token: u64) {
         let mut plugins = self
             .plugins
@@ -460,8 +452,7 @@ impl PluginManager {
         }
     }
 
-    /// Both normal unload and failed initialization must retire the same resources
-    /// in the same order while the manager still reserves the plugin name.
+    /// Cleans up a normal unload or failed initialization while the name remains reserved.
     pub(super) async fn retire_plugin(
         self: &Arc<Self>,
         token: u64,
@@ -469,7 +460,7 @@ impl PluginManager {
         instance: Option<&Arc<dyn Plugin>>,
     ) -> RetiredPlugin {
         let name = &context.get_metadata().name;
-        // Closed first: the owner can't add a loader the children snapshot misses
+        // Close the owner before listing children so no new child can join this load.
         let displaced = context.close();
         let children_resident = !self.unload_children(token, name).await;
         let mut registrations = self.take_registrations(name).await;
@@ -491,18 +482,18 @@ impl PluginManager {
                 Ok(Err(e)) => warn!("Plugin {name} failed to unload cleanly: {e}"),
                 Err(_) => error!("Plugin {name} panicked in on_unload"),
             }
-            // on_unload can register again, that must not outlive the library
+            // The hook can still add registrations directly through the manager.
             registrations.extend(self.take_registrations(name).await);
         }
-        // Last sweep: the plugin's own tasks can't register past it
+        // Permissions and overlays remain open until the hook returns.
         context.seal();
         context.unregister_permissions();
         context.unregister_worldgen_overlays();
-        // Removing only permissions can also change another plugin's visible commands.
+        // Other plugins' commands may depend on the removed permissions.
         context.server.command_dispatcher.invalidate();
         if let Some(snapshot) = displaced {
-            // An executor can own a thread that on_unload has just stopped.
-            // Do not hold the unload claim while waiting on a destructor.
+            // Destructors may block on work stopped by on_unload. Release the snapshot
+            // after the hook without making the next load wait for those destructors.
             let plugin = name.clone();
             context.server.spawn_task(async move {
                 if let Err(error) = tokio::task::spawn_blocking(move || drop(snapshot)).await {
@@ -517,9 +508,8 @@ impl PluginManager {
         }
     }
 
-    /// Unloads what `owner`'s loaders loaded: it can't run without them.
-    ///
-    /// `false`: a child is still running or resident, so `owner`'s library must stay loaded.
+    /// Unloads the plugins loaded by this owner.
+    /// Returns `false` if a child may still need the owner's library.
     async fn unload_children(self: &Arc<Self>, owner_token: u64, owner: &str) -> bool {
         let is_child = |plugin: &LoadedPlugin| plugin.loader_owner == Some(owner_token);
         let children: Vec<(String, u64)> = self
@@ -532,17 +522,15 @@ impl PluginManager {
             .collect();
         let mut deferred = false;
         for (child, token) in children {
-            // By token: a replacement of the same name is not this child
+            // A replacement with the same name may belong to a different loader.
             match self.unload_boxed(&child, Some(token)).await {
                 Ok(()) | Err(ManagerError::PluginNotFound(_)) => {}
-                // Its on_load waits on the caller: unloaded once that is done, off this task so
-                // the wait is not a cycle. Its code still runs, so the library stays
+                // The child's on_load is waiting for us. Defer its unload to break the cycle.
                 Err(ManagerError::InitializationDeadlock(_)) => {
                     deferred = true;
                     let manager = Arc::clone(self);
                     let owner = owner.to_string();
                     tokio::spawn(async move {
-                        // Waits for that load's on_load first
                         match manager.unload_boxed(&child, Some(token)).await {
                             Ok(()) | Err(ManagerError::PluginNotFound(_)) => {}
                             Err(e) => warn!("Plugin {child} loaded by {owner}: {e}"),
@@ -556,9 +544,8 @@ impl PluginManager {
             return false;
         }
 
-        // A child another unload claimed can still register in its on_unload, so the owner's
-        // state is only final once it is done. Its on_unload may itself wait on this unload,
-        // directly or through a spawned task, so the wait is bounded
+        // A concurrent child unload can still retain the owner. Bound the wait because
+        // the child's hook may itself be waiting for this unload.
         let on_this_task = UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
         let busy = |p: &LoadedPlugin| p.unloading && is_child(p);
         let plugins = || {

@@ -488,10 +488,8 @@ impl Drop for InitWait {
     }
 }
 
-/// The library of a loaded plugin no record owns yet.
-///
-/// Dropped unclaimed, by a cancelled load, it stays mapped: work the plugin's factory started
-/// may still run its code. The instance is declared after it, so it drops first.
+/// Guards loader data during initialization and teardown.
+/// Dropping the guard before ownership transfers keeps the library mapped for outstanding work.
 struct PendingLibrary {
     loader: Arc<dyn PluginLoader>,
     data: Option<Box<dyn Any + Send + Sync>>,
@@ -511,12 +509,12 @@ impl PendingLibrary {
         }
     }
 
-    /// Hands the library to the plugin's record.
+    /// Transfers the data to the plugin record or back to the loader.
     fn claim(mut self) -> Option<Box<dyn Any + Send + Sync>> {
         self.data.take()
     }
 
-    /// Drop an unstarted instance while the library is still guarded.
+    /// Drops an unstarted instance while its destructor code is still mapped.
     async fn discard(mut self, instance: Arc<dyn Plugin>) {
         drop(instance);
         if self.loader.can_unload()
@@ -591,7 +589,7 @@ pub struct PluginManager {
 /// - Windows: Plugin cannot be unloaded, it can be only active or not
 struct LoadedPlugin {
     token: u64,
-    // The load that supplied our loader. A replacement does not inherit children.
+    // The supplying load's token keeps a same-named replacement from inheriting children.
     loader_owner: Option<u64>,
     retained_child: bool,
     metadata: PluginMetadata,
@@ -601,7 +599,7 @@ struct LoadedPlugin {
     is_active: bool,
     /// Claimed by an unload that has not finished
     unloading: bool,
-    // Detached with loader_data before checking for outstanding plugin work.
+    // The manager releases its reference before checking for outstanding context holders.
     context: Option<Arc<Context>>,
     path: PathBuf,
 }
@@ -1181,12 +1179,10 @@ impl PluginManager {
                     Ok(())
                 }
                 Err(e) => {
-                    // Handle initialization failure
                     let error_msg = format!("Initialization failed: {e}");
 
-                    // Failed before the cleanup: a child's on_load waiting on this plugin must
-                    // go on, unloading that child below waits for it. The record keeps the name.
-                    // Marked unloading, so an owner's unload still waits for this cleanup
+                    // Wake dependent children before waiting for them. The record reserves the
+                    // name and tells the loader owner to wait for cleanup.
                     let held = {
                         let mut states = self_ref_clone.plugin_states.write().await;
                         let held = self_ref_clone
@@ -1218,7 +1214,6 @@ impl PluginManager {
                     let retired = self_ref_clone
                         .retire_plugin(token, &context, Some(&instance))
                         .await;
-                    // Keep the failed load reserved until its resources are safe.
                     if let Err(error) = self_ref_clone
                         .release_library(token, retired, Some(instance), context)
                         .await
@@ -2018,7 +2013,7 @@ impl PluginManager {
         plugins.iter().any(|p| p.metadata.name == name)
     }
 
-    /// Observe the current load, even if another plugin later takes the name.
+    /// Returns a lifetime handle for the current load until final cleanup begins.
     #[must_use]
     pub fn plugin_lifetime(&self, name: &str) -> Option<PluginLifetime> {
         self.active_plugin_context(name)
@@ -2359,7 +2354,7 @@ impl PluginManager {
         self.register_dyn_if(event_type, handler, || true);
     }
 
-    /// Returns whether the handler was installed on the final registration attempt.
+    /// Returns whether the handler was installed.
     pub(crate) fn register_dyn_if(
         &self,
         event_type: &'static str,
@@ -2368,7 +2363,7 @@ impl PluginManager {
     ) -> bool {
         let mut registered = false;
         self.handlers.rcu(|handlers| {
-            // Checked per attempt: an rcu that lost to the unload sweep sees the change on retry
+            // A retry after concurrent unload must check the scope again.
             registered = accept();
             if !registered {
                 return Arc::clone(handlers);

@@ -33,16 +33,18 @@ pub const USAGE_REQUIRED_OPEN: &str = "(";
 pub const USAGE_REQUIRED_CLOSE: &str = ")";
 pub const USAGE_OR: &str = "|";
 
-/// What a source can do after consuming a node.
+/// How command parsing can continue from a node for this source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeAccess {
+    /// The source cannot use this node.
     Hidden,
     /// Continue with the node's own children.
     Direct,
     /// The target is unavailable, but the node itself can still execute.
     ExecuteOnly,
-    /// Continue with the target's children and the modifier on `via`.
+    /// Continue with the target's children.
     Redirect {
+        /// Supplies the modifier and fork flag. An alias can inherit both from its primary.
         via: NodeId,
         target: NodeId,
     },
@@ -119,9 +121,7 @@ pub struct CommandDispatcher<S: CommandSource = DummySource> {
     pub tree: Tree<S>,
     pub consumer: Arc<dyn ResultConsumer<S>>,
 
-    /// Primary names of commands that have been turned off through the server
-    /// configuration. A disabled command behaves as if it does not exist: it
-    /// cannot be executed and is left out of listings and suggestions.
+    // Configured names stay disabled across plugin reloads.
     disabled: FxHashSet<String>,
 }
 
@@ -152,17 +152,13 @@ impl<S: CommandSource> CommandDispatcher<S> {
         name.to_ascii_lowercase()
     }
 
-    /// Turns a command off. A disabled command's primary name is recorded here
-    /// so that it can no longer be executed, listed, or suggested, regardless of
-    /// which internal dispatcher it lives on.
+    /// Disables a name and any aliases that use it as their primary command.
     pub fn disable_command(&mut self, name: impl Into<String>) {
         let name = name.into();
         self.disabled
             .insert(Self::normalize_command_name(name.trim_start_matches('/')));
     }
 
-    /// Remove one family by its primary name or an actual alias.
-    /// Revokes its callbacks in all snapshots, including already parsed input.
     pub(super) fn unregister_owned(&mut self, scope: &Arc<CommandScope>, name: &str) -> bool {
         let primary = self.registration_name(name);
         if self
@@ -178,8 +174,6 @@ impl<S: CommandSource> CommandDispatcher<S> {
         }
     }
 
-    /// Remove all registrations of this load in one pass. Also revoke their
-    /// callbacks in all snapshots, including already parsed input.
     pub(super) fn unregister_owner(&mut self, scope: &Arc<CommandScope>) -> bool {
         let roots = self
             .tree
@@ -221,8 +215,8 @@ impl<S: CommandSource> CommandDispatcher<S> {
             }
     }
 
-    /// Use one set of permission decisions while building a client tree. Links
-    /// and restriction flags must agree even for stateful requirements.
+    /// Caches each node's permission check for one client command list.
+    /// This keeps links and restriction flags consistent even for stateful predicates.
     pub fn cached_access<'a>(&'a self, source: &'a S) -> impl Fn(NodeId) -> NodeAccess + 'a {
         let allowed = vec![OnceCell::new(); self.tree.len()];
         move |id| {
@@ -239,7 +233,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         self.redirect_access(id, permitted)
     }
 
-    /// Resolve a command's own requirements and those of its redirect target.
+    /// Checks this node's requirements and the path to its redirect target.
     #[must_use]
     pub fn node_access(&self, id: NodeId, source: &S) -> NodeAccess {
         self.node_access_if(id, |node| self.tree.can_use(node, source))
@@ -249,7 +243,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let Some((via, edge)) = self.tree.redirect_edge(id) else {
             return NodeAccess::Direct;
         };
-        // An explicit alias has already checked its primary's requirements.
+        // Aliases copy their primary's requirements, so checking both would run them twice.
         let alias = id == via
             && matches!(&self.tree[id], AttachedNode::Command(cmd)
             if self.tree.aliases.contains_key(cmd.meta.literal.as_ref()));
@@ -267,8 +261,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         }
     }
 
-    /// Returns `true` if a command (or alias) with the given name is registered
-    /// on the node-based tree.
+    /// Checks whether a command or alias is registered and still active.
     #[must_use]
     pub fn has_command(&self, name: &str) -> bool {
         self.tree
@@ -276,7 +269,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .is_some_and(|id| self.tree.branch_available(id.into()))
     }
 
-    /// Collect aliases registered for a primary command.
+    /// Lists the aliases registered for a primary command.
     #[must_use]
     pub fn tree_alias_names(&self, primary: &str) -> Vec<String> {
         self.aliases_for(primary).map(str::to_owned).collect()
@@ -290,22 +283,20 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .map(|(alias, _)| alias.as_ref())
     }
 
-    /// Return the primary literal of a registered alias, using its exact tree spelling.
-    /// A redirect with its own definition is not an alias.
+    /// Looks up a registered alias by its exact spelling, ignoring independent redirects.
     #[must_use]
     pub fn alias_target(&self, literal: &str) -> Option<&str> {
         self.tree.aliases.get(literal).map(AsRef::as_ref)
     }
 
-    /// Resolve an alias without following unrelated redirects.
+    /// Returns the primary name of an alias or the normalized input name.
     #[must_use]
     pub fn primary_command_name(&self, name: &str) -> String {
         let name = Self::normalize_command_name(name);
         self.alias_target(&name).map(str::to_owned).unwrap_or(name)
     }
 
-    // Accept an optional command prefix only if the exact spelling isn't
-    // registered. A different owner's slash command must still win lookup.
+    // A registered slash literal takes precedence over stripping the command prefix.
     fn registration_name(&self, name: &str) -> String {
         let name = Self::normalize_command_name(name);
         let literal = if self.tree.get(&name).is_none() {
@@ -329,12 +320,13 @@ impl<S: CommandSource> CommandDispatcher<S> {
         )
     }
 
-    /// Register a standalone command, returning its snapshot-local ID.
+    /// Registers a standalone command and returns its ID in this tree.
     pub fn register(&mut self, node: impl Into<CommandDetachedNode<S>>) -> CommandNodeId {
         self.register_with_aliases(node, &[] as &[&str])
     }
 
-    /// Register a command and its explicit and slash aliases.
+    /// Registers a command and its aliases, skipping conflicting aliases.
+    /// A leading slash also requests the alternate spelling, such as `/set` for `//set`.
     pub fn register_with_aliases<Str: AsRef<str>>(
         &mut self,
         node: impl Into<CommandDetachedNode<S>>,
@@ -345,13 +337,6 @@ impl<S: CommandSource> CommandDispatcher<S> {
         self.insert_family(&primary, node, aliases, &mut Vec::new())
     }
 
-    /// Extend a command in this scope or register a new primary. Other primaries
-    /// and aliases cannot be replaced. Conflicting aliases are skipped and returned.
-    /// Each distinct fully qualified permission applies to the whole family.
-    /// Existing literal paths can gain children, requirements or an executor.
-    /// Declare an argument with all of its branches together. Its parser and
-    /// suggestion provider cannot be merged. Use global IDs or the root for
-    /// redirects because local indices belong to a single snapshot.
     pub(super) fn register_owned(
         &mut self,
         scope: &Arc<CommandScope>,
@@ -404,7 +389,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let merging = self.has_command(name);
         let id = self.tree.add_child_to_root(node);
         if merging {
-            // Aliases share the merged executor and all its access checks.
+            // Existing aliases must pick up the extended command's requirements and executor.
             let alias_ids: Vec<_> = self
                 .aliases_for(name)
                 .filter_map(|alias| self.tree.get(alias))
@@ -445,8 +430,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
                     builder = builder.executes_arc(command.clone());
                 }
                 let mut alias_node = builder.redirect(Redirection::Local(id.into())).build();
-                // Removing the primary's outgoing redirect must not sever
-                // the alias's own redirect to surviving local children.
+                // The alias must still reach local children if the primary loses its redirect.
                 if let Some(family) = self.tree.owners.get(name) {
                     alias_node.owned.registration = Some(Registration::new(&family.scope));
                 }
@@ -464,10 +448,6 @@ impl<S: CommandSource> CommandDispatcher<S> {
     pub fn execute_input(&self, input: &str, source: &S) -> Result<i32, CommandSyntaxError> {
         let mut reader = StringReader::new(input);
 
-        // A disabled command must behave as if it does not exist from every
-        // execution path, not just `handle_command`. This backstop covers
-        // programmatic callers such as `/execute run <command>`, which reach the
-        // dispatcher here without going through `handle_command`.
         if self.is_disabled(Self::command_name(input)) {
             return Err(Self::unknown_command_error(&reader));
         }
@@ -640,17 +620,11 @@ impl<S: CommandSource> CommandDispatcher<S> {
         }
     }
 
-    /// Handle the execution of a command by a given source (sender),
-    /// returning appropriate error messages to it if necessary.
+    /// Dispatches a command with an optional leading slash and reports errors to the source.
     ///
-    /// If the input starts with one slash (`/`), it is removed
-    /// inside the call itself.
+    /// A registered name such as `/set` takes precedence over `set`. For player packets
+    /// whose prefix has already been removed, use [`Self::handle_command_input`].
     pub fn handle_command(&self, source: &S, mut input: &str) {
-        // If input starts with '/', but the command with that leading slash is NOT
-        // registered, while the stripped command IS registered (or if it's an unknown command
-        // starting with a single slash, e.g. from console input), strip one leading slash.
-        // For double-slash commands like WorldEdit's `//set`, the client sends `/set`, which
-        // matches a registered `/set` or `//set` command and preserves the slash.
         if let Some(sliced) = input.strip_prefix('/') {
             let first_token = input.split_whitespace().next().unwrap_or("");
             let sliced_token = sliced.split_whitespace().next().unwrap_or("");
@@ -664,8 +638,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         self.handle_command_input(source, input);
     }
 
-    /// Dispatch input whose command prefix has already been consumed, as
-    /// in player packets. Any remaining slash is part of the literal.
+    /// Dispatches input verbatim, treating any remaining slash as part of the name.
     pub fn handle_command_input(&self, source: &S, input: &str) {
         if let Err(error) = self.execute_input(input, source) {
             Self::send_error_to_source(source, error, input);
@@ -720,11 +693,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         }
     }
 
-    /// Returns a new [`Suggestions`] structure
-    /// from the given parsing result, which was a command that was parsed,
-    /// assuming the cursor is at the end.
-    ///
-    /// This is useful to tell the client on what suggestions are there next.
+    /// Returns completions at the end of the parsed input.
     #[must_use]
     pub fn get_completion_suggestions_at_end(
         &self,
@@ -753,7 +722,11 @@ impl<S: CommandSource> CommandDispatcher<S> {
             })
     }
 
-    /// Complete an input parsed against this dispatcher at the given cursor.
+    /// Returns completions at a byte offset in the parsed input.
+    /// Results from a different dispatcher snapshot yield no suggestions.
+    ///
+    /// # Panics
+    /// Panics if `cursor` falls inside a UTF-8 character.
     #[must_use]
     pub fn get_completion_suggestions(
         &self,
@@ -761,7 +734,6 @@ impl<S: CommandSource> CommandDispatcher<S> {
         cursor: usize,
     ) -> Suggestions {
         if !std::ptr::eq(self, parsing_result.context.dispatcher) {
-            // Node IDs belong to the dispatcher which parsed the input.
             return Suggestions::empty();
         }
         let context = parsing_result.context;
@@ -773,8 +745,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .starting_position
             .min(truncated_input.len());
 
-        // A trailing space can follow a redirect without a child context.
-        // Only recheck that edge if we actually use its target for completion.
+        // A trailing space after a redirect can leave the parser without a child context.
         let (via, suggestion_parent) =
             match self.redirect_access(parent, |id| self.tree.can_use(id, &context.source)) {
                 NodeAccess::Redirect { via, target } => (Some(via), target),
@@ -787,8 +758,6 @@ impl<S: CommandSource> CommandDispatcher<S> {
         }
         let children = self.tree[suggestion_parent].children_ref();
         let mut suggestions = Vec::new();
-        // Compare literals against one prefix, preserving their order relative
-        // to provider results when suggestions differ only in case.
         let range = StringRange::between(start, truncated_input.len());
         let remaining = &truncated_input[start..];
         let mut prefix = None;
@@ -833,7 +802,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         if self.retired_path(&context, via) || !self.tree.branch_available(suggestion_parent) {
             return Suggestions::empty();
         }
-        // A later predicate can remove an earlier candidate. Do not rerun predicates.
+        // A later predicate may have removed an earlier candidate.
         if !self.tree.owners.is_empty() {
             suggestions.retain(|(id, _)| self.tree.branch_available(*id));
         }
@@ -846,12 +815,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         )
     }
 
-    /// Gets all the suggestions as a [`Vec`] of [`CommandSuggestion`].
-    ///
-    /// # Panics
-    ///
-    /// This function currently panics if the source provided was a dummy source.
-    /// This is subject to change in the future.
+    /// Returns suggestions for the end of the input, without the replacement range.
     #[must_use]
     pub fn suggest(&self, input: &str, source: &S) -> Vec<CommandSuggestion> {
         self.suggest_with_range(input, source)
@@ -1058,7 +1022,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
                 let target_usage = if target == node {
                     "...".to_string()
                 } else if self.tree.is_command_node(node) && self.tree.is_command_node(target) {
-                    // Show the target's usage under the alias name, not as a redirect.
+                    // Keep the name the user typed when showing the target's arguments.
                     return self.get_usage_recursive(
                         target,
                         source,
@@ -1087,7 +1051,6 @@ impl<S: CommandSource> CommandDispatcher<S> {
                 }
             } else if !children.is_empty() {
                 let mut child_usages = Vec::new();
-                // TODO: Optimize this set algorithm while keeping insertion order.
                 for child in children {
                     if let Some(child_usage_text) =
                         self.get_usage_recursive(child, source, child_optional, true, None)

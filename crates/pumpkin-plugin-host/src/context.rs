@@ -114,7 +114,7 @@ impl Context {
     pub fn register_command(&self, command: Command, permission: String) {
         let aliases = command.names.get(1..).unwrap_or_default();
         let context = &self.0.core;
-        // The guest API has no return value. Report conflicts at the host boundary.
+        // The guest API has no return value for registration errors or skipped aliases.
         let plugin = &context.get_metadata().name;
         match context.register_command_with_aliases(command.builder.build(), aliases, permission) {
             Ok(skipped) => {

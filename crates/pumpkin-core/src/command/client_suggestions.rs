@@ -47,14 +47,13 @@ fn wire_literal_name(literal: &str) -> &str {
     }
 }
 
-/// Send the current command list for this player's edition and permissions.
+/// Sends the player's visible commands in the format used by their client.
 pub fn send_commands(player: &Arc<Player>, server: &Arc<Server>) {
+    // Reserve first so an older snapshot cannot supersede a newer refresh.
     let revision = player.begin_command_refresh();
-    // Load only after reserving the revision, including on join and permission changes.
     let dispatcher = server.command_dispatcher.load();
     let if_current = || {
-        // Retirement can happen between listing a root and encoding its edges.
-        // The registry requests a fresh list on the next tick.
+        // A filter can change the tree during encoding. That edit schedules another refresh.
         if !server.command_dispatcher.is_current(&dispatcher) {
             return None;
         }
@@ -66,7 +65,7 @@ pub fn send_commands(player: &Arc<Player>, server: &Arc<Server>) {
             if let Ok(data) = client.serialize_packet(&packet)
                 && let Some(_guard) = if_current()
             {
-                // A packet observer on the writer can trigger a newer refresh too.
+                // Java packet observers run on the writer and can trigger another refresh.
                 let player = Arc::downgrade(player);
                 client.try_enqueue_packet_data_if(data, move || {
                     player
@@ -93,8 +92,7 @@ pub fn send_commands(player: &Arc<Player>, server: &Arc<Server>) {
     }
 }
 
-// Events may remove a visible name, but adding names cannot grant access.
-// Check each alias independently of its primary's visibility.
+// Filters can hide a primary and keep its alias, but cannot add unauthorized names.
 fn visible_roots<'a>(
     player: &Arc<Player>,
     server: &Arc<Server>,
@@ -285,8 +283,7 @@ fn build_overloads_from_attached_nodes(
         NodeAccess::Hidden => return Vec::new(),
     };
     collect_overloads_from_attached(tree, parent, &[], &mut overloads, ctx);
-    // Keep placeholders and visible redirects such as `execute run`, but never
-    // turn a filtered subcommand into a zero-argument command.
+    // Keep placeholders and redirects such as `execute run` when no overload was encoded.
     if overloads.entries.is_empty() && (!overloads.filtered || overloads.has_redirect) {
         overloads.entries.push(empty());
     }
@@ -567,8 +564,7 @@ mod tests {
         packets
     }
 
-    // A registry edit requests a refresh on the next tick, so there is no
-    // nested send to supersede the packet currently under construction.
+    // Retirement changes the tree without starting a nested refresh.
     struct RetireDuringFilter(Arc<CommandScope>);
 
     impl EventRwHandler<PlayerCommandSendEvent> for RetireDuringFilter {
@@ -654,7 +650,7 @@ mod tests {
                 server.register_test_command(command("fresh", "").executes(NoopExecutor));
                 send_commands(&event.player, server);
                 if let Some(client) = event.player.client.java() {
-                    // Queue the marker from the writer, after the nested refresh.
+                    // The marker must follow the nested refresh on the writer queue.
                     assert!(client.try_send_packet(&CKeepAlive::new(COMMAND_MARKER)));
                 } else {
                     event
@@ -694,7 +690,7 @@ mod tests {
                     event.commands.retain(|name| name == "admin");
                     if event.player.permission_lvl.load() == PermissionLvl::Four {
                         assert_eq!(event.commands, ["admin"]);
-                        // Finish a newer refresh on another thread while this list is pending.
+                        // Complete the demotion while the promotion's filter is still running.
                         let player = event.player.clone();
                         let server = server.clone();
                         let demote = tokio::task::spawn_blocking(move || {
@@ -911,7 +907,7 @@ mod tests {
                 .executes(NoopExecutor),
         );
 
-        // Removing an earlier node must renumber both the root edge and the redirect.
+        // Removing the earlier node shifts both the alias and its target.
         assert!(current.close(&scope).is_some());
         let filter = Arc::new(CommandFilterHandler::default());
         server

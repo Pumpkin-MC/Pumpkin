@@ -2045,7 +2045,8 @@ impl Server {
         });
     }
 
-    /// A read-only snapshot. Command registration belongs to the plugin context.
+    /// Returns a snapshot of the current command tree.
+    /// Unloading a plugin revokes its callbacks even in previously returned snapshots.
     #[must_use]
     pub fn command_dispatcher(&self) -> Arc<CommandDispatcher> {
         self.command_dispatcher.load_full()

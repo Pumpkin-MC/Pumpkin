@@ -167,8 +167,7 @@ pub struct OwnedNodeData<S: CommandSource = DummySource> {
 }
 
 impl<S: CommandSource> OwnedNodeData<S> {
-    /// Create standalone node data. Attaching it to an owned command binds
-    /// its callbacks to that command's lifetime.
+    /// Creates standalone node data. Plugin registration binds callbacks to the owning scope.
     #[must_use]
     pub const fn new(
         global_id: GlobalNodeId,
@@ -188,7 +187,7 @@ impl<S: CommandSource> OwnedNodeData<S> {
         }
     }
 
-    /// Whether this node can admit a callback in the current snapshot.
+    /// Returns whether this node still accepts new calls.
     #[must_use]
     pub fn is_active(&self) -> bool {
         self.registration.as_ref().is_none_or(|r| !r.is_retired())
@@ -240,11 +239,10 @@ impl CommandNodeMetadata {
 pub struct ArgumentNodeMetadata<S: CommandSource = DummySource> {
     pub name: Cow<'static, str>,
     pub(crate) argument_type: Arc<dyn AnyArgumentType<S>>,
-    // Already admitted executors can read declarations after retirement
-    // without entering the plugin's parser again.
+    // A running command can still need the registry after its parser is retired.
     pub(crate) resource_registry: Option<&'static pumpkin_util::identifier::Identifier>,
     suggestion_provider: Option<Arc<dyn SuggestionProvider<S>>>,
-    /// Initial declaration for already admitted commands, usable even after unload.
+    /// The parser declaration captured when the argument was built.
     pub client_parser: JavaClientArgumentType,
 }
 
@@ -266,7 +264,7 @@ impl<S: CommandSource> ArgumentNodeMetadata<S> {
         }
     }
 
-    /// Whether a custom suggestion provider was supplied by the builder.
+    /// Returns whether the builder supplied a custom suggestion provider.
     #[must_use]
     pub const fn has_suggestion_provider(&self) -> bool {
         self.suggestion_provider.is_some()
@@ -294,10 +292,10 @@ pub enum Redirection {
     /// Leads to the root of the tree.
     Root,
 
-    /// Leads to a node in the tree from its tree-local ID.
+    /// Targets a node in this snapshot. Plugin registrations reject local IDs.
     Local(NodeId),
 
-    /// Leads to a node in the tree from its global ID.
+    /// Targets a node by its stable ID, even if its position changes.
     Global(GlobalNodeId),
 }
 

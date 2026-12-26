@@ -5021,22 +5021,21 @@ impl Player {
         statistics::CustomStatistic::WalkOneCm
     }
 
-    /// Serializes permission status and command-list enqueueing for this connection.
-    /// Never run a command filter or packet observer while holding this lock.
+    // Filters and packet observers can start another refresh. Run them outside this lock.
     fn command_list_revision(&self) -> std::sync::MutexGuard<'_, u64> {
         self.command_list_revision
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Reserve an update before reading the tree. Filters may start a newer one.
+    /// Reserves a revision before the command tree is read.
     pub(crate) fn begin_command_refresh(&self) -> u64 {
         let mut revision = self.command_list_revision();
         *revision = revision.wrapping_add(1);
         *revision
     }
 
-    /// Keep a newer refresh from starting while this packet is queued.
+    /// Holds the current revision through enqueue, or returns `None` for a stale refresh.
     pub(crate) fn guard_command_refresh(&self, revision: u64) -> Option<impl Drop + '_> {
         let current = self.command_list_revision();
         (*current == revision).then_some(current)
@@ -5047,8 +5046,7 @@ impl Player {
         let ClientPlatform::Java(java) = self.client.as_ref() else {
             return;
         };
-        // Read and enqueue in one critical section. A concurrent change can
-        // only enqueue a newer status after this one. Observers run on the writer.
+        // Keep the level read and enqueue together so an older status cannot arrive last.
         let _guard = self.command_list_revision();
         let status = match self.permission_lvl.load() {
             PermissionLvl::Zero => EntityStatus::PermissionLevelAll,
@@ -5057,7 +5055,7 @@ impl Player {
             PermissionLvl::Three => EntityStatus::PermissionLevelAdmins,
             PermissionLvl::Four => EntityStatus::PermissionLevelOwners,
         };
-        // This connection may have no entity tracking entry during a transfer.
+        // During a dimension transfer the player may have no tracking entry.
         java.try_send_packet(&pumpkin_protocol::java::client::play::CEntityStatus::new(
             self.living_entity.entity.entity_id,
             status as i8,
@@ -5082,7 +5080,7 @@ impl Player {
         self.refresh_permissions(server);
     }
 
-    /// Send the current level and command tree after releasing the operator list lock.
+    /// Refreshes permissions and commands. Call after releasing the operator list lock.
     pub(crate) fn refresh_permissions(self: &Arc<Self>, server: &Arc<Server>) {
         match self.client.as_ref() {
             ClientPlatform::Java(_) => self.send_permission_lvl_update(),

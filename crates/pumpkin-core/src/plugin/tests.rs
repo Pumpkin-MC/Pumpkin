@@ -653,7 +653,7 @@ fn unload_keeps_the_library_while_a_rejected_command_is_dropping() {
         let dropping = Arc::new(Notify::new());
         let (wait, release) = mpsc::sync_channel(0);
         let guard = BlockOnDrop(dropping.clone(), wait);
-        // Unload while the rejected predicate's destructor is still running plugin code.
+        // The built-in help command forces rejection while the predicate still owns the guard.
         let registration = tokio::task::spawn_blocking(move || {
             let node = command("help", "").requires(move |_: &CommandSource| {
                 let _ = &guard;
@@ -1188,7 +1188,7 @@ fn owner_unload_waits_for_a_failed_child_cleanup() {
     let child = child_loader.add(
         "c",
         hook(|context| async move {
-            // An older snapshot can still hold callbacks supplied by the parent loader.
+            // Publishing a command can keep the child library and its loader resident.
             context
                 .register_command(
                     crate::command::argument_builder::command("late", ""),
@@ -1228,7 +1228,6 @@ fn owner_unload_waits_for_a_failed_child_cleanup() {
         });
         started.notified().await;
 
-        // The child's commands pin p, so p's library must stay
         let unloading = Arc::clone(&server);
         let unload = tokio::spawn(async move { unloading.plugin_manager.unload_plugin("p").await });
         // Lets p's unload reach the child before its cleanup goes on
@@ -1246,7 +1245,7 @@ fn owner_unload_waits_for_a_failed_child_cleanup() {
         );
         assert_eq!(loader.unloaded(), 0);
 
-        // A new load with the same name did not supply the retained loader.
+        // The replacement has the same name but never supplied the retained loader.
         let manager = &server.plugin_manager;
         manager.try_load_plugin(&server, &owner).await.unwrap();
         manager.unload_plugin("p").await.unwrap();

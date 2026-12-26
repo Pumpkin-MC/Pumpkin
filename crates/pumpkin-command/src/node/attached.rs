@@ -15,13 +15,9 @@ use pumpkin_util::text::TextComponent;
 use rustc_hash::FxHashMap;
 use std::num::NonZero;
 
-/// Represents the unique integral number
-/// of any node, with respect to a tree.
+/// A one-based node index valid only in its tree snapshot.
 ///
-/// A [`NonZero<usize>`] is used internally in this
-/// struct. This means [`Option<NodeId>`] carries the
-/// same size as of [`NodeId`], but comes at the cost of
-/// ID `0` being unassignable.
+/// Removing commands can renumber surviving nodes. Use [`GlobalNodeId`] across snapshots.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Hash)]
 pub struct NodeId(pub NonZero<usize>);
 
@@ -131,8 +127,7 @@ pub struct ArgumentAttachedNode<S: CommandSource = DummySource> {
 }
 
 impl<S: CommandSource> ArgumentAttachedNode<S> {
-    /// Read the current declaration for a client refresh without invoking
-    /// a retired parser. Existing contexts retain the initial declaration.
+    /// Returns the live parser declaration, or the original declaration after removal.
     #[must_use]
     pub fn client_parser(&self) -> JavaClientArgumentType {
         if self.owned.is_active() {
@@ -142,7 +137,7 @@ impl<S: CommandSource> ArgumentAttachedNode<S> {
         }
     }
 
-    /// Ask the active parser for its current suggestion policy.
+    /// Returns the client suggestion provider, or `None` after removal.
     #[must_use]
     pub fn client_suggestions(&self) -> Option<SuggestionProviders> {
         if !self.owned.is_active() {

@@ -1,5 +1,4 @@
-//! Operator edits from commands, the management protocol and the plugin API
-//! all publish permission levels under the same lock.
+//! Operator changes update the stored entry and the online player's level under one lock.
 use std::sync::{Arc, PoisonError};
 
 use pumpkin_config::op::Op;
@@ -15,8 +14,7 @@ impl Server {
         config.get_entry(&id).map_or(default, |op| op.level)
     }
 
-    /// The edit returns the affected UUIDs. Compare against live levels so an
-    /// explicit grant also resets a temporary permission override.
+    /// Applies an edit and refreshes online players whose permission level changed.
     pub(crate) fn edit_operators<R, I: IntoIterator<Item = Uuid>>(
         self: &Arc<Self>,
         edit: impl FnOnce(&mut OperatorConfig) -> (R, I),
@@ -38,6 +36,7 @@ impl Server {
                     .cloned()
             });
             let Some(player) = online else { continue };
+            // Reapplying an unchanged entry can reset a temporary permission override.
             let level = self.operator_level(&config, id);
             if player.permission_lvl.swap(level) != level {
                 players.push(player);
@@ -54,7 +53,7 @@ impl Server {
         result
     }
 
-    /// Grant operator status or replace the full entry, including the bypass flag.
+    /// Grants operator status or replaces the full entry, including the bypass flag.
     pub fn grant_operator(self: &Arc<Self>, entry: Op) {
         let id = entry.uuid;
         self.edit_operators(|config| {
@@ -65,7 +64,8 @@ impl Server {
         });
     }
 
-    /// Revoke operator status and report whether an entry was removed.
+    /// Removes an operator entry and restores the online player's configured default level.
+    /// Returns `false` if there was no entry.
     pub fn revoke_operator(self: &Arc<Self>, id: Uuid) -> bool {
         self.edit_operators(|config| {
             let removed = config.remove_entry(id);

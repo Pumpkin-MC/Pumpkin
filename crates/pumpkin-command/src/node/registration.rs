@@ -1,5 +1,5 @@
-//! Callback admission is independent of the lifetime of a dispatcher snapshot.
-//! An old parse can keep an executor alive without retaining permission to run it.
+//! Removing a command prevents new calls even through previously parsed input.
+//! Calls already in progress can finish.
 use super::detached::{CommandDetachedNode, GlobalNodeId};
 use super::{OwnedNodeData, RedirectModifier, Redirection, Requirement};
 use crate::context::command_context::CommandContext;
@@ -9,7 +9,7 @@ use pumpkin_util::text::TextComponent;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Shared by exactly one plugin load. Registrations compare scopes by Arc identity.
+/// Groups commands from one plugin load. Ownership is checked with [`Arc::ptr_eq`].
 #[derive(Default)]
 pub struct CommandScope {
     pub(super) name: String,
@@ -18,7 +18,7 @@ pub struct CommandScope {
 }
 
 impl CommandScope {
-    /// Start an independent load. Only help listings use the supplied name.
+    /// Creates a fresh scope. The name is used only for help listings.
     #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
@@ -31,25 +31,25 @@ impl CommandScope {
         self.published.store(true, Ordering::Release);
     }
 
-    /// A published callback may outlive its registration in an old snapshot.
+    /// Returns whether this load has ever published a command.
+    /// Removing the last command leaves this flag set because old snapshots may still exist.
     #[must_use]
     pub fn has_published(&self) -> bool {
         self.published.load(Ordering::Acquire)
     }
 
-    /// Stop admitting new callbacks, including through previously parsed input.
     pub(super) fn close(&self) {
         self.closed.store(true, Ordering::Release);
     }
 
-    /// Whether this load has started unloading.
+    /// Returns whether this scope has stopped accepting registrations and calls.
     #[must_use]
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
 }
 
-/// An owned command is rejected before any of its definitions are installed.
+/// Why a command registration failed. The published tree remains unchanged.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RegistrationError {
     #[error("the plugin is unloading")]
@@ -66,8 +66,7 @@ pub enum RegistrationError {
     DuplicateNode(GlobalNodeId),
 }
 
-// Permissions belong to the candidate tree. A losing registration must not
-// change the requirements of any published snapshot.
+// Extensions add requirements to the primary and all its aliases in the new snapshot.
 #[derive(Clone)]
 pub(super) struct CommandFamily {
     pub(super) scope: Arc<CommandScope>,
@@ -100,8 +99,7 @@ impl CommandFamily {
     }
 }
 
-// A redirect may be removed while the node's own executor or children survive.
-// All snapshots of a node share its admission state, even after ID compaction.
+// All snapshots share these flags. A redirect can expire while the node stays usable.
 pub(super) struct Registration {
     scope: Arc<CommandScope>,
     retired: AtomicBool,
@@ -137,8 +135,7 @@ impl Registration {
         self.redirect_retired.store(true, Ordering::Release);
     }
 
-    // Parsed contexts copy these trait objects out of the tree. Guard the
-    // objects themselves so parsing before unload cannot bypass retirement.
+    // Parsed contexts hold callbacks directly, so each callback must check its own lifetime.
     pub(super) fn bind<S: CommandSource>(
         self: &Arc<Self>,
         data: &mut OwnedNodeData<S>,
@@ -219,7 +216,6 @@ mod tests {
                 root().then(literal("value")),
                 IncompatibleNode("value".into()),
             ),
-            // Even an identical declaration may hide different parser state.
             (
                 root().then(value().then(literal("more").executes(run))),
                 IncompatibleNode("value".into()),
@@ -504,7 +500,7 @@ mod tests {
         old.register_owned(&target, remote.build(), &[], None)
             .unwrap();
 
-        // Extensions can add children to a redirect.
+        // Local children become reachable once the redirect target disappears.
         old.register_owned(
             &caller,
             command("link").redirect(id).build(),

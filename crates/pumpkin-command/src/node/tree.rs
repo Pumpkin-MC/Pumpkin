@@ -78,14 +78,12 @@ pub enum NodeIdClassification {
 ///   Parses and accepts a specific type of value. This is very dynamic.
 #[derive(Clone)]
 pub struct Tree<S: CommandSource = DummySource> {
-    // Only aliases created at registration belong to the family. An arbitrary
-    // root redirect can have its own owner, permissions and executor.
+    // Track aliases explicitly because independent redirects can have different owners.
     pub(super) aliases: FxHashMap<Arc<str>, Arc<str>>,
     pub(super) owners: FxHashMap<Arc<str>, CommandFamily>,
     nodes: Vec<AttachedNode<S>>,
 
-    /// Keys linking [`GlobalNodeId`] to the [`NodeId`] for this tree.
-    /// Useful for redirecting.
+    // Merged declarations can give one node several global IDs.
     ids_map: FxHashMap<GlobalNodeId, NodeId>,
 }
 
@@ -122,8 +120,7 @@ impl<S: CommandSource> Tree<S> {
         self[id].redirect().filter(|_| !self.redirect_retired(id))
     }
 
-    // An alias must keep its physical link to the primary for removal. When
-    // the primary redirects, use that edge and its modifier for dispatch.
+    // Dispatch follows the primary's redirect, but removal needs the alias-to-primary link.
     pub(super) fn redirect_edge(&self, id: NodeId) -> Option<(NodeId, Redirection)> {
         let edge = self.active_redirect(id)?;
         if let AttachedNode::Command(command) = &self[id]
@@ -136,7 +133,7 @@ impl<S: CommandSource> Tree<S> {
         Some((id, edge))
     }
 
-    /// A redirect can enter a branch below its permission checks.
+    // Redirects can skip ancestors whose requirements still apply to the target.
     pub(super) fn path_permitted(&self, id: NodeId, permitted: &impl Fn(NodeId) -> bool) -> bool {
         let Some(parent) = self[id].owned_node_data_ref().parent else {
             return true;
@@ -152,9 +149,7 @@ impl<S: CommandSource> Tree<S> {
             .is_some_and(|r| r.redirect_retired())
     }
 
-    /// Remove whole branches and detach redirects to the removed nodes.
-    /// IDs are snapshot-local. Only the unchanged prefix retains its positions.
-    /// Registered aliases are local redirects and follow their primary here.
+    /// Removes branches and their aliases, then renumbers the surviving nodes.
     pub(super) fn remove_roots(&mut self, mut pending: Vec<NodeId>) -> bool {
         #[derive(Clone, Default)]
         struct Branch {
@@ -179,8 +174,7 @@ impl<S: CommandSource> Tree<S> {
                 }
             }
         }
-        // A child may disappear before or after its parent's redirect.
-        // Propagate both changes before renumbering any nodes.
+        // A parent can lose its redirect and last child in either order.
         while let Some(id) = pending.pop() {
             if id == ROOT_NODE_ID || std::mem::replace(&mut branches[index(id)].removed, true) {
                 continue;
@@ -207,7 +201,7 @@ impl<S: CommandSource> Tree<S> {
             if let Some(dependents) = incoming.remove(&id) {
                 for source in dependents {
                     let node = &mut self.nodes[index(source)];
-                    // Aliases copy their primary's executor.
+                    // An alias disappears with its primary even if it copied the executor.
                     let alias = matches!(node, AttachedNode::Command(cmd)
                         if self.aliases.contains_key(cmd.meta.literal.as_ref()));
                     if alias || (node.command().is_none() && branches[index(source)].children == 0)
@@ -302,8 +296,7 @@ impl<S: CommandSource> Tree<S> {
         local_id
     }
 
-    // Merge before allocating an ID. Attaching first leaves an orphan for
-    // every repeated definition, including a copy of its executor.
+    // Merging before allocation avoids leaving an unreachable copy of the executor.
     fn attach(
         &mut self,
         node: DetachedNode<S>,
@@ -319,7 +312,6 @@ impl<S: CommandSource> Tree<S> {
         }
         if let Some(id) = existing {
             self.ids_map.insert(node.owned.global_id, id);
-            // An extension must not bypass either definition's permissions.
             if scope.is_some() {
                 self[id]
                     .owned_node_data_mut_ref()
@@ -560,14 +552,13 @@ impl<S: CommandSource> Tree<S> {
         Ok(())
     }
 
-    /// Look up a redirect target that survives renumbering of the command tree.
+    /// Returns the command's stable ID for redirects across snapshots.
     #[must_use]
     pub fn command_global_id(&self, name: &str) -> Option<GlobalNodeId> {
         self.get(name).map(|id| self[id].owned.global_id)
     }
 
-    // Validate against the snapshot being extended. Forward references must
-    // resolve inside this registration.
+    // A forward reference must resolve within the same registration.
     pub(super) fn validate_registration(
         &self,
         node: &CommandDetachedNode<S>,
@@ -591,16 +582,13 @@ impl<S: CommandSource> Tree<S> {
                 return Err(RegistrationError::DuplicateNode(id));
             }
             if let Some(target) = redirect {
-                // Replacing an edge would also replace its modifier and
-                // retirement state in contexts that have already been parsed.
                 if let Some(old) = existing {
                     return Err(RegistrationError::RedirectOnExistingNode(
                         self[old].usage_text(),
                     ));
                 }
                 match target {
-                    // Local indices are meaningful only inside the snapshot
-                    // where they were read. Even built-ins can move on removal.
+                    // Removal can change even a built-in command's local ID.
                     Redirection::Local(_) => {
                         return Err(RegistrationError::InvalidRedirect(target));
                     }
@@ -613,8 +601,7 @@ impl<S: CommandSource> Tree<S> {
             for (name, child) in children {
                 let attached =
                     existing.and_then(|parent| self[parent].children_ref().get(name).copied());
-                // A parser and its suggestion provider form one declaration.
-                // Even the same Rust type can carry different opaque state.
+                // Parsers of the same Rust type can have different limits or providers.
                 if let Some(old) = attached
                     && !matches!(
                         (&self[old], child),
@@ -637,11 +624,7 @@ impl<S: CommandSource> Tree<S> {
         Ok(())
     }
 
-    /// Resolves the given redirection with respect to this tree, which is the node from
-    /// which redirection takes place.
-    ///
-    /// Returns [`Some`] if the node required could be found, and
-    /// returns [`None`] otherwise.
+    /// Resolves a redirect in this snapshot, returning `None` if the target is missing.
     #[must_use]
     pub fn resolve(&self, redirect: Redirection) -> Option<NodeId> {
         match redirect {
@@ -651,7 +634,7 @@ impl<S: CommandSource> Tree<S> {
         }
     }
 
-    /// Gets the command node by ID, given its literal.
+    /// Looks up a command or alias by its exact name.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<CommandNodeId> {
         self[ROOT_NODE_ID]
@@ -666,7 +649,7 @@ impl<S: CommandSource> Tree<S> {
         self.nodes.iter()
     }
 
-    /// Visit nodes in storage order with their IDs in this snapshot.
+    /// Visits nodes in storage order with their IDs in this snapshot.
     pub fn iter_with_ids(&self) -> impl ExactSizeIterator<Item = (NodeId, &AttachedNode<S>)> {
         self.nodes.iter().enumerate().map(|(index, node)| {
             (
@@ -786,7 +769,7 @@ mod test {
     }
 
     fn assert_reachable_nodes(tree: &Tree<DummySource>) {
-        // Every stored node has exactly one path from the root.
+        // Each node has exactly one path from the root through child edges alone.
         let mut seen = vec![false; tree.len()];
         let mut stack = vec![ROOT_NODE_ID];
         while let Some(id) = stack.pop() {

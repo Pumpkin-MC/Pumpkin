@@ -10,12 +10,12 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Identifies a node across trees and independently linked plugin libraries.
-/// A process-local counter would start at one in every native plugin.
+/// Identifies a node across snapshots and independently linked plugin libraries.
 #[derive(Copy, Clone, Hash, PartialEq, Eq, Debug)]
 pub struct GlobalNodeId(pub Uuid);
 
 impl GlobalNodeId {
+    /// Generates a UUID because each native plugin would have its own static counter.
     #[must_use]
     pub fn new() -> Self {
         Self(Uuid::new_v4())

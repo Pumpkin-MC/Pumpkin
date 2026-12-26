@@ -212,8 +212,7 @@ impl PluginLoader for NativeWitPluginLoader {
         !cfg!(target_os = "windows")
     }
 
-    // Command handlers upgrade a weak runtime handle for each call. The
-    // instance owns the guest code. Windows still respects can_unload().
+    // Callbacks upgrade a weak reference to keep the native runtime alive during the call.
     fn callbacks_own_code(&self) -> bool {
         true
     }
@@ -285,8 +284,7 @@ impl PluginLoader for WasmPluginLoader {
         true
     }
 
-    // Command handlers upgrade a weak runtime handle for each call. The
-    // instance owns the guest code. Windows still respects can_unload().
+    // The Wasm runtime owns the guest code. The loader data holds only the binding language.
     fn callbacks_own_code(&self) -> bool {
         true
     }

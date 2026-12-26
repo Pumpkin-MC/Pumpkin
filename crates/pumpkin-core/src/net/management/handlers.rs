@@ -1245,8 +1245,7 @@ enum OperatorUpdate {
     Set(IndexMap<Uuid, Op>),
 }
 
-// Resolve name-only entries before editing. A random UUID would create an
-// operator entry disconnected from the player receiving the permission update.
+// Resolve names before taking the operator write lock. The lookup can read the same list.
 fn operator_id(server: &Server, target: &PlayerDto) -> Option<Uuid> {
     if let Some(id) = target.id {
         return Some(id);
@@ -1319,8 +1318,7 @@ fn operator_dto(op: &Op) -> OperatorDto {
 }
 
 impl OperatorUpdate {
-    /// Apply an already resolved batch under the operator lock. A level change
-    /// does not add or remove membership, but still refreshes the player.
+    // Membership changes trigger notifications. Level changes also need a client refresh.
     fn apply(self, server: &Server, config: &mut OperatorConfig) -> (bool, Vec<Uuid>) {
         let mut affected = Vec::new();
         let mut changed = false;

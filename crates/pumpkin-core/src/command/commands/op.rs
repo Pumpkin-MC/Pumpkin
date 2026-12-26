@@ -45,7 +45,7 @@ pub(super) fn change_operators(
     let mut changed = 0;
     for profile in profiles {
         let updated = source.server().edit_operators(|config| {
-            // A level of zero is still an operator entry. Only deop removes it.
+            // An explicit level of zero still grants operator status.
             let Some(level) = level else {
                 let removed = config.remove_entry(profile.id);
                 return (removed, removed.then_some(profile.id));
@@ -61,7 +61,7 @@ pub(super) fn change_operators(
         if !updated {
             continue;
         }
-        // Feedback recipients depend on who is already an operator.
+        // Each change affects who receives feedback for the next target.
         source.send_feedback(
             TextComponent::translate_cross(java, bedrock, [TextComponent::text(profile.name)]),
             true,
