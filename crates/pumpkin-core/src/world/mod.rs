@@ -3422,6 +3422,10 @@ impl World {
                 .await;
         }
 
+        client
+            .enqueue_client_packet(&self.immediate_respawn_event())
+            .await;
+
         let player_bossbars = server
             .bossbars
             .lock()
