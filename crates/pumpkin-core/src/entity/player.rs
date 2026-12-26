@@ -3337,6 +3337,7 @@ impl Player {
         }
         *editor = Some(self.gameprofile.id);
         drop(editor);
+        world.wake_ticking_block_entity(location);
         self.reset_block_change(location);
         self.try_enqueue_packet_editioned(
             &COpenSignEditor::new(location, is_front_text),

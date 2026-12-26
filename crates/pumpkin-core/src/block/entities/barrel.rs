@@ -101,8 +101,12 @@ impl BlockEntity for BarrelBlockEntity {
         self.metadata.get_custom_name()
     }
 
-    fn is_ticking(&self) -> bool {
-        true
+    fn is_active_ticker(&self) -> bool {
+        self.viewers.has_pending_change()
+    }
+
+    fn set_ticker_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.viewers.set_on_change(wake);
     }
 
     fn tick(&self, world: &Arc<World>) {

@@ -78,6 +78,17 @@ pub trait BlockEntity: Any + Send + Sync {
     fn is_ticking(&self) -> bool {
         false
     }
+    /// Whether this block entity currently needs to run on the world tick.
+    ///
+    /// Passive block entities (containers waiting on viewer changes, idle shulker boxes,
+    /// signs without an active editor) stay out of `World::ticking_block_entities` while
+    /// idle and wake via `World::wake_ticking_block_entity` when state changes.
+    fn is_active_ticker(&self) -> bool {
+        self.is_ticking()
+    }
+    /// Installs a lock-free wake callback used by passive block entities to re-enter
+    /// `World::ticking_block_entities` when state changes.
+    fn set_ticker_wake(&self, _wake: Arc<dyn Fn() + Send + Sync>) {}
     fn tick(&self, _world: &Arc<World>) {}
     fn requires_serial_tick(&self) -> bool {
         self.game_event_listener().is_some()

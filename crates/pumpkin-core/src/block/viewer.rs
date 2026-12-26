@@ -17,8 +17,8 @@ impl ViewerCountTrackerExt for ViewerCountTracker {
     where
         T: BlockEntity + ViewerCountListener + 'static,
     {
-        let current = self.current.load(Ordering::Relaxed);
-        let old = self.old.swap(current, Ordering::Relaxed);
+        let current = self.current.load(Ordering::SeqCst);
+        let old = self.old.swap(current, Ordering::SeqCst);
         if old != current {
             match (old, current) {
                 (n, 0) if n > 0 => {

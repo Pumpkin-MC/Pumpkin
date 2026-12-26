@@ -66,7 +66,7 @@ impl BlockBehaviour for ShulkerBoxBlock {
             && let Some(entity) = args.world.get_block_entity(args.position)
             && let Some(shulker_box) = entity.as_any().downcast_ref::<ShulkerBoxBlockEntity>()
         {
-            shulker_box.trigger_event(args.data);
+            shulker_box.trigger_event(args.world, args.data);
             return true;
         }
         false

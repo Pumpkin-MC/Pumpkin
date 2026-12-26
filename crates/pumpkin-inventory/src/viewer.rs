@@ -1,9 +1,24 @@
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::fmt;
+use std::sync::{
+    Arc, RwLock,
+    atomic::{AtomicU16, Ordering},
+};
 
-#[derive(Debug)]
+type ViewerChangeCallback = Arc<dyn Fn() + Send + Sync>;
+
 pub struct ViewerCountTracker {
     pub old: AtomicU16,
     pub current: AtomicU16,
+    on_change: RwLock<Option<ViewerChangeCallback>>,
+}
+
+impl fmt::Debug for ViewerCountTracker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ViewerCountTracker")
+            .field("old", &self.old.load(Ordering::Relaxed))
+            .field("current", &self.current.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for ViewerCountTracker {
@@ -18,15 +33,44 @@ impl ViewerCountTracker {
         Self {
             old: AtomicU16::new(0),
             current: AtomicU16::new(0),
+            on_change: RwLock::new(None),
+        }
+    }
+
+    pub fn set_on_change(&self, callback: ViewerChangeCallback) {
+        *self
+            .on_change
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(callback);
+        if self.has_pending_change() {
+            self.notify_change();
+        }
+    }
+
+    #[must_use]
+    pub fn has_pending_change(&self) -> bool {
+        self.current.load(Ordering::SeqCst) != self.old.load(Ordering::SeqCst)
+    }
+
+    fn notify_change(&self) {
+        let callback = self
+            .on_change
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(callback) = callback {
+            callback();
         }
     }
 
     pub fn open_container(&self) {
-        self.current.fetch_add(1, Ordering::Relaxed);
+        self.current.fetch_add(1, Ordering::SeqCst);
+        self.notify_change();
     }
 
     pub fn close_container(&self) {
-        self.current.fetch_sub(1, Ordering::Relaxed);
+        self.current.fetch_sub(1, Ordering::SeqCst);
+        self.notify_change();
     }
 
     /// Returns the current number of players viewing this container

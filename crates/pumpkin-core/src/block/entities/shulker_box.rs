@@ -83,6 +83,18 @@ impl BlockEntity for ShulkerBoxBlockEntity {
         true
     }
 
+    fn is_active_ticker(&self) -> bool {
+        self.viewers.has_pending_change()
+            || matches!(
+                self.animation.load(),
+                AnimationStatus::Opening | AnimationStatus::Closing
+            )
+    }
+
+    fn set_ticker_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.viewers.set_on_change(wake);
+    }
+
     fn tick(&self, world: &Arc<World>) {
         self.update_animation(world);
         self.viewers
@@ -236,10 +248,16 @@ impl ShulkerBoxBlockEntity {
         self.animation.load() == AnimationStatus::Closed
     }
 
-    pub(crate) fn trigger_event(&self, viewers: u8) {
+    pub(crate) fn trigger_event(&self, world: &World, viewers: u8) {
         match viewers {
-            0 => self.animation.store(AnimationStatus::Closing),
-            1 => self.animation.store(AnimationStatus::Opening),
+            0 => {
+                self.animation.store(AnimationStatus::Closing);
+                world.wake_ticking_block_entity(self.position);
+            }
+            1 => {
+                self.animation.store(AnimationStatus::Opening);
+                world.wake_ticking_block_entity(self.position);
+            }
             _ => {}
         }
     }
