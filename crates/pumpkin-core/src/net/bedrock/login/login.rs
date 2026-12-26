@@ -160,15 +160,7 @@ impl BedrockClient {
         };
         self.enqueue_client_packet(&packs_info).await;
 
-        let new_config = PlayerConfig {
-            locale: client_data.language_code.clone(),
-            ..Default::default()
-        };
-
-        self.client_data
-            .store(std::sync::Arc::new(Some(std::sync::Arc::new(client_data))));
-
-        Ok(PacketHandlerResult::ReadyToPlay(profile, new_config))
+        Ok(self.finish_login(profile, client_data))
     }
 
     /// Authenticates a split-screen sub-client. Sub-clients skip the resource-pack handshake
@@ -188,15 +180,21 @@ impl BedrockClient {
 
         self.enqueue_client_packet(&CPlayStatus::LoginSuccess).await;
 
-        let new_config = PlayerConfig {
+        Ok(self.finish_login(profile, client_data))
+    }
+
+    fn finish_login(&self, profile: GameProfile, client_data: ClientData) -> PacketHandlerResult {
+        let config = PlayerConfig {
             locale: client_data.language_code.clone(),
+            // Bedrock has no equivalent of Java's "Allow Server Listings" setting.
+            server_listing: true,
             ..Default::default()
         };
 
         self.client_data
-            .store(std::sync::Arc::new(Some(std::sync::Arc::new(client_data))));
+            .store(Arc::new(Some(Arc::new(client_data))));
 
-        Ok(PacketHandlerResult::ReadyToPlay(profile, new_config))
+        PacketHandlerResult::ReadyToPlay(profile, config)
     }
 
     async fn can_complete_login(
