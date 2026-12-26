@@ -26,8 +26,8 @@ use self::{
 use crate::{
     RuntimeSpawner,
     chain::{
-        ReentryContext, ReentryState, RootAdmissionGuard, WriterCallback, driver_scope,
-        import_scope, import_sync_scope,
+        PacketWriter, ReentryContext, ReentryState, RootAdmissionGuard, WaitingCallback,
+        driver_scope, import_scope, import_sync_scope,
     },
     lifecycle::{DriverError, DriverJoin, DriverState, Lifecycle},
     policy::{LegacySyncReentry, StorePolicy},
@@ -242,8 +242,9 @@ where
                 "Wasm plugin store failed during a guest call: {message}"
             )));
         }
-        // The writer waits only as long as this call is awaited, not as long as its guest tasks.
-        let writer_callback = packet_writer.map(WriterCallback::wait);
+        // The host waits only as long as this call is awaited, not as long as its guest tasks.
+        let waiting = (in_chat || packet_writer.is_some()).then(WaitingCallback::wait);
+        let callback = waiting.as_ref().map(WaitingCallback::id);
         let (result, receiver) = oneshot::channel();
         let inherited_context = self.shared.policy.inherited_context()?;
         let (context, root_admission) = if let Some((context, lease)) = inherited_context {
@@ -263,10 +264,10 @@ where
             call,
             result,
             context: ReentryContext {
-                in_chat: in_chat || context.in_chat,
-                packet_writer: writer_callback
-                    .as_ref()
-                    .map(WriterCallback::writer)
+                chat_callback: callback.filter(|_| in_chat).or(context.chat_callback),
+                packet_writer: packet_writer
+                    .zip(callback)
+                    .map(|(id, callback)| PacketWriter { id, callback })
                     .or(context.packet_writer),
                 ..context
             },

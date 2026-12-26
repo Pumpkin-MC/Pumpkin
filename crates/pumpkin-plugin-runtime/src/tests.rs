@@ -960,9 +960,10 @@ async fn background_guest_task_does_not_join_a_later_root() {
         .expect("shut down test store");
 }
 
-/// A guest task outliving its packet callback must not claim the writer, which no longer waits.
+/// A guest task outliving its callback must not claim the writer or count as chat recursion:
+/// the host no longer waits on either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn guest_task_outliving_its_packet_callback_loses_the_writer() {
+async fn guest_task_outliving_its_callback_loses_the_writer_and_chat_scope() {
     let engine = test_engine();
     let component = Component::new(&engine, host_call_component(true)).expect("test component");
     let started = Arc::new(Notify::new());
@@ -988,7 +989,8 @@ async fn guest_task_outliving_its_packet_callback_loses_the_writer() {
             Box::pin(async move {
                 started.notify_one();
                 release.notified().await;
-                *recorded.lock().expect("recorded lock") = Some(super::current_packet_writer());
+                *recorded.lock().expect("recorded lock") =
+                    Some((super::current_packet_writer(), super::in_chat_callback()));
                 imported.notify_one();
                 Ok(())
             })
@@ -1007,7 +1009,7 @@ async fn guest_task_outliving_its_packet_callback_loses_the_writer() {
     // The callback drops its guest call while the import is suspended, then returns.
     let callback_started = Arc::clone(&started);
     store
-        .call_guest_with_context(Some(42), false, move |mut guest| {
+        .call_guest_with_context(Some(42), true, move |mut guest| {
             Box::pin(async move {
                 let call = guest.call(run, ());
                 tokio::pin!(call);
@@ -1032,8 +1034,8 @@ async fn guest_task_outliving_its_packet_callback_loses_the_writer() {
         .expect("later root");
     assert_eq!(
         *recorded.lock().expect("recorded lock"),
-        Some(None),
-        "the import claimed a writer that no longer waits"
+        Some((None, false)),
+        "the import claimed a callback the host no longer waits on"
     );
 
     store
