@@ -3,13 +3,14 @@ use crate::{
     common::{BlockPos, Position},
     world::BiomeIndex,
     world_blocks::{Block, BlockState, to_block_state},
+    world_bulk::{self, BlockRegion},
 };
 use pumpkin_core::{entity::EntityBase, world::World as CoreWorld};
 use pumpkin_data::{BlockId, BlockStateId};
 use pumpkin_macros::api;
 use pumpkin_util::math::{position::BlockPos as InternalBlockPos, vector2::Vector2};
 use pumpkin_world::{
-    chunk::{ChunkData, ChunkHeightmapType, io::Dirtiable},
+    chunk::{CHUNK_WIDTH, ChunkData, ChunkHeightmapType, io::Dirtiable},
     generation::generator::{
         GeneratorPhases as InternalGeneratorPhases, OverlayPhases as InternalOverlayPhases,
         PhaseMode as InternalPhaseMode,
@@ -117,6 +118,24 @@ impl<'a> From<&'a Chunk> for &'a ChunkHandle {
 impl ChunkHandle {
     fn loaded_data(&self) -> HostResult<Arc<ChunkData>> {
         self.0.1.upgrade().ok_or("Chunk unloaded")
+    }
+
+    fn read_chunk_range(&self, min_y: i32, max_y: i32) -> Result<BlockRegion, String> {
+        let chunk = self.loaded_data()?;
+        let width = CHUNK_WIDTH as i32;
+
+        let x = chunk.x * width;
+        let z = chunk.z * width;
+
+        let min = BlockPos { x, y: min_y, z };
+
+        let max = BlockPos {
+            x: x + width,
+            y: max_y,
+            z: z + width,
+        };
+
+        world_bulk::read_region(&self.0.0, min, max)
     }
 }
 
@@ -441,6 +460,33 @@ impl ChunkHandle {
     pub fn has_custom_data(&self, namespace: &str, key: &str) -> HostResult<bool> {
         let chunk_data = self.loaded_data()?;
         Ok(chunk_data.has_custom_data(namespace, key))
+    }
+
+    /// Reads a single chunk section using its absolute section Y coordinate.
+    /// Returns an error if the section is outside the world's build limits
+    /// or the chunk is unloaded.
+    #[api(blocking, since = "0.3.0")]
+    pub fn read_section(&self, section_y: i32) -> Result<BlockRegion, String> {
+        let width = CHUNK_WIDTH as i32;
+
+        let min_y = section_y
+            .checked_mul(width)
+            .ok_or("Invalid section Y coordinate")?;
+
+        let max_y = min_y
+            .checked_add(width)
+            .ok_or("Invalid section Y coordinate")?;
+
+        self.read_chunk_range(min_y, max_y)
+    }
+
+    /// Reads all block states and block entity indices in this chunk.
+    /// Returns an error if the chunk is unloaded.
+    #[api(blocking, since = "0.3.0")]
+    pub fn snapshot(&self) -> Result<BlockRegion, String> {
+        let world = &self.0.0;
+
+        self.read_chunk_range(world.get_bottom_y(), world.get_top_y() + 1)
     }
 }
 

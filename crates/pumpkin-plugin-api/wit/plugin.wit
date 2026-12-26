@@ -19294,6 +19294,15 @@ interface %world {
         remove-custom-data: func(namespace: string, key: string);
         /// Returns whether this chunk has a namespaced custom data value.
         has-custom-data: func(namespace: string, key: string) -> bool;
+        /// Reads a single chunk section using its absolute section Y coordinate.
+        /// Returns an error if the section is outside the world's build limits
+        /// or the chunk is unloaded.
+        @since(version = 0.3.0)
+        read-section: async func(section-y: s32) -> result<block-region, string>;
+        /// Reads all block states and block entity indices in this chunk.
+        /// Returns an error if the chunk is unloaded.
+        @since(version = 0.3.0)
+        snapshot: async func() -> result<block-region, string>;
     }
 
     resource world-border {
