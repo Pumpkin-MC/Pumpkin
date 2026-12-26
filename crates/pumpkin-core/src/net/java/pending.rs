@@ -40,7 +40,9 @@ use crate::{
         EncryptionError, GameProfile, PacketHandlerResult, PacketRateLimiter, PlayerConfig,
         can_not_join,
     },
-    plugin::server::packet::{JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent},
+    plugin::server::packet::{
+        JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent, packets_to_handle,
+    },
     server::{
         Server,
         session_key_exchange::{SessionKeyExchange, StreamKeys},
@@ -376,21 +378,27 @@ impl PendingConnection {
         )
     }
 
-    /// `JavaConnectionPacketReceivedEvent` with the client's packet; handlers rewrite it to 26.3.
-    /// `None` when cancelled.
-    async fn translate_incoming(&self, packet: &RawPacket) -> Option<RawPacket> {
-        let unchanged = || RawPacket {
-            id: packet.id,
-            payload: packet.payload.clone(),
+    /// `JavaConnectionPacketReceivedEvent`, whose handlers rewrite the packet to the current one.
+    /// The packet is `None` when cancelled.
+    async fn translate_incoming(
+        &self,
+        packet: &RawPacket,
+    ) -> (Option<RawPacket>, Vec<(i32, Bytes)>) {
+        let unchanged = || {
+            let packet = RawPacket {
+                id: packet.id,
+                payload: packet.payload.clone(),
+            };
+            (Some(packet), Vec::new())
         };
         let Some(server) = self.translating_server() else {
-            return Some(unchanged());
+            return unchanged();
         };
         if !server
             .plugin_manager
             .has_handlers::<JavaConnectionPacketReceivedEvent>()
         {
-            return Some(unchanged());
+            return unchanged();
         }
 
         let mut event = JavaConnectionPacketReceivedEvent::new(
@@ -401,10 +409,11 @@ impl PendingConnection {
             packet.payload.clone(),
         );
         event = server.plugin_manager.fire(&server, event).await;
-        (!event.cancelled).then(|| RawPacket {
+        let packet = (!event.cancelled).then_some(RawPacket {
             id: event.packet_id,
             payload: event.payload,
-        })
+        });
+        (packet, event.extra_packets)
     }
 
     pub async fn kick(&mut self, reason: TextComponent) {
@@ -518,10 +527,31 @@ impl PendingConnection {
         server: &Arc<Server>,
         packet: &RawPacket,
     ) -> Result<Option<PacketHandlerResult>, ReadingError> {
-        let Some(packet) = self.translate_incoming(packet).await else {
-            return Ok(None);
+        let (packet, extras) = self.translate_incoming(packet).await;
+        let Some(packets) = packets_to_handle(packet, extras) else {
+            // Vanilla `onPacketError`
+            self.kick(TextComponent::translate("disconnect.packetError", vec![]))
+                .await;
+            return Ok(Some(PacketHandlerResult::Stop));
         };
-        let packet = &packet;
+        for packet in packets {
+            if self.is_closed() {
+                break;
+            }
+            let result = self.handle_current_packet(server, &packet).await?;
+            if result.is_some() {
+                return Ok(result);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Handles a packet in the current format, in the state the one before left.
+    async fn handle_current_packet(
+        &mut self,
+        server: &Arc<Server>,
+        packet: &RawPacket,
+    ) -> Result<Option<PacketHandlerResult>, ReadingError> {
         match self.connection_state.load() {
             ConnectionState::HandShake => self.handle_handshake_packet(server, packet).await,
             ConnectionState::Status => self.handle_status_packet(server, packet).await,

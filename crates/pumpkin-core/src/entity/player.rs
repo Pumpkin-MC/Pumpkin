@@ -380,7 +380,7 @@ use crate::plugin::player::player_gamemode_change::PlayerGamemodeChangeEvent;
 use crate::plugin::player::player_permission_check::PlayerPermissionCheckEvent;
 use crate::plugin::player::player_teleport::{PlayerTeleportEvent, TeleportCause};
 use crate::plugin::player::player_transfer::PlayerTransferEvent;
-use crate::plugin::server::packet::{PacketReceivedEvent, PacketSentEvent};
+use crate::plugin::server::packet::{PacketReceivedEvent, PacketSentEvent, packets_to_handle};
 use crate::plugin::world::chunk_send::ChunkSend;
 use crate::server::Server;
 use crate::world::{BlockBreakingProgress, World, chunker};
@@ -864,6 +864,8 @@ pub struct Player {
     pub post_effects: std::sync::Mutex<Vec<String>>,
     /// Inbound packets waiting to be processed during player tick.
     pub inbound_packets: SegQueue<RawPacket>,
+    /// Packets whose event was fired, and the ones it added. Handled before `inbound_packets`.
+    packets_after_event: SegQueue<RawPacket>,
     shoulders: Mutex<shoulders::Shoulders>,
 }
 
@@ -1216,6 +1218,7 @@ impl Player {
             spawn_extra_particles_on_fall: AtomicBool::new(false),
             post_effects: std::sync::Mutex::new(Vec::new()),
             inbound_packets: SegQueue::new(),
+            packets_after_event: SegQueue::new(),
         }
     }
 
@@ -3519,7 +3522,7 @@ impl Player {
             self.send_block_change_ack(client);
         }
 
-        if self.inbound_packets.is_empty() {
+        if self.inbound_packets.is_empty() && self.packets_after_event.is_empty() {
             return;
         }
 
@@ -3533,35 +3536,52 @@ impl Player {
             return;
         };
 
+        // Extra packets are work like the client's own, and a cancelled one had its event
         for _ in 0..MAX_PACKETS_PER_TICK {
             if self.client.closed() {
                 break;
             }
-            let Some(packet) = self.inbound_packets.pop() else {
-                break;
-            };
-            if let Some(packet) = Self::fire_packet_received(&player_arc, &server_arc, packet) {
+            if self.packets_after_event.is_empty() {
+                let Some(packet) = self.inbound_packets.pop() else {
+                    break;
+                };
+                let (packet, extras) = Self::fire_packet_received(&player_arc, &server_arc, packet);
+                let Some(packets) = packets_to_handle(packet, extras) else {
+                    // Vanilla `onPacketError`
+                    let reason = TextComponent::translate("disconnect.packetError", vec![]);
+                    self.client.try_kick(DisconnectReason::BadPacket, &reason);
+                    break;
+                };
+                for packet in packets {
+                    self.packets_after_event.push(packet);
+                }
+            }
+            // Handlers of the event may have closed the connection
+            if !self.client.closed()
+                && let Some(packet) = self.packets_after_event.pop()
+            {
                 self.handle_play_packet(&player_arc, &server_arc, &packet);
             }
         }
     }
 
     /// `PacketReceivedEvent` with the client's packet, which handlers rewrite to the current format.
-    /// `None` when cancelled.
+    /// The packet is `None` when cancelled.
     fn fire_packet_received(
         player: &Arc<Self>,
         server: &Arc<Server>,
         packet: RawPacket,
-    ) -> Option<RawPacket> {
+    ) -> (Option<RawPacket>, Vec<(i32, Bytes)>) {
         if !server.plugin_manager.has_handlers::<PacketReceivedEvent>() {
-            return Some(packet);
+            return (Some(packet), Vec::new());
         }
         let event = PacketReceivedEvent::new(player.clone(), packet.id, packet.payload);
         let event = server.plugin_manager.fire_blocking(server, event);
-        (!event.cancelled).then_some(RawPacket {
+        let packet = (!event.cancelled).then_some(RawPacket {
             id: event.packet_id,
             payload: event.payload,
-        })
+        });
+        (packet, event.extra_packets)
     }
 
     fn handle_play_packet(&self, player: &Arc<Self>, server: &Arc<Server>, packet: &RawPacket) {

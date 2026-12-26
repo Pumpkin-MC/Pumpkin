@@ -208,6 +208,10 @@ mod tests {
             state: JavaConnectionState::Login,
             packet_id: 0x05,
             raw_payload: vec![9, 8, 7],
+            extra_packets: vec![RawPacket {
+                packet_id: 0x03,
+                payload: vec![60],
+            }],
             cancelled: true,
         };
 
@@ -216,6 +220,7 @@ mod tests {
             .expect("event conversion failed");
         assert_eq!(event.packet_id, 0x05);
         assert_eq!(&event.payload[..], &[9, 8, 7]);
+        assert_eq!(event.extra_packets, [(0x03, vec![60].into())]);
         assert!(event.cancelled);
     }
 
@@ -378,6 +383,7 @@ mod tests {
             version: crate::pumpkin::plugin::player::BedrockMinecraftVersion::V121,
             packet_id: 1,
             raw_payload: vec![0xCC, 0xDD, 0xEE],
+            extra_packets: Vec::new(),
             cancelled: false,
         };
         event
