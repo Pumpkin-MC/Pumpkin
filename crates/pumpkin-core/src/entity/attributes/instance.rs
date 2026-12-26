@@ -71,7 +71,13 @@ impl AttributeInstance {
         value
     }
 
+    /// Adds a modifier that is not saved, also when it replaces one that was.
     pub fn add_or_replace_modifier(&mut self, modifier: Modifier) {
+        self.permanent_modifiers.retain(|id| *id != modifier.id);
+        self.set_modifier(modifier);
+    }
+
+    fn set_modifier(&mut self, modifier: Modifier) {
         if let Some(pos) = self.modifiers.iter().position(|m| m.id == modifier.id) {
             let old = &self.modifiers[pos];
             // Unchanged modifiers do not resync.
@@ -90,7 +96,7 @@ impl AttributeInstance {
         if !self.permanent_modifiers.contains(&modifier.id) {
             self.permanent_modifiers.push(modifier.id.clone());
         }
-        self.add_or_replace_modifier(modifier);
+        self.set_modifier(modifier);
     }
 
     pub fn remove_modifier(&mut self, id: &str) {
@@ -145,6 +151,11 @@ mod tests {
         instance.add_or_replace_permanent_modifier(modifier(0.25));
         assert!(!instance.synced.load(Ordering::Relaxed));
         assert_eq!(instance.permanent_modifiers, ["test:boost"]);
+
+        // Nor does a transient one taking its place, which is not saved.
+        instance.add_or_replace_modifier(modifier(0.25));
+        assert!(!instance.synced.load(Ordering::Relaxed));
+        assert!(instance.permanent_modifiers.is_empty());
     }
 
     #[test]

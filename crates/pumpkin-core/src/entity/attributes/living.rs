@@ -37,12 +37,49 @@ pub(crate) struct EquipmentModifier {
     cause: AttributeCause,
 }
 
+impl EquipmentModifier {
+    fn is(&self, attribute: u8, id: &str) -> bool {
+        self.attribute == attribute && self.id == id
+    }
+}
+
 /// A slot's equipment modifiers and the update that set them; a newer update for the slot
 /// takes over from one still asking plugins.
 #[derive(Debug, Default)]
 pub(crate) struct EquipmentSlotModifiers {
     request: u64,
     modifiers: Vec<EquipmentModifier>,
+}
+
+/// A slot whose equipment modifiers are being swapped, as claimed by `request`.
+struct EquipmentUpdate<'a> {
+    slot: &'a EquipmentSlot,
+    stack: &'a ItemStack,
+    request: u64,
+}
+
+type DesiredModifier = (&'static Attributes, Modifier, AttributeCause);
+
+/// What plugins answered for a batch of slots, each entry with its slot's index.
+#[derive(Default)]
+struct EquipmentAnswers {
+    /// Still wanted by the same slot: neither asked about nor touched.
+    kept: Vec<(usize, EquipmentModifier)>,
+    /// Now wanted by another slot of the batch, which takes them over.
+    moved: Vec<(usize, EquipmentModifier)>,
+    removals: Vec<(
+        usize,
+        EquipmentModifier,
+        &'static Attributes,
+        Option<ApprovedRemoval>,
+    )>,
+    /// The modifier is `None` when a plugin cancelled it.
+    additions: Vec<(
+        usize,
+        EquipmentModifier,
+        &'static Attributes,
+        Option<Modifier>,
+    )>,
 }
 
 /// Ids equipment updates, so an older one cannot commit over a newer one.
@@ -87,39 +124,33 @@ impl LivingEntity {
     ) -> Vec<bool> {
         // Every slot is claimed before the first listener runs, so a nested update of a later
         // slot also wins over this batch.
-        let requests: Vec<u64> = {
+        let updates: Vec<EquipmentUpdate<'_>> = {
             let mut map = self
                 .equipment_attribute_modifier_ids
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             equipment
                 .iter()
-                .map(|(slot, _)| {
+                .map(|(slot, stack)| {
                     let request = NEXT_EQUIPMENT_REQUEST.fetch_add(1, Ordering::Relaxed) + 1;
                     map.entry(slot.clone()).or_default().request = request;
-                    request
+                    EquipmentUpdate {
+                        slot,
+                        stack,
+                        request,
+                    }
                 })
                 .collect()
         };
-        let applied: Vec<bool> = equipment
-            .iter()
-            .zip(&requests)
-            .map(|((slot, stack), &request)| {
-                self.apply_equipment_slot_attribute_modifiers(slot, stack, request)
-            })
-            .collect();
-        // A listener of a later slot may have taken over an earlier one after it committed.
+        self.apply_equipment_updates(&updates, true);
+        // A listener may have taken over any slot, also one already committed.
         let map = self
             .equipment_attribute_modifier_ids
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        equipment
+        updates
             .iter()
-            .zip(requests)
-            .zip(applied)
-            .map(|(((slot, _), request), applied)| {
-                applied && Self::owns_equipment_slot(&map, slot, request)
-            })
+            .map(|update| Self::owns_equipment_slot(&map, update.slot, update.request))
             .collect()
     }
 
@@ -218,82 +249,151 @@ impl LivingEntity {
         }
     }
 
-    /// Swaps the slot's equipment modifiers for the ones `stack` gives.
+    /// Swaps the slots' equipment modifiers for the ones their stacks give, like vanilla
+    /// `collectEquipmentChanges`: every slot's old ones go before any slot's new ones come.
     ///
-    /// Plugins are asked first, then everything is committed at once, and only if no newer
-    /// update for the slot (e.g. one a listener made) took over meanwhile. Modifiers the slot
-    /// already has and still wants (a durability-only change) stay as they are, without
-    /// asking plugins again.
-    fn apply_equipment_slot_attribute_modifiers(
-        &self,
-        slot: &EquipmentSlot,
-        stack: &ItemStack,
-        request: u64,
-    ) -> bool {
-        let previous = {
+    /// Plugins are asked first, then everything is committed at once, but only for slots no
+    /// newer update (e.g. one a listener made) took over meanwhile. Modifiers a slot already
+    /// has and still wants (a durability-only change), or that move to another slot of the
+    /// batch unchanged, stay as they are, without asking plugins again.
+    fn apply_equipment_updates(&self, updates: &[EquipmentUpdate<'_>], hand_over: bool) {
+        let previous: Vec<Vec<EquipmentModifier>> = {
             let map = self
                 .equipment_attribute_modifier_ids
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !Self::owns_equipment_slot(&map, slot, request) {
-                return false;
-            }
-            map.get(slot)
-                .map(|entry| entry.modifiers.clone())
-                .unwrap_or_default()
+            updates
+                .iter()
+                .map(|update| {
+                    map.get(update.slot)
+                        .map(|entry| entry.modifiers.clone())
+                        .unwrap_or_default()
+                })
+                .collect()
         };
-        let desired = Self::equipment_modifiers(slot, stack);
-        let wanted = |attr_id: u8, id: &str| {
+        let answers = self.ask_equipment_updates(updates, &previous, hand_over);
+        let orphaned = self.commit_equipment_updates(updates, &previous, answers);
+        if orphaned.is_empty() {
+            return;
+        }
+        // Nobody took these over, as a newer update holds the slot or a plugin cancelled it.
+        // Their old slots remove them after all, this time without handing over.
+        let rest: Vec<EquipmentUpdate<'_>> = updates
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| orphaned.contains(index))
+            .map(|(_, update)| EquipmentUpdate { ..*update })
+            .collect();
+        self.apply_equipment_updates(&rest, false);
+    }
+
+    fn ask_equipment_updates(
+        &self,
+        updates: &[EquipmentUpdate<'_>],
+        previous: &[Vec<EquipmentModifier>],
+        hand_over: bool,
+    ) -> EquipmentAnswers {
+        let desired: Vec<Vec<DesiredModifier>> = updates
+            .iter()
+            .map(|update| Self::equipment_modifiers(update.slot, update.stack))
+            .collect();
+        let wants = |desired: &[DesiredModifier], previous: &EquipmentModifier| {
             desired
                 .iter()
-                .any(|(attribute, modifier, _)| attribute.id == attr_id && *modifier.id == *id)
+                .any(|(attribute, modifier, _)| previous.is(attribute.id, &modifier.id))
+        };
+        let superseded = |update: &EquipmentUpdate<'_>| {
+            let map = self
+                .equipment_attribute_modifier_ids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            !Self::owns_equipment_slot(&map, update.slot, update.request)
         };
 
-        let mut removals = Vec::new();
-        for previous in &previous {
-            if wanted(previous.attribute, &previous.id) || !previous.installed {
+        let mut answers = EquipmentAnswers::default();
+        for (index, update) in updates.iter().enumerate() {
+            if superseded(update) {
                 continue;
             }
-            if let Some(attribute) = attributes_by_id(previous.attribute) {
-                let approval =
-                    self.approve_modifier_removal(attribute, &previous.id, previous.cause);
-                removals.push((previous, attribute, approval));
+            for previous in previous[index].iter().filter(|previous| previous.installed) {
+                if wants(&desired[index], previous) {
+                    continue;
+                }
+                if hand_over && desired.iter().any(|desired| wants(desired, previous)) {
+                    answers.moved.push((index, previous.clone()));
+                } else if let Some(attribute) = attributes_by_id(previous.attribute) {
+                    let approval =
+                        self.approve_modifier_removal(attribute, &previous.id, previous.cause);
+                    answers
+                        .removals
+                        .push((index, previous.clone(), attribute, approval));
+                }
             }
         }
-        let mut applied = Vec::new();
-        let mut additions = Vec::new();
-        for (attribute, modifier, cause) in desired {
-            let requested = modifier_value(modifier.amount, modifier.operation);
-            let id = modifier.id.clone();
-            // The same request as last time (a durability-only change) keeps its outcome: an
-            // amount a plugin rewrote stays, a veto is not asked again.
-            if let Some(same) = previous.iter().find(|previous| {
-                previous.attribute == attribute.id
-                    && previous.id == id
-                    && previous.requested == requested
-            }) && (!same.installed || self.get_attribute_modifier(attribute, &id).is_some())
-            {
-                applied.push(same.clone());
+        for (index, (update, desired)) in updates.iter().zip(desired).enumerate() {
+            if superseded(update) {
                 continue;
             }
-            // Vanilla `AttributeMap.getInstance` is null for attributes the type lacks: nothing
-            // to track, so the request is made again once the attribute exists.
-            if !self.has_attribute(attribute) {
-                continue;
+            for (attribute, modifier, cause) in desired {
+                let requested = modifier_value(modifier.amount, modifier.operation);
+                // The same request as last time (a durability-only change) keeps its outcome:
+                // an amount a plugin rewrote stays, a veto is not asked again.
+                if let Some(same) = previous[index].iter().find(|previous| {
+                    previous.is(attribute.id, &modifier.id) && previous.requested == requested
+                }) && (!same.installed
+                    || self
+                        .get_attribute_modifier(attribute, &modifier.id)
+                        .is_some())
+                {
+                    answers.kept.push((index, same.clone()));
+                    continue;
+                }
+                // Vanilla `AttributeMap.getInstance` is null for attributes the type lacks:
+                // nothing to track, so the request is made again once the attribute exists.
+                if !self.has_attribute(attribute) {
+                    continue;
+                }
+                let tracked = EquipmentModifier {
+                    attribute: attribute.id,
+                    id: modifier.id.clone(),
+                    requested,
+                    installed: false,
+                    cause,
+                };
+                let approved = self.approve_modifier_add(attribute, modifier, cause);
+                answers
+                    .additions
+                    .push((index, tracked, attribute, approved));
             }
-            let approved = self.approve_modifier_add(attribute, modifier, cause);
-            additions.push((attribute, id, requested, cause, approved));
         }
+        answers
+    }
 
+    /// Commits the slots `updates` still own. Returns those still holding a modifier no other
+    /// slot took over.
+    fn commit_equipment_updates(
+        &self,
+        updates: &[EquipmentUpdate<'_>],
+        previous: &[Vec<EquipmentModifier>],
+        answers: EquipmentAnswers,
+    ) -> Vec<usize> {
         let mut map = self
             .equipment_attribute_modifier_ids
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !Self::owns_equipment_slot(&map, slot, request) {
-            return false;
+        let owned: Vec<bool> = updates
+            .iter()
+            .map(|update| Self::owns_equipment_slot(&map, update.slot, update.request))
+            .collect();
+        let mut applied: Vec<Vec<EquipmentModifier>> = vec![Vec::new(); updates.len()];
+        for (index, kept) in answers.kept {
+            applied[index].push(kept);
         }
         // A removal a plugin cancels stays tracked, so the next change can still take it off.
-        for (previous, attribute, approval) in removals {
+        for (index, previous, attribute, approval) in answers.removals {
+            if !owned[index] {
+                continue;
+            }
             if let Some(approval) = approval {
                 self.remove_approved_modifier(attribute, &previous.id, &approval);
             }
@@ -301,38 +401,58 @@ impl LivingEntity {
                 .get_attribute_modifier(attribute, &previous.id)
                 .is_some()
             {
-                applied.push(previous.clone());
+                applied[index].push(previous);
             }
         }
-        for (attribute, id, requested, cause, approved) in additions {
-            let owned = approved.is_some()
-                || previous.iter().any(|previous| {
-                    previous.installed && previous.attribute == attribute.id && previous.id == id
+        for (index, mut tracked, attribute, approved) in answers.additions {
+            if !owned[index] {
+                continue;
+            }
+            // A cancelled change may leave an amount these slots set in place; it stays
+            // tracked. One they never set is not theirs to remove.
+            let ours = approved.is_some()
+                || previous.iter().zip(&owned).any(|(previous, owned)| {
+                    *owned
+                        && previous.iter().any(|previous| {
+                            previous.installed && previous.is(tracked.attribute, &tracked.id)
+                        })
                 });
             if let Some(modifier) = approved {
                 self.add_approved_modifier(attribute, modifier, false);
             }
-            // A cancelled change may leave the slot's previous amount in place; it stays
-            // tracked. One the slot never set is not its own to remove.
-            applied.push(EquipmentModifier {
-                attribute: attribute.id,
-                installed: owned && self.get_attribute_modifier(attribute, &id).is_some(),
-                id,
-                requested,
-                cause,
+            tracked.installed = ours
+                && self
+                    .get_attribute_modifier(attribute, &tracked.id)
+                    .is_some();
+            applied[index].push(tracked);
+        }
+        for ((update, owned), applied) in updates.iter().zip(&owned).zip(applied) {
+            if *owned && let Some(entry) = map.get_mut(update.slot) {
+                entry.modifiers = applied;
+            }
+        }
+
+        let mut orphaned = Vec::new();
+        for (index, moved) in answers.moved {
+            let taken_over = map.values().any(|entry| {
+                entry
+                    .modifiers
+                    .iter()
+                    .any(|modifier| modifier.installed && modifier.is(moved.attribute, &moved.id))
             });
+            if owned[index]
+                && !taken_over
+                && let Some(entry) = map.get_mut(updates[index].slot)
+            {
+                entry.modifiers.push(moved);
+                orphaned.push(index);
+            }
         }
-        if let Some(entry) = map.get_mut(slot) {
-            entry.modifiers = applied;
-        }
-        true
+        orphaned
     }
 
     /// Vanilla `ItemStack.forEachModifier`: the stack's own modifiers, then its enchantments'.
-    fn equipment_modifiers(
-        slot: &EquipmentSlot,
-        stack: &ItemStack,
-    ) -> Vec<(&'static Attributes, Modifier, AttributeCause)> {
+    fn equipment_modifiers(slot: &EquipmentSlot, stack: &ItemStack) -> Vec<DesiredModifier> {
         let mut desired = Vec::new();
         // A broken item gives nothing.
         if stack.is_empty() || stack.is_broken() {
@@ -867,10 +987,11 @@ impl LivingEntity {
         self.supersede_toggle(spec);
         // Already as asked: no modifier to build, no plugin event.
         let current = self.get_attribute_modifier(spec.attribute, spec.id);
-        // An equal temporary modifier still becomes permanent, without an event or resync.
+        // An equal modifier that should be saved, or no longer, still changes that, without an
+        // event or resync.
         if current.map(|(amount, operation)| modifier_value(amount, operation))
             == amount.map(|amount| modifier_value(amount, spec.operation))
-            && !(spec.permanent && amount.is_some() && !self.is_permanent_modifier(spec))
+            && (amount.is_none() || spec.permanent == self.is_permanent_modifier(spec))
         {
             return true;
         }
@@ -1839,6 +1960,210 @@ mod tests {
             damage
                 .get_attribute_base(&Attributes::ATTACK_DAMAGE)
                 .to_bits()
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    const HAND_MODIFIER: &str = "test:hand";
+
+    /// A stick giving `amount` armor in either hand, always under the same id.
+    fn hand_item(amount: f64) -> ItemStack {
+        hand_item_with_id(HAND_MODIFIER, amount)
+    }
+
+    fn hand_item_with_id(id: &'static str, amount: f64) -> ItemStack {
+        use pumpkin_data::AttributeModifierSlot;
+        use pumpkin_data::data_component_impl::{Modifier as ItemModifier, ModifierDisplay};
+
+        let mut stack = ItemStack::new(1, &pumpkin_data::item::Item::STICK);
+        stack.set_data_component(AttributeModifiersImpl {
+            attribute_modifiers: vec![ItemModifier {
+                r#type: &Attributes::ARMOR,
+                id: id.into(),
+                amount,
+                operation: ModifierOperation::AddValue,
+                slot: AttributeModifierSlot::Hand,
+                display: ModifierDisplay::Default,
+            }]
+            .into(),
+        });
+        stack
+    }
+
+    fn hold(living: &LivingEntity, main: &ItemStack, off: &ItemStack) {
+        living.apply_equipment_attribute_modifiers(&[
+            (EquipmentSlot::MAIN_HAND, main.clone()),
+            (EquipmentSlot::OFF_HAND, off.clone()),
+        ]);
+    }
+
+    fn hand_modifier(living: &LivingEntity) -> Option<f64> {
+        living
+            .get_attribute_modifier(&Attributes::ARMOR, HAND_MODIFIER)
+            .map(|(amount, _)| amount)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_modifier_for_both_hands_moves_with_its_item() -> TestResult {
+        use std::sync::atomic::AtomicUsize;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = asked.clone();
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |_: &mut EntityAttributeChangeEvent| {
+                counter.fetch_add(1, Ordering::Relaxed);
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        let living = test_support::living(&world, &EntityType::PLAYER);
+        let (item, empty) = (hand_item(4.0), ItemStack::EMPTY.clone());
+        hold(&living, &empty, &item);
+        // To the main hand and back: nothing changes, so plugins are not asked.
+        hold(&living, &item, &empty);
+        assert_eq!(hand_modifier(&living), Some(4.0));
+        hold(&living, &empty, &item);
+        assert_eq!(hand_modifier(&living), Some(4.0));
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+        hold(&living, &empty, &empty);
+        assert_eq!(hand_modifier(&living), None);
+
+        // Two items with the same id: like vanilla, the later slot wins.
+        let other = hand_item(6.0);
+        hold(&living, &item, &other);
+        assert_eq!(hand_modifier(&living), Some(6.0));
+        hold(&living, &other, &item);
+        assert_eq!(hand_modifier(&living), Some(4.0));
+        hold(&living, &empty, &empty);
+        assert_eq!(hand_modifier(&living), None);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_moved_modifier_never_outlives_its_item() -> TestResult {
+        use std::sync::atomic::AtomicU8;
+
+        const IDLE: u8 = 0;
+        const VETO: u8 = 1;
+        const EMPTY_MAIN_HAND: u8 = 2;
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = Arc::new(test_support::living(&world, &EntityType::PLAYER));
+        let mode = Arc::new(AtomicU8::new(IDLE));
+        let (inner, next) = (living.clone(), mode.clone());
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(
+                move |event: &mut EntityAttributeChangeEvent| match next
+                    .swap(IDLE, Ordering::Relaxed)
+                {
+                    VETO => event.cancelled = true,
+                    EMPTY_MAIN_HAND => {
+                        inner.apply_equipment_attribute_modifiers(&[(
+                            EquipmentSlot::MAIN_HAND,
+                            ItemStack::EMPTY.clone(),
+                        )]);
+                    }
+                    _ => {}
+                },
+            )),
+            EventPriority::Normal,
+            None,
+        );
+        let (item, other, empty) = (hand_item(4.0), hand_item(6.0), ItemStack::EMPTY.clone());
+
+        // A veto keeps the old amount, which the main hand then owns.
+        hold(&living, &empty, &item);
+        mode.store(VETO, Ordering::Relaxed);
+        hold(&living, &other, &empty);
+        assert_eq!(hand_modifier(&living), Some(4.0));
+        hold(&living, &empty, &empty);
+        assert_eq!(hand_modifier(&living), None);
+
+        // A listener empties the main hand before the modifier moved there.
+        hold(&living, &empty, &item);
+        mode.store(EMPTY_MAIN_HAND, Ordering::Relaxed);
+        hold(&living, &other, &empty);
+        assert_eq!(hand_modifier(&living), None);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_transient_modifier_replacing_a_permanent_one_is_not_saved() -> TestResult {
+        const BOOST: ModifierSpec = ModifierSpec::new(
+            &Attributes::ARMOR,
+            HAND_MODIFIER,
+            4.0,
+            ModifierOperation::AddValue,
+        );
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let saved = |living: &LivingEntity| {
+            crate::entity::attributes::pack_attributes(living)
+                .iter()
+                .filter_map(|tag| tag.extract_compound())
+                .any(|attribute| attribute.get_list("modifiers").is_some())
+        };
+        // Another amount than the item's, and the same one.
+        for amount in [2.0, 4.0] {
+            let living = test_support::living(&world, &EntityType::PLAYER);
+            let command = || {
+                living.add_permanent_attribute_modifier(
+                    &Attributes::ARMOR,
+                    BOOST.modifier(amount),
+                    AttributeCause::Command,
+                );
+                assert!(saved(&living));
+            };
+            command();
+            hold(&living, &hand_item(4.0), ItemStack::EMPTY);
+            assert_eq!(hand_modifier(&living), Some(4.0));
+            assert!(!saved(&living));
+
+            command();
+            living.toggle_modifier(&BOOST, true, AttributeCause::Unknown);
+            assert_eq!(hand_modifier(&living), Some(4.0));
+            assert!(!saved(&living));
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn vetoed_modifiers_trading_hands_after_a_removal_settle() -> TestResult {
+        use std::sync::atomic::AtomicBool;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = test_support::living(&world, &EntityType::PLAYER);
+        let veto = Arc::new(AtomicBool::new(false));
+        let vetoing = veto.clone();
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                event.cancelled = vetoing.load(Ordering::Relaxed);
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        let (item, other) = (hand_item(4.0), hand_item_with_id("test:other", 6.0));
+        let armor = living.get_attribute_value(&Attributes::ARMOR);
+        hold(&living, &item, &other);
+        for id in [HAND_MODIFIER, "test:other"] {
+            living.remove_attribute_modifier(&Attributes::ARMOR, id, AttributeCause::Command);
+        }
+        veto.store(true, Ordering::Relaxed);
+        hold(&living, &other, &item);
+        assert_eq!(
+            living.get_attribute_value(&Attributes::ARMOR).to_bits(),
+            armor.to_bits()
         );
         server.shutdown().await;
         Ok(())

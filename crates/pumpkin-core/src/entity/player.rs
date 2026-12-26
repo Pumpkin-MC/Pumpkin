@@ -10988,6 +10988,8 @@ impl InventoryPlayer for Player {
         );
     }
 
+    // TODO: vanilla reports a tick's changes together; a shift-click from the held slot to the
+    // off hand still updates one slot after the other and loses a modifier for both hands.
     fn enqueue_equipment_change(&self, slot: &EquipmentSlot, stack: &ItemStack) {
         self.living_entity
             .send_equipment_changes(&[(slot.clone(), stack.clone())]);

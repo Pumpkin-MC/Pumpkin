@@ -7221,6 +7221,54 @@ mod equipment_enchantment_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn swapping_hands_keeps_a_modifier_for_both() -> TestResult {
+        use pumpkin_data::AttributeModifierSlot;
+        use pumpkin_data::data_component_impl::{
+            AttributeModifiersImpl, Modifier, ModifierDisplay, Operation,
+        };
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "HandSwapTest")?;
+        let living = &player.living_entity;
+        let armor = living.get_attribute_value(&Attributes::ARMOR);
+        let mut stack = ItemStack::new(1, &Item::STICK);
+        stack.set_data_component(AttributeModifiersImpl {
+            attribute_modifiers: vec![Modifier {
+                r#type: &Attributes::ARMOR,
+                id: "test:hand".into(),
+                amount: 4.0,
+                operation: Operation::AddValue,
+                slot: AttributeModifierSlot::Hand,
+                display: ModifierDisplay::Default,
+            }]
+            .into(),
+        });
+        let off_hand = player
+            .inventory
+            .equipment_slot_index(&EquipmentSlot::OFF_HAND)
+            .ok_or("no off hand slot")?;
+        player.inventory.set_stack(off_hand, stack.clone());
+        living.report_equipment_changes(&player);
+        // The key and a swap in the inventory, which the tick reports.
+        for by_key in [true, true, false] {
+            if by_key {
+                player.swap_item();
+            } else {
+                player
+                    .inventory
+                    .set_stack(off_hand, ItemStack::EMPTY.clone());
+                let held = player.inventory.get_selected_slot() as usize;
+                player.inventory.set_stack(held, stack.clone());
+                living.report_equipment_changes(&player);
+            }
+            let bonus = living.get_attribute_value(&Attributes::ARMOR) - armor;
+            assert!((bonus - 4.0).abs() < 1.0e-6);
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mending_skips_damaged_unbreakable_items() -> TestResult {
         let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
