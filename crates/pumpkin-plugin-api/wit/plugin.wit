@@ -3512,6 +3512,53 @@ interface boss-bar {
     }
 }
 
+// chat.wit
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
+@since(version = 0.3.0)
+interface chat {
+    use event.{event-priority};
+    use context.{context};
+    use player.{player};
+    use text.{text-component};
+    use %world.{%world};
+
+    /// Selects which event the host passes to the plugin's handle-event callback.
+    enum chat-renderer {
+        /// Edit player-chat-render once before delivery.
+        shared,
+        /// Edit player-chat-viewer separately for each recipient.
+        per-viewer,
+    }
+
+    resource audience {
+        /// Starts with all online players and no console output.
+        constructor();
+        /// Selects all online players again, preserving filters.
+        all: func();
+        /// Replaces the selection with specific sessions. An empty list selects nobody.
+        players: func(players: list<player>);
+        /// Selects players in this world at send time.
+        %world: func(%world: %world);
+        /// Restricts players to holders of a permission. Pass none to clear the filter.
+        permission: func(node: option<string>);
+        /// Toggles console output independently of the player selection.
+        include-console: func(enabled: bool);
+        /// Returns the current filtered recipients for use in chat events.
+        recipients: async func() -> list<player>;
+        /// Sends a system message in each recipient's edition and locale.
+        send: async func(message: text-component);
+    }
+
+    /// Registers a blocking renderer using a plugin event handler ID.
+    /// Cancelling a per-viewer render suppresses only that viewer's copy.
+    register-renderer: func(context: borrow<context>, handler-id: u32, renderer: chat-renderer, priority: event-priority);
+
+    /// Sends a system message once per selected online session.
+    /// Omit players to select everyone. An empty list selects nobody.
+    /// The permission filter applies to players only. Console output is opt-in.
+    send-to-audience: async func(message: text-component, players: option<list<player>>, permission: option<string>, console: bool);
+}
+
 // command.wit
 // Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
@@ -5132,7 +5179,7 @@ interface event {
         player: player,
         /// The message being sent.
         message: string,
-        /// The recipients of the message. If empty, the message is broadcasted to all players.
+        /// The recipients of the message. Starts with all online players. Clear it to suppress delivery.
         recipients: list<player>,
         /// The optional 256-byte cryptographic signature of the message.
         signature: option<list<u8>>,
@@ -8027,6 +8074,38 @@ interface event {
         cancelled: bool
     }
 
+    /// Runs once after plain-text moderation. Changes affect only unsigned presentation.
+    record player-chat-render-event {
+        player: player,
+        original-message: text-component,
+        signature: option<list<u8>>,
+        /// Timestamp and salt from the Java packet, both zero for other sources.
+        timestamp: s64,
+        salt: s64,
+        message: text-component,
+        display-name: text-component,
+        /// Replacing this component overrides the configured format.
+        rendered: text-component,
+        /// Empty means no delivery.
+        recipients: list<player>,
+        cancelled: bool
+    }
+
+    /// Runs only for selected recipients. Cancelling suppresses delivery to this viewer alone.
+    record player-chat-viewer-event {
+        player: player,
+        viewer: player,
+        original-message: text-component,
+        signature: option<list<u8>>,
+        /// Timestamp and salt from the Java packet, both zero for other sources.
+        timestamp: s64,
+        salt: s64,
+        message: text-component,
+        display-name: text-component,
+        rendered: text-component,
+        cancelled: bool
+    }
+
     enum event-type {
         player-join,
         player-leave,
@@ -8313,6 +8392,8 @@ interface event {
         raid-stop,
         raid-trigger,
         lightning-strike,
+        player-chat-render,
+        player-chat-viewer,
     }
 
     resource event {
@@ -9173,6 +9254,12 @@ interface event {
 
         get-lightning-strike: func() -> result<lightning-strike-event>;
         set-lightning-strike: func(data: lightning-strike-event) -> result;
+
+        get-player-chat-render: func() -> result<player-chat-render-event>;
+        set-player-chat-render: func(data: player-chat-render-event) -> result;
+
+        get-player-chat-viewer: func() -> result<player-chat-viewer-event>;
+        set-player-chat-viewer: func(data: player-chat-viewer-event) -> result;
     }
 }
 
@@ -14035,6 +14122,20 @@ interface player {
         server-listing: bool,
     }
 
+    /// Why the server rejected a player message or slash command.
+    enum chat-error {
+        /// The handle no longer refers to an online session.
+        player-offline,
+        /// The message exceeds 256 UTF-16 code units.
+        message-too-long,
+        /// The message contains a character forbidden in chat.
+        illegal-characters,
+        /// The call would re-enter an active chat callback.
+        recursive-call,
+        /// A plugin cancelled the message or command before dispatch.
+        cancelled,
+    }
+
     /// The chat visibility settings for a player.
     enum chat-mode {
         /// Chat is fully enabled.
@@ -14548,6 +14649,10 @@ interface player {
         perform-command: async func(command: string) -> bool;
         /// Makes the player send a chat message, or executes a command if it begins with '/'.
         chat: async func(message: string);
+        /// Like chat, but reports why a message or slash command was rejected.
+        /// Success means accepted for dispatch. Delivery and command execution can still fail.
+        /// An empty audience or cancellation for a single viewer still counts as success.
+        try-chat: async func(message: string) -> result<_, chat-error>;
         /// Adds custom chat completions to this player's client.
         add-custom-chat-completions: func(completions: list<string>);
         /// Removes custom chat completions from this player's client.
@@ -14976,6 +15081,7 @@ world plugin {
     import advancement;
     import block-entity;
     import boss-bar;
+    import chat;
     import command;
     import common;
     import context;
@@ -18037,6 +18143,8 @@ interface text {
         from-legacy-string-with-code: static func(input: string, code-symbol: char) -> text-component;
         /// Parses Minecraft component JSON and reports invalid input or a full handle table.
         from-json: static func(json: string) -> result<text-component, string>;
+        /// Copies the full component so a renderer can reuse it without consuming the event field.
+        copy: func() -> text-component;
         /// Serializes the component including its styles and children.
         to-json: func() -> string;
         /// Appends a child, taking ownership of its entire subtree.

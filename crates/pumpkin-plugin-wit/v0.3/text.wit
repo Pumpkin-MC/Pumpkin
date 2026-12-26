@@ -24,6 +24,8 @@ interface text {
         from-legacy-string-with-code: static func(input: string, code-symbol: char) -> text-component;
         /// Parses Minecraft component JSON and reports invalid input or a full handle table.
         from-json: static func(json: string) -> result<text-component, string>;
+        /// Copies the full component so a renderer can reuse it without consuming the event field.
+        copy: func() -> text-component;
         /// Serializes the component including its styles and children.
         to-json: func() -> string;
         /// Appends a child, taking ownership of its entire subtree.

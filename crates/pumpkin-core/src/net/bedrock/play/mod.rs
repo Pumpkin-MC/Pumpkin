@@ -46,13 +46,11 @@ use pumpkin_protocol::{
     },
     codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
     java::{
-        client::play::{
-            Animation, CEntityAnimation, CSetSelectedSlot, CSwingArm, CSystemChatMessage,
-        },
+        client::play::{Animation, CEntityAnimation, CSetSelectedSlot, CSwingArm},
         server::play::ActionType,
     },
 };
-use pumpkin_util::{GameMode, Hand, math::position::BlockPos, text::TextComponent};
+use pumpkin_util::{GameMode, Hand, math::position::BlockPos};
 
 use pumpkin_inventory::Inventory;
 
@@ -62,16 +60,14 @@ use crate::{
     net::{DisconnectReason, bedrock::BedrockClient},
     plugin::player::{
         item_held::PlayerItemHeldEvent,
-        player_chat::PlayerChatEvent,
-        player_command_preprocess::PlayerCommandPreprocessEvent,
         player_interact_entity_event::PlayerInteractEntityEvent,
         player_interact_event::{InteractAction, PlayerInteractEvent},
     },
-    server::{Server, seasonal_events},
+    server::Server,
     world::{BlockBreakingProgress, chunker},
 };
 use pumpkin_data::BlockDirection;
-use tracing::{debug, info};
+use tracing::debug;
 
 const MIN_PREDICTED_BREAK_PROGRESS: f32 = 0.65;
 

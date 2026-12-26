@@ -637,7 +637,13 @@ pub(crate) async fn run_blocking<R: Send + 'static>(
 ) -> wasmtime::Result<R> {
     active_plugin(accessor)?
         .store
-        .spawn_blocking_in_active_context(operation)
+        .spawn_blocking_in_active_context(move || {
+            if pumpkin_plugin_runtime::in_chat_callback() {
+                pumpkin_core::net::chat::sync_scope_chat_callback(operation)
+            } else {
+                operation()
+            }
+        })
         .await
 }
 
@@ -649,6 +655,8 @@ pub(crate) async fn in_active_context<R>(
     accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
     future: impl std::future::Future<Output = R>,
 ) -> wasmtime::Result<R> {
+    // Pass a pinned reference through the nested callback scopes to keep their futures small.
+    let future = std::pin::pin!(future);
     // `init_plugin` and `get_metadata` run before the instance is attached, outside any chain.
     if accessor.with(|mut host| host.get().plugin.is_none()) {
         return Ok(future.await);
@@ -656,6 +664,13 @@ pub(crate) async fn in_active_context<R>(
     active_plugin(accessor)?
         .store
         .in_active_context(async {
+            let future = async {
+                if pumpkin_plugin_runtime::in_chat_callback() {
+                    pumpkin_core::net::chat::scope_chat_callback(future).await
+                } else {
+                    future.await
+                }
+            };
             if let Some(writer) = pumpkin_plugin_runtime::current_packet_writer() {
                 pumpkin_core::net::bedrock::scope_packet_writer(writer, future).await
             } else {
