@@ -521,6 +521,35 @@ interface %world {
         generic,
     }
 
+    /// Vertical keys of a flying mob. Each tick it stops falling and climbs or sinks by its movement
+    /// speed attribute; it sinks only while off the ground.
+    @since(version = 0.3.0)
+    record mob-flight {
+        rise: bool,
+        sink: bool,
+    }
+
+    /// Movement applied to a mob each tick while it is steered.
+    @since(version = 0.3.0)
+    record mob-steering {
+        /// Strafe input, positive to the mob's left.
+        sideways: f32,
+        /// Vertical input, used by swimming and flying movement.
+        upward: f32,
+        /// Forward input, negative to move backwards.
+        forward: f32,
+        /// Multiplies the mob's movement speed attribute.
+        speed-modifier: f32,
+        /// Jumps if the mob stood on the ground or was in water as the tick began.
+        jump: bool,
+        /// Flies the mob instead of letting it fall.
+        flight: option<mob-flight>,
+        /// Movement and head yaw in degrees.
+        yaw: f32,
+        /// Pitch in degrees.
+        pitch: f32,
+    }
+
     resource entity {
         get-id: func() -> u32;
         get-uuid: func() -> uuid;
@@ -1094,6 +1123,17 @@ interface %world {
         get-pathfinding-malus: func(node-type: path-node-type) -> f32;
         look-at: func(pos: position);
         look-at-entity: func(target: entity);
+        /// Drives the mob every tick in place of its move and look controls, as a rider would.
+        /// `none` hands movement back to its AI. It stays until cleared, even after the plugin unloads.
+        /// Paused while the AI is off or a riding player controls the mob. A mob that swims or flies its
+        /// own way, such as a squid, may ignore the movement input.
+        /// Ignored when a value is not finite.
+        @since(version = 0.3.0)
+        set-steering: func(steering: option<mob-steering>);
+        /// Whether the mob stood on the ground when its steering was last applied. Steering counts
+        /// a mob as grounded for the rest of its tick, so `is-on-ground` can't tell meanwhile.
+        @since(version = 0.3.0)
+        steered-on-ground: func() -> bool;
         /// Returns the specialized mob-specific data for this mob.
         get-mob-data: func() -> mob-data;
         /// Sets the specialized mob-specific data for this mob.

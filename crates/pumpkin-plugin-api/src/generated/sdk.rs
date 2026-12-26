@@ -177,8 +177,8 @@ macro_rules! sdk_exports {
         OverlayPhases, GeneratorPhases, EquipmentSlot, BuiltinAiGoal, PathNodeType,
         DyeColor, VillagerProfession, SheepData, WolfData, CatData, VillagerData,
         CreeperData, SlimeData, EndermanData, IronGolemData, FoxData, AgeableData,
-        ZombieData, ShulkerData, MobData, Entity, RayTraceEntityResult, World, Chunk,
-        WorldBorder, LivingEntity, Mob };
+        ZombieData, ShulkerData, MobData, MobFlight, MobSteering, Entity,
+        RayTraceEntityResult, World, Chunk, WorldBorder, LivingEntity, Mob };
     };
     (world) => {
         sdk_exports!(types world); pub use $crate::host::world:: { resolve_block_state,
