@@ -27,7 +27,6 @@ use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_data::dimension::Dimension;
-use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
@@ -1078,17 +1077,11 @@ impl Server {
             .execute_function(server, &source, "#minecraft:load");
 
         let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
-        let smithing_properties = recipe::encode_smithing_property_sets(&dynamic_recipes).ok();
-        for player in self.player_list() {
+        let players = self.player_list();
+        self.recipe_manager
+            .send_smithing_property_sets(players.iter().filter_map(|player| player.client.java()));
+        for player in players {
             if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
-                if java_client.version.load() == CURRENT_MC_VERSION
-                    && let Some(properties) = &smithing_properties
-                    && let Ok(packet) = java_client.serialize_packet(
-                        &pumpkin_protocol::java::client::play::CUpdateRecipes::new(properties),
-                    )
-                {
-                    java_client.try_enqueue_packet(packet);
-                }
                 let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
                     true,
                     &dynamic_recipes,

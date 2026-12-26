@@ -1,5 +1,7 @@
 use std::sync::RwLock;
 
+use crate::net::java::JavaClient;
+use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::smithing_table_screen_handler::smithing_property_sets;
 use pumpkin_protocol::java::client::play::CUpdateRecipes;
@@ -62,6 +64,25 @@ impl RecipeManager {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Queued under the recipe lock, so a newer reload cannot send its sets first.
+    pub(crate) fn send_smithing_property_sets<'a>(
+        &self,
+        clients: impl IntoIterator<Item = &'a JavaClient>,
+    ) {
+        let recipes = self
+            .dynamic_recipes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Ok(sets) = encode_smithing_property_sets(&recipes) else {
+            return;
+        };
+        for client in clients {
+            if client.version.load() == CURRENT_MC_VERSION {
+                client.try_send_packet(&CUpdateRecipes::new(&sets));
+            }
+        }
     }
 }
 
