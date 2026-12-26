@@ -383,6 +383,23 @@ impl EntityHandle {
         }
     }
 
+    /// How far in blocks players are shown this entity, before their view distance limits it.
+    /// This is the entity's own range. A passenger with a larger one is not counted here, but
+    /// makes this entity show from that far too.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn get_tracking_range(&self) -> u32 {
+        self.0.get_entity().tracking_range()
+    }
+
+    /// Sets that range in blocks, or gives the entity type's own range back with `none`.
+    /// Players see the change on the next tick. It lasts until the entity unloads. Types
+    /// that are never shown to players stay hidden.
+    #[api(since = "0.3.0")]
+    pub fn set_tracking_range(&self, blocks: Option<u32>) {
+        self.0.get_entity().set_tracking_range(blocks);
+    }
+
     #[api(blocking)]
     pub fn teleport(&self, pos: Position, world_ref: World) -> HostResult<()> {
         self.teleport_inner(pos, None, None, world_ref)
