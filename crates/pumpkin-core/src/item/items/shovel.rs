@@ -48,10 +48,10 @@ impl ItemBehaviour for ShovelItem {
                 transformer.transform(block, world.get_block_state_id(&location), face, &get_block)
         {
             if let Some(sound) = result.entry.sound {
-                world.play_sound(sound, SoundCategory::Blocks, &location.to_f64());
+                world.play_block_sound_expect(player, sound, SoundCategory::Blocks, location);
             }
             if let Some(particle) = result.entry.particle {
-                world.sync_world_event(particle, location, 0);
+                world.sync_world_event_from(Some(player), particle, location, 0);
             }
 
             world.set_block_state(&location, result.new_state_id, BlockFlags::NOTIFY_ALL);
