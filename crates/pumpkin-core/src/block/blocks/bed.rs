@@ -440,6 +440,16 @@ impl BedBlock {
         }
     }
 
+    #[must_use]
+    pub fn other_half_pos(block_pos: &BlockPos, state_id: BlockStateId) -> BlockPos {
+        let bed_props = BedProperties::from_state_id(state_id);
+        if bed_props.part == BedPart::Head {
+            block_pos.offset(bed_props.facing.opposite().to_offset())
+        } else {
+            block_pos.offset(bed_props.facing.to_offset())
+        }
+    }
+
     /// Vanilla `AbstractBedBlock.getSleepHeight`: the top of the bed's shape, if it has one.
     pub(crate) fn get_sleep_height(state: &BlockState) -> Option<f64> {
         state
@@ -463,18 +473,13 @@ impl BedBlock {
             BlockFlags::NOTIFY_LISTENERS,
         );
 
-        let other_half_pos = if bed_props.part == BedPart::Head {
-            block_pos.offset(bed_props.facing.opposite().to_offset())
-        } else {
-            block_pos.offset(bed_props.facing.to_offset())
-        };
         bed_props.part = if bed_props.part == BedPart::Head {
             BedPart::Foot
         } else {
             BedPart::Head
         };
         world.set_block_state(
-            &other_half_pos,
+            &Self::other_half_pos(block_pos, state_id),
             bed_props.to_state_id(block),
             BlockFlags::NOTIFY_LISTENERS,
         );

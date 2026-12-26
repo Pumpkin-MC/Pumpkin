@@ -29,6 +29,7 @@ use pumpkin_util::text::TextComponent;
 use crate::entity::ageable::{AgeableData, AgeableMob};
 use crate::entity::ai::brain::Brain;
 use crate::entity::ai::brain::memory::PackedMemories;
+use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::mob::conversion::{ConversionParams, convert_to};
 use crate::entity::mob::spawn::EntitySpawnReason;
 use crate::entity::player::Player;
@@ -1540,6 +1541,13 @@ impl Mob for VillagerEntity {
         };
 
         nbt.put_bool("VillagerDataFinalized", self.get_villager_data_finalized());
+        if let Some(bed) = *self
+            .sleeping_pos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            nbt.put("sleeping_pos", block_pos_to_tag(bed));
+        }
         nbt.put_int("FoodLevel", self.food_level.load(Ordering::Relaxed));
         nbt.put_int("Xp", self.xp.load(Ordering::Relaxed));
         nbt.put_long(
@@ -1631,6 +1639,12 @@ impl Mob for VillagerEntity {
         }
     }
 
+    fn mob_remove_nbt(&self, removed: &[Box<str>]) {
+        if removed.iter().any(|key| key.as_ref() == "sleeping_pos") && self.is_sleeping() {
+            self.stop_sleeping();
+        }
+    }
+
     #[allow(clippy::too_many_lines)]
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
         if nbt.get_bool("VillagerDataFinalized").unwrap_or(false)
@@ -1646,6 +1660,9 @@ impl Mob for VillagerEntity {
             *data = VillagerData::read_nbt(villager_data_nbt, *data);
         }
 
+        if let Some(bed) = nbt.get("sleeping_pos").and_then(block_pos_from_tag) {
+            self.restore_sleeping_pos(bed);
+        }
         if let Some(food) = nbt.get_int("FoodLevel") {
             self.food_level.store(food, Ordering::Relaxed);
         }
