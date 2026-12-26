@@ -57,7 +57,7 @@ use crate::generation::structure::structures::{
     HeightSampler, StructureGeneratorContext, StructureInstance, StructurePiecesCollector,
     create_chunk_random,
 };
-use crate::generation::surface::rule::try_apply_material_rule;
+use crate::generation::surface::rule::PrunedRule;
 use crate::lighting::engine::{BlockLightProvider, SkyLightProvider, proto_light};
 use crate::lighting::section_flags::SectionMask;
 use crate::{
@@ -1827,6 +1827,7 @@ impl ProtoChunk {
         let has_frozen_ocean = surface_biomes.contains_biome(Biome::FROZEN_OCEAN.id)
             || surface_biomes.contains_biome(Biome::DEEP_FROZEN_OCEAN.id);
         let check_column_biome = has_eroded_badlands || has_frozen_ocean;
+        let surface_rule = PrunedRule::new(generator.surface_rule, surface_biomes);
 
         for local_x in 0..16 {
             for local_z in 0..16 {
@@ -1907,12 +1908,9 @@ impl ProtoChunk {
                     let stone_depth_below = y - min + 1;
                     context.init_vertical(stone_depth_above, stone_depth_below, y, fluid_height);
 
-                    let new_state = try_apply_material_rule(
-                        generator.surface_rule,
-                        self,
-                        &mut context,
-                        surface_height_estimate_sampler,
-                    );
+                    let new_state = surface_rule.as_ref().and_then(|rule| {
+                        rule.try_apply(self, &mut context, surface_height_estimate_sampler)
+                    });
 
                     if let Some(state) = new_state {
                         self.set_block_state(x, y, z, state);
