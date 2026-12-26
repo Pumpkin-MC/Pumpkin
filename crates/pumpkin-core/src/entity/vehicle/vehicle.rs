@@ -210,64 +210,6 @@ impl VehicleEntity {
         true
     }
 
-    pub fn kill_and_drop_self(&self) {
-        let world = self.entity.world.load_full();
-        if !self.kill_in(&world) {
-            return;
-        }
-        let entity_drops = world.level_info.load().game_rules.entity_drops;
-
-        if entity_drops {
-            let resource_name = self.entity.entity_type.resource_name;
-            let key = format!("minecraft:entities/{resource_name}");
-            if let Some(loot_table) = pumpkin_data::loot_table::get_loot_table(&key) {
-                let pos = self.entity.block_pos.load();
-                let seed: i64 = rand::random();
-                for stack in crate::world::loot::generate_loot_with_context(
-                    loot_table,
-                    seed,
-                    &crate::world::loot::LootContextParameters {
-                        world: Some(&world),
-                        ..Default::default()
-                    },
-                ) {
-                    world.drop_stack(&pos, stack);
-                }
-            }
-        }
-    }
-
-    pub fn damage_with_context(&self, amount: f32, source: Option<&dyn EntityBase>) -> bool {
-        if !self.entity.is_alive() {
-            return true;
-        }
-        let world = self.entity.world.load_full();
-        if !self.damage_event_allows(amount, source) {
-            return false;
-        }
-        if !self.is_alive_in(&world) {
-            // A removed vehicle absorbed the hit. Returning false would deflect the arrow.
-            return self.entity.is_removed();
-        }
-        // This legacy entry point only receives the direct source. The entity
-        // implementations also check the damage type and resolve projectile owners.
-        let cause = source;
-        let destroys = self.hurt(amount, cause, false);
-        if destroys {
-            if !self.is_alive_in(&world)
-                || !self.destroy_event_allows(source)
-                || !self.is_alive_in(&world)
-            {
-                return self.entity.is_removed();
-            }
-            self.kill_and_drop_self();
-        } else if creative_attacker(cause) {
-            return (self.is_alive_in(&world) && self.discard(&world, source))
-                || self.entity.is_removed();
-        }
-        true
-    }
-
     /// Fires `VehicleDamageEvent`, `false` when a plugin cancelled the hit.
     pub fn damage_event_allows(&self, amount: f32, source: Option<&dyn EntityBase>) -> bool {
         let attacker_id = source.map(|s| s.get_entity().entity_id);

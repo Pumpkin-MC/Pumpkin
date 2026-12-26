@@ -1328,7 +1328,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         self.root_vehicle_id() == other.root_vehicle_id()
     }
 
-    /// Vanilla `getDismountLocationForPassenger`.
+    /// The exit for `passenger`, or `None` once `still_current` no longer holds.
     fn vehicle_dismount_position(
         &self,
         passenger: &dyn EntityBase,
@@ -1337,6 +1337,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         still_current().then(|| self.dismount_location_for_passenger(passenger))
     }
 
+    /// Vanilla `getDismountLocationForPassenger`.
     fn dismount_location_for_passenger(&self, _passenger: &dyn EntityBase) -> Vector3<f64> {
         dismount_helper::vehicle_top(self.get_entity())
     }

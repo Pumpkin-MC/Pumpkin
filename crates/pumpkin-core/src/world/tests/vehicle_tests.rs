@@ -1164,30 +1164,22 @@ impl EventRwHandler<VehicleDamageEvent> for RemoveOnDamage {
 async fn boat_hit_is_consumed_when_a_damage_listener_removes_the_boat() -> TestResult {
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;
-    let mut consumed = Vec::new();
-    for legacy in [false, true] {
-        let boat = Arc::new(BoatEntity::new(Entity::new(
-            world.clone(),
-            CENTER,
-            &EntityType::OAK_BOAT,
-        )));
-        assert!(world.spawn_entity(boat.clone()));
-        server
-            .plugin_manager
-            .register_blocking::<VehicleDamageEvent, _>(
-                Arc::new(RemoveOnDamage(boat.clone())),
-                EventPriority::Normal,
-                None,
-            );
-        consumed.push(if legacy {
-            boat.vehicle.damage_with_context(5.0, None)
-        } else {
-            boat.damage(boat.as_ref(), 5.0, DamageType::GENERIC)
-        });
-        assert!(boat.get_entity().is_removed());
-        assert_eq!(boat.vehicle.get_hurt_time(), 0);
-    }
-    assert_eq!(consumed, [true, true]);
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    assert!(world.spawn_entity(boat.clone()));
+    server
+        .plugin_manager
+        .register_blocking::<VehicleDamageEvent, _>(
+            Arc::new(RemoveOnDamage(boat.clone())),
+            EventPriority::Normal,
+            None,
+        );
+    assert!(boat.damage(boat.as_ref(), 5.0, DamageType::GENERIC));
+    assert!(boat.get_entity().is_removed());
+    assert_eq!(boat.vehicle.get_hurt_time(), 0);
     world.level.shutdown().await;
     Ok(())
 }
@@ -1258,22 +1250,17 @@ async fn vehicle_hit_is_consumed_after_damage_game_event_removes_vehicle() -> Te
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;
     activate_origin_chunk(&world);
-    let boat = || {
+    let vehicles: [Arc<dyn EntityBase>; 2] = [
         Arc::new(BoatEntity::new(Entity::new(
             world.clone(),
             CENTER,
             &EntityType::OAK_BOAT,
-        )))
-    };
-    let legacy = boat();
-    let vehicles: [Arc<dyn EntityBase>; 3] = [
-        boat(),
+        ))),
         Arc::new(AbstractMinecart::new(
             world.clone(),
             CENTER,
             MinecartType::Rideable,
         )),
-        legacy.clone(),
     ];
     for vehicle in vehicles {
         assert!(world.spawn_entity(vehicle.clone()));
@@ -1284,11 +1271,7 @@ async fn vehicle_hit_is_consumed_after_damage_game_event_removes_vehicle() -> Te
                 EventPriority::Normal,
                 None,
             );
-        let absorbed = if vehicle.get_entity().entity_id == legacy.get_entity().entity_id {
-            legacy.vehicle.damage_with_context(5.0, None)
-        } else {
-            vehicle.damage(vehicle.as_ref(), 5.0, DamageType::GENERIC)
-        };
+        let absorbed = vehicle.damage(vehicle.as_ref(), 5.0, DamageType::GENERIC);
         assert!(vehicle.get_entity().is_removed());
         assert!(absorbed);
     }

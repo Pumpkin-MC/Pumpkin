@@ -369,15 +369,6 @@ fn ceiling_from(world: &World, pos: BlockPos, blocks: i32) -> f64 {
 /// `forward` motion, else on top in the first pose that fits under the ceiling.
 ///
 /// A diagonal spot can be past a wall (MC-265604).
-pub fn minecart_dismount_location(
-    vehicle: &Entity,
-    forward: BlockDirection,
-    passenger: &dyn EntityBase,
-) -> Vector3<f64> {
-    try_minecart_dismount_location(vehicle, forward, passenger, &|| true)
-        .unwrap_or_else(|| vehicle_top(vehicle))
-}
-
 pub(super) fn try_minecart_dismount_location(
     vehicle: &Entity,
     forward: BlockDirection,
@@ -443,10 +434,6 @@ pub(super) fn try_minecart_dismount_location(
 
 /// Vanilla `AbstractBoat.getDismountLocationForPassenger`: beside the boat towards where the
 /// passenger looks, unless that is over water.
-pub fn boat_dismount_location(vehicle: &Entity, passenger: &dyn EntityBase) -> Vector3<f64> {
-    try_boat_dismount_location(vehicle, passenger, &|| true).unwrap_or_else(|| vehicle_top(vehicle))
-}
-
 pub(super) fn try_boat_dismount_location(
     vehicle: &Entity,
     passenger: &dyn EntityBase,
