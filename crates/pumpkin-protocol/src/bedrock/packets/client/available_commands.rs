@@ -49,7 +49,7 @@ pub struct EnumData {
 #[derive(PacketWrite)]
 pub struct ChainedSubcommandData {
     /// Name of the chained subcommand.
-    #[serial(max_length = 1000)]
+    #[serial(max_length = 512)]
     pub name: String,
     /// Value and type relationships for this subcommand.
     #[serial(max_items = 32)]
@@ -73,10 +73,10 @@ pub struct ChainedSubcommandRelationship {
 #[derive(PacketWrite)]
 pub struct CommandData {
     /// Canonical command name (without leading slash).
-    #[serial(max_length = 1000)]
+    #[serial(max_length = 512)]
     pub name: String,
     /// Human-readable description displayed in command help.
-    #[serial(max_length = 1000)]
+    #[serial(max_length = 512)]
     pub description: String,
     /// Command behavior flags.
     pub flags: u16,

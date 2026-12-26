@@ -57,8 +57,6 @@ pub mod start_game;
 pub mod stonecutter_set_recipe;
 pub mod take_item_actor;
 pub mod transfer;
-// Not on master yet.
-// pub mod trim_data;
 pub mod update_abilities;
 pub mod update_attributes;
 pub mod update_block;
@@ -123,7 +121,6 @@ pub use start_game::*;
 pub use stonecutter_set_recipe::*;
 pub use take_item_actor::*;
 pub use transfer::*;
-// pub use trim_data::*;
 pub use update_abilities::*;
 pub use update_attributes::*;
 pub use update_block::*;

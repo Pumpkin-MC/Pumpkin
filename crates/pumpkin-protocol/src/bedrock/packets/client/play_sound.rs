@@ -1,6 +1,6 @@
 // Last verified for v2259
 
-// use pumpkin_macros::packet;
+use pumpkin_macros::packet;
 use pumpkin_util::math::position::BlockPos;
 
 use crate::{
@@ -13,8 +13,7 @@ use crate::{
 ///
 /// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/play-sound-packet/>
 #[derive(Clone, Debug, PartialEq, PacketWrite)]
-// Not a packet on master yet, only the sound of `CPlayAudioContent`.
-// #[packet(86)]
+#[packet(86)]
 pub struct CPlaySound {
     pub name: String,
     pub position: BlockPos,
