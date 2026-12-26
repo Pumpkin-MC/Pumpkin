@@ -3,11 +3,7 @@
 //!
 //! See vanilla `EnderDragonFight` and `DragonRespawnStage`.
 
-use crate::entity::{
-    ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag},
-    player::advancement::trigger::AdvancementTrigger,
-};
-use crate::world::generation_cache::WorldGenerationCache;
+use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use pumpkin_data::fluid::Fluid;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
@@ -39,6 +35,7 @@ use crate::entity::{
 use crate::world::{
     World,
     bossbar::{Bossbar, BossbarColor, BossbarDivisions, BossbarFlags},
+    generation_cache::WorldGenerationCache,
 };
 
 // ── Constants (match vanilla exactly) ────────────────────────────────────────
@@ -990,15 +987,16 @@ impl DragonFight {
             return false;
         }
         let players = lock().bossbar_players.clone();
+        let dragon = world.get_entity_by_uuid(uuid);
         for player in world
             .players
             .load()
             .iter()
             .filter(|p| players.contains(&p.gameprofile.id))
         {
-            player.trigger_advancement(AdvancementTrigger::SummonedEntity {
-                entity_type: format!("minecraft:{}", EntityType::ENDER_DRAGON.resource_name),
-            });
+            if let Some(dragon) = &dragon {
+                player.trigger_summoned_entity(dragon.as_ref());
+            }
         }
         true
     }

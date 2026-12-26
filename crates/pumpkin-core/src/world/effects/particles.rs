@@ -168,6 +168,6 @@ impl World {
             (particle.to_id() as i32).into(),
             &[],
         );
-        self.broadcast_packet_all(&packet);
+        self.broadcast_particle_in_range(&packet);
     }
 }

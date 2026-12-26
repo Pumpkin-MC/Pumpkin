@@ -162,6 +162,15 @@ impl Packets {
                                 .collect();
                             collect_fields(&fields, &self.types)
                         }
+                        Fields::Named(fields) if s.ident == "CRecipeBookAdd" => {
+                            let fields = fields
+                                .named
+                                .iter()
+                                .filter(|f| f.ident.as_ref().is_some_and(|i| i != "keys"))
+                                .cloned()
+                                .collect();
+                            collect_fields(&fields, &self.types)
+                        }
                         Fields::Named(fields) => collect_fields(&fields.named, &self.types),
                         _ => Vec::new(),
                     };

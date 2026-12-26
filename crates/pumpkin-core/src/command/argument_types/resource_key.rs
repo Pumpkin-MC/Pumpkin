@@ -6,11 +6,13 @@ use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::string_reader::StringReader;
 use crate::command::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
-use pumpkin_data::{Advancement, translation};
+use pumpkin_data::advancement_definition::AdvancementDefinition as Advancement;
+use pumpkin_data::translation;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::resource::ResourceKey;
 use pumpkin_util::text::TextComponent;
 use std::string::ToString;
+use std::sync::Arc;
 
 pub static ADVANCEMENT_REGISTRY: &Identifier = &Identifier::vanilla_static("advancement");
 pub static DIMENSION_REGISTRY: &Identifier = &Identifier::vanilla_static("dimension");
@@ -103,18 +105,22 @@ impl ResourceKeyArgument {
     pub fn get_advancement(
         context: &CommandContext,
         name: &str,
-    ) -> Result<&'static Advancement, CommandSyntaxError> {
+    ) -> Result<Arc<Advancement>, CommandSyntaxError> {
         let resource_key: &ResourceKey = Self::get_registry_key(
             context,
             name,
             ADVANCEMENT_REGISTRY,
             &ERROR_INVALID_ADVANCEMENT,
         )?;
-        Advancement::from_name(resource_key.identifier.path()).ok_or_else(|| {
-            ERROR_INVALID_ADVANCEMENT.create_without_context(TextComponent::text(
-                resource_key.identifier.path().to_string(),
-            ))
-        })
+        context
+            .server()
+            .advancement_manager
+            .get(&resource_key.identifier)
+            .ok_or_else(|| {
+                ERROR_INVALID_ADVANCEMENT.create_without_context(TextComponent::text(
+                    resource_key.identifier.to_string(),
+                ))
+            })
     }
 
     /// Returns a [`CommandContext`]'s parsed resource key argument as a [`Biome`](pumpkin_data::biome::Biome).

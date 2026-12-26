@@ -5,7 +5,6 @@ use crossbeam::atomic::AtomicCell;
 
 use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::entity::item::ItemEntity;
-use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::projectile::owner::ProjectileOwner;
 use crate::entity::projectile::{
     ProjectileHit, get_hit_result_on_move_vector, hit_target_or_deflect_self, update_rotation,
@@ -152,9 +151,14 @@ impl FishingBobberEntity {
 
         let damage = if hooked_id != 0 {
             if let Some(hooked) = world.get_entity_by_id(hooked_id) {
-                let Some(damage) =
-                    self.reel_in_hooked_entity(&world, player, hooked.as_ref(), hand, on_ground)
-                else {
+                let Some(damage) = self.reel_in_hooked_entity(
+                    &world,
+                    player,
+                    rod,
+                    hooked.as_ref(),
+                    hand,
+                    on_ground,
+                ) else {
                     return 0;
                 };
                 damage
@@ -204,6 +208,7 @@ impl FishingBobberEntity {
         &self,
         world: &World,
         player: &Player,
+        rod: &ItemStack,
         hooked: &dyn EntityBase,
         hand: Hand,
         on_ground: bool,
@@ -226,14 +231,7 @@ impl FishingBobberEntity {
         if !hooked.is_client_authoritative() {
             hooked.get_entity().add_velocity(delta * 0.1);
         }
-        if let Some(item) = hooked.get_item_entity() {
-            let caught = item
-                .get_item_stack()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .item;
-            Self::trigger_fished_item(player, caught);
-        }
+        player.trigger_fishing_catch(rod, hooked.as_ref(), &[]);
         world.send_entity_status(
             &self.entity,
             EntityStatus::FishingRodReelIn,
@@ -245,12 +243,6 @@ impl FishingBobberEntity {
             5
         };
         Some(if on_ground { 2 } else { damage })
-    }
-
-    fn trigger_fished_item(player: &Player, item: &Item) {
-        player.trigger_advancement(AdvancementTrigger::FishedItem {
-            item_id: format!("minecraft:{}", item.registry_key),
-        });
     }
 
     fn reel_in_caught_fish(
@@ -304,9 +296,8 @@ impl FishingBobberEntity {
         if on_ground && !self.fire_in_ground(world, hand) {
             return None;
         }
-        for (_, item_stack, _) in &catches {
-            Self::trigger_fished_item(player, item_stack.item);
-        }
+        let caught_items: Vec<_> = catches.iter().map(|(_, stack, _)| stack.clone()).collect();
+        player.trigger_fishing_catch(rod, self, &caught_items);
 
         let player_pos = player.get_entity().pos.load();
         for (item_entity_base, item_stack, exp_to_drop) in catches {
@@ -944,7 +935,6 @@ mod tests {
     use crate::plugin::{BoxFuture, EventRwHandler};
     use pumpkin_data::data_component_impl::DamageImpl;
     use pumpkin_data::dimension::Dimension;
-    use pumpkin_data::item::Item;
     use pumpkin_data::item_stack::ItemStack;
 
     struct CaughtFishCanceller;

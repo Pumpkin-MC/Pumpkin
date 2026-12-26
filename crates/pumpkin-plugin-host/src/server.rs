@@ -971,13 +971,17 @@ impl Server {
     /// Returns detailed information about an advancement by its ID (e.g., `"minecraft:story/mine_stone"` or `"story/mine_stone"`).
     #[must_use]
     pub fn get_advancement(&self, id: &str) -> Option<AdvancementInfo> {
-        crate::advancement::find_advancement(id).map(Into::into)
+        crate::advancement::find_advancement(&self.0, id)
+            .as_deref()
+            .map(Into::into)
     }
 
     /// Returns a list of all registered advancement IDs on the server.
     #[must_use]
     pub fn get_all_advancement_ids(&self) -> Vec<String> {
-        pumpkin_data::Advancement::get_identifier_list()
+        self.0
+            .advancement_manager
+            .get_advancements()
             .iter()
             .map(ToString::to_string)
             .collect()

@@ -6,7 +6,6 @@ use pumpkin_protocol::java::client::play::CMoveVehicle;
 const MOVED_TOO_QUICKLY_VEHICLE_THRESHOLD_SQ: f64 = 100.0;
 
 impl JavaClient {
-    #[expect(clippy::too_many_lines)]
     pub fn handle_move_vehicle(
         &self,
         player: &Arc<Player>,
@@ -89,33 +88,6 @@ impl JavaClient {
 
         let world = player.world();
         self.update_vehicle_floating(server, &world, vehicle.as_ref());
-
-        let vehicle_pos = pos.to_block_pos();
-        let check_below = BlockPos::new(vehicle_pos.0.x, vehicle_pos.0.y - 1, vehicle_pos.0.z);
-        let in_lava = world.get_block(&vehicle_pos) == &pumpkin_data::Block::LAVA
-            || world.get_block(&check_below) == &pumpkin_data::Block::LAVA;
-
-        if in_lava {
-            let start_pos = player.entered_lava_pos.load().unwrap_or(pos);
-            if player.entered_lava_pos.load().is_none() {
-                player.entered_lava_pos.store(Some(pos));
-            }
-            let dx = pos.x - start_pos.x;
-            let dz = pos.z - start_pos.z;
-            let distance_horizontal = dx.hypot(dz);
-            player.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::RideEntityInLava {
-                    distance_horizontal,
-                    dimension: world.dimension.minecraft_name.to_string(),
-                    vehicle_type: Some(format!(
-                        "minecraft:{}",
-                        vehicle_entity.entity_type.resource_name
-                    )),
-                },
-            );
-        } else {
-            player.entered_lava_pos.store(None);
-        }
 
         crate::entity::position_riders(vehicle.as_ref());
         let new_pos = entity.pos.load();

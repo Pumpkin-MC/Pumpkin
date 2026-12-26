@@ -47,7 +47,6 @@ use crate::entity::mob::cube_mob::{
 };
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
 use crate::entity::mob::{Mob, MobEntity};
-use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::projectile::arrow::ArrowEntity;
 use crate::entity::shearable::Shearable;
 use crate::entity::tnt::TNTEntity;
@@ -936,20 +935,23 @@ impl Mob for SulfurCubeEntity {
             return;
         }
         let living = &self.mob_entity.living_entity;
-        let Some(taken) = living.pick_up_from(item, 1, |ground| {
-            // Event already dispatched, a concurrent insert may have filled BODY.
-            if self.has_body_item() {
-                return ItemStack::EMPTY.clone();
-            }
-            ground.split(1)
-        }) else {
-            return;
-        };
-        // TODO vanilla `SulfurCube.pickUpItem`: onItemPickup, setItemSlot(BODY, split(1)), absorb sound,
-        // setGuaranteedDrop, take. Pickup animation is after the body item is set.
-        self.mob_entity
-            .set_item_slot_and_drop_when_killed(&EquipmentSlot::BODY, taken);
-        self.play_sound(Sound::EntitySulfurCubeAbsorb);
+        living.pick_up_from(
+            item,
+            1,
+            |ground| {
+                // A concurrent insert may have filled BODY during the pickup event.
+                if self.has_body_item() {
+                    return ItemStack::EMPTY.clone();
+                }
+                ground.split(1)
+            },
+            |taken, original| {
+                living.on_item_pickup(item, original);
+                self.mob_entity
+                    .set_item_slot_and_drop_when_killed(&EquipmentSlot::BODY, taken);
+                self.play_sound(Sound::EntitySulfurCubeAbsorb);
+            },
+        );
     }
 
     fn can_use_slot(&self, slot: &EquipmentSlot) -> bool {
@@ -1177,10 +1179,11 @@ impl Mob for SulfurCubeEntity {
                 };
                 world.emit_game_event(GameEvent::Shear.name(), entity.pos.load());
                 let _ = player.damage_item_stack(item_stack, 1);
-                player.trigger_advancement(AdvancementTrigger::PlayerShearedEquipment {
-                    entity_type: "minecraft:sulfur_cube".to_string(),
-                    item_id: format!("minecraft:{}", sheared_item.item.registry_key),
-                });
+                player.trigger_entity_item_event(
+                    "minecraft:player_sheared_equipment",
+                    self,
+                    &sheared_item,
+                );
                 return true;
             }
 

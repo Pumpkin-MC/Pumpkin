@@ -75,6 +75,11 @@ pub trait BlockBehaviour: Send + Sync {
 
     fn on_projectile_hit(&self, _args: OnProjectileHitArgs<'_>) {}
 
+    /// Handles a projectile collision with the face returned by the raycast.
+    fn on_projectile_hit_face(&self, args: OnProjectileHitArgs<'_>, _face: BlockDirection) {
+        self.on_projectile_hit(args);
+    }
+
     /// Called when an entity is standing on / walking over the top face of this block.
     fn on_entity_step(&self, _args: OnEntityStepArgs<'_>) {}
 

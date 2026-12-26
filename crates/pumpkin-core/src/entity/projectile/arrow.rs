@@ -1,13 +1,11 @@
 use crate::block::blocks::bubble_column;
 use crate::enchantment::EnchantmentHelper;
 use crate::entity::MoverType;
-use crate::entity::player::advancement::predicate::KilledArrowVictim;
-use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::projectile::owner::ProjectileOwner;
 use crossbeam::atomic::AtomicCell;
 use std::sync::Arc;
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
 
 use crate::entity::projectile::ProjectileHit;
 use crate::entity::projectile::abstract_arrow::{self, AbstractArrow, ArrowFlight};
@@ -61,6 +59,11 @@ impl ArrowPickup {
     }
 }
 
+type PiercedVictim = (
+    Arc<dyn EntityBase>,
+    Option<crate::world::loot::EntityPredicateSnapshot>,
+);
+
 pub struct ArrowEntity {
     pub entity: Entity,
     pub owner: ProjectileOwner,
@@ -71,6 +74,7 @@ pub struct ArrowEntity {
     pub pierce_level: AtomicU8,
     pub flight: ArrowFlight,
     pub weapon: RwLock<Option<ItemStack>>,
+    pierced_and_killed: Mutex<Option<Vec<PiercedVictim>>>,
     pub sound_event: AtomicCell<Sound>,
     /// Remaining ticks of Glowing applied by a spectral arrow (`Duration` in NBT).
     pub duration: AtomicI32,
@@ -138,6 +142,7 @@ impl ArrowEntity {
             pierce_level: AtomicU8::new(0),
             flight: ArrowFlight::new(),
             weapon: RwLock::new(None),
+            pierced_and_killed: Mutex::new(None),
             sound_event: AtomicCell::new(Sound::EntityArrowHit),
             duration: AtomicI32::new(Self::DEFAULT_SPECTRAL_DURATION),
         }
@@ -813,12 +818,6 @@ impl ArrowEntity {
     fn on_hit_block(&self, pos: &BlockPos, hit_pos: Vector3<f64>, world_border: bool) {
         let entity = self.get_entity();
         let world = entity.world.load();
-        if !world_border
-            && world.get_block(pos) == &pumpkin_data::Block::TARGET
-            && let Some(player) = self.owner.get_player(&world)
-        {
-            player.trigger_advancement(AdvancementTrigger::Bullseye);
-        }
         if !world_border && let Some(weapon) = self.get_weapon_item() {
             let owner_player = self.owner.get_player(&world);
             EnchantmentHelper::on_hit_block(
@@ -835,6 +834,14 @@ impl ArrowEntity {
         self.set_critical(false);
         self.set_pierce_level(0);
         self.set_sound_event(Sound::EntityArrowHit);
+        if let Some(victims) = self
+            .pierced_and_killed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            victims.clear();
+        }
     }
 
     fn try_record_pierce(&self, pierce: u8, target_id: i32) -> bool {
@@ -851,35 +858,6 @@ impl ArrowEntity {
         }
         pierced.push(target_id);
         true
-    }
-
-    fn record_killed_by_arrow(
-        &self,
-        shooter: Option<Arc<Player>>,
-        pierce: u8,
-        dead_victim: Option<KilledArrowVictim>,
-        weapon: Option<ItemStack>,
-    ) {
-        let victims = if pierce > 0 {
-            let mut killed = self
-                .flight
-                .pierced_and_killed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(victim) = dead_victim {
-                killed.push(victim);
-            }
-            Some(killed.clone())
-        } else {
-            dead_victim.map(|victim| vec![victim])
-        };
-        if let (Some(victims), Some(shooter)) = (victims, shooter) {
-            shooter.trigger_advancement(AdvancementTrigger::KilledByArrow {
-                origin: shooter.position(),
-                victims,
-                fired_from_weapon: weapon,
-            });
-        }
     }
 
     fn handle_deflected_entity(&self, target: &dyn EntityBase, fire_ticks: i32) {
@@ -946,12 +924,7 @@ impl ArrowEntity {
         }
 
         let shooter = self.owner.get_player(&world);
-        // Capture equipment/mount/ground state before damage_with_context can drop loot on death.
-        let pre_hit_victim = target
-            .get_living_entity()
-            .filter(|_| shooter.is_some())
-            .map(|living| KilledArrowVictim::capture(target.as_ref(), living));
-
+        let victim_snapshot = crate::world::loot::EntityPredicateSnapshot::capture(target.as_ref());
         let hurt = target.damage_with_context(
             target.as_ref(),
             damage as f32,
@@ -984,8 +957,30 @@ impl ArrowEntity {
                     shooter
                         .try_send_client_packet(&CGameEvent::new(GameEvent::ArrowHitPlayer, 0.0));
                 }
-                let dead_victim = pre_hit_victim.filter(|_| !living.is_alive());
-                self.record_killed_by_arrow(shooter, pierce, dead_victim, weapon);
+            }
+            let killed = !target.get_entity().is_alive()
+                || target
+                    .get_living_entity()
+                    .is_some_and(|living| !living.is_alive());
+            if let Some(player) = owner.as_deref().and_then(EntityBase::get_player) {
+                let weapon = self.get_weapon_item();
+                let mut pierced = self
+                    .pierced_and_killed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if pierced.is_some() || pierce > 0 {
+                    let victims = pierced.get_or_insert_with(Vec::new);
+                    if killed {
+                        victims.push((target.clone(), victim_snapshot));
+                    }
+                    let victims = victims.clone();
+                    drop(pierced);
+                    player.trigger_arrow_kills(&victims, weapon.as_ref());
+                } else if killed {
+                    drop(pierced);
+                    player
+                        .trigger_arrow_kills(&[(target.clone(), victim_snapshot)], weapon.as_ref());
+                }
             }
             self.play_entity_sound(
                 self.get_sound_event(),

@@ -13,7 +13,6 @@ use crate::command::string_reader::StringReader;
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::world::World;
-use pumpkin_data::Advancement;
 use pumpkin_data::entity::EntityType;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -623,9 +622,15 @@ impl EntitySelectorPredicate {
                 let Some(player) = entity.get_player() else {
                     return false;
                 };
+                let Some(server) = player.world().server.upgrade() else {
+                    return false;
+                };
                 for (adv_id, expected_done) in advancements_map {
-                    if let Some(advancement) = Advancement::from_name(adv_id) {
-                        let is_done = player.has_advancement(advancement);
+                    let advancement = pumpkin_util::identifier::Identifier::parse(adv_id)
+                        .ok()
+                        .and_then(|id| server.advancement_manager.get(&id));
+                    if let Some(advancement) = advancement {
+                        let is_done = player.has_advancement(&advancement);
                         if is_done != *expected_done {
                             return false;
                         }

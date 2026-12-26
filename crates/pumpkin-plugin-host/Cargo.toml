@@ -29,5 +29,8 @@ tracing.workspace = true
 tracing-serde-structured.workspace = true
 uuid.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

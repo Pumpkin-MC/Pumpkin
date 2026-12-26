@@ -25,7 +25,7 @@ pub fn load_test_functions<S: std::hash::BuildHasher>(
 
 const MAX_COMMAND_LENGTH: usize = 2_000_000;
 
-fn parse_function_content(content: &str) -> Result<Vec<String>, String> {
+pub(super) fn parse_function_content(content: &str) -> Result<Vec<String>, String> {
     let mut commands = Vec::new();
     let mut pending = String::new();
     let mut pending_utf16_len: usize = 0;

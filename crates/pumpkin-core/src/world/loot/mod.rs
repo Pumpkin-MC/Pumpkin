@@ -17,18 +17,60 @@ use pumpkin_util::random::{RandomImpl, xoroshiro128::Xoroshiro};
 mod generation;
 mod predicates;
 
+#[derive(Clone)]
+pub struct EntityPredicateSnapshot {
+    pub entity_id: i32,
+    pub position: pumpkin_util::math::vector3::Vector3<f64>,
+    pub equipment: pumpkin_inventory::entity_equipment::EntityEquipment,
+}
+
+impl EntityPredicateSnapshot {
+    pub(crate) fn capture(entity: &dyn EntityBase) -> Option<Self> {
+        use pumpkin_data::data_component_impl::EquipmentSlot;
+
+        let living = entity.get_living_entity()?;
+        let mut equipment = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        equipment.put(&EquipmentSlot::MAIN_HAND, living.held_item(entity));
+        equipment.put(&EquipmentSlot::OFF_HAND, living.off_hand_item(entity));
+        Some(Self {
+            entity_id: entity.get_entity().entity_id,
+            position: entity.get_entity().pos.load(),
+            equipment,
+        })
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct LootContextParameters<'a> {
+    pub block_entity: Option<&'a dyn crate::block::entities::BlockEntity>,
+    pub entity_snapshot: Option<&'a EntityPredicateSnapshot>,
     pub world: Option<&'a World>,
+    pub predicates: Option<
+        &'a std::collections::HashMap<
+            String,
+            pumpkin_data::advancement_condition::ContextPredicate,
+        >,
+    >,
+    pub predicate_depth: usize,
+    /// Pins named table lookups to the generation that supplied the root table.
+    pub loot_tables:
+        Option<&'a std::collections::HashMap<String, std::sync::Arc<DynamicLootTable>>>,
     pub explosion_radius: Option<f32>,
     pub block_state: Option<&'static BlockState>,
     pub killed_by_player: Option<bool>,
     pub luck: f32,
     pub this_entity: Option<&'a dyn EntityBase>,
+    pub attacking_player: Option<&'a dyn EntityBase>,
+    pub target_entity: Option<&'a dyn EntityBase>,
+    pub interacting_entity: Option<&'a dyn EntityBase>,
     pub killer_entity: Option<&'a dyn EntityBase>,
     pub direct_killer_entity: Option<&'a dyn EntityBase>,
     pub position: Option<pumpkin_util::math::vector3::Vector3<f64>>,
-    pub world_time: u64,
+    pub world_time: Option<u64>,
     pub damage_type: Option<DamageType>,
     pub tool: Option<ItemStack>,
     pub is_raining: Option<bool>,
@@ -39,6 +81,8 @@ pub struct LootContextParameters<'a> {
     pub direct_attacker_weapon: Option<ItemStack>,
     pub enchantment_level: Option<i32>,
     pub enchantment_active: Option<bool>,
+    pub clock_times:
+        Option<&'a std::collections::HashMap<pumpkin_util::identifier::Identifier, i64>>,
 }
 
 fn enchantment_level_chance(
@@ -126,18 +170,26 @@ fn weather_matches(
         params
             .is_raining
             .or_else(|| params.world.map(World::is_raining))
-            .unwrap_or(false)
-            == value
+            == Some(value)
     }) && thundering.is_none_or(|value| {
         params
             .is_thundering
             .or_else(|| params.world.map(World::is_thunderstorm))
-            .unwrap_or(false)
-            == value
+            == Some(value)
     })
 }
 
-fn check_dynamic_condition(
+pub(crate) fn context_world_time(params: &LootContextParameters<'_>) -> Option<u64> {
+    params
+        .world_time
+        .or_else(|| params.world.map(|world| world.get_time_of_day() as u64))
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one match arm per dynamic loot condition kind"
+)]
+pub(crate) fn check_dynamic_condition(
     cond: &DynamicLootCondition,
     has_silk_touch: bool,
     has_shears: bool,
@@ -145,6 +197,15 @@ fn check_dynamic_condition(
     rng: &mut impl RandomImpl,
 ) -> bool {
     match cond {
+        DynamicLootCondition::Context(value) => {
+            pumpkin_data::advancement_condition::ContextPredicate::compile(value).is_some_and(
+                |predicate| {
+                    crate::entity::predicate::execution::matches_loot_context_with_rng(
+                        &predicate, params, rng,
+                    )
+                },
+            )
+        }
         DynamicLootCondition::None => true,
         DynamicLootCondition::Never => false,
         DynamicLootCondition::LocationCheck { offset, predicate } => {
@@ -178,7 +239,10 @@ fn check_dynamic_condition(
         DynamicLootCondition::RandomChanceWithEnchantmentLevel {
             base,
             per_level_above_first,
-        } => rng.next_f32() < enchantment_level_chance(*base, *per_level_above_first, params),
+        } => {
+            params.enchantment_level.is_some()
+                && rng.next_f32() < enchantment_level_chance(*base, *per_level_above_first, params)
+        }
         DynamicLootCondition::RandomChanceWithEnchantedBonus {
             enchantment,
             unenchanted_chance,
@@ -235,10 +299,14 @@ fn check_dynamic_condition(
         DynamicLootCondition::ValueCheck { value, range } => {
             predicates::matches_value(*value, range, params, rng)
         }
-        DynamicLootCondition::Reference(name) => evaluate_predicate(name, params),
+        DynamicLootCondition::Reference(name) => evaluate_predicate_with_rng(name, params, rng),
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one match arm per loot condition kind"
+)]
 fn check_condition(
     cond: LootCondition,
     has_silk_touch: bool,
@@ -247,6 +315,15 @@ fn check_condition(
     rng: &mut impl RandomImpl,
 ) -> bool {
     match cond {
+        LootCondition::Context(value) => {
+            pumpkin_data::advancement_condition::ContextPredicate::compile(value).is_some_and(
+                |predicate| {
+                    crate::entity::predicate::execution::matches_loot_context_with_rng(
+                        &predicate, params, rng,
+                    )
+                },
+            )
+        }
         LootCondition::None => true,
         LootCondition::Never => false,
         LootCondition::LocationCheck { offset, predicate } => {
@@ -283,7 +360,10 @@ fn check_condition(
         LootCondition::RandomChanceWithEnchantmentLevel {
             base,
             per_level_above_first,
-        } => rng.next_f32() < enchantment_level_chance(base, per_level_above_first, params),
+        } => {
+            params.enchantment_level.is_some()
+                && rng.next_f32() < enchantment_level_chance(base, per_level_above_first, params)
+        }
         LootCondition::RandomChanceWithEnchantedBonus {
             enchantment,
             unenchanted_chance,
@@ -337,7 +417,7 @@ fn check_condition(
         LootCondition::ValueCheck { value, range } => {
             predicates::matches_value(value, range, params, rng)
         }
-        LootCondition::Reference(name) => evaluate_predicate(name, params),
+        LootCondition::Reference(name) => evaluate_predicate_with_rng(name, params, rng),
     }
 }
 
@@ -426,6 +506,16 @@ pub fn generate_dynamic_loot_with_context(
 pub enum LootTableHandle {
     Static(&'static LootTable),
     Dynamic(std::sync::Arc<DynamicLootTable>),
+    Snapshot {
+        table: std::sync::Arc<DynamicLootTable>,
+        tables: std::sync::Arc<std::collections::HashMap<String, std::sync::Arc<DynamicLootTable>>>,
+        predicates: std::sync::Arc<
+            std::collections::HashMap<
+                String,
+                pumpkin_data::advancement_condition::ContextPredicate,
+            >,
+        >,
+    },
 }
 
 impl From<&'static LootTable> for LootTableHandle {
@@ -460,55 +550,79 @@ impl LootTableHandle {
         rng: &mut impl RandomImpl,
         params: &LootContextParameters,
     ) -> Vec<ItemStack> {
+        let bound = match self {
+            Self::Snapshot {
+                tables, predicates, ..
+            } => Some(LootContextParameters {
+                loot_tables: Some(tables),
+                predicates: params.predicates.or(Some(predicates)),
+                ..params.clone()
+            }),
+            Self::Static(_) | Self::Dynamic(_) => None,
+        };
+        let params = bound.as_ref().unwrap_or(params);
         let table = match self {
             Self::Static(table) => generation::Table::Static(table),
-            Self::Dynamic(table) => generation::Table::Dynamic(table),
+            Self::Dynamic(table) | Self::Snapshot { table, .. } => {
+                generation::Table::Dynamic(table)
+            }
         };
         generation::generate_with_random(table, rng, params)
     }
 }
 
-thread_local! {
-    static ACTIVE_PREDICATES: std::cell::RefCell<std::collections::HashSet<String>> =
-        std::cell::RefCell::new(std::collections::HashSet::new());
-}
-
-struct PredicateGuard(String);
-
-impl Drop for PredicateGuard {
-    fn drop(&mut self) {
-        ACTIVE_PREDICATES.with(|set| {
-            set.borrow_mut().remove(&self.0);
-        });
-    }
-}
-
 #[must_use]
 pub fn evaluate_predicate(predicate_name: &str, params: &LootContextParameters<'_>) -> bool {
-    let full_key = if predicate_name.contains(':') {
-        predicate_name.to_string()
-    } else {
-        format!("minecraft:{predicate_name}")
-    };
-    let inserted = ACTIVE_PREDICATES.with(|set| set.borrow_mut().insert(full_key.clone()));
-    if !inserted {
-        tracing::warn!("Recursive loot predicate evaluation detected for '{full_key}'");
+    let mut rng = Xoroshiro::from_seed(rand::random());
+    evaluate_predicate_with_rng(predicate_name, params, &mut rng)
+}
+
+pub(crate) fn evaluate_predicate_with_rng(
+    predicate_name: &str,
+    params: &LootContextParameters<'_>,
+    rng: &mut impl RandomImpl,
+) -> bool {
+    if params.predicate_depth >= 64 {
         return false;
     }
-    let _guard = PredicateGuard(full_key.clone());
-
-    if let Some(world) = params.world
-        && let Some(server) = world.server.upgrade()
-        && let Some(val) = server
-            .datapack_manager
-            .get_predicate(&full_key)
-            .or_else(|| server.datapack_manager.get_predicate(predicate_name))
-    {
-        return evaluate_predicate_value(&val, params);
+    let Ok(id) = pumpkin_util::identifier::Identifier::parse(predicate_name) else {
+        return false;
+    };
+    let key = id.to_string();
+    let snapshot = params
+        .predicates
+        .is_none()
+        .then(|| {
+            params
+                .world
+                .and_then(|world| world.server.upgrade())
+                .map(|server| server.datapack_manager.advancement_definitions.load_full())
+        })
+        .flatten();
+    let predicates = params.predicates.or_else(|| {
+        snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.predicates.as_ref())
+    });
+    let nested = LootContextParameters {
+        predicates,
+        predicate_depth: params.predicate_depth + 1,
+        ..params.clone()
+    };
+    if let Some(predicates) = predicates {
+        return predicates.get(&key).is_some_and(|predicate| {
+            crate::entity::predicate::execution::matches_loot_context_with_rng(
+                predicate, &nested, rng,
+            )
+        });
     }
-    pumpkin_data::loot_table::get_loot_predicate(&full_key)
-        .or_else(|| pumpkin_data::loot_table::get_loot_predicate(predicate_name))
-        .is_some_and(|val| evaluate_predicate_value(val, params))
+    pumpkin_data::loot_table::get_loot_predicate(&key)
+        .and_then(pumpkin_data::advancement_condition::ContextPredicate::compile)
+        .is_some_and(|predicate| {
+            crate::entity::predicate::execution::matches_loot_context_with_rng(
+                &predicate, &nested, rng,
+            )
+        })
 }
 
 #[must_use]
@@ -516,27 +630,46 @@ pub fn evaluate_predicate_value(
     value: &serde_json::Value,
     params: &LootContextParameters<'_>,
 ) -> bool {
-    pumpkin_util::loot_table::parser::parse_condition_with_predicates(value, &|name| {
-        pumpkin_data::loot_table::get_loot_predicate(name).cloned()
+    let snapshot = params
+        .predicates
+        .is_none()
+        .then(|| {
+            params
+                .world
+                .and_then(|world| world.server.upgrade())
+                .map(|server| server.datapack_manager.advancement_definitions.load_full())
+        })
+        .flatten();
+    evaluate_predicate_in_snapshot(value, params, snapshot.as_deref())
+}
+
+fn evaluate_predicate_in_snapshot(
+    value: &serde_json::Value,
+    params: &LootContextParameters<'_>,
+    snapshot: Option<&crate::data::datapack::resource_snapshot::ResourceSnapshot>,
+) -> bool {
+    let params = LootContextParameters {
+        predicates: params
+            .predicates
+            .or_else(|| snapshot.map(|snapshot| snapshot.predicates.as_ref())),
+        ..params.clone()
+    };
+    pumpkin_data::advancement_condition::ContextPredicate::compile(value).is_some_and(|predicate| {
+        predicate.validate_references(&|id| {
+            params.predicates.map_or_else(
+                || {
+                    pumpkin_data::loot_table::get_loot_predicate(&id.to_string())
+                        .and_then(pumpkin_data::advancement_condition::ContextPredicate::compile)
+                        .map(std::borrow::Cow::Owned)
+                },
+                |predicates| {
+                    predicates
+                        .get(&id.to_string())
+                        .map(std::borrow::Cow::Borrowed)
+                },
+            )
+        }) && crate::entity::predicate::execution::matches_loot_context(&predicate, &params)
     })
-    .map_or_else(
-        || {
-            value.is_object()
-                && params.this_entity.is_some()
-                && predicates::matches_entity(LootEntityTarget::This, value, params)
-        },
-        |cond| {
-            let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
-                tool.get_enchantment_level(&pumpkin_data::Enchantment::SILK_TOUCH) > 0
-            });
-            let has_shears = params
-                .tool
-                .as_ref()
-                .is_some_and(|tool| tool.item.id == pumpkin_data::item::Item::SHEARS.id);
-            let mut rng = Xoroshiro::from_seed(rand::random());
-            check_dynamic_condition(&cond, has_silk_touch, has_shears, params, &mut rng)
-        },
-    )
 }
 
 #[must_use]
@@ -560,6 +693,18 @@ pub fn generate_loot_from_handle(
     match handle {
         LootTableHandle::Static(table) => generate_loot_with_context(table, seed, params),
         LootTableHandle::Dynamic(table) => generate_dynamic_loot_with_context(table, seed, params),
+        LootTableHandle::Snapshot {
+            table,
+            tables,
+            predicates,
+        } => {
+            let bound = LootContextParameters {
+                loot_tables: Some(tables),
+                predicates: params.predicates.or(Some(predicates)),
+                ..params.clone()
+            };
+            generate_dynamic_loot_with_context(table, seed, &bound)
+        }
     }
 }
 
@@ -603,7 +748,9 @@ pub(crate) fn generate_loot_with_optional_seed(
     // All bundled tables declare their own ID as random_sequence.
     let sequence = match handle {
         LootTableHandle::Static(_) => Identifier::parse(key).ok(),
-        LootTableHandle::Dynamic(table) => table.random_sequence.clone(),
+        LootTableHandle::Dynamic(table) | LootTableHandle::Snapshot { table, .. } => {
+            table.random_sequence.clone()
+        }
     };
     if let Some(sequence) = sequence
         && let Some(server) = world.server.upgrade()
@@ -646,11 +793,11 @@ pub fn place_items_in_slots(slots: &mut [ItemStack], items_to_place: Vec<ItemSta
 /// chest lock held, then places into still-empty slots so concurrent inserts stay.
 // TODO vanilla `LootTable.fill` shuffles empty slots with the loot-context RNG after `getRandomItems`,
 // not a fresh generator from the same seed.
-pub fn unpack_loot_into_slots<const N: usize>(
+pub fn unpack_loot_into_slots<const N: usize, T: Into<Option<Vec<ItemStack>>>>(
     loot_table: &std::sync::Mutex<Option<String>>,
     seed: i64,
     items: &std::sync::RwLock<[ItemStack; N]>,
-    generate: impl FnOnce(String, i64) -> Vec<ItemStack>,
+    generate: impl FnOnce(String, i64) -> T,
 ) -> Option<String> {
     let key = {
         let mut loot = loot_table
@@ -658,7 +805,15 @@ pub fn unpack_loot_into_slots<const N: usize>(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         loot.take()?
     };
-    let generated = generate(key.clone(), seed);
+    let Some(generated) = generate(key.clone(), seed).into() else {
+        let mut loot = loot_table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if loot.is_none() {
+            *loot = Some(key);
+        }
+        return None;
+    };
     let mut slots = items
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

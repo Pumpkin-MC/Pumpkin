@@ -484,8 +484,43 @@ impl AdvancementRequirement {
         false
     }
 
+    /// Counts requirement groups with at least one completed criterion.
+    pub fn count(&self, predicate: impl Fn(&str) -> bool) -> usize {
+        self.requirements
+            .iter()
+            .filter(|group| Self::any_match(group, &predicate))
+            .count()
+    }
+
     pub fn names(&self) -> Vec<Arc<str>> {
         self.requirements.iter().flatten().cloned().collect()
     }
 }
 pub trait Criterion {}
+
+#[cfg(test)]
+mod requirement_tests {
+    use super::AdvancementRequirement;
+
+    #[test]
+    fn completion_and_count_follow_vanilla_groups() {
+        let requirements = AdvancementRequirement::from_const(&[&["a", "b"], &["c"]]);
+        for (completed, done, count) in [
+            (vec![], false, 0),
+            (vec!["a"], false, 1),
+            (vec!["a", "b"], false, 1),
+            (vec!["c"], false, 1),
+            (vec!["b", "c"], true, 2),
+            (vec!["a", "b", "c"], true, 2),
+        ] {
+            assert_eq!(requirements.test(|name| completed.contains(&name)), done);
+            assert_eq!(requirements.count(|name| completed.contains(&name)), count);
+        }
+        let empty = AdvancementRequirement::default();
+        assert!(!empty.test(|_| true));
+        assert_eq!(empty.count(|_| true), 0);
+        let empty_group = AdvancementRequirement::from_const(&[&[], &["a"]]);
+        assert!(!empty_group.test(|_| true));
+        assert_eq!(empty_group.count(|_| true), 1);
+    }
+}

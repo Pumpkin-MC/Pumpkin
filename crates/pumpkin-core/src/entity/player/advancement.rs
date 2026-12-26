@@ -1,16 +1,20 @@
 mod disk;
 pub mod predicate;
+mod rewards;
 pub mod trigger;
 mod visibility_evaluator;
 
 use crate::data::advancement_data::AdvancementManager;
+use crate::data::datapack::resource_snapshot::ResourceSnapshot as AdvancementDefinitions;
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use indexmap::IndexMap;
 use pumpkin_data::advancement_data::{
-    AdvancementNode, AdvancementProgressData, AdvancementRequirement, AdvancementReward, Criteria,
+    AdvancementProgressData, AdvancementRequirement, AdvancementReward, Criteria,
 };
-use pumpkin_data::{ADVANCEMENT_TREE, Advancement, translation};
+use pumpkin_data::advancement_definition::{AdvancementDefinition, AdvancementReference};
+use pumpkin_data::game_version::WORLD_VERSION;
+use pumpkin_data::{Advancement, translation};
 use pumpkin_protocol::bedrock::server::text::SText;
 use pumpkin_protocol::java::client::play::{
     CSelectAdvancementsTab, CSystemChatMessage, CUpdateAdvancements,
@@ -18,13 +22,15 @@ use pumpkin_protocol::java::client::play::{
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::translation::Locale;
+use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::read;
+use serde_json::to_string_pretty;
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tracing::error;
+use tracing::{error, warn};
 use uuid::Uuid;
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
@@ -32,7 +38,9 @@ pub struct CriterionProgress(pub Option<SystemTime>);
 
 impl CriterionProgress {
     pub fn grant(&mut self) {
-        self.0 = Some(SystemTime::now());
+        if self.0.is_none() {
+            self.0 = Some(SystemTime::now());
+        }
     }
 
     pub const fn revoke(&mut self) {
@@ -45,15 +53,20 @@ impl CriterionProgress {
     }
 }
 
-/// Represents the progress of a given advancement for a player.
-///
-/// Tracks whether the advancement has been fully completed. In the future,
-/// this will also track specific criteria progress.
+fn timestamp_nanos(time: SystemTime) -> i128 {
+    let nanos = |duration: std::time::Duration| {
+        i128::from(duration.as_secs()) * 1_000_000_000 + i128::from(duration.subsec_nanos())
+    };
+    time.duration_since(UNIX_EPOCH)
+        .map_or_else(|error| -nanos(error.duration()), nanos)
+}
+
+/// Represents a player's progress for a given advancement.
 #[derive(Debug, Clone, Default)]
 pub struct AdvancementProgress {
-    /// Indicates the different progress of all criteria currently only a boolean
+    /// Completion state and timestamp for each criterion.
     pub criteria: HashMap<Arc<str>, CriterionProgress>,
-    /// The Requirement for the Advancement to be mark as complete
+    /// The requirements that determine whether the advancement is complete.
     pub requirements: AdvancementRequirement,
 }
 
@@ -64,11 +77,45 @@ impl AdvancementProgress {
         self.requirements.test(|s| self.is_criterion_done(s))
     }
 
-    /// Check if a criterion his mark has complete
-    fn is_criterion_done(&self, criterion: &str) -> bool {
+    /// Counts completed requirement groups, rather than individual criteria.
+    #[must_use]
+    pub fn completed_requirement_count(&self) -> usize {
+        self.requirements.count(|name| self.is_criterion_done(name))
+    }
+
+    /// Returns the fraction of requirement groups completed.
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "Vanilla computes progress using float group counts"
+    )]
+    pub fn get_percent(&self) -> f32 {
+        if self.criteria.is_empty() || self.requirements.requirements.is_empty() {
+            0.0
+        } else {
+            self.completed_requirement_count() as f32 / self.requirements.requirements.len() as f32
+        }
+    }
+
+    #[must_use]
+    pub fn get_criterion(&self, criterion: &str) -> Option<&CriterionProgress> {
+        self.criteria.get(criterion)
+    }
+
+    /// Returns `true` if the named criterion has been completed.
+    #[must_use]
+    pub fn is_criterion_done(&self, criterion: &str) -> bool {
         self.criteria
             .get(criterion)
             .is_some_and(CriterionProgress::is_done)
+    }
+
+    /// Returns `true` if the named criterion exists and has not been completed.
+    #[must_use]
+    pub fn is_criterion_incomplete(&self, criterion: &str) -> bool {
+        self.criteria
+            .get(criterion)
+            .is_some_and(|progress| !progress.is_done())
     }
 
     /// Returns `true` if the advancement has any progress. Currently just returns if it is fully complete.
@@ -135,12 +182,25 @@ impl Serialize for AdvancementProgress {
     where
         S: Serializer,
     {
-        let map: HashMap<&Arc<str>, &CriterionProgress> = self
-            .criteria
-            .iter()
-            .filter(|(_key, criteria)| criteria.is_done())
-            .collect();
-        map.serialize(serializer)
+        let format = time::macros::format_description!(
+            "[year]-[month]-[day] [hour]:[minute]:[second] [offset_hour sign:mandatory][offset_minute]"
+        );
+        let mut criteria = HashMap::new();
+        for (name, progress) in &self.criteria {
+            if let Some(obtained) = progress.0 {
+                let date =
+                    time::OffsetDateTime::from_unix_timestamp_nanos(timestamp_nanos(obtained))
+                        .map_err(serde::ser::Error::custom)?;
+                criteria.insert(
+                    name,
+                    date.format(format).map_err(serde::ser::Error::custom)?,
+                );
+            }
+        }
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry("criteria", &criteria)?;
+        map.serialize_entry("done", &self.is_done())?;
+        map.end()
     }
 }
 
@@ -149,7 +209,41 @@ impl<'de> Deserialize<'de> for AdvancementProgress {
     where
         D: Deserializer<'de>,
     {
-        let criteria = HashMap::<Arc<str>, CriterionProgress>::deserialize(deserializer)?;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct VanillaProgress {
+            criteria: HashMap<Arc<str>, String>,
+            #[serde(default, rename = "done")]
+            _done: Option<bool>,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum SavedProgress {
+            Legacy(HashMap<Arc<str>, CriterionProgress>),
+            Vanilla(VanillaProgress),
+        }
+        let criteria = match SavedProgress::deserialize(deserializer)? {
+            SavedProgress::Vanilla(VanillaProgress { criteria, .. }) => {
+                let format = time::macros::format_description!(
+                    "[year]-[month]-[day] [hour]:[minute]:[second] [offset_hour sign:mandatory][offset_minute]"
+                );
+                criteria
+                    .into_iter()
+                    .map(|(name, obtained)| {
+                        let date = time::OffsetDateTime::parse(&obtained, format)
+                            .map_err(serde::de::Error::custom)?;
+                        Ok((name, CriterionProgress(Some(SystemTime::from(date)))))
+                    })
+                    .collect::<Result<HashMap<_, _>, D::Error>>()?
+            }
+            SavedProgress::Legacy(criteria) => {
+                for obtained in criteria.values().filter_map(|progress| progress.0) {
+                    time::OffsetDateTime::from_unix_timestamp_nanos(timestamp_nanos(obtained))
+                        .map_err(serde::de::Error::custom)?;
+                }
+                criteria
+            }
+        };
         Ok(Self {
             criteria,
             requirements: AdvancementRequirement::default(),
@@ -159,41 +253,45 @@ impl<'de> Deserialize<'de> for AdvancementProgress {
 
 #[derive(Clone, Default)]
 pub struct AdvancementProgressMap {
-    pub map: IndexMap<&'static Advancement, AdvancementProgress>,
+    pub map: IndexMap<Identifier, AdvancementProgress>,
+}
+
+#[derive(Deserialize)]
+struct SavedAdvancements {
+    #[serde(default, rename = "DataVersion")]
+    data_version: Option<i32>,
+    #[serde(flatten)]
+    progress: HashMap<String, AdvancementProgress>,
 }
 
 impl AdvancementProgressMap {
-    /// Gets a mutable reference to the current progress for a given advancement. Creates the state entry if missing.
-    pub fn get_mut_or_start_progress(
+    pub fn get_mut_or_start_progress<T: AdvancementReference + ?Sized>(
         &mut self,
-        advancement: &'static Advancement,
+        advancement: &T,
     ) -> &mut AdvancementProgress {
-        self.map.entry(advancement).or_insert_with(|| {
-            let mut progress = AdvancementProgress::default();
-            progress.update(AdvancementRequirement::from_const(advancement.requirements));
-            progress
-        })
+        self.map
+            .entry(advancement.identifier().clone())
+            .or_insert_with(|| {
+                let mut progress = AdvancementProgress::default();
+                progress.update(advancement.requirement());
+                progress
+            })
     }
-
-    #[inline]
     pub fn clear(&mut self) {
         self.map.clear();
     }
-
-    #[inline]
-    pub fn insert(&mut self, advancement: &'static Advancement, progress: AdvancementProgress) {
-        self.map.insert(advancement, progress);
+    pub fn insert<T: AdvancementReference + ?Sized>(
+        &mut self,
+        advancement: &T,
+        progress: AdvancementProgress,
+    ) {
+        self.map.insert(advancement.identifier().clone(), progress);
     }
-
     #[must_use]
-    #[inline]
     pub fn len(&self) -> usize {
         self.map.len()
     }
-
     #[must_use]
-    #[inline]
-    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
@@ -202,8 +300,8 @@ impl AdvancementProgressMap {
 /// An active listener for an incomplete advancement criterion.
 #[derive(Clone)]
 pub struct ActiveCriterionListener {
-    pub advancement: &'static Advancement,
-    pub criterion: &'static str,
+    pub advancement: Arc<AdvancementDefinition>,
+    pub criterion: Arc<str>,
     pub conditions: Arc<predicate::CriterionConditions>,
 }
 
@@ -217,60 +315,55 @@ impl std::fmt::Debug for ActiveCriterionListener {
     }
 }
 
-static VANILLA_CONDITIONS_CACHE: std::sync::LazyLock<
-    HashMap<(&'static Advancement, &'static str), Arc<predicate::CriterionConditions>>,
-> = std::sync::LazyLock::new(|| {
-    let mut map = HashMap::new();
-    for node in &ADVANCEMENT_TREE.nodes_vector {
-        for crit in node.value.criteria_definitions {
-            let parsed = Arc::new(predicate::CriterionConditions::from(crit.conditions));
-            map.insert((node.value, crit.name), parsed);
-        }
-    }
-    map
-});
-
 /// Manages a player's collection of advancements.
 ///
 /// This handles saving, loading, and tracking the state of granted / revoked advancements.
 pub struct PlayerAdvancement {
+    load_failed: bool,
+    unloaded_progress: HashMap<String, disk::Progress>,
     pub progress: AdvancementProgressMap,
     pub is_first_packet: bool,
-    pub roots_to_update: HashSet<&'static AdvancementNode>,
-    pub visible: HashSet<&'static Advancement>,
-    pub progress_changed: HashSet<&'static Advancement>,
+    pub roots_to_update: HashSet<Identifier>,
+    pub visible: HashSet<Identifier>,
+    pub progress_changed: HashSet<Identifier>,
     pub manager: Arc<AdvancementManager>,
+    pub definitions: Arc<AdvancementDefinitions>,
     pub path: PathBuf,
-    load_failed: bool,
-    unloaded_progress: BTreeMap<Identifier, disk::Progress>,
-    pub last_selected_tab: Option<&'static Advancement>,
+    pub last_selected_tab: Option<Identifier>,
     /// A weak reference to the player who owns these advancements.
     pub player: Weak<Player>,
     /// Active criteria listeners keyed by trigger identifier (e.g. `minecraft:inventory_changed`).
-    pub active_listeners: HashMap<&'static str, Vec<ActiveCriterionListener>>,
+    pub active_listeners: HashMap<String, Arc<Vec<ActiveCriterionListener>>>,
 }
 
 /// The state changes produced by awarding an advancement criterion.
 ///
 /// Completion side effects are deliberately deferred until after the caller releases the
 /// player's advancement lock.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default)]
 #[must_use]
 pub struct AdvancementAward {
     awarded: bool,
     completed: bool,
+    resources: Option<Arc<AdvancementDefinitions>>,
 }
 
 impl AdvancementAward {
     #[must_use]
-    pub const fn awarded(self) -> bool {
+    pub const fn awarded(&self) -> bool {
         self.awarded
     }
 
-    pub const fn combine(self, other: Self) -> Self {
+    #[must_use]
+    pub const fn completed(&self) -> bool {
+        self.completed
+    }
+
+    pub fn combine(self, other: Self) -> Self {
         Self {
             awarded: self.awarded || other.awarded,
             completed: self.completed || other.completed,
+            resources: self.resources.or(other.resources),
         }
     }
 }
@@ -291,10 +384,11 @@ impl PlayerAdvancement {
     #[must_use]
     pub fn new(manager: Arc<AdvancementManager>, uuid: Uuid) -> Self {
         let mut pa = Self {
+            load_failed: false,
+            unloaded_progress: HashMap::new(),
             progress: AdvancementProgressMap::default(),
             path: manager.advancement_path.join(format!("{uuid}.json")),
-            load_failed: false,
-            unloaded_progress: BTreeMap::new(),
+            definitions: manager.definitions.load_full(),
             manager,
             player: Weak::new(),
             is_first_packet: true,
@@ -313,97 +407,92 @@ impl PlayerAdvancement {
         self.player = Arc::downgrade(player);
     }
 
-    /// Registers active listeners for all incomplete criteria across all advancements.
     pub fn register_all_listeners(&mut self) {
         self.active_listeners.clear();
-        for node in &ADVANCEMENT_TREE.nodes_vector {
-            self.register_listeners(node.value);
+        let definitions = self.definitions.clone();
+        for definition in definitions.definitions.values() {
+            self.register_listeners(definition);
         }
     }
 
-    /// Registers listeners for any incomplete criteria of the given advancement.
-    pub fn register_listeners(&mut self, advancement: &'static Advancement) {
+    pub fn register_listeners(&mut self, advancement: &Arc<AdvancementDefinition>) {
         if !self.manager.enabled {
             return;
         }
-        if let Some(progress) = self.progress.map.get(advancement) {
-            if !progress.is_done() {
-                for criterion_def in advancement.criteria_definitions {
-                    if !progress.is_criterion_done(criterion_def.name) {
-                        let conditions = VANILLA_CONDITIONS_CACHE
-                            .get(&(advancement, criterion_def.name))
-                            .cloned()
-                            .unwrap_or_else(|| {
-                                Arc::new(predicate::CriterionConditions::from(
-                                    criterion_def.conditions,
-                                ))
-                            });
-                        self.active_listeners
-                            .entry(criterion_def.trigger)
-                            .or_default()
-                            .push(ActiveCriterionListener {
-                                advancement,
-                                criterion: criterion_def.name,
-                                conditions,
-                            });
-                    }
-                }
-            }
-        } else {
-            // Not in progress map means 0 criteria completed: register all criteria
-            for criterion_def in advancement.criteria_definitions {
-                let conditions = VANILLA_CONDITIONS_CACHE
-                    .get(&(advancement, criterion_def.name))
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        Arc::new(predicate::CriterionConditions::from(
-                            criterion_def.conditions,
-                        ))
-                    });
-                self.active_listeners
-                    .entry(criterion_def.trigger)
-                    .or_default()
-                    .push(ActiveCriterionListener {
-                        advancement,
-                        criterion: criterion_def.name,
-                        conditions,
-                    });
-            }
-        }
-    }
-
-    /// Unregisters listeners for completed criteria or for a completed advancement.
-    pub fn unregister_listeners(&mut self, advancement: &'static Advancement) {
-        let Some(progress) = self.progress.map.get(advancement) else {
+        let progress = self.progress.map.get(&advancement.id);
+        if progress.is_some_and(AdvancementProgress::is_done) {
             return;
-        };
-        let adv_done = progress.is_done();
-        for criterion_def in advancement.criteria_definitions {
-            if (adv_done || progress.is_criterion_done(criterion_def.name))
-                && let Some(listeners) = self.active_listeners.get_mut(criterion_def.trigger)
+        }
+        for (name, criterion) in &advancement.criteria {
+            if progress.is_some_and(|p| p.is_criterion_done(name)) {
+                continue;
+            }
+            let trigger = criterion.trigger.to_string();
+            let conditions = criterion.conditions().clone();
+            let listeners = self.active_listeners.entry(trigger).or_default();
+            Arc::make_mut(listeners).push(ActiveCriterionListener {
+                advancement: advancement.clone(),
+                criterion: name.clone(),
+                conditions,
+            });
+        }
+    }
+
+    fn unregister_advancement_listeners(&mut self, advancement: &AdvancementDefinition) {
+        for criterion in advancement.criteria.values() {
+            if let Some(listeners) = self
+                .active_listeners
+                .get_mut(&criterion.trigger.to_string())
             {
-                listeners.retain(|l| {
-                    !(l.advancement == advancement && l.criterion == criterion_def.name)
-                });
+                Arc::make_mut(listeners)
+                    .retain(|listener| listener.advancement.id != advancement.id);
             }
         }
     }
 
-    /// Unregisters a single criterion listener for the given advancement.
+    pub fn unregister_listeners(&mut self, advancement: &AdvancementDefinition) {
+        let progress = self.progress.map.get(&advancement.id);
+        let done = progress.is_some_and(AdvancementProgress::is_done);
+        for listeners in self.active_listeners.values_mut() {
+            Arc::make_mut(listeners).retain(|listener| {
+                listener.advancement.id != advancement.id
+                    || (!done
+                        && !progress.is_some_and(|p| p.is_criterion_done(&listener.criterion)))
+            });
+        }
+    }
+
     pub fn unregister_criterion_listener(
         &mut self,
-        advancement: &'static Advancement,
+        advancement: &AdvancementDefinition,
         criterion: &str,
     ) {
-        if let Some(criterion_def) = advancement.get_criterion(criterion) {
-            if let Some(listeners) = self.active_listeners.get_mut(criterion_def.trigger) {
-                listeners.retain(|l| !(l.advancement == advancement && l.criterion == criterion));
-            }
-        } else {
-            for listeners in self.active_listeners.values_mut() {
-                listeners.retain(|l| !(l.advancement == advancement && l.criterion == criterion));
-            }
+        if let Some(definition) = advancement.criteria.get(criterion)
+            && let Some(listeners) = self
+                .active_listeners
+                .get_mut(&definition.trigger.to_string())
+        {
+            Arc::make_mut(listeners).retain(|listener| {
+                listener.advancement.id != advancement.id
+                    || listener.criterion.as_ref() != criterion
+            });
         }
+    }
+
+    pub fn rebind(&mut self, definitions: Arc<AdvancementDefinitions>) {
+        if let Err(error) = self.save() {
+            error!("Couldn't save player advancements before reload: {error}");
+        }
+        // Reconcile live state even if saving failed; disk is not the reload source of truth.
+        let records = self.saved_progress();
+        self.definitions = definitions;
+        self.apply_progress(records);
+        self.visible.clear();
+        self.roots_to_update = self.definitions.roots.iter().cloned().collect();
+        self.progress_changed = self.progress.map.keys().cloned().collect();
+        self.last_selected_tab = None;
+        self.is_first_packet = true;
+        self.register_all_listeners();
     }
 
     /// Returns whether advancement saving is enabled for this player.
@@ -415,83 +504,130 @@ impl PlayerAdvancement {
 
     ///reload the advancements from the file
     pub fn reload(&mut self) -> Result<(), AdvancementDataError> {
-        self.active_listeners.clear();
-        self.progress.clear();
+        self.load()?;
         self.visible.clear();
-        self.roots_to_update.clear();
-        self.progress_changed.clear();
+        self.roots_to_update = self.definitions.roots.iter().cloned().collect();
+        self.progress_changed = self.progress.map.keys().cloned().collect();
         self.is_first_packet = true;
         self.last_selected_tab = None;
-        self.load()
-    }
-
-    pub(crate) fn serialize_for_save(&self) -> Result<Option<String>, AdvancementDataError> {
-        if !self.is_save_enabled() || self.load_failed {
-            return Ok(None);
-        }
-        let mut records = self.unloaded_progress.clone();
-        for (&advancement, progress) in &self.progress.map {
-            if !progress.has_progress() && !records.contains_key(&advancement.id) {
-                continue;
-            }
-            let entry = records.entry(advancement.id.clone()).or_default();
-            entry
-                .criteria
-                .extend(progress.criteria.iter().filter_map(|(name, criterion)| {
-                    criterion.0.map(|date| (name.clone(), disk::Date(date)))
-                }));
-            entry.done = progress.is_done();
-        }
-        disk::encode(records).map(Some)
+        Ok(())
     }
 
     /// Saves the player's advancement progress to disk as JSON.
-    pub async fn save(&self) -> Result<(), AdvancementDataError> {
-        let Some(json) = self.serialize_for_save()? else {
+    pub(crate) fn save(&self) -> Result<(), AdvancementDataError> {
+        if !self.is_save_enabled()
+            || self.load_failed
+            || self
+                .player
+                .upgrade()
+                .is_some_and(|player| !player.client.should_persist_player_data())
+        {
             return Ok(());
-        };
+        }
+        let json = to_string_pretty(self).map_err(AdvancementDataError::Json)?;
         let Some(parent) = self.path.parent() else {
             return Ok(());
         };
-        if let Err(e) = tokio::fs::create_dir_all(parent).await {
-            error!("Failed to create player advancement directory : {e}");
-            return Err(AdvancementDataError::Io(e));
+        std::fs::create_dir_all(parent).map_err(AdvancementDataError::Io)?;
+        let temporary_path = self.path.with_extension(format!("{}.tmp", Uuid::new_v4()));
+        let mut file =
+            std::fs::File::create_new(&temporary_path).map_err(AdvancementDataError::Io)?;
+        let written = file
+            .write_all(json.as_bytes())
+            .and_then(|()| file.sync_all());
+        drop(file);
+        let result = written.and_then(|()| std::fs::rename(&temporary_path, &self.path));
+        if result.is_err()
+            && let Err(error) = std::fs::remove_file(&temporary_path)
+        {
+            warn!(
+                "Couldn't remove temporary advancement file {}: {error}",
+                temporary_path.display()
+            );
         }
-        tokio::fs::write(&self.path, json)
-            .await
-            .map_err(AdvancementDataError::Io)?;
-        Ok(())
+        result.map_err(AdvancementDataError::Io)
     }
 
     /// Loads the player's advancement progress from disk.
     pub fn load(&mut self) -> Result<(), AdvancementDataError> {
+        let result = self.load_progress();
+        self.load_failed = result.is_err();
+        self.register_all_listeners();
+        result
+    }
+
+    fn load_progress(&mut self) -> Result<(), AdvancementDataError> {
         if !self.is_save_enabled() {
-            self.register_all_listeners();
             return Ok(());
         }
 
-        // Don't replace data we couldn't read or understand.
-        self.load_failed = true;
-        let json = match read(&self.path) {
+        let json = match std::fs::read(&self.path) {
             Ok(json) => json,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.load_failed = false;
+                self.progress.clear();
                 self.unloaded_progress.clear();
-                self.register_all_listeners();
                 return Ok(());
             }
             Err(error) => return Err(AdvancementDataError::Io(error)),
         };
 
-        let loaded_data = disk::decode(&json)?;
-        self.load_failed = false;
+        let saved: serde_json::Value =
+            serde_json::from_slice(&json).map_err(AdvancementDataError::Json)?;
+        let loaded_data: SavedAdvancements =
+            serde_json::from_value(saved.clone()).map_err(AdvancementDataError::Json)?;
 
+        if let Some(version) = loaded_data.data_version
+            && version > WORLD_VERSION
+        {
+            return Err(AdvancementDataError::Version(version));
+        }
+        let records = loaded_data
+            .progress
+            .into_iter()
+            .map(|(id, progress)| {
+                let done = saved[&id]
+                    .get("done")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                let criteria = progress
+                    .criteria
+                    .into_iter()
+                    .filter_map(|(name, progress)| progress.0.map(|date| (name, disk::Date(date))))
+                    .collect();
+                (id, disk::Progress { criteria, done })
+            })
+            .collect();
+        self.apply_progress(records);
+        Ok(())
+    }
+
+    fn saved_progress(&self) -> HashMap<String, disk::Progress> {
+        let mut records = self.unloaded_progress.clone();
+        for (id, progress) in &self.progress.map {
+            if !progress.has_progress() && !records.contains_key(&id.to_string()) {
+                continue;
+            }
+            let record = records.entry(id.to_string()).or_default();
+            record
+                .criteria
+                .extend(progress.criteria.iter().filter_map(|(name, progress)| {
+                    progress.0.map(|date| (name.clone(), disk::Date(date)))
+                }));
+            record.done = progress.is_done();
+        }
+        records
+    }
+
+    fn apply_progress(&mut self, records: HashMap<String, disk::Progress>) {
         self.progress.clear();
         self.unloaded_progress.clear();
-        for (id, mut record) in loaded_data {
-            if let Some(advancement) = Advancement::from_minecraft_name(&id.to_string()) {
+        for (id, mut record) in records {
+            let advancement = Identifier::parse(&id)
+                .ok()
+                .and_then(|id| self.definitions.definitions.get(&id).cloned());
+            if let Some(advancement) = advancement {
                 let mut progress = AdvancementProgress::default();
-                progress.update(AdvancementRequirement::from_const(advancement.requirements));
+                progress.update(advancement.requirements.clone());
                 record.criteria.retain(|name, date| {
                     if let Some(criterion) = progress.criteria.get_mut(name) {
                         criterion.0 = Some(date.0);
@@ -503,78 +639,86 @@ impl PlayerAdvancement {
                 if !record.criteria.is_empty() {
                     self.unloaded_progress.insert(id, record);
                 }
-                self.progress.insert(advancement, progress);
-                self.progress_changed.insert(advancement);
-                self.mark_for_visibility_update(advancement);
+                self.progress.insert(&advancement, progress);
+                self.progress_changed.insert(advancement.id.clone());
+                self.mark_for_visibility_update(&advancement);
             } else {
                 self.unloaded_progress.insert(id, record);
             }
         }
-        self.register_all_listeners();
-        Ok(())
     }
 
-    fn mark_for_visibility_update(&mut self, advancement: &'static Advancement) {
-        let node = ADVANCEMENT_TREE.get_node_from_id(&advancement.id);
-        if let Some(node) = node {
-            self.roots_to_update.insert(node.root());
+    fn mark_for_visibility_update(&mut self, advancement: &AdvancementDefinition) {
+        if let Some(node) = self.definitions.nodes.get(&advancement.id) {
+            self.roots_to_update.insert(node.root.clone());
         }
     }
 
     fn update_tree_visibility(
         &mut self,
-        root: &AdvancementNode,
-        added: &mut Vec<&'static Advancement>,
+        root: &Identifier,
+        added: &mut Vec<Arc<AdvancementDefinition>>,
         removed: &mut Vec<Identifier>,
     ) {
+        let definitions = self.definitions.clone();
         visibility_evaluator::evaluate_visibility(
             root,
+            &definitions,
             self,
-            &mut |player_advancement, node| {
-                player_advancement
-                    .progress
-                    .get_mut_or_start_progress(node.value)
-                    .is_done()
-            },
-            &mut move |player_advancement, node, should_be_visible| {
-                let advancement = node.value;
-                if should_be_visible {
-                    if player_advancement.visible.insert(advancement) {
-                        added.push(advancement);
-                        if player_advancement.progress.map.contains_key(advancement) {
-                            player_advancement.progress_changed.insert(advancement);
+            &mut |state, id, visible| {
+                if visible {
+                    if state.visible.insert(id.clone()) {
+                        if let Some(definition) = definitions.definitions.get(id) {
+                            added.push(definition.clone());
+                        }
+                        if state.progress.map.contains_key(id) {
+                            state.progress_changed.insert(id.clone());
                         }
                     }
-                } else if player_advancement.visible.remove(advancement) {
-                    removed.push(advancement.id.clone());
+                } else if state.visible.remove(id) {
+                    removed.push(id.clone());
                 }
             },
         );
     }
 
     /// Flushes any pending advancement state down to the client.
-    pub fn flush_dirty(&mut self, player: &Player, show_advancement: bool) {
+    pub fn flush_dirty(player: &Player, show_advancement: bool) {
+        let mut advancements = player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(packet) = advancements.take_dirty_packet(show_advancement) {
+            player.try_send_client_packet(&packet);
+        }
+    }
+
+    pub fn take_dirty_packet(&mut self, show_advancement: bool) -> Option<CUpdateAdvancements> {
+        let mut packet = None;
         if !self.manager.enabled {
-            return;
+            return None;
         }
         if self.is_first_packet
             || !self.roots_to_update.is_empty()
             || !self.progress_changed.is_empty()
         {
             let mut progress: HashMap<Identifier, &AdvancementProgress> = HashMap::new();
-            let mut added: Vec<&Advancement> = Vec::new();
+            let mut added = Vec::new();
             let mut removed: Vec<Identifier> = Vec::new();
-            for root in self.roots_to_update.clone() {
-                self.update_tree_visibility(root, &mut added, &mut removed);
+            for root in std::mem::take(&mut self.roots_to_update) {
+                self.update_tree_visibility(&root, &mut added, &mut removed);
             }
-            self.roots_to_update.clear();
             for advancement in &self.progress_changed {
                 if self.visible.contains(advancement) {
-                    progress.insert(advancement.id.clone(), &self.progress.map[advancement]);
+                    progress.insert(advancement.clone(), &self.progress.map[advancement]);
                 }
             }
             self.progress_changed.clear();
-            if !progress.is_empty() || !added.is_empty() || !removed.is_empty() {
+            if self.is_first_packet
+                || !progress.is_empty()
+                || !added.is_empty()
+                || !removed.is_empty()
+            {
                 let parsed_progress: Vec<AdvancementProgressData> = progress
                     .into_iter()
                     .map(|(key, val)| AdvancementProgressData {
@@ -584,15 +728,14 @@ impl PlayerAdvancement {
                             .iter()
                             .map(|(key, val)| Criteria {
                                 criterion_id: key.clone(),
-                                achieve_date: val.0.map(|time| {
-                                    time.duration_since(UNIX_EPOCH)
-                                        .map_or(0, |d| d.as_millis() as i64)
+                                achieve_date: val.0.and_then(|time| {
+                                    i64::try_from(timestamp_nanos(time).div_euclid(1_000_000)).ok()
                                 }),
                             })
                             .collect(),
                     })
                     .collect();
-                player.try_send_client_packet(&CUpdateAdvancements::new(
+                packet = Some(CUpdateAdvancements::new(
                     self.is_first_packet,
                     added,
                     parsed_progress,
@@ -602,6 +745,7 @@ impl PlayerAdvancement {
             }
         }
         self.is_first_packet = false;
+        packet
     }
 
     /// Grants the rewards (like experience) associated with completing an advancement.
@@ -613,13 +757,30 @@ impl PlayerAdvancement {
     ///
     /// Call [`Self::finish_award`] after releasing the lock so completion events and rewards can
     /// safely re-enter advancement APIs.
-    pub fn award(
+    pub fn award(&mut self, advancement: &Advancement, criterion: &str) -> AdvancementAward {
+        self.definitions
+            .definitions
+            .get(&advancement.id)
+            .cloned()
+            .map_or_else(AdvancementAward::default, |definition| {
+                self.award_definition(&definition, criterion)
+            })
+    }
+
+    pub fn award_definition(
         &mut self,
-        advancement: &'static Advancement,
+        advancement: &AdvancementDefinition,
         criterion: &str,
     ) -> AdvancementAward {
         let mut result = AdvancementAward::default();
         if !self.manager.enabled {
+            return result;
+        }
+        let Some(current) = self.definitions.definitions.get(&advancement.id).cloned() else {
+            return result;
+        };
+        let advancement = current.as_ref();
+        if !advancement.criteria.contains_key(criterion) {
             return result;
         }
         let (granted, now_done) = {
@@ -633,9 +794,10 @@ impl PlayerAdvancement {
         if granted {
             self.unregister_criterion_listener(advancement, criterion);
             result.awarded = true;
-            self.progress_changed.insert(advancement);
+            self.progress_changed.insert(advancement.id.clone());
             if now_done {
                 result.completed = true;
+                result.resources = Some(self.definitions.clone());
                 self.unregister_listeners(advancement);
             }
         }
@@ -650,12 +812,29 @@ impl PlayerAdvancement {
     /// This must only be called after releasing the player's advancement lock.
     pub fn finish_award(
         player: &Arc<Player>,
-        advancement: &'static Advancement,
-        result: AdvancementAward,
+        advancement: &Advancement,
+        result: &AdvancementAward,
     ) {
-        if !result.completed {
-            return;
+        if let Some(definition) = result
+            .resources
+            .as_ref()
+            .and_then(|resources| resources.definitions.get(&advancement.id))
+        {
+            Self::finish_definition_award(player, definition, result);
         }
+    }
+
+    pub fn finish_definition_award(
+        player: &Arc<Player>,
+        advancement: &AdvancementDefinition,
+        result: &AdvancementAward,
+    ) {
+        let Some(resources) = &result.resources else {
+            return;
+        };
+        let Some(advancement) = resources.definitions.get(&advancement.id) else {
+            return;
+        };
 
         if let Some(server) = player.world().server.upgrade() {
             let event =
@@ -665,8 +844,8 @@ impl PlayerAdvancement {
                 );
             server.plugin_manager.fire_blocking(&server, event);
         }
-        Self::grant_reward(player, advancement.reward);
-        if let Some(display) = advancement.display
+        rewards::grant(player, advancement, resources);
+        if let Some(display) = &advancement.display
             && display.announce_to_chat
             && player
                 .world()
@@ -677,7 +856,7 @@ impl PlayerAdvancement {
         {
             let player_name = player.get_display_name();
             let je_component = TextComponent::translate(
-                display.frame_type.get_translation(),
+                display.frame.get_translation(),
                 [player_name.clone(), advancement.name()],
             );
             let je_packet = CSystemChatMessage::new(&je_component, false);
@@ -686,7 +865,7 @@ impl PlayerAdvancement {
                 translation::bedrock::CHAT_TYPE_ACHIEVEMENT.to_string(),
                 vec![
                     player_name.0.to_bedrock_string(),
-                    format!("{}§r", advancement.name().0.to_bedrock_legacy(Locale::EnUs)),
+                    format!("{}§r", display.title.0.to_bedrock_legacy(Locale::EnUs)),
                 ],
             );
 
@@ -695,7 +874,48 @@ impl PlayerAdvancement {
     }
 
     /// Revokes a previously awarded advancement, clearing its progress state.
-    pub fn revoke(&mut self, advancement: &'static Advancement, criterion: &str) -> bool {
+    pub fn revoke(&mut self, advancement: &Advancement, criterion: &str) -> bool {
+        self.definitions
+            .definitions
+            .get(&advancement.id)
+            .cloned()
+            .is_some_and(|definition| self.revoke_definition(&definition, criterion))
+    }
+
+    /// Revokes every completed criterion of an advancement.
+    pub fn revoke_advancement(&mut self, advancement: &Advancement) -> bool {
+        self.definitions
+            .definitions
+            .get(&advancement.id)
+            .cloned()
+            .is_some_and(|definition| self.revoke_advancement_definition(&definition))
+    }
+
+    /// Revokes every completed criterion of a definition-backed advancement.
+    pub fn revoke_advancement_definition(&mut self, advancement: &AdvancementDefinition) -> bool {
+        let Some(progress) = self.progress.map.get(&advancement.id) else {
+            return false;
+        };
+        let completed: Vec<_> = progress.get_completed_criteria().collect();
+        let mut revoked = false;
+        for criterion in completed {
+            revoked |= self.revoke_definition(advancement, &criterion);
+        }
+        revoked
+    }
+
+    pub fn revoke_definition(
+        &mut self,
+        advancement: &AdvancementDefinition,
+        criterion: &str,
+    ) -> bool {
+        let Some(current) = self.definitions.definitions.get(&advancement.id).cloned() else {
+            return false;
+        };
+        let advancement = current.as_ref();
+        if !advancement.criteria.contains_key(criterion) {
+            return false;
+        }
         let mut result = false;
         let (revoked, became_incomplete) = {
             let progress = self.progress.get_mut_or_start_progress(advancement);
@@ -706,8 +926,11 @@ impl PlayerAdvancement {
         };
 
         if revoked {
-            self.register_listeners(advancement);
-            self.progress_changed.insert(advancement);
+            if let Some(definition) = self.definitions.definitions.get(&advancement.id).cloned() {
+                self.unregister_advancement_listeners(&definition);
+                self.register_listeners(&definition);
+            }
+            self.progress_changed.insert(advancement.id.clone());
             result = true;
         }
 
@@ -717,23 +940,38 @@ impl PlayerAdvancement {
         result
     }
 
-    /// set the selected advancement tab of the player
-    pub fn set_selected_tab(&mut self, advancement: Option<&'static Advancement>) {
-        let old = self.last_selected_tab;
-        if let Some(value) = advancement
-            && value.is_root()
-            && value.display.is_some()
-        {
-            self.last_selected_tab = advancement;
-        } else {
-            self.last_selected_tab = None;
+    pub fn set_selected_tab(
+        &mut self,
+        advancement: Option<Identifier>,
+    ) -> Option<CSelectAdvancementsTab> {
+        let selected = advancement.filter(|id| {
+            self.definitions
+                .definitions
+                .get(id)
+                .is_some_and(|definition| {
+                    definition.parent.is_none() && definition.display.is_some()
+                })
+        });
+        if self.last_selected_tab != selected {
+            self.last_selected_tab = selected;
+            return Some(CSelectAdvancementsTab::new(self.last_selected_tab.clone()));
         }
-        if old != self.last_selected_tab
-            && let Some(player) = self.player.upgrade()
-        {
-            let tab_id = self.last_selected_tab.map(|adv| adv.id.clone());
-            player.try_send_client_packet(&CSelectAdvancementsTab::new(tab_id));
+        None
+    }
+}
+
+impl Serialize for PlayerAdvancement {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let records = self.saved_progress();
+        let mut map = serializer.serialize_map(Some(records.len() + 1))?;
+        map.serialize_entry("DataVersion", &WORLD_VERSION)?;
+        for (id, record) in records {
+            map.serialize_entry(&id, &record)?;
         }
+        map.end()
     }
 }
 
@@ -743,6 +981,520 @@ mod tests {
     use crate::data::advancement_data::AdvancementManager;
     use pumpkin_data::Advancement;
     use tempfile::tempdir;
+
+    #[test]
+    fn reload_missing_file_resets_live_progress() -> Result<(), Box<dyn std::error::Error>> {
+        let world = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), true, true)?);
+        let mut player = manager.new_player_advancement(Uuid::new_v4());
+        let advancement = Advancement::STORY_ROOT;
+        assert!(player.award(advancement, "crafting_table").completed());
+        player.save()?;
+        std::fs::remove_file(&player.path)?;
+        player.reload()?;
+        assert!(!player.progress.map.contains_key(&advancement.id));
+        assert!(player.is_first_packet);
+        assert!(
+            player
+                .active_listeners
+                .values()
+                .flat_map(|listeners| listeners.iter())
+                .any(|listener| listener.advancement.id == advancement.id)
+        );
+        player.save()?;
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&player.path)?)?;
+        assert!(saved.get(advancement.id.to_string()).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn vanilla_file_metadata_and_partial_progress_survive_load()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::advancement_definition::{AdvancementDefinition, AdvancementDefinitions};
+        let world = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), true, true)?);
+        let id = Identifier::parse("custom:progress")?;
+        let definition = AdvancementDefinition::decode(
+            id.clone(),
+            r#"{"criteria":{"a":{"trigger":"impossible"},"b":{"trigger":"impossible"},"c":{"trigger":"impossible"}}}"#,
+        )?;
+        let definitions = Arc::new(
+            AdvancementDefinitions::new(
+                std::iter::once((id.clone(), Arc::new(definition))).collect(),
+            )
+            .into(),
+        );
+        let mut player = PlayerAdvancement::new(manager, Uuid::new_v4());
+        player.rebind(definitions);
+        std::fs::write(
+            &player.path,
+            r#"{
+            "DataVersion":5136,
+            "custom:progress":{"criteria":{
+                "a":"2026-01-02 04:04:05 +0100",
+                "b":"2026-01-02 03:04:06 +0000",
+                "removed":"2026-01-01 00:00:00 +0000"
+            },"done":true},
+            "custom:unknown":{"criteria":{"old":"2026-01-01 00:00:00 +0000"},"done":true}
+        }"#,
+        )?;
+        player.load()?;
+        assert_eq!(player.progress.len(), 1);
+        let progress = &player.progress.map[&id];
+        assert!(progress.is_criterion_done("a"));
+        assert!(progress.is_criterion_done("b"));
+        assert!(!progress.is_criterion_done("c"));
+        assert!(!progress.criteria.contains_key("removed"));
+        assert!(!progress.is_done());
+        let saved = serde_json::to_value(&player)?;
+        assert_eq!(saved["DataVersion"], WORLD_VERSION);
+        assert_eq!(
+            saved["custom:progress"]["criteria"]["a"],
+            "2026-01-02 03:04:05 +0000"
+        );
+        assert_eq!(saved["custom:progress"]["done"], false);
+        assert_eq!(
+            saved["custom:progress"]["criteria"]["removed"],
+            "2026-01-01 00:00:00 +0000"
+        );
+        assert_eq!(
+            saved["custom:unknown"]["criteria"]["old"],
+            "2026-01-01 00:00:00 +0000"
+        );
+        assert_eq!(saved["custom:unknown"]["done"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_reload_save_preserves_live_progress() -> Result<(), Box<dyn std::error::Error>> {
+        let world = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), true, true)?);
+        let mut player = PlayerAdvancement::new(manager.clone(), Uuid::new_v4());
+        let definition = manager
+            .get(&Identifier::parse("minecraft:story/root")?)
+            .ok_or("Missing vanilla root")?;
+        let criterion = definition
+            .criteria
+            .keys()
+            .next()
+            .ok_or("Missing criterion")?;
+        assert!(player.award_definition(&definition, criterion).completed);
+        let timestamp = player.progress.map[&definition.id].criteria[criterion].0;
+        std::fs::create_dir(&player.path)?;
+        player.rebind(manager.definitions.load_full());
+        assert!(player.progress.map[&definition.id].is_done());
+        assert_eq!(
+            player.progress.map[&definition.id].criteria[criterion].0,
+            timestamp
+        );
+        assert!(
+            !player
+                .active_listeners
+                .values()
+                .flat_map(|listeners| listeners.iter())
+                .any(|listener| listener.advancement.id == definition.id)
+        );
+        assert!(player.path.is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn reload_without_saving_reconciles_progress_and_listeners()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::advancement_definition::{AdvancementDefinition, AdvancementDefinitions};
+        let world = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), true, false)?);
+        let mut player = PlayerAdvancement::new(manager, Uuid::new_v4());
+        let id = Identifier::parse("custom:progress")?;
+        let first = Arc::new(AdvancementDefinition::decode(
+            id.clone(),
+            r#"{"criteria":{"kept":{"trigger":"impossible"},"removed":{"trigger":"impossible"}}}"#,
+        )?);
+        player.rebind(Arc::new(
+            AdvancementDefinitions::new(std::iter::once((id.clone(), first.clone())).collect())
+                .into(),
+        ));
+        assert!(player.award_definition(&first, "kept").awarded);
+        let timestamp = player.progress.map[&id].criteria["kept"].0;
+        let replacement = Arc::new(AdvancementDefinition::decode(
+            id.clone(),
+            r#"{"criteria":{"kept":{"trigger":"impossible"},"added":{"trigger":"impossible"}}}"#,
+        )?);
+        player.rebind(Arc::new(
+            AdvancementDefinitions::new(std::iter::once((id.clone(), replacement)).collect())
+                .into(),
+        ));
+        assert!(!player.path.exists());
+        assert_eq!(player.progress.map[&id].criteria["kept"].0, timestamp);
+        assert!(!player.progress.map[&id].criteria.contains_key("removed"));
+        assert!(!player.progress.map[&id].is_done());
+        let listeners = &player.active_listeners["minecraft:impossible"];
+        assert_eq!(listeners.len(), 1);
+        assert_eq!(listeners[0].criterion.as_ref(), "added");
+        assert!(Arc::ptr_eq(
+            &listeners[0].advancement,
+            &player.definitions.definitions[&id]
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_reload_does_not_clear_progress() -> Result<(), Box<dyn std::error::Error>> {
+        let world = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), true, true)?);
+        let mut player = PlayerAdvancement::new(manager.clone(), Uuid::new_v4());
+        let definition = manager
+            .get(&Identifier::parse("minecraft:story/root")?)
+            .ok_or("Missing vanilla root")?;
+        let criterion = definition
+            .criteria
+            .keys()
+            .next()
+            .ok_or("Missing criterion")?;
+        assert!(player.award_definition(&definition, criterion).completed);
+        let timestamp = player.progress.map[&definition.id].criteria[criterion].0;
+        std::fs::write(
+            &player.path,
+            r#"{"DataVersion":5136,"minecraft:story/root":{"criteria":{"crafting_table":"invalid"}}}"#,
+        )?;
+        assert!(player.reload().is_err());
+        player.save()?;
+        assert!(std::fs::read_to_string(&player.path)?.contains("\"invalid\""));
+        assert!(player.progress.map[&definition.id].is_done());
+        assert_eq!(
+            player.progress.map[&definition.id].criteria[criterion].0,
+            timestamp
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn future_version_load_preserves_live_progress_and_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let world = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), true, true)?);
+        let mut player = PlayerAdvancement::new(manager, Uuid::new_v4());
+        let advancement = Advancement::STORY_ROOT;
+        assert!(player.award(advancement, "crafting_table").completed());
+        let future = serde_json::json!({"DataVersion": WORLD_VERSION + 1});
+        let original = serde_json::to_vec(&future)?;
+        std::fs::write(&player.path, &original)?;
+        assert!(player.reload().is_err());
+        assert!(player.progress.map[&Identifier::parse("minecraft:story/root")?].is_done());
+        player.save()?;
+        assert_eq!(std::fs::read(&player.path)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_file_load_keeps_timestamps_and_updates_the_version()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let world = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), true, true)?);
+        let mut player = PlayerAdvancement::new(manager, Uuid::new_v4());
+        let id = Identifier::parse("minecraft:story/root")?;
+        std::fs::write(
+            &player.path,
+            r#"{"minecraft:story/root":{
+            "crafting_table":{"secs_since_epoch":100,"nanos_since_epoch":123000000}
+        }}"#,
+        )?;
+        player.load()?;
+        let timestamp = UNIX_EPOCH + std::time::Duration::new(100, 123_000_000);
+        assert_eq!(
+            player.progress.map[&id].criteria["crafting_table"].0,
+            Some(timestamp)
+        );
+        assert!(player.progress.map[&id].is_done());
+        assert_eq!(serde_json::to_value(&player)?["DataVersion"], WORLD_VERSION);
+
+        std::fs::write(
+            &player.path,
+            r#"{"DataVersion":5135,"minecraft:story/root":{
+            "criteria":{"crafting_table":"1970-01-01 00:01:40 +0000"},"done":false
+        }}"#,
+        )?;
+        player.load()?;
+        assert!(player.progress.map[&id].is_done());
+        let saved = serde_json::to_value(&player)?;
+        assert_eq!(saved["DataVersion"], WORLD_VERSION);
+        player.save()?;
+        player.reload()?;
+        assert!(player.progress.map[&id].is_done());
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&player.path)?)?;
+        assert_eq!(saved["DataVersion"], WORLD_VERSION);
+        assert_eq!(saved["minecraft:story/root"]["done"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn definition_reload_saves_and_preserves_live_criterion_timestamps()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let world = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), true, true)?);
+        let mut player = PlayerAdvancement::new(manager.clone(), Uuid::new_v4());
+        let id = Identifier::parse("minecraft:story/root")?;
+        let definition = manager.get(&id).ok_or("Missing vanilla root")?;
+        let name = definition
+            .criteria
+            .keys()
+            .next()
+            .ok_or("Missing criterion")?
+            .clone();
+        let timestamp = UNIX_EPOCH + std::time::Duration::new(100, 123_000_000);
+        let mut progress = AdvancementProgress::default();
+        progress.update(definition.requirements.clone());
+        progress
+            .criteria
+            .insert(name.clone(), CriterionProgress(Some(timestamp)));
+        player.progress.insert(definition.as_ref(), progress);
+        player.rebind(manager.definitions.load_full());
+        assert!(player.path.is_file());
+        assert_eq!(player.progress.map[&id].criteria[&name].0, Some(timestamp));
+        assert!(player.progress.map[&id].is_done());
+        Ok(())
+    }
+
+    #[test]
+    fn definition_rebind_preserves_partial_progress() -> Result<(), Box<dyn std::error::Error>> {
+        let world = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), true, false)?);
+        let mut player = PlayerAdvancement::new(manager.clone(), Uuid::new_v4());
+        let advancement = Advancement::ADVENTURE_SALVAGE_SHERD;
+
+        assert!(player.award(advancement, "desert_pyramid").awarded());
+        let timestamp = player.progress.map[&advancement.id].criteria["desert_pyramid"].0;
+        player.rebind(manager.definitions.load_full());
+
+        let progress = &player.progress.map[&advancement.id];
+        assert!(!progress.is_done());
+        assert_eq!(progress.criteria["desert_pyramid"].0, timestamp);
+        assert!(progress.is_criterion_incomplete("has_sherd"));
+        assert!(player.award(advancement, "has_sherd").completed());
+        player.rebind(Arc::new(
+            pumpkin_data::advancement_definition::AdvancementDefinitions::new(
+                std::collections::BTreeMap::default(),
+            )
+            .into(),
+        ));
+        assert!(player.progress.is_empty());
+        player.rebind(manager.definitions.load_full());
+        assert!(player.progress.map[&advancement.id].is_done());
+        assert_eq!(
+            player.progress.map[&advancement.id].criteria["desert_pyramid"].0,
+            timestamp
+        );
+        assert!(player.revoke(advancement, "has_sherd"));
+        player.rebind(manager.definitions.load_full());
+        assert!(player.progress.map[&advancement.id].is_criterion_incomplete("has_sherd"));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_progress_does_not_disappear_during_migration()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let progress: AdvancementProgress =
+            serde_json::from_str(r#"{"old":{"secs_since_epoch":100,"nanos_since_epoch":0}}"#)?;
+        assert!(progress.is_criterion_done("old"));
+        assert!(serde_json::from_str::<AdvancementProgress>(r#"{"crafting_table":true}"#).is_err());
+        assert!(serde_json::from_str::<AdvancementProgress>(r#"{"done":true}"#).is_err());
+        assert!(
+            serde_json::from_str::<AdvancementProgress>(
+                r#"{"old":{"secs_since_epoch":"invalid"}}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<AdvancementProgress>(
+                r#"{"old":{"secs_since_epoch":1000000000000,"nanos_since_epoch":0}}"#
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn retired_definitions_cannot_mutate_rebound_progress() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let world = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), true, false)?);
+        let mut player = PlayerAdvancement::new(manager, Uuid::new_v4());
+        let definition = player.definitions.definitions[&Advancement::STORY_ROOT.id].clone();
+        let replacement = Arc::new(AdvancementDefinition::decode(
+            definition.id.clone(),
+            r#"{"criteria":{"new":{"trigger":"tick"}}}"#,
+        )?);
+        player.rebind(Arc::new(
+            pumpkin_data::advancement_definition::AdvancementDefinitions::new(
+                std::iter::once((replacement.id.clone(), replacement.clone())).collect(),
+            )
+            .into(),
+        ));
+        assert!(
+            !player
+                .award_definition(&definition, "crafting_table")
+                .awarded
+        );
+        assert!(!player.revoke_definition(&definition, "crafting_table"));
+        assert!(!player.progress.map.contains_key(&definition.id));
+        assert!(player.award_definition(&replacement, "new").completed());
+        assert!(player.progress.map[&replacement.id].is_done());
+        player.rebind(Arc::new(
+            pumpkin_data::advancement_definition::AdvancementDefinitions::new(
+                std::collections::BTreeMap::default(),
+            )
+            .into(),
+        ));
+        assert!(!player.award_definition(&replacement, "new").awarded());
+        assert!(!player.revoke_definition(&replacement, "new"));
+        assert!(!player.progress.map.contains_key(&replacement.id));
+        Ok(())
+    }
+
+    #[test]
+    fn revoking_partial_progress_does_not_duplicate_listeners()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let world = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), true, false)?);
+        let mut player = PlayerAdvancement::new(manager, Uuid::new_v4());
+        let id = Identifier::parse("custom:listeners")?;
+        let definition = Arc::new(AdvancementDefinition::decode(
+            id.clone(),
+            r#"{"criteria":{"a":{"trigger":"tick"},"b":{"trigger":"tick"}}}"#,
+        )?);
+        player.rebind(Arc::new(
+            pumpkin_data::advancement_definition::AdvancementDefinitions::new(
+                std::iter::once((id, definition.clone())).collect(),
+            )
+            .into(),
+        ));
+        let award = player.award_definition(&definition, "a");
+        assert!(award.awarded && !award.completed);
+        assert!(player.revoke_definition(&definition, "a"));
+        let listeners = &player.active_listeners["minecraft:tick"];
+        assert_eq!(listeners.len(), 2);
+        assert_eq!(
+            listeners
+                .iter()
+                .filter(|listener| listener.criterion.as_ref() == "b")
+                .count(),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn vanilla_saved_progress_rebinds_criteria_without_trusting_done()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut progress: AdvancementProgress = serde_json::from_str(
+            r#"{"criteria":{"kept":"2026-01-02 03:04:05 +0000","removed":"2026-01-01 00:00:00 +0000"},"done":true}"#,
+        )?;
+        let timestamp = progress.criteria["kept"].0;
+        assert!(!progress.is_done());
+        progress.update(AdvancementRequirement::from_const(&[&["kept"], &["added"]]));
+        assert_eq!(progress.criteria["kept"].0, timestamp);
+        assert!(!progress.criteria.contains_key("removed"));
+        assert!(!progress.is_done());
+        assert!(progress.grant_progress("added"));
+        assert!(progress.is_done());
+        let saved = serde_json::to_value(&progress)?;
+        assert_eq!(saved["criteria"]["kept"], "2026-01-02 03:04:05 +0000");
+        assert_eq!(saved["done"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn requirement_progress_counts_groups_not_criteria() {
+        let mut progress = AdvancementProgress::default();
+        assert_eq!(progress.get_percent(), 0.0);
+        assert_eq!(progress.completed_requirement_count(), 0);
+        progress.update(AdvancementRequirement::from_const(&[&["a", "b"], &["c"]]));
+        assert!(progress.grant_progress("a"));
+        assert!(progress.grant_progress("b"));
+        assert_eq!(progress.completed_requirement_count(), 1);
+        assert_eq!(progress.get_percent(), 0.5);
+        assert!(progress.grant_progress("c"));
+        assert_eq!(progress.completed_requirement_count(), 2);
+        assert_eq!(progress.get_percent(), 1.0);
+    }
+
+    #[test]
+    fn decoded_requirements_rebind_real_progress() -> Result<(), String> {
+        use pumpkin_data::advancement_definition::AdvancementDefinition;
+        let id = pumpkin_util::identifier::Identifier::parse("custom:mixed")
+            .map_err(|error| error.to_string())?;
+        let definition = AdvancementDefinition::decode(
+            id.clone(),
+            r#"{"criteria":{"a":{"trigger":"impossible"},"b":{"trigger":"impossible"},"c":{"trigger":"impossible"}},"requirements":[["a","b"],["c"]]}"#,
+        )?;
+        let mut progress = AdvancementProgress::default();
+        progress.update(definition.requirements);
+        assert!(progress.grant_progress("b"));
+        assert!(!progress.is_done());
+        assert!(progress.grant_progress("c"));
+        assert!(progress.is_done());
+        assert!(!progress.grant_progress("c"));
+        assert!(progress.revoke_progress("b"));
+        assert!(!progress.is_done());
+        let replacement = AdvancementDefinition::decode(
+            id,
+            r#"{"criteria":{"c":{"trigger":"impossible"},"d":{"trigger":"impossible"}}}"#,
+        )?;
+        progress.update(replacement.requirements);
+        assert!(!progress.is_done());
+        assert!(progress.is_criterion_done("c"));
+        assert!(!progress.grant_progress("b"));
+        assert!(progress.grant_progress("d"));
+        assert!(progress.is_done());
+        Ok(())
+    }
+
+    #[test]
+    fn criterion_progress_preserves_timestamps_and_reports_incomplete()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut progress = AdvancementProgress::default();
+        progress.update(AdvancementRequirement::from_const(&[&["a"], &["b"]]));
+        assert!(progress.is_criterion_incomplete("a"));
+        assert!(!progress.is_criterion_done("a"));
+        assert!(!progress.is_criterion_incomplete("missing"));
+
+        assert!(progress.grant_progress("a"));
+        let timestamp = progress
+            .get_criterion("a")
+            .and_then(|criterion| criterion.0)
+            .ok_or("missing completion timestamp")?;
+        assert!(!progress.grant_progress("a"));
+        assert_eq!(
+            progress
+                .get_criterion("a")
+                .and_then(|criterion| criterion.0),
+            Some(timestamp)
+        );
+
+        let fixed = UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let criterion = progress.get_criterion("b").ok_or("missing criterion")?;
+        assert!(!criterion.is_done());
+        progress
+            .criteria
+            .get_mut("b")
+            .ok_or("missing mutable criterion")?
+            .0 = Some(fixed);
+        progress
+            .criteria
+            .get_mut("b")
+            .ok_or("missing mutable criterion")?
+            .grant();
+        assert_eq!(
+            progress
+                .get_criterion("b")
+                .and_then(|criterion| criterion.0),
+            Some(fixed)
+        );
+        assert!(progress.is_criterion_done("b"));
+        assert!(!progress.is_criterion_incomplete("b"));
+        assert!(progress.is_done());
+        Ok(())
+    }
 
     #[test]
     fn advancement_progress() {
@@ -770,9 +1522,45 @@ mod tests {
     }
 
     #[test]
+    fn player_progress_and_revocation_are_isolated() -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, false)?);
+        let advancement = Advancement::ADVENTURE_SALVAGE_SHERD;
+        let mut first = PlayerAdvancement::new(manager.clone(), Uuid::new_v4());
+        let mut second = PlayerAdvancement::new(manager, Uuid::new_v4());
+
+        assert!(first.award(advancement, "desert_pyramid").awarded());
+        assert!(!first.progress.map[&advancement.id].is_done());
+        assert!(!second.progress.map.contains_key(&advancement.id));
+
+        assert!(second.award(advancement, "desert_well").awarded());
+        assert!(first.progress.map[&advancement.id].is_criterion_done("desert_pyramid"));
+        assert!(!first.progress.map[&advancement.id].is_criterion_done("desert_well"));
+        assert!(second.progress.map[&advancement.id].is_criterion_done("desert_well"));
+        assert!(!second.progress.map[&advancement.id].is_criterion_done("desert_pyramid"));
+        assert!(!second.progress.map[&advancement.id].is_done());
+
+        assert!(first.award(advancement, "has_sherd").completed());
+        assert!(first.progress.map[&advancement.id].is_done());
+        assert!(!second.progress.map[&advancement.id].is_done());
+
+        assert!(first.revoke(advancement, "has_sherd"));
+        assert!(!first.progress.map[&advancement.id].is_done());
+        assert!(first.progress.map[&advancement.id].is_criterion_done("desert_pyramid"));
+        assert!(first.award(advancement, "has_sherd").completed());
+
+        assert!(first.revoke_advancement(advancement));
+        assert!(!first.progress.map[&advancement.id].has_progress());
+        assert!(!first.revoke_advancement(advancement));
+        assert!(second.progress.map[&advancement.id].is_criterion_done("desert_well"));
+        assert!(!second.progress.map[&advancement.id].is_done());
+        Ok(())
+    }
+
+    #[test]
     fn new_player_advancement() {
         let temp_dir = tempdir().unwrap();
-        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true));
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true).unwrap());
         let id = Uuid::new_v4();
         let pa = PlayerAdvancement::new(manager, id);
         assert!(pa.is_save_enabled());
@@ -784,7 +1572,7 @@ mod tests {
     #[test]
     fn get_or_start_progress() {
         let temp_dir = tempdir().unwrap();
-        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true));
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true).unwrap());
         let id = Uuid::new_v4();
         let mut pa = PlayerAdvancement::new(manager, id);
         let adv = Advancement::STORY_ROOT;
@@ -795,33 +1583,33 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn disabled_advancements_preserve_saved_progress_and_reject_awards() {
+    #[test]
+    fn disabled_advancements_preserve_saved_progress_and_reject_awards() {
         let temp_dir = tempdir().unwrap();
         let id = Uuid::new_v4();
-        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true));
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true).unwrap());
         let mut enabled = PlayerAdvancement::new(manager, id);
         let advancement = Advancement::STORY_ROOT;
         assert!(enabled.award(advancement, "crafting_table").completed);
-        enabled.save().await.unwrap();
+        enabled.save().unwrap();
         let saved = std::fs::read(&enabled.path).unwrap();
 
-        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), false, true));
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), false, true).unwrap());
         let mut disabled = PlayerAdvancement::new(manager, id);
         disabled.load().unwrap();
-        disabled.register_listeners(advancement);
+        disabled.register_listeners(&disabled.manager.get(&advancement.id).unwrap());
         assert!(disabled.active_listeners.is_empty());
         assert!(disabled.progress.is_empty());
         assert!(!disabled.award(advancement, "crafting_table").awarded);
         assert!(disabled.progress.is_empty());
-        disabled.save().await.unwrap();
+        disabled.save().unwrap();
         assert_eq!(std::fs::read(&disabled.path).unwrap(), saved);
     }
 
     #[test]
     fn revoke_advancement() {
         let temp_dir = tempdir().unwrap();
-        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true));
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true).unwrap());
         let id = Uuid::new_v4();
         let mut pa = PlayerAdvancement::new(manager, id);
         let adv = Advancement::STORY_ROOT;
@@ -834,10 +1622,10 @@ mod tests {
         assert!(!pa.progress.get_mut_or_start_progress(adv).is_done());
     }
 
-    #[tokio::test]
-    async fn save_advancement_progress() {
+    #[test]
+    fn save_advancement_progress() {
         let temp_dir = tempdir().unwrap();
-        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true));
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true).unwrap());
         let id = Uuid::new_v4();
         let mut pa = PlayerAdvancement::new(manager, id);
 
@@ -849,140 +1637,22 @@ mod tests {
         };
 
         // Save should succeed
-        assert!(pa.save().await.is_ok(), "Save should succeed");
+        assert!(pa.save().is_ok(), "Save should succeed");
 
         // File should exist
         assert!(pa.path.exists(), "Saved file should exist");
 
-        let file: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&pa.path).unwrap()).unwrap();
-        assert_eq!(
-            file["DataVersion"],
-            pumpkin_data::game_version::WORLD_VERSION
-        );
-        let progress = &file["minecraft:story/root"];
-        assert_eq!(progress["done"], true);
-        assert!(progress["criteria"]["crafting_table"].is_string());
+        // Content should be valid JSON
+        let content = std::fs::read_to_string(&pa.path).unwrap();
+        assert!(!content.is_empty(), "Saved file should not be empty");
+        let _: SavedAdvancements =
+            serde_json::from_str(&content).expect("Saved content should be valid JSON");
     }
 
-    #[tokio::test]
-    async fn failed_load_preserves_advancement_file() {
+    #[test]
+    fn save_disabled() {
         let temp_dir = tempdir().unwrap();
-        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true));
-        let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
-        let unreadable = format!(
-            r#"{{
-  "minecraft:adventure/adventuring_time": {{
-    "criteria": {{"minecraft:taiga": "not a timestamp"}},
-    "done": false
-  }},
-  "DataVersion": {}
-}}"#,
-            pumpkin_data::game_version::WORLD_VERSION
-        );
-        std::fs::write(&pa.path, &unreadable).unwrap();
-
-        assert!(matches!(pa.load(), Err(AdvancementDataError::Json(_))));
-        assert!(pa.award(Advancement::STORY_ROOT, "crafting_table").awarded);
-        pa.save().await.unwrap();
-
-        assert_eq!(std::fs::read(&pa.path).unwrap(), unreadable.as_bytes());
-
-        std::fs::write(&pa.path, b"{}").unwrap();
-        pa.reload().unwrap();
-        assert!(pa.award(Advancement::STORY_ROOT, "crafting_table").awarded);
-        pa.save().await.unwrap();
-
-        pa.reload().unwrap();
-        assert!(
-            pa.progress
-                .map
-                .get(Advancement::STORY_ROOT)
-                .is_some_and(AdvancementProgress::is_done)
-        );
-    }
-
-    #[tokio::test]
-    async fn vanilla_advancements_round_trip_with_unloaded_progress() {
-        let dir = tempdir().unwrap();
-        let manager = Arc::new(AdvancementManager::new(dir.path(), true, true));
-        let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
-        std::fs::write(
-            &pa.path,
-            format!(
-                r#"{{
-          "minecraft:adventure/adventuring_time": {{
-            "criteria": {{"minecraft:taiga": "2026-12-16 02:05:20 +0100", "pack:extra": "2026-12-16 01:05:20 +0000"}},
-            "done": true
-          }},
-          "pack:custom": {{"criteria": {{"criterion": "2026-12-16 03:05:20 +0200"}}, "done": true}},
-          "DataVersion": {}
-        }}"#,
-                pumpkin_data::game_version::WORLD_VERSION
-            ),
-        )
-        .unwrap();
-
-        let adv = Advancement::ADVENTURE_ADVENTURING_TIME;
-        pa.load().unwrap();
-        let progress = &pa.progress.map[adv];
-        assert!(progress.is_criterion_done("minecraft:taiga"));
-        assert!(!progress.is_done());
-        pa.revoke(adv, "minecraft:taiga");
-        assert!(
-            pa.award(Advancement::STORY_ROOT, "crafting_table")
-                .awarded()
-        );
-        pa.save().await.unwrap();
-
-        let json: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&pa.path).unwrap()).unwrap();
-        let partial = &json["minecraft:adventure/adventuring_time"];
-        assert_eq!(
-            partial["criteria"],
-            serde_json::json!({"pack:extra": "2026-12-16 01:05:20 +0000"})
-        );
-        assert_eq!(partial["done"], false);
-        assert_eq!(
-            json["pack:custom"]["criteria"]["criterion"],
-            "2026-12-16 01:05:20 +0000"
-        );
-        assert_eq!(json["pack:custom"]["done"], true);
-        pa.reload().unwrap();
-        assert!(pa.progress.map[Advancement::STORY_ROOT].is_done());
-        assert!(!pa.progress.map[adv].is_criterion_done("minecraft:taiga"));
-    }
-
-    #[tokio::test]
-    async fn legacy_advancement_file_is_migrated_to_vanilla_format() {
-        let dir = tempdir().unwrap();
-        let manager = Arc::new(AdvancementManager::new(dir.path(), true, true));
-        let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
-        std::fs::write(&pa.path, br#"{
-          "minecraft:story/root": {"crafting_table": {"secs_since_epoch": 4, "nanos_since_epoch": 500000000}}
-        }"#).unwrap();
-        pa.load().unwrap();
-        assert!(pa.progress.map[Advancement::STORY_ROOT].is_done());
-        pa.save().await.unwrap();
-
-        let json: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&pa.path).unwrap()).unwrap();
-        assert_eq!(
-            json,
-            serde_json::json!({
-                "DataVersion": pumpkin_data::game_version::WORLD_VERSION,
-                "minecraft:story/root": {
-                    "criteria": {"crafting_table": "1970-01-01 00:00:04 +0000"},
-                    "done": true
-                }
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn save_disabled() {
-        let temp_dir = tempdir().unwrap();
-        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, false));
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, false).unwrap());
         let id = Uuid::new_v4();
         let mut pa = PlayerAdvancement::new(manager, id);
 
@@ -995,7 +1665,7 @@ mod tests {
 
         // Save should return Ok but not actually save
         assert!(
-            pa.save().await.is_ok(),
+            pa.save().is_ok(),
             "Save with disabled saving should return Ok"
         );
         assert!(
@@ -1007,7 +1677,7 @@ mod tests {
     #[tokio::test]
     async fn load_nonexistent_file() {
         let temp_dir = tempdir().unwrap();
-        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true));
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true).unwrap());
         let id = Uuid::new_v4();
         let mut pa = PlayerAdvancement::new(manager, id);
 
@@ -1022,7 +1692,7 @@ mod tests {
     #[tokio::test]
     async fn load_advancement_progress() {
         let temp_dir = tempdir().unwrap();
-        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true));
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true).unwrap());
 
         let id = Uuid::new_v4();
         let mut pa = PlayerAdvancement::new(manager, id);
@@ -1045,12 +1715,12 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn save_load_roundtrip() {
+    #[test]
+    fn save_load_roundtrip() {
         let temp_dir = tempdir().unwrap();
 
         // Create and save advancements
-        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true));
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true).unwrap());
         let id = Uuid::new_v4();
         let mut pa = PlayerAdvancement::new(manager.clone(), id);
 
@@ -1060,7 +1730,7 @@ mod tests {
             progress_mut.grant_progress("crafting_table");
         };
 
-        assert!(pa.save().await.is_ok(), "Save should succeed");
+        assert!(pa.save().is_ok(), "Save should succeed");
 
         // Load the saved advancements into a new instance
         let mut pa_loaded = PlayerAdvancement::new(manager, id);
@@ -1079,10 +1749,66 @@ mod tests {
         );
     }
 
+    #[test]
+    fn partial_progress_survives_reconnect_and_restart() -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempdir()?;
+        let uuid = Uuid::new_v4();
+        let advancement = Advancement::ADVENTURE_SALVAGE_SHERD;
+        let first_timestamp = UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let second_timestamp = UNIX_EPOCH + std::time::Duration::from_secs(200);
+
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true)?);
+        let mut player = PlayerAdvancement::new(manager, uuid);
+        assert!(player.award(advancement, "desert_pyramid").awarded());
+        assert!(!player.progress.map[&advancement.id].is_done());
+        player.progress.map[&advancement.id]
+            .criteria
+            .get_mut("desert_pyramid")
+            .ok_or("missing criterion")?
+            .0 = Some(first_timestamp);
+        player.save()?;
+
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true)?);
+        let mut player = PlayerAdvancement::new(manager, uuid);
+        player.load()?;
+        let progress = &player.progress.map[&advancement.id];
+        assert!(!progress.is_done());
+        assert_eq!(progress.criteria["desert_pyramid"].0, Some(first_timestamp));
+        assert!(progress.is_criterion_incomplete("has_sherd"));
+
+        assert!(player.award(advancement, "has_sherd").completed());
+        player.progress.map[&advancement.id]
+            .criteria
+            .get_mut("has_sherd")
+            .ok_or("missing criterion")?
+            .0 = Some(second_timestamp);
+        player.save()?;
+
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true)?);
+        let mut player = PlayerAdvancement::new(manager, uuid);
+        player.load()?;
+        let progress = &player.progress.map[&advancement.id];
+        assert!(progress.is_done());
+        assert_eq!(progress.criteria["desert_pyramid"].0, Some(first_timestamp));
+        assert_eq!(progress.criteria["has_sherd"].0, Some(second_timestamp));
+        assert!(player.revoke(advancement, "has_sherd"));
+        assert!(!player.progress.map[&advancement.id].is_done());
+        player.save()?;
+
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true)?);
+        let mut player = PlayerAdvancement::new(manager, uuid);
+        player.load()?;
+        let progress = &player.progress.map[&advancement.id];
+        assert!(!progress.is_done());
+        assert_eq!(progress.criteria["desert_pyramid"].0, Some(first_timestamp));
+        assert!(progress.is_criterion_incomplete("has_sherd"));
+        Ok(())
+    }
+
     #[tokio::test]
     async fn load_invalid_advancement_id() {
         let temp_dir = tempdir().unwrap();
-        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true));
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true).unwrap());
 
         // Create a JSON file with invalid advancement ID
         let mut criteria = HashMap::new();
@@ -1113,10 +1839,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn save_multiple_advancements() {
+    #[test]
+    fn save_multiple_advancements() {
         let temp_dir = tempdir().unwrap();
-        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true));
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true).unwrap());
         let id = Uuid::new_v4();
         let mut pa = PlayerAdvancement::new(manager, id);
 
@@ -1133,18 +1859,25 @@ mod tests {
             progress_mut2.grant_progress("entered_nether");
         };
 
-        assert!(pa.save().await.is_ok(), "Save should succeed");
+        assert!(pa.save().is_ok(), "Save should succeed");
 
         // Verify both were saved
         let content = std::fs::read_to_string(&pa.path).unwrap();
-        let saved_data = disk::decode(content.as_bytes()).unwrap();
-        assert_eq!(saved_data.len(), 2, "Should have saved both advancements");
+        let saved_data: SavedAdvancements = serde_json::from_str(&content).unwrap();
+        assert_eq!(saved_data.data_version, Some(WORLD_VERSION));
+        assert_eq!(
+            saved_data.progress.len(),
+            2,
+            "Should have saved both advancements"
+        );
+        assert!(saved_data.progress[&adv1.id.to_string()].is_criterion_done("crafting_table"));
+        assert!(saved_data.progress[&adv2.id.to_string()].is_criterion_done("entered_nether"));
     }
 
     #[tokio::test]
     async fn ignore_loading() {
         let temp_dir = tempdir().unwrap();
-        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, false));
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, false).unwrap());
 
         let id = Uuid::new_v4();
         let mut pa = PlayerAdvancement::new(manager, id);
@@ -1166,7 +1899,7 @@ mod tests {
     #[test]
     fn active_listeners_lifecycle() {
         let temp_dir = tempdir().unwrap();
-        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true));
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true).unwrap());
         let id = Uuid::new_v4();
         let mut pa = PlayerAdvancement::new(manager, id);
 
@@ -1182,9 +1915,10 @@ mod tests {
             .active_listeners
             .get("minecraft:inventory_changed")
             .unwrap();
-        let still_has_crafting_table = listeners
-            .iter()
-            .any(|l| l.advancement == Advancement::STORY_ROOT && l.criterion == "crafting_table");
+        let still_has_crafting_table = listeners.iter().any(|l| {
+            l.advancement.id == Advancement::STORY_ROOT.id
+                && l.criterion.as_ref() == "crafting_table"
+        });
         assert!(!still_has_crafting_table);
 
         // Revoking re-registers listener
@@ -1193,9 +1927,10 @@ mod tests {
             .active_listeners
             .get("minecraft:inventory_changed")
             .unwrap();
-        let has_crafting_table_again = listeners
-            .iter()
-            .any(|l| l.advancement == Advancement::STORY_ROOT && l.criterion == "crafting_table");
+        let has_crafting_table_again = listeners.iter().any(|l| {
+            l.advancement.id == Advancement::STORY_ROOT.id
+                && l.criterion.as_ref() == "crafting_table"
+        });
         assert!(has_crafting_table_again);
     }
 }

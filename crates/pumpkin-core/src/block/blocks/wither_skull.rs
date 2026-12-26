@@ -13,7 +13,7 @@ use crate::{
         PlayerPlacedArgs,
         blocks::{carved_pumpkin::SummonPattern, skull_block::SkullBlock},
     },
-    entity::{Entity, boss::wither::WitherEntity},
+    entity::{Entity, EntityBase, boss::wither::WitherEntity},
     world::World,
 };
 
@@ -74,7 +74,7 @@ pub(super) fn check_spawn(world: &Arc<World>, pos: &BlockPos) {
     entity.body_yaw.store(yaw);
     let wither = WitherEntity::new(entity);
     wither.make_invulnerable();
-    pattern.spawn(world, wither, 50.0, cell_matches);
+    pattern.spawn(world, &(wither as Arc<dyn EntityBase>), 50.0, cell_matches);
 }
 
 pub struct WitherSkeletonSkullBlock;

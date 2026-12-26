@@ -1517,9 +1517,11 @@ impl Mob for VillagerEntity {
         );
         let planned = stack.item_count - remainder.item_count;
         // Added from the live stack, writing a stale remainder back would revive taken items.
-        self.mob_entity
-            .living_entity
-            .pick_up_from(item, planned, |ground| {
+        let living = &self.mob_entity.living_entity;
+        living.pick_up_from(
+            item,
+            planned,
+            |ground| {
                 add_to_inventory(
                     &mut self
                         .inventory
@@ -1527,7 +1529,9 @@ impl Mob for VillagerEntity {
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
                     ground,
                 );
-            });
+            },
+            |(), original| living.on_item_pickup(item, original),
+        );
     }
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {

@@ -197,9 +197,15 @@ rustls = { workspace = true }
 serde_json = { workspace = true }
 zip = { workspace = true }
 flate2.workspace = true
+sha1.workspace = true
+hex.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+hex.workspace = true
+tempfile.workspace = true
 
 [[bench]]
 name = "has_random_ticks"

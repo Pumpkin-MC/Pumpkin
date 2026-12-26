@@ -24,7 +24,6 @@ use crate::block::registry::BlockRegistry;
 use crate::block::{BlockIsReplacing, BlockPlaceContext};
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
-use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::plugin::block::block_can_build::BlockCanBuildEvent;
 use crate::plugin::block::block_place::BlockPlaceEvent;
 use crate::server::Server;
@@ -393,9 +392,9 @@ impl BlockRegistry {
             player,
         );
 
-        player.trigger_advancement(AdvancementTrigger::PlacedBlock {
-            block_id: format!("minecraft:{}", placed_block.name),
-        });
+        if Arc::ptr_eq(&player.world(), &world) {
+            player.trigger_block_location("minecraft:placed_block", final_block_pos, held_stack);
+        }
 
         world.emit_game_event_with_context(
             GameEvent::BlockPlace.name(),

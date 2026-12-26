@@ -19,10 +19,12 @@ impl OwnedRecipeIngredient {
                 name == *id
             }
             Self::Tagged(tag) => item.is_tagged_with(tag).unwrap_or(false),
-            Self::OneOf(ids) => {
-                let name = format!("minecraft:{}", item.registry_key);
-                ids.contains(&name)
-            }
+            Self::OneOf(ids) => ids.iter().any(|id| {
+                id.strip_prefix('#').map_or_else(
+                    || format!("minecraft:{}", item.registry_key) == *id,
+                    |tag| item.is_tagged_with(tag).unwrap_or(false),
+                )
+            }),
         }
     }
 }
@@ -76,9 +78,9 @@ pub enum OwnedCookingRecipeType {
 #[derive(Clone, Debug)]
 pub struct OwnedBrewingRecipe {
     pub recipe_id: String,
-    pub input_item: String,
+    pub input_item: OwnedRecipeIngredient,
     pub input_potion: Option<String>,
-    pub reagent: String,
+    pub reagent: OwnedRecipeIngredient,
     pub output_item: String,
     pub output_potion: Option<String>,
 }

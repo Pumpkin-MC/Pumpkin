@@ -159,6 +159,7 @@ impl Slot for SmithingInputSlot {
 }
 
 pub struct SmithingTableScreenHandler {
+    recipe_id: Arc<std::sync::Mutex<Option<String>>>,
     behaviour: ScreenHandlerBehaviour,
     pub input_inventory: Arc<SimpleInventory>,
     pub output_inventory: Arc<SimpleInventory>,
@@ -178,6 +179,7 @@ impl SmithingTableScreenHandler {
         let has_recipe_error = Arc::new(AtomicI32::new(0));
 
         let mut handler = Self {
+            recipe_id: Arc::new(std::sync::Mutex::new(None)),
             behaviour,
             input_inventory,
             output_inventory,
@@ -203,11 +205,13 @@ impl SmithingTableScreenHandler {
             SmithingInputSlotKind::Addition,
             recipe_provider,
         )));
-        handler.add_slot(Arc::new(SmithingOutputSlot::new(
+        let mut output_slot = SmithingOutputSlot::new(
             handler.output_inventory.clone(),
             handler.input_inventory.clone(),
             0,
-        )));
+        );
+        output_slot.recipe_id = handler.recipe_id.clone();
+        handler.add_slot(Arc::new(output_slot));
 
         let player_inventory: Arc<dyn Inventory> = player_inventory.clone();
         handler.add_player_slots(&player_inventory);
@@ -224,7 +228,7 @@ impl SmithingTableScreenHandler {
         template: &ItemStack,
         base: &ItemStack,
         addition: &ItemStack,
-    ) -> Option<ItemStack> {
+    ) -> Option<(ItemStack, String)> {
         if let Some(recipe) = get_smithing_transform_recipe(template.item, base.item, addition.item)
         {
             let res_key = recipe
@@ -242,7 +246,7 @@ impl SmithingTableScreenHandler {
                         result.patch.push((*component, boxed));
                     }
                 }
-                return Some(result);
+                return Some((result, recipe.recipe_id.to_owned()));
             }
         }
 
@@ -259,7 +263,10 @@ impl SmithingTableScreenHandler {
                         .strip_prefix("minecraft:")
                         .unwrap_or(&recipe.result.item_id);
                     if let Some(target_item) = Item::from_registry_key(res_key) {
-                        return Some(base.transmute_copy(target_item, recipe.result.count));
+                        return Some((
+                            base.transmute_copy(target_item, recipe.result.count),
+                            recipe.recipe_id,
+                        ));
                     }
                 }
             }
@@ -272,9 +279,9 @@ impl SmithingTableScreenHandler {
         template: &ItemStack,
         base: &ItemStack,
         addition: &ItemStack,
-    ) -> Option<String> {
+    ) -> Option<(String, String)> {
         if let Some(recipe) = get_smithing_trim_recipe(template.item, base.item, addition.item) {
-            return Some(recipe.pattern.to_string());
+            return Some((recipe.pattern.to_string(), recipe.recipe_id.to_owned()));
         }
         let provider = self.recipe_provider.as_ref()?;
         provider.get_dynamic_recipes().iter().find_map(|d| {
@@ -288,7 +295,7 @@ impl SmithingTableScreenHandler {
                     .registry_key
                     .strip_suffix("_armor_trim_smithing_template")
                     .unwrap_or(template.item.registry_key);
-                Some(pattern.to_string())
+                Some((pattern.to_string(), recipe.recipe_id.clone()))
             } else {
                 None
             }
@@ -306,6 +313,10 @@ impl SmithingTableScreenHandler {
     }
 
     pub fn update_output(&self) {
+        *self
+            .recipe_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let template_stack = self.input_inventory.get_stack(0);
         let base_stack = self.input_inventory.get_stack(1);
         let addition_stack = self.input_inventory.get_stack(2);
@@ -318,16 +329,21 @@ impl SmithingTableScreenHandler {
             return;
         }
 
-        if let Some(result) =
+        if let Some((result, recipe_id)) =
             self.find_transform_result(&template_stack, &base_stack, &addition_stack)
         {
             let err = i32::from(result.is_empty());
+            *self
+                .recipe_id
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(recipe_id);
             self.output_inventory.set_stack(0, result);
             self.has_recipe_error.store(err, Ordering::Relaxed);
             return;
         }
 
-        if let Some(pattern) = self.find_trim_pattern(&template_stack, &base_stack, &addition_stack)
+        if let Some((pattern, recipe_id)) =
+            self.find_trim_pattern(&template_stack, &base_stack, &addition_stack)
             && let Some(provides) = addition_stack.get_data_component::<ProvidesTrimMaterialImpl>()
         {
             let material = provides.material.as_ref();
@@ -355,6 +371,10 @@ impl SmithingTableScreenHandler {
                 pattern: NbtTag::String(pattern.into()),
             });
 
+            *self
+                .recipe_id
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(recipe_id);
             self.output_inventory.set_stack(0, result);
             self.has_recipe_error.store(0, Ordering::Relaxed);
             return;
@@ -457,6 +477,7 @@ impl ScreenHandler for SmithingTableScreenHandler {
 }
 
 pub struct SmithingOutputSlot {
+    recipe_id: Arc<std::sync::Mutex<Option<String>>>,
     pub inventory: Arc<dyn Inventory>,
     pub input_inventory: Arc<dyn Inventory>,
     pub index: usize,
@@ -470,6 +491,7 @@ impl SmithingOutputSlot {
         index: usize,
     ) -> Self {
         Self {
+            recipe_id: Arc::new(std::sync::Mutex::new(None)),
             inventory,
             input_inventory,
             index,
@@ -497,7 +519,19 @@ impl Slot for SmithingOutputSlot {
             stack.item.id as i32,
             stack.item_count as i32,
         );
-        player.on_recipe_crafted(stack);
+        let recipe_id = self
+            .recipe_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(recipe_id) = recipe_id {
+            let ingredients: Vec<_> = (0..3)
+                .map(|slot| self.input_inventory.get_stack(slot))
+                .collect();
+            player.on_matched_recipe_crafted(&recipe_id, &ingredients, stack);
+        } else {
+            player.on_recipe_crafted(stack);
+        }
         self.input_inventory.remove_stack_specific(0, 1);
         self.input_inventory.remove_stack_specific(1, 1);
         self.input_inventory.remove_stack_specific(2, 1);

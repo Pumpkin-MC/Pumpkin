@@ -39,6 +39,15 @@ pub(super) fn build_java_mapping(packets: &Packets) -> String {
         );
     }
 
+    // The WIT packet has no recipe key filter, which the Rust packet keeps private.
+    output.push_str(
+        r"        ClientboundPacket::CRecipeBookAdd(data) => {
+            let p = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(data.replace, &[]);
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
+        }
+",
+    );
+
     output.push_str("        _ => None,\n");
     output.push_str("    }\n");
     output.push_str("}\n\n");

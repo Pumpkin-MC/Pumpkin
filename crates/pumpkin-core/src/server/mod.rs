@@ -142,6 +142,7 @@ pub struct Server {
     /// Held from the loaded-world check until the new world is published.
     world_creation: std::sync::Mutex<()>,
     metadata_save: std::sync::Mutex<()>,
+    datapack_reload: std::sync::Mutex<()>,
     /// All the dimensions that exist on the server.
     pub dimensions: Vec<Dimension>,
     /// Assigns unique IDs to containers.
@@ -342,11 +343,14 @@ impl Server {
             Duration::from_secs(advanced_config.player_data.save_player_cron_interval),
             advanced_config.player_data.save_player_data,
         );
-        let advancement_manager = Arc::new(AdvancementManager::new(
-            players_dir.clone(),
-            advanced_config.advancement.enabled,
-            advanced_config.advancement.save_advancements,
-        ));
+        let advancement_manager = Arc::new(
+            AdvancementManager::new(
+                players_dir.clone(),
+                advanced_config.advancement.enabled,
+                advanced_config.advancement.save_advancements,
+            )
+            .map_err(WorldInfoError::DeserializationError)?,
+        );
         let white_list = AtomicBool::new(basic_config.white_list);
 
         let tick_rate_manager = Arc::new(ServerTickRateManager::new(basic_config.tps));
@@ -417,13 +421,18 @@ impl Server {
             permission_manager,
             container_id: 0.into(),
             recipe_manager: Arc::new(recipe::RecipeManager::new()),
-            datapack_manager: Arc::new(crate::data::datapack::DatapackManager::new()),
+            datapack_manager: Arc::new({
+                let mut manager = crate::data::datapack::DatapackManager::new();
+                manager.advancement_definitions = advancement_manager.definitions.clone();
+                manager
+            }),
             game_test_state: server_test_manager::GameTestServerState::default(),
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
             worlds: ArcSwap::from_pointee(vec![]),
             world_creation: std::sync::Mutex::default(),
             metadata_save: std::sync::Mutex::default(),
+            datapack_reload: std::sync::Mutex::default(),
             dimensions,
             command_dispatcher,
             block_registry: block_registry.clone(),
@@ -536,12 +545,15 @@ impl Server {
 
         let level_data = server.level_info.load_full();
         let mut dimension_definitions = std::collections::HashMap::new();
-        server.datapack_manager.load_all_with_dimensions(
-            &world_path,
-            &level_data.data_packs.enabled,
-            &server.recipe_manager,
-            Some(&mut dimension_definitions),
-        );
+        server
+            .datapack_manager
+            .load_all_with_dimensions(
+                &world_path,
+                &level_data.data_packs.enabled,
+                &server.recipe_manager,
+                Some(&mut dimension_definitions),
+            )
+            .map_err(WorldInfoError::DeserializationError)?;
         let dimensions = DatapackManager::resolve_dimensions(
             level_data.world_gen_settings.dimensions.clone(),
             dimension_definitions,
@@ -1065,29 +1077,78 @@ impl Server {
             .write_world_info(&level_data, &self.basic_config.get_world_path())
     }
 
-    pub fn reload_datapacks(&self, server: &Arc<Self>) {
-        let enabled_packs = self.level_info.load().data_packs.enabled.clone();
-        let world_path = self.basic_config.get_world_path();
-        self.datapack_manager
-            .load_all(&world_path, &enabled_packs, &self.recipe_manager);
+    pub fn reload_datapacks(&self, server: &Arc<Self>) -> Result<(), String> {
+        self.update_datapacks(server, |_| Ok(()))
+    }
 
-        let source = crate::command::CommandSender::Console.into_source(server);
-        let _ = self
-            .datapack_manager
-            .execute_function(server, &source, "#minecraft:load");
+    pub(crate) fn update_datapacks(
+        &self,
+        server: &Arc<Self>,
+        edit: impl FnOnce(&mut pumpkin_world::world_info::DataPacks) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let reload = self
+            .datapack_reload
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        {
+            let mut candidate = self.level_info.load().data_packs.clone();
+            edit(&mut candidate)?;
+            let _save = self
+                .metadata_save
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.datapack_manager.load_all(
+                &self.basic_config.get_world_path(),
+                &candidate.enabled,
+                &self.recipe_manager,
+            )?;
+            self.level_info.rcu(|info| {
+                let mut info = (**info).clone();
+                info.data_packs = candidate.clone();
+                info
+            })
+        };
+        if let Err(error) = self.save_world_info() {
+            error!("Failed to save world info: {error}");
+        }
 
         let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
-        for player in self.get_all_players() {
-            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
-                let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
+        for player in self.player_list() {
+            {
+                let mut advancements = player
+                    .advancements
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                advancements.rebind(self.advancement_manager.definitions.load_full());
+                if let Some(packet) = advancements.take_dirty_packet(true) {
+                    player.try_send_client_packet(&packet);
+                }
+            }
+            if self.advanced_config.recipe.send_recipes
+                && let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
+            {
+                let known = player.known_recipes();
+                let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::for_keys(
                     true,
                     &dynamic_recipes,
+                    &known,
                 );
                 if let Ok(data) = java_client.serialize_packet(&add_packet) {
                     java_client.try_enqueue_packet(data);
                 }
             }
         }
+        let snapshot = self.datapack_manager.advancement_definitions.load_full();
+        drop(reload);
+        let source = crate::command::CommandSender::Console.into_source(server);
+        let _ = DatapackManager::execute_function_in_snapshot(
+            server,
+            &source,
+            "#minecraft:load",
+            &snapshot,
+        );
+
+        Ok(())
     }
 
     #[must_use]
@@ -1487,6 +1548,20 @@ impl Server {
 
     /// Adds the player to `world` unless shutdown already closed admission.
     pub(crate) fn admit_player(&self, world: &World, player: &Arc<Player>) -> bool {
+        let _reload = self
+            .datapack_reload
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        {
+            let mut advancements = player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let definitions = self.advancement_manager.definitions.load_full();
+            if !Arc::ptr_eq(&advancements.definitions, &definitions) {
+                advancements.rebind(definitions);
+            }
+        }
         let closed = self
             .admission_closed
             .read()

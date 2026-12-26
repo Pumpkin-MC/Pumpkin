@@ -1,6 +1,3 @@
-use super::{AdvancementDataError, AdvancementProgress, CriterionProgress};
-use pumpkin_data::game_version::WORLD_VERSION;
-use pumpkin_util::identifier::Identifier;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     collections::BTreeMap,
@@ -19,14 +16,6 @@ pub(super) struct Progress {
 
 const fn default_done() -> bool {
     true
-}
-
-#[derive(Deserialize, Serialize)]
-struct VanillaFile {
-    #[serde(rename = "DataVersion")]
-    data_version: i32,
-    #[serde(flatten)]
-    progress: BTreeMap<Identifier, Progress>,
 }
 
 #[derive(Clone, Copy)]
@@ -68,46 +57,4 @@ impl<'de> Deserialize<'de> for Date {
             .map(Self)
             .ok_or_else(|| serde::de::Error::custom("invalid advancement date"))
     }
-}
-
-pub(super) fn decode(bytes: &[u8]) -> Result<BTreeMap<Identifier, Progress>, AdvancementDataError> {
-    let json: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(AdvancementDataError::Json)?;
-    if json.get("DataVersion").is_some() {
-        let file: VanillaFile = serde_json::from_value(json).map_err(AdvancementDataError::Json)?;
-        if file.data_version != WORLD_VERSION {
-            return Err(AdvancementDataError::Version(file.data_version));
-        }
-        return Ok(file.progress);
-    }
-
-    let legacy: BTreeMap<Identifier, AdvancementProgress> =
-        serde_json::from_value(json).map_err(AdvancementDataError::Json)?;
-    Ok(legacy
-        .into_iter()
-        .map(|(id, progress)| {
-            let criteria = progress
-                .criteria
-                .into_iter()
-                .filter_map(|(name, CriterionProgress(date))| date.map(|date| (name, Date(date))))
-                .collect();
-            (
-                id,
-                Progress {
-                    criteria,
-                    done: false,
-                },
-            )
-        })
-        .collect())
-}
-
-pub(super) fn encode(
-    progress: BTreeMap<Identifier, Progress>,
-) -> Result<String, AdvancementDataError> {
-    serde_json::to_string_pretty(&VanillaFile {
-        data_version: WORLD_VERSION,
-        progress,
-    })
-    .map_err(AdvancementDataError::Json)
 }

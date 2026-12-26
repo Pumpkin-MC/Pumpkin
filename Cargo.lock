@@ -3118,6 +3118,7 @@ dependencies = [
  "base64 0.23.1",
  "flate2",
  "heck",
+ "hex",
  "indexmap",
  "md5",
  "proc-macro2",
@@ -3130,6 +3131,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_repr",
+ "sha1 0.11.0",
  "syn 3.0.10",
  "uuid",
  "wit-encoder",
@@ -3204,6 +3206,7 @@ dependencies = [
  "pumpkin-world",
  "rand 0.10.5",
  "rayon",
+ "regex",
  "reqwest",
  "ringmap",
  "rsa",
@@ -3228,6 +3231,7 @@ dependencies = [
  "webrtc",
  "x25519-dalek",
  "xxhash-rust",
+ "zip",
 ]
 
 [[package]]
@@ -3237,6 +3241,7 @@ dependencies = [
  "crc32c",
  "criterion",
  "flate2",
+ "hex",
  "phf",
  "pumpkin-nbt",
  "pumpkin-util",
@@ -3245,6 +3250,8 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
+ "tempfile",
  "tracing",
  "zip",
 ]
@@ -3402,6 +3409,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sysinfo",
+ "tempfile",
  "time",
  "tokio",
  "tracing",

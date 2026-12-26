@@ -349,6 +349,23 @@ pub(crate) fn push_entity<T: EntityBase + ?Sized>(this: &T, entity: &dyn EntityB
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityInteraction {
+    Failed,
+    WithItem,
+    WithoutItem,
+}
+
+impl From<bool> for EntityInteraction {
+    fn from(interacted: bool) -> Self {
+        if interacted {
+            Self::WithItem
+        } else {
+            Self::Failed
+        }
+    }
+}
+
 pub trait EntityBase: Send + Sync + std::any::Any {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.get_entity().write_nbt(nbt);
@@ -1253,6 +1270,16 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         hand: pumpkin_util::Hand,
     ) -> Option<bool> {
         interact_with_shears(self, player, item_stack, hand)
+    }
+
+    fn interact_with_hand_result(
+        &self,
+        player: &Arc<Player>,
+        item_stack: &mut ItemStack,
+        hand: pumpkin_util::Hand,
+    ) -> Option<EntityInteraction> {
+        self.interact_with_hand(player, item_stack, hand)
+            .map(EntityInteraction::from)
     }
 
     fn set_on_fire_for(&self, seconds: f32) {
@@ -3626,6 +3653,9 @@ impl Entity {
         let in_water = in_fluid[0];
 
         if in_water {
+            if let Some(player) = caller.get_player() {
+                player.finish_advancement_fall();
+            }
             self.fall_distance.store(0.0);
 
             if !self.touching_water.load(Ordering::SeqCst)
@@ -7038,38 +7068,6 @@ impl Entity {
         passenger.on_started_riding();
         passenger_entity.set_vehicle(Some(Arc::downgrade(&vehicle)));
 
-        if let Some(player) = passenger.get_player() {
-            let other_passenger_type = passengers
-                .first()
-                .map(|p| format!("minecraft:{}", p.get_entity().entity_type.resource_name));
-            player.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                    vehicle_type: Some(format!(
-                        "minecraft:{}",
-                        vehicle_entity.entity_type.resource_name
-                    )),
-                    passenger_type: other_passenger_type,
-                },
-            );
-        } else {
-            for p in passengers.iter() {
-                if let Some(player) = p.get_player() {
-                    player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                            vehicle_type: Some(format!(
-                                "minecraft:{}",
-                                vehicle_entity.entity_type.resource_name
-                            )),
-                            passenger_type: Some(format!(
-                                "minecraft:{}",
-                                passenger_entity.entity_type.resource_name
-                            )),
-                        },
-                    );
-                }
-            }
-        }
-
         let passenger_entity_id = passenger_entity.entity_id;
         passenger_entity
             .bedrock_flags
@@ -7135,6 +7133,54 @@ impl Entity {
         );
 
         vehicle.on_passenger_added(passenger.as_ref(), is_first_passenger);
+
+        let mut riders = Vec::new();
+        riders.extend(
+            vehicle_entity
+                .passengers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .rev()
+                .cloned(),
+        );
+        while let Some(rider) = riders.pop() {
+            if let Some(player) = rider.get_player() {
+                let mount = rider.get_entity().get_vehicle();
+                let vehicle_type = mount.as_ref().map(|mount| {
+                    format!("minecraft:{}", mount.get_entity().entity_type.resource_name)
+                });
+                let passenger_type = mount.as_ref().and_then(|mount| {
+                    mount
+                        .get_entity()
+                        .passengers
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .iter()
+                        .find(|other| other.get_entity().entity_id != rider.get_entity().entity_id)
+                        .map(|other| {
+                            format!("minecraft:{}", other.get_entity().entity_type.resource_name)
+                        })
+                });
+                player.trigger_advancement(
+                    crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
+                        vehicle_type,
+                        passenger_type,
+                    },
+                );
+            }
+            riders.extend(
+                rider
+                    .get_entity()
+                    .passengers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .rev()
+                    .cloned(),
+            );
+        }
+
         true
     }
 

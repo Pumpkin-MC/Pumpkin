@@ -110,13 +110,6 @@ impl ItemBehaviour for SpearItem {
             }
         }
         let hit_something = hit_count > 0;
-        if hit_something {
-            player.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::SpearMobs {
-                    count: hit_count,
-                },
-            );
-        }
         player.last_attacked_ticks.store(0, Ordering::Relaxed);
         EnchantmentHelper::on_post_piercing_attack(player, &player.living_entity);
 
@@ -303,7 +296,7 @@ impl SpearItem {
             0.2
         };
         let base_damage = living.get_attribute_base(&Attributes::ATTACK_DAMAGE) as f32;
-        let now = user.get_entity().tick_count.load(Ordering::Relaxed);
+        let now = world.get_world_age();
         let mut affected = false;
 
         for target in Self::targets_in_range(user, &server, stack) {
@@ -315,7 +308,7 @@ impl SpearItem {
             ) {
                 continue;
             }
-            living.remember_stabbed_entity(target_entity.entity_id, now);
+            living.remember_stabbed_entity(target.as_ref(), now);
 
             let target_speed = look.dot(&Self::known_speed(target_entity));
             let relative_speed = (attacker_speed - target_speed).max(0.0);
@@ -354,6 +347,13 @@ impl SpearItem {
                 EntityStatus::KineticHit,
                 ActorEventID::KineticDamageDealt,
             );
+            if let Some(player) = user.get_player() {
+                player.trigger_advancement(
+                    crate::entity::player::advancement::trigger::AdvancementTrigger::SpearMobs {
+                        count: living.kinetic_living_contacts(),
+                    },
+                );
+            }
         }
     }
 

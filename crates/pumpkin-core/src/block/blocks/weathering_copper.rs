@@ -13,7 +13,6 @@ use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockId, BlockState, BlockStateId, Mirror, Rotation};
 use pumpkin_macros::pumpkin_block_from_tag;
-use pumpkin_util::GameMode;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::tick::TickPriority;
@@ -554,9 +553,7 @@ impl BlockBehaviour for CopperGolemStatueBlock {
                 }
                 args.world.spawn_entity(golem);
 
-                if args.player.gamemode.load() != GameMode::Creative {
-                    let _ = args.item_stack.damage_item(1);
-                }
+                let _ = args.player.damage_item_stack(args.item_stack, 1);
                 return BlockActionResult::Success;
             }
             return BlockActionResult::Pass;

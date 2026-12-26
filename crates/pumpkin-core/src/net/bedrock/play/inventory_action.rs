@@ -531,44 +531,7 @@ impl BedrockClient {
 
                 match event.action {
                     ActionType::Interact | ActionType::InteractAt => {
-                        let mut stack = player.inventory().held_item();
-                        let item_id = stack.item.id;
-                        let before = stack.clone();
-                        let native_interaction = event.target.interact_with_hand(
-                            player,
-                            &mut stack,
-                            pumpkin_util::Hand::Right,
-                        );
-                        if !native_interaction
-                            .unwrap_or_else(|| event.target.interact(player, &mut stack))
-                        {
-                            server
-                                .item_registry
-                                .use_on_entity(&mut stack, player, event.target);
-                        }
-                        if native_interaction.is_none() && !stack.are_equal(&before) {
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Used,
-                                item_id as i32,
-                                1,
-                            );
-                            if before.is_damageable() && stack.is_empty() {
-                                player.increment_stat(
-                                    pumpkin_data::statistic::StatisticCategory::Broken,
-                                    item_id as i32,
-                                    1,
-                                );
-                                player.world().send_entity_status(
-                                    player.get_entity(),
-                                    crate::entity::equipment_break_status(
-                                        &EquipmentSlot::MAIN_HAND,
-                                    ),
-                                    ActorEventID::None,
-                                );
-                            }
-                        }
-                        // TODO: interaction and statistic listeners may change the hand, this write-back overwrites it
-                        player.inventory().set_held_item(stack);
+                        player.interact_on(&server, &event.target, pumpkin_util::Hand::Right);
                     }
                     ActionType::Attack => player.attack(&event.target),
                 }

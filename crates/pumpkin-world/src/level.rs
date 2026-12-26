@@ -1532,6 +1532,12 @@ impl Level {
     /// Resolves a block biome using the same quart cells as the chunk sent to the client.
     #[must_use]
     pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
+        Biome::from_id(self.try_get_biome_id(position)?)
+    }
+
+    /// Resolves a loaded biome's raw ID, including entries without generated biome metadata.
+    #[must_use]
+    pub fn try_get_biome_id(&self, position: &BlockPos) -> Option<u8> {
         let origin = position.chunk_position();
         let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
         let min_y = chunk.section.min_y;
@@ -1546,21 +1552,19 @@ impl Level {
         if target != origin
             && let Some(neighbor) = self.read_chunk_sync(&target, Arc::clone)
         {
-            return Biome::from_id(
-                neighbor
-                    .section
-                    .get_noise_biome_quart(quart.x, quart.y, quart.z)?,
-            );
+            return neighbor
+                .section
+                .get_noise_biome_quart(quart.x, quart.y, quart.z);
         }
 
         // CachedChunkBiomeResolver extends the nearest edge for unloaded neighbors.
         let x = origin.x << 2;
         let z = origin.y << 2;
-        Biome::from_id(chunk.section.get_noise_biome_quart(
+        chunk.section.get_noise_biome_quart(
             quart.x.clamp(x, x + 3),
             quart.y,
             quart.z.clamp(z, z + 3),
-        )?)
+        )
     }
 
     /// Resolves the biome at `position` using vanilla's Voronoi `BiomeManager.getBiome` zoom,
@@ -1568,6 +1572,163 @@ impl Level {
     #[must_use]
     pub fn get_biome(&self, position: &BlockPos) -> &'static Biome {
         self.try_get_biome(position).unwrap_or(&Biome::THE_VOID)
+    }
+
+    pub(crate) async fn prepare_saved_structure_pieces(&self, chunk: &SyncChunk) {
+        let references = {
+            let tags = chunk
+                .preserved_tags
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if tags.get_compound("PumpkinStructurePieces").is_some() {
+                return;
+            }
+            tags.get_compound("structures")
+                .and_then(|structures| structures.get_compound("References"))
+                .map(|references| {
+                    references
+                        .child_tags
+                        .iter()
+                        .filter_map(|(id, value)| {
+                            Some((id.clone(), value.extract_long_array()?.to_vec()))
+                        })
+                        .collect::<Vec<_>>()
+                })
+        };
+        let Some(references) = references else { return };
+        let mut pieces = pumpkin_nbt::NbtCompound::new();
+        let mut complete = true;
+        let mut starts = std::collections::HashMap::new();
+        for (id, references) in references {
+            let mut bounds = Vec::new();
+            for packed in references {
+                let [x0, x1, x2, x3, z0, z1, z2, z3] = packed.to_le_bytes();
+                let pos = Vector2::new(
+                    i32::from_le_bytes([x0, x1, x2, x3]),
+                    i32::from_le_bytes([z0, z1, z2, z3]),
+                );
+                if let std::collections::hash_map::Entry::Vacant(entry) = starts.entry(pos) {
+                    let start = if let Some(start) = self.read_chunk_sync(&pos, Arc::clone) {
+                        Some(start)
+                    } else {
+                        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+                        self.chunk_saver
+                            .fetch_chunks(&self.level_folder, &[pos], tx)
+                            .await;
+                        match rx.recv().await {
+                            Some(LoadedData::Loaded(start)) => Some(start),
+                            _ => None,
+                        }
+                    };
+                    entry.insert(start);
+                }
+                let Some(Some(start)) = starts.get(&pos) else {
+                    complete = false;
+                    continue;
+                };
+                let tags = start
+                    .preserved_tags
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(children) = tags
+                    .get_compound("structures")
+                    .and_then(|structures| structures.get_compound("starts"))
+                    .and_then(|starts| starts.get_compound(&id))
+                    .and_then(|start| start.get_list("Children"))
+                {
+                    bounds.extend(children.iter().filter_map(|piece| {
+                        let bounds = piece.extract_compound()?.get_int_array("BB")?;
+                        (bounds.len() == 6)
+                            .then(|| pumpkin_nbt::tag::NbtTag::IntArray(bounds.to_vec()))
+                    }));
+                }
+            }
+            pieces.put_list(&id, bounds);
+        }
+        if complete {
+            chunk
+                .preserved_tags
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .put_compound("PumpkinStructurePieces", pieces);
+        }
+    }
+
+    /// Checks recorded pieces referenced by a loaded chunk.
+    #[must_use]
+    pub fn has_saved_structure_piece(
+        &self,
+        position: &BlockPos,
+        matches_id: impl Fn(&str) -> bool,
+    ) -> bool {
+        let Some(chunk) = self.read_chunk_sync(&position.chunk_position(), Arc::clone) else {
+            return false;
+        };
+        let contains = |bounds: &[i32]| {
+            let [x0, y0, z0, x1, y1, z1] = bounds else {
+                return false;
+            };
+            (*x0..=*x1).contains(&position.0.x)
+                && (*y0..=*y1).contains(&position.0.y)
+                && (*z0..=*z1).contains(&position.0.z)
+        };
+        let tags = chunk
+            .preserved_tags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pieces) = tags.get_compound("PumpkinStructurePieces") {
+            return pieces.child_tags.iter().any(|(id, pieces)| {
+                matches_id(id)
+                    && pieces.extract_list().is_some_and(|pieces| {
+                        pieces
+                            .iter()
+                            .any(|piece| piece.extract_int_array().is_some_and(contains))
+                    })
+            });
+        }
+        let Some(references) = tags
+            .get_compound("structures")
+            .and_then(|structure| structure.get_compound("References"))
+        else {
+            return false;
+        };
+        let starts: Vec<_> = references
+            .child_tags
+            .iter()
+            .filter(|(id, _)| matches_id(id))
+            .filter_map(|(id, references)| {
+                Some((id.clone(), references.extract_long_array()?.to_vec()))
+            })
+            .collect();
+        drop(tags);
+        starts.into_iter().any(|(id, references)| {
+            references.into_iter().any(|packed| {
+                let [x0, x1, x2, x3, z0, z1, z2, z3] = packed.to_le_bytes();
+                let start_pos = Vector2::new(
+                    i32::from_le_bytes([x0, x1, x2, x3]),
+                    i32::from_le_bytes([z0, z1, z2, z3]),
+                );
+                self.read_chunk_sync(&start_pos, Arc::clone)
+                    .is_some_and(|start| {
+                        let tags = start
+                            .preserved_tags
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        tags.get_compound("structures")
+                            .and_then(|structures| structures.get_compound("starts"))
+                            .and_then(|starts| starts.get_compound(&id))
+                            .and_then(|start| start.get_list("Children"))
+                            .is_some_and(|pieces| {
+                                pieces.iter().any(|piece| {
+                                    piece
+                                        .extract_compound()
+                                        .and_then(|piece| piece.get_int_array("BB"))
+                                        .is_some_and(contains)
+                                })
+                            })
+                    })
+            })
+        })
     }
 
     pub fn with_structure_spawn_bounds<R>(
@@ -2251,6 +2412,69 @@ mod tests {
         let cached = level.get_entity_chunk(pos).await;
         assert!(Arc::ptr_eq(&first, &cached));
         assert_eq!(cached.data.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn saved_structure_pieces_do_not_require_the_start_chunk_loaded() {
+        use pumpkin_nbt::tag::NbtTag;
+
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
+        let start = ChunkData::empty_sync(0, 0);
+        let mut child = NbtCompound::new();
+        child.put("BB", NbtTag::IntArray(vec![16, 60, 0, 20, 70, 5]));
+        let mut definition = NbtCompound::new();
+        definition.put_list("Children", vec![NbtTag::Compound(child)]);
+        let mut starts = NbtCompound::new();
+        starts.put_compound("test:room", definition);
+        let mut structures = NbtCompound::new();
+        structures.put_compound("starts", starts);
+        start
+            .preserved_tags
+            .lock()
+            .unwrap()
+            .put_compound("structures", structures);
+        start.mark_dirty(true);
+        level.write_chunks(vec![(Vector2::new(0, 0), start)]).await;
+        level.chunk_saver.flush_all().await;
+
+        let location = ChunkData::empty_sync(1, 0);
+        let mut references = NbtCompound::new();
+        references.put("test:room", NbtTag::LongArray(vec![0]));
+        let mut structures = NbtCompound::new();
+        structures.put_compound("References", references);
+        location
+            .preserved_tags
+            .lock()
+            .unwrap()
+            .put_compound("structures", structures);
+        location.light_populated.store(true, Ordering::Relaxed);
+        location.mark_dirty(true);
+        level
+            .write_chunks(vec![(Vector2::new(1, 0), location)])
+            .await;
+        level.chunk_saver.flush_all().await;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                level.try_get_or_fetch_chunk(Vector2::new(1, 0), Arc::clone)
+            )
+            .await
+            .unwrap()
+            .is_some()
+        );
+        assert!(!level.is_chunk_loaded(&Vector2::new(0, 0)));
+        assert!(level.has_saved_structure_piece(&BlockPos::new(18, 64, 2), |id| id == "test:room"));
+        assert!(
+            !level.has_saved_structure_piece(&BlockPos::new(21, 64, 2), |id| id == "test:room")
+        );
+        level.shutdown().await;
     }
 
     #[tokio::test]

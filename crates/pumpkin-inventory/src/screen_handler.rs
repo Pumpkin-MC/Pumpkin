@@ -247,13 +247,23 @@ pub trait InventoryPlayer: Send + Sync {
     fn use_grindstone(&self, _xp_amount: i32) {}
 
     /// Called when the player successfully enchants an item in an enchanting table.
-    fn on_enchanted_item(&self, _levels: i32) {}
+    fn on_enchanted_item(&self, _item: &ItemStack, _levels: i32) {}
 
     /// Called when the player takes a crafted item from a crafting result slot.
     fn on_recipe_crafted(&self, _item: &ItemStack) {}
 
+    /// Called with the selected recipe key and the crafting input before ingredients are consumed.
+    fn on_matched_recipe_crafted(
+        &self,
+        _recipe_id: &str,
+        _ingredients: &[ItemStack],
+        result: &ItemStack,
+    ) {
+        self.on_recipe_crafted(result);
+    }
+
     /// Called when the player takes a brewed potion from a brewing stand potion slot.
-    fn on_brewed_potion(&self) {}
+    fn on_brewed_potion(&self, _item: &ItemStack) {}
 
     fn game_time(&self) -> i64 {
         0

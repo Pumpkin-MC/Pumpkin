@@ -27,6 +27,7 @@ impl MobEffect for RaidOmenMobEffect {
             .is_some_and(|(_, triggered)| triggered);
         if triggered {
             player.increment_custom_stat(pumpkin_data::statistic::CustomStatistic::RaidTrigger, 1);
+            player.trigger_voluntary_exile();
         }
         player.clear_raid_omen_position();
         false

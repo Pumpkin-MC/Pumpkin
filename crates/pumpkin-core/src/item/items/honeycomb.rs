@@ -43,7 +43,7 @@ impl ItemBehaviour for HoneyCombItem {
         _server: &Server,
     ) -> BlockActionResult {
         let world = player.world();
-        if try_wax_block(&world, Some(player), location, block) {
+        if try_wax_block(&world, Some((player, item)), location, block) {
             item.decrement_unless_creative(player.gamemode.load(), 1);
             BlockActionResult::Success
         } else {
@@ -60,13 +60,14 @@ impl ItemBehaviour for HoneyCombItem {
 /// particles and sound on success.
 pub(crate) fn try_wax_block(
     world: &Arc<World>,
-    source: Option<&Player>,
+    source: Option<(&Player, &ItemStack)>,
     location: BlockPos,
     block: &Block,
 ) -> bool {
     let Some(replacement) = get_waxed(block.id) else {
         return false;
     };
+    let source = source.map(|(player, _)| player);
     let new_block = replacement.to_block();
     let current_state_id = world.get_block_state_id(&location);
     let new_state_id = new_block.with_properties_of(block, current_state_id);

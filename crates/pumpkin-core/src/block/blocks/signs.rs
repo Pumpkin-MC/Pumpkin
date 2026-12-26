@@ -403,11 +403,6 @@ impl BlockBehaviour for SignBlock {
                     text,
                     sign_entity.allow_op_features(),
                 );
-                if matches!(applicator, SignApplicator::Glow(_)) {
-                    args.player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::GlowedSign,
-                    );
-                }
                 crate::item::record_item_use(args.player, args.item_stack.item);
                 args.world.emit_game_event_with_context(
                     GameEvent::BlockChange.name(),

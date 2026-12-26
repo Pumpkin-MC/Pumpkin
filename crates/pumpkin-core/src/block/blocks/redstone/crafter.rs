@@ -21,7 +21,7 @@ use pumpkin_data::translation;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{Block, BlockDirection, BlockStateId, FacingExt};
 use pumpkin_inventory::crafter_screen_handler::CrafterScreenHandler;
-use pumpkin_inventory::crafting::crafting_screen_handler::match_crafting_recipe;
+use pumpkin_inventory::crafting::crafting_screen_handler::match_crafting_recipe_with_id;
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::crafting::recipes::RecipeInputInventory;
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
@@ -130,13 +130,13 @@ impl CrafterBlock {
         };
 
         let server = world.server.upgrade();
-        let recipe = match_crafting_recipe(
+        let recipe = match_crafting_recipe_with_id(
             crafter,
             server
                 .as_deref()
                 .map(|s| &*s.recipe_manager as &dyn RecipeProvider),
         );
-        if let Some(recipe_result) = recipe
+        if let Some((recipe_id, recipe_result)) = recipe
             && Item::from_registry_key(
                 recipe_result
                     .item_id
@@ -172,19 +172,18 @@ impl CrafterBlock {
             }
             Self::dispense_item(world, pos, crafter, &mut result_stack, props.orientation);
 
-            let recipe_id = format!("minecraft:{}", result_stack.item.registry_key);
-            let center_pos = pos.to_centered_f64();
-            let players = world.players.load();
-            for player in players.iter() {
-                let p = player.position();
-                if (p.x - center_pos.x).abs() <= 8.5
-                    && (p.y - center_pos.y).abs() <= 8.5
-                    && (p.z - center_pos.z).abs() <= 8.5
-                {
-                    player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::CrafterRecipeCrafted {
-                            recipe_id: recipe_id.clone(),
-                        },
+            if let Some(recipe_id) = recipe_id.as_deref() {
+                let center = pos.to_centered_f64();
+                let bounds = pumpkin_util::math::boundingbox::BoundingBox::new(center, center)
+                    .expand_all(8.5);
+                let ingredients: Vec<_> = (0..CrafterBlockEntity::INVENTORY_SIZE)
+                    .map(|index| crafter.get_stack(index))
+                    .collect();
+                for player in world.get_players_at_box(&bounds) {
+                    player.trigger_recipe_craft(
+                        "minecraft:crafter_recipe_crafted",
+                        recipe_id,
+                        &ingredients,
                     );
                 }
             }

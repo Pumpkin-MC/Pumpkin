@@ -2,7 +2,7 @@
 
 use crate::{
     HostContext, HostResult,
-    advancement::{AdvancementProgress, find_advancement},
+    advancement::AdvancementProgress,
     common::{BlockPos, GameMode, Hand, Position},
     permission::PermissionLevel,
     status_effect::{StatusEffectInstance, StatusEffectType},
@@ -2818,16 +2818,17 @@ impl Player {
     /// Returns the progress of the specified advancement for this player, if the advancement exists.
     #[must_use]
     pub fn get_advancement_progress(&self, advancement_id: &str) -> Option<AdvancementProgress> {
-        let advancement = find_advancement(advancement_id)?;
+        let advancement_id = pumpkin_util::identifier::Identifier::parse(advancement_id).ok()?;
         let guard = lock_ignore_poison(&self.0.advancements);
-        let progress = guard.progress.map.get(advancement).map_or_else(
+        let advancement = guard.definitions.definitions.get(&advancement_id)?;
+        let progress = guard.progress.map.get(&advancement.id).map_or_else(
             || AdvancementProgress {
                 advancement_id: advancement.id.to_string(),
                 done: false,
                 awarded_criteria: Vec::new(),
                 remaining_criteria: advancement
                     .criteria
-                    .iter()
+                    .keys()
                     .map(ToString::to_string)
                     .collect(),
             },
@@ -2852,17 +2853,21 @@ impl Player {
     #[api(blocking)]
     #[must_use]
     pub fn award_advancement_criterion(&self, advancement_id: &str, criterion: &str) -> bool {
-        let Some(advancement) = find_advancement(advancement_id) else {
+        let Ok(advancement_id) = pumpkin_util::identifier::Identifier::parse(advancement_id) else {
             return false;
         };
-        let result = {
+        let (advancement, result) = {
             let mut guard = lock_ignore_poison(&self.0.advancements);
-            guard.award(advancement, criterion)
+            let Some(advancement) = guard.definitions.definitions.get(&advancement_id).cloned()
+            else {
+                return false;
+            };
+            let result = guard.award_definition(&advancement, criterion);
+            (advancement, result)
         };
-        PlayerAdvancement::finish_award(&self.0, advancement, result);
+        PlayerAdvancement::finish_definition_award(&self.0, &advancement, &result);
         if result.awarded() {
-            let mut guard = lock_ignore_poison(&self.0.advancements);
-            guard.flush_dirty(&self.0, true);
+            PlayerAdvancement::flush_dirty(&self.0, true);
         }
         result.awarded()
     }
@@ -2871,13 +2876,17 @@ impl Player {
     /// Returns true if the criterion was successfully revoked (was previously completed).
     #[must_use]
     pub fn revoke_advancement_criterion(&self, advancement_id: &str, criterion: &str) -> bool {
-        let Some(advancement) = find_advancement(advancement_id) else {
+        let Ok(advancement_id) = pumpkin_util::identifier::Identifier::parse(advancement_id) else {
             return false;
         };
         let mut guard = lock_ignore_poison(&self.0.advancements);
-        let revoked = guard.revoke(advancement, criterion);
+        let Some(advancement) = guard.definitions.definitions.get(&advancement_id).cloned() else {
+            return false;
+        };
+        let revoked = guard.revoke_definition(&advancement, criterion);
+        drop(guard);
         if revoked {
-            guard.flush_dirty(&self.0, true);
+            PlayerAdvancement::flush_dirty(&self.0, true);
         }
         revoked
     }
@@ -2887,26 +2896,29 @@ impl Player {
     #[api(blocking)]
     #[must_use]
     pub fn award_advancement(&self, advancement_id: &str) -> bool {
-        let Some(advancement) = find_advancement(advancement_id) else {
+        let Ok(advancement_id) = pumpkin_util::identifier::Identifier::parse(advancement_id) else {
             return false;
         };
-        let result = {
+        let (advancement, result) = {
             let mut guard = lock_ignore_poison(&self.0.advancements);
-            let progress = guard.progress.get_mut_or_start_progress(advancement);
+            let Some(advancement) = guard.definitions.definitions.get(&advancement_id).cloned()
+            else {
+                return false;
+            };
+            let progress = guard.progress.get_mut_or_start_progress(&advancement);
             if progress.is_done() {
                 return false;
             }
             let remaining: Vec<Arc<str>> = progress.get_remaining_criteria().collect();
             let mut result = AdvancementAward::default();
             for criterion in remaining {
-                result = result.combine(guard.award(advancement, &criterion));
+                result = result.combine(guard.award_definition(&advancement, &criterion));
             }
-            result
+            (advancement, result)
         };
-        PlayerAdvancement::finish_award(&self.0, advancement, result);
+        PlayerAdvancement::finish_definition_award(&self.0, &advancement, &result);
         if result.awarded() {
-            let mut guard = lock_ignore_poison(&self.0.advancements);
-            guard.flush_dirty(&self.0, true);
+            PlayerAdvancement::flush_dirty(&self.0, true);
         }
         result.awarded()
     }
@@ -2915,23 +2927,17 @@ impl Player {
     /// Returns true if any criterion was newly revoked.
     #[must_use]
     pub fn revoke_advancement(&self, advancement_id: &str) -> bool {
-        let Some(advancement) = find_advancement(advancement_id) else {
+        let Ok(advancement_id) = pumpkin_util::identifier::Identifier::parse(advancement_id) else {
             return false;
         };
         let mut guard = lock_ignore_poison(&self.0.advancements);
-        let progress = guard.progress.get_mut_or_start_progress(advancement);
-        if !progress.has_progress() {
+        let Some(advancement) = guard.definitions.definitions.get(&advancement_id).cloned() else {
             return false;
-        }
-        let completed: Vec<Arc<str>> = progress.get_completed_criteria().collect();
-        let mut any_revoked = false;
-        for criterion in completed {
-            if guard.revoke(advancement, &criterion) {
-                any_revoked = true;
-            }
-        }
+        };
+        let any_revoked = guard.revoke_advancement_definition(&advancement);
+        drop(guard);
         if any_revoked {
-            guard.flush_dirty(&self.0, true);
+            PlayerAdvancement::flush_dirty(&self.0, true);
         }
         any_revoked
     }
@@ -2939,14 +2945,17 @@ impl Player {
     /// Checks whether the player has completed the specified advancement.
     #[must_use]
     pub fn has_advancement(&self, advancement_id: &str) -> bool {
-        let Some(advancement) = find_advancement(advancement_id) else {
+        let Ok(advancement_id) = pumpkin_util::identifier::Identifier::parse(advancement_id) else {
             return false;
         };
         let guard = lock_ignore_poison(&self.0.advancements);
+        let Some(advancement) = guard.definitions.definitions.get(&advancement_id) else {
+            return false;
+        };
         guard
             .progress
             .map
-            .get(advancement)
+            .get(&advancement.id)
             .is_some_and(pumpkin_core::entity::player::advancement::AdvancementProgress::is_done)
     }
 
@@ -2959,7 +2968,7 @@ impl Player {
             .map
             .iter()
             .filter(|(_, p)| p.is_done())
-            .map(|(adv, _)| adv.id.to_string())
+            .map(|(adv, _)| adv.to_string())
             .collect()
     }
 
@@ -2967,7 +2976,7 @@ impl Player {
     #[must_use]
     pub fn get_selected_advancement_tab(&self) -> Option<String> {
         let guard = lock_ignore_poison(&self.0.advancements);
-        guard.last_selected_tab.map(|adv| adv.id.to_string())
+        guard.last_selected_tab.as_ref().map(ToString::to_string)
     }
 
     /// Sets the selected advancement tab for this player (must be a root advancement ID).
@@ -2976,9 +2985,13 @@ impl Player {
         reason = "The v0.2 WIT signature takes an optional string"
     )]
     pub fn set_selected_advancement_tab(&self, tab_id: Option<String>) {
-        let target_adv = tab_id.as_deref().and_then(find_advancement);
-        let mut guard = lock_ignore_poison(&self.0.advancements);
-        guard.set_selected_tab(target_adv);
+        let target_adv = tab_id
+            .as_deref()
+            .and_then(|id| pumpkin_util::identifier::Identifier::parse(id).ok());
+        let response = lock_ignore_poison(&self.0.advancements).set_selected_tab(target_adv);
+        if let Some(response) = response {
+            self.0.try_send_client_packet(&response);
+        }
     }
 
     /// Returns a Java-specific player handle, if the player is connected via Java Edition.
