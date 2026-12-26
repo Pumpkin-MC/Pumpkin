@@ -362,3 +362,99 @@ impl Drop for RegionWait {
         self.0.lock().waiter = None;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, task::Poll};
+
+    use super::{REGION_WAITS, RegionOwner, SchedulerError};
+    use crate::{RegionDomainId, RegionRoute};
+
+    fn owner(id: u64) -> RegionOwner<()> {
+        RegionOwner::new(
+            RegionRoute {
+                id: RegionDomainId::new(id),
+                generation: 1,
+            },
+            (),
+        )
+    }
+
+    fn waits_for(target: &RegionOwner<()>) -> usize {
+        REGION_WAITS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|edge| edge.target.as_ptr() == Arc::as_ptr(&target.identity))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_blocked_group_tracks_every_held_owner_until_it_resumes() -> Result<(), SchedulerError>
+    {
+        // Skip sorting so the group locks both free regions before it has to wait.
+        let owners = [owner(1), owner(2), owner(3)];
+        let target = &owners[2];
+        let busy = target.begin(target.route()).await?;
+        let mut group = std::pin::pin!(RegionOwner::acquire_group(&owners));
+        assert!(futures::poll!(&mut group).is_pending());
+        assert_eq!(waits_for(target), 2);
+
+        for held in &owners[..2] {
+            let reverse = busy
+                .context()
+                .scope(held.run(held.route(), |_| async { Ok(()) }));
+            assert!(matches!(
+                futures::poll!(std::pin::pin!(reverse)),
+                Poll::Ready(Err(SchedulerError::RegionDependencyCycle { .. }))
+            ));
+        }
+        drop(busy);
+        let operations = group.await?;
+        assert_eq!(operations.len(), owners.len());
+        assert_eq!(waits_for(target), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_transfer_detects_a_callback_waiting_for_its_first_region()
+    -> Result<(), SchedulerError> {
+        let mut owners = [owner(1), owner(2)];
+        owners.sort_unstable_by_key(|owner| Arc::as_ptr(&owner.identity));
+        let [first, second] = owners;
+        let busy = second.begin(second.route()).await?;
+        let mut pair = std::pin::pin!(second.begin_pair(&first));
+        assert!(futures::poll!(&mut pair).is_pending());
+        let reverse = busy
+            .context()
+            .scope(first.run(first.route(), |_| async { Ok(()) }));
+        assert!(matches!(
+            futures::poll!(std::pin::pin!(reverse)),
+            Poll::Ready(Err(SchedulerError::RegionDependencyCycle { .. }))
+        ));
+        drop(busy);
+        let (a, b) = pair.await?;
+        assert_eq!(a.context().route(), second.route());
+        assert_eq!(b.context().route(), first.route());
+        assert_eq!(waits_for(&second), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_nested_group_removes_the_wait_for_its_parent()
+    -> Result<(), SchedulerError> {
+        let parent = owner(1);
+        let session = parent.begin(parent.route()).await?;
+        let owners = [owner(2), owner(3)];
+        let target = &owners[1];
+        let _busy = target.begin(target.route()).await?;
+        let mut group = Box::pin(session.context().scope(RegionOwner::acquire_group(&owners)));
+        assert!(futures::poll!(&mut group).is_pending());
+        // The parent is also reachable through the first acquired region.
+        assert_eq!(waits_for(target), 2);
+        drop(group);
+        assert_eq!(waits_for(target), 0);
+        assert_eq!(waits_for(&owners[0]), 0);
+        Ok(())
+    }
+}
