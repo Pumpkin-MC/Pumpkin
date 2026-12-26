@@ -3551,7 +3551,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
         }
         BClientboundPacket::CStonecutterSetRecipe(data) => {
             let p = pumpkin_protocol::bedrock::packets::client::CStonecutterSetRecipe {
-                player_unique_id: pumpkin_protocol::codec::var_long::VarLong(
+                player_id: pumpkin_protocol::bedrock::types::ActorUniqueID(
                     data.player_unique_id.try_into().unwrap(),
                 ),
                 container_id: data.container_id.try_into().unwrap(),
