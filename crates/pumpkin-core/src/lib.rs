@@ -255,16 +255,14 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
             java_client.spawn_pending.store(true, Ordering::Release);
             java_client.start_outgoing_packet_task();
 
-            if let Some((player, world)) = server.add_player(
-                Arc::new(ClientPlatform::Java(java_client)),
-                profile,
-                Some(config),
-            ) {
+            let client = Arc::new(ClientPlatform::Java(java_client));
+            if let Some((player, world)) =
+                Box::pin(server.add_player(client.clone(), profile, Some(config))).await
+            {
                 if let ClientPlatform::Java(client) = player.client.as_ref() {
                     let spawn = world.spawn_java_player(&server.basic_config, &player, &server);
                     client.progress_with_spawn(&player, &server, spawn).await;
 
-                    // Close when done
                     client.close();
                     client.await_tasks().await;
                 }
@@ -275,6 +273,9 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                 // Unregister last: a login that waits for this player to disappear (see
                 // `receive_velocity_plugin_response`) must then read the final saved data.
                 server.remove_player(&player);
+            } else if let ClientPlatform::Java(client) = client.as_ref() {
+                client.close();
+                client.await_tasks().await;
             }
         }
     }
@@ -743,17 +744,22 @@ impl PumpkinServer {
                     client.await_tasks().await;
                 }
                 PacketHandlerResult::ReadyToPlay(profile, config) => {
-                    if let Some((player, _world)) = server.add_player(
+                    if let Some((player, _world)) = Box::pin(server.add_player(
                         Arc::new(ClientPlatform::Bedrock(client.clone())),
                         profile,
                         Some(config),
-                    ) {
+                    ))
+                    .await
+                    {
                         client.progress_player_packets(&player).await;
                         client.close().await;
                         client.await_tasks().await;
                         player.remove().await;
                         player.save_on_disconnect(&server).await;
                         server.remove_player(&player);
+                    } else {
+                        client.close().await;
+                        client.await_tasks().await;
                     }
                 }
             }

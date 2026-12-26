@@ -1,0 +1,17 @@
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
+@since(version = 0.3.0)
+interface login-admission {
+    use player.{player};
+    use text.{text-component};
+
+    resource pending-admission {
+        /// Whether this connection still awaits a verdict.
+        is-pending: func() -> bool;
+    }
+
+    /// Defers admission once during this player's login event.
+    defer: func(player: borrow<player>) -> option<pending-admission>;
+
+    /// Consumes the pending verdict; false means the connection stopped waiting.
+    resolve: func(admission: pending-admission, verdict: result<_, text-component>) -> bool;
+}
