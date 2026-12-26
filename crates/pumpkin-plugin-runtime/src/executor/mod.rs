@@ -242,9 +242,6 @@ where
                 "Wasm plugin store failed during a guest call: {message}"
             )));
         }
-        // The host waits only as long as this call is awaited, not as long as its guest tasks.
-        let waiting = (in_chat || packet_writer.is_some()).then(WaitingCallback::wait);
-        let callback = waiting.as_ref().map(WaitingCallback::id);
         let (result, receiver) = oneshot::channel();
         let inherited_context = self.shared.policy.inherited_context()?;
         let (context, root_admission) = if let Some((context, lease)) = inherited_context {
@@ -260,6 +257,10 @@ where
             let admission = self.shared.policy.acquire_root().await?;
             (admission.context(), admission)
         };
+        // Register only admitted calls. The wait ends when the host stops awaiting the
+        // callback, even if guest tasks outlive it.
+        let waiting = (in_chat || packet_writer.is_some()).then(WaitingCallback::wait);
+        let callback = waiting.as_ref().map(WaitingCallback::id);
         let job: Box<dyn GuestStoreJob<T>> = Box::new(GuestStoreCall {
             call,
             result,
