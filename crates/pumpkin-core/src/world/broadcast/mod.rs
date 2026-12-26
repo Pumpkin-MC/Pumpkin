@@ -60,16 +60,7 @@ impl World {
         recipients: impl Iterator<Item = &'a Arc<BedrockClient>>,
     ) {
         for recipient in recipients {
-            match recipient.serialize_packet(packet) {
-                Ok(packet_data) => recipient.try_enqueue_packet(packet_data),
-                Err(err) => {
-                    error!(
-                        "Failed to serialize bedrock packet {}: {}",
-                        std::any::type_name::<P>(),
-                        err
-                    );
-                }
-            }
+            recipient.try_enqueue_broadcast_packet(packet);
         }
     }
 
