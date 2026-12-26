@@ -3,7 +3,10 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use pumpkin_data::{Block, environment_attribute::Activity, item::Item, item_stack::ItemStack};
+use pumpkin_data::{
+    Block, attributes::Attributes, environment_attribute::Activity, item::Item,
+    item_stack::ItemStack,
+};
 use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
 use pumpkin_util::{
     GameMode, Hand,
@@ -12,7 +15,7 @@ use pumpkin_util::{
 
 use crate::{
     entity::{
-        EntityBase,
+        Entity, EntityBase,
         ageable::AgeableMob,
         ai::brain::memory::types,
         passive::{cow::CowEntity, goat::GoatEntity},
@@ -47,6 +50,15 @@ async fn build_ram_arena(test: &GameTestContext) -> GameTestResult<()> {
     Ok(())
 }
 
+/// Marks a freshly spawned mob as standing on the floor. It also gets the downward velocity a
+/// standing mob carries, since a zero first move would take it off the ground again.
+fn ground(entity: &Entity) {
+    entity.on_ground.store(true, Ordering::Relaxed);
+    entity
+        .velocity
+        .store(Vector3::new(0.0, -Attributes::GRAVITY.default_value, 0.0));
+}
+
 fn find_goat(world: &World, entity_id: i32) -> Option<Arc<dyn EntityBase>> {
     world
         .get_entity_by_id(entity_id)
@@ -68,7 +80,7 @@ async fn spawn_ram_ready_goat(
         goat.get_entity().look_at(test.absolute_vec(COW_START_POS));
         // Ground spawned goats before tick 1 PrepareRam pathfinding and switch straight to RAM
         // so Idle random strolls cannot move the goat or bump the stationary target cow.
-        goat.get_entity().on_ground.store(true, Ordering::Relaxed);
+        ground(goat.get_entity());
         goat.mob_entity.with_brain(goat, |brain| {
             brain.erase(types::RAM_COOLDOWN_TICKS.id());
             brain.set(types::LONG_JUMP_COOLDOWN_TICKS, 1_000);
@@ -144,7 +156,7 @@ pub(super) async fn test_goat_rams_target_with_damage_and_knockback(
     if let Some(cow) = cow_entity.cast_any().downcast_ref::<CowEntity>() {
         cow.set_baby(false);
         cow.mob_entity.goals_selector.clear(cow);
-        cow.get_entity().on_ground.store(true, Ordering::Relaxed);
+        ground(cow.get_entity());
     }
     let initial_cow_pos = cow_entity.get_entity().pos.load();
 
