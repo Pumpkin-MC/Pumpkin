@@ -121,6 +121,8 @@ pub struct LivingEntity {
     pub entity_equipment: Arc<std::sync::Mutex<EntityEquipment>>,
     pub equipment_drop_chances: Arc<std::sync::Mutex<FxHashMap<EquipmentSlot, f32>>>,
     pub movement_input: AtomicCell<Vector3<f64>>,
+    /// Entities this one neither pushes nor is pushed by, set by plugins.
+    pub collidable_exemptions: std::sync::Mutex<Vec<Uuid>>,
     speed: AtomicCell<f32>,
     pub equipment_slots: Arc<FxHashMap<usize, EquipmentSlot>>,
 
@@ -571,6 +573,7 @@ impl LivingEntity {
             last_hurt_by_player_memory_time: AtomicI32::new(0),
             no_action_time: AtomicI32::new(0),
             movement_input: AtomicCell::new(Vector3::default()),
+            collidable_exemptions: std::sync::Mutex::new(Vec::new()),
             speed: AtomicCell::new(0.0),
             water_movement_speed_multiplier,
             last_block_pos: AtomicCell::new(None),
@@ -2478,6 +2481,25 @@ impl LivingEntity {
         }
     }
 
+    /// Whether a plugin exempted `other` from colliding with this entity.
+    pub fn is_collision_exempt(&self, other: Uuid) -> bool {
+        self.collidable_exemptions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&other)
+    }
+
+    /// Whether a plugin exempted `a` and `b` from pushing each other, on either side.
+    pub fn is_pair_collision_exempt<A: EntityBase + ?Sized, B: EntityBase + ?Sized>(
+        a: &A,
+        b: &B,
+    ) -> bool {
+        a.get_living_entity()
+            .is_some_and(|living| living.is_collision_exempt(b.get_entity().entity_uuid))
+            || b.get_living_entity()
+                .is_some_and(|living| living.is_collision_exempt(a.get_entity().entity_uuid))
+    }
+
     pub(crate) fn push_entities(&self, dyn_self: &dyn EntityBase) {
         if dyn_self.get_mob().is_some_and(|mob| !mob.pushes_entities()) {
             return;
@@ -2525,6 +2547,7 @@ impl LivingEntity {
             }
         }
 
+        // Exempt pairs still count towards cramming and contact hooks; `push` skips them.
         for entity in pushable {
             let mob = dyn_self.get_mob();
             if let Some(mob) = mob {

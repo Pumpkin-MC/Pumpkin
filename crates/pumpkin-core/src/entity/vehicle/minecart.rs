@@ -670,6 +670,7 @@ impl EntityBase for AbstractMinecart {
         if this.no_physics.load(Ordering::Relaxed)
             || other_entity.no_physics.load(Ordering::Relaxed)
             || this.has_passenger(other_entity.entity_id)
+            || LivingEntity::is_pair_collision_exempt(self, other)
         {
             return;
         }
