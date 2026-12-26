@@ -26,8 +26,8 @@ use self::{
 use crate::{
     RuntimeSpawner,
     chain::{
-        ReentryContext, ReentryState, RootAdmissionGuard, WriterCallback, driver_scope,
-        import_scope, import_sync_scope,
+        PacketWriter, ReentryContext, ReentryState, RootAdmissionGuard, WaitingCallback,
+        driver_scope, import_scope, import_sync_scope,
     },
     lifecycle::{DriverError, DriverJoin, DriverState, Lifecycle},
     policy::{LegacySyncReentry, StorePolicy},
@@ -223,13 +223,14 @@ where
         F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
         R: Send + 'static,
     {
-        self.call_guest_from_packet_writer(None, call).await
+        self.call_guest_with_context(None, false, call).await
     }
 
-    /// Queues a guest call and carries the writer identity to any reentrant host imports.
-    pub async fn call_guest_from_packet_writer<R, F>(
+    /// Carries event callback state across the Store driver to reentrant host imports.
+    pub async fn call_guest_with_context<R, F>(
         &self,
         packet_writer: Option<u64>,
+        in_chat: bool,
         call: F,
     ) -> wasmtime::Result<R>
     where
@@ -241,8 +242,6 @@ where
                 "Wasm plugin store failed during a guest call: {message}"
             )));
         }
-        // The writer waits only as long as this call is awaited, not as long as its guest tasks.
-        let writer_callback = packet_writer.map(WriterCallback::wait);
         let (result, receiver) = oneshot::channel();
         let inherited_context = self.shared.policy.inherited_context()?;
         let (context, root_admission) = if let Some((context, lease)) = inherited_context {
@@ -258,13 +257,18 @@ where
             let admission = self.shared.policy.acquire_root().await?;
             (admission.context(), admission)
         };
+        // Register only admitted calls. The wait ends when the host stops awaiting the
+        // callback, even if guest tasks outlive it.
+        let waiting = (in_chat || packet_writer.is_some()).then(WaitingCallback::wait);
+        let callback = waiting.as_ref().map(WaitingCallback::id);
         let job: Box<dyn GuestStoreJob<T>> = Box::new(GuestStoreCall {
             call,
             result,
             context: ReentryContext {
-                packet_writer: writer_callback
-                    .as_ref()
-                    .map(WriterCallback::writer)
+                chat_callback: callback.filter(|_| in_chat).or(context.chat_callback),
+                packet_writer: packet_writer
+                    .zip(callback)
+                    .map(|(id, callback)| PacketWriter { id, callback })
                     .or(context.packet_writer),
                 ..context
             },

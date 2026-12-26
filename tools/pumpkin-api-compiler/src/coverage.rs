@@ -338,9 +338,9 @@ impl Scanner<'_> {
                 Stmt::Expr(tail, None) => self.value(tail),
                 _ => None,
             },
-            Expr::MethodCall(call) if is_dispatch(call) => {
-                self.value(call.args.last()?).map(|(name, _)| (name, true))
-            }
+            Expr::MethodCall(call) => self
+                .value(dispatch_argument(call)?)
+                .map(|(name, _)| (name, true)),
             _ => self.constructor(expr).map(|name| (name, false)),
         }
     }
@@ -353,11 +353,23 @@ impl Scanner<'_> {
         }
     }
 
-    fn body(&mut self, id: &syn::Ident, attrs: &[syn::Attribute], block: &syn::Block) {
+    fn body(&mut self, sig: &syn::Signature, attrs: &[syn::Attribute], block: &syn::Block) {
         let test = self.test;
         self.test |= test_only(attrs);
-        self.scope.function = id.to_string();
+        let scope = self.scope.clone();
+        self.scope.function = sig.ident.to_string();
+        for arg in &sig.inputs {
+            if let syn::FnArg::Typed(arg) = arg
+                && let syn::Pat::Ident(binding) = &*arg.pat
+                && let syn::Type::Path(path) = &*arg.ty
+                && let Some(segment) = path.path.segments.last()
+                && let Some(name) = self.name(&segment.ident)
+            {
+                self.bind(&binding.ident, Some((name, false)));
+            }
+        }
         self.visit_block(block);
+        self.scope = scope;
         self.test = test;
     }
 
@@ -377,11 +389,14 @@ impl Scanner<'_> {
 }
 
 // World helpers defer event construction until the listener check succeeds.
-fn is_dispatch(call: &syn::ExprMethodCall) -> bool {
-    matches!(
-        call.method.to_string().as_str(),
-        "fire" | "fire_blocking" | "plugin_event" | "cancelled_by_plugin" | "fire_block_event"
-    )
+fn dispatch_argument(call: &syn::ExprMethodCall) -> Option<&Expr> {
+    match call.method.to_string().as_str() {
+        "fire_with_update" => call.args.get(1),
+        "fire" | "fire_blocking" | "plugin_event" | "cancelled_by_plugin" | "fire_block_event" => {
+            call.args.last()
+        }
+        _ => None,
+    }
 }
 
 impl<'ast> Visit<'ast> for Scanner<'_> {
@@ -497,10 +512,10 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         }
     }
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        self.body(&item.sig.ident, &item.attrs, &item.block);
+        self.body(&item.sig, &item.attrs, &item.block);
     }
     fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        self.body(&item.sig.ident, &item.attrs, &item.block);
+        self.body(&item.sig, &item.attrs, &item.block);
     }
     fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
         struct Parameters<'a>(&'a mut Scope);
@@ -548,8 +563,8 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                     self.bind(id, self.value(&assign.right));
                 }
             }
-            Expr::MethodCall(call) if is_dispatch(call) => {
-                if let Some((name, _)) = call.args.last().and_then(|arg| self.value(arg)) {
+            Expr::MethodCall(call) => {
+                if let Some((name, _)) = dispatch_argument(call).and_then(|arg| self.value(arg)) {
                     if !self.test && self.scope.aliases.get("Self") == Some(&name) {
                         if let Some(entry) = self.inventory.get_mut(&name) {
                             entry.helpers.insert(self.scope.function.clone());
@@ -618,9 +633,8 @@ mod tests {
         let source = syn::parse_file(
             r#"
             use events::{Join as Login, Leave};
-            fn play() {
-                let event = Login { user };
-                let event = plugins.fire(server, event).await;
+            fn play(event: Login) {
+                let event = plugins.fire_with_update(server, event, Some(update)).await;
                 consume(event.message);
                 let event = Leave::new();
                 opaque!(Leave::new());

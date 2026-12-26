@@ -6,6 +6,7 @@ use std::sync::Arc;
 pub mod advancement;
 pub mod block_entity;
 pub mod boss_bar;
+pub mod chat;
 pub mod command;
 pub mod common;
 pub mod context;

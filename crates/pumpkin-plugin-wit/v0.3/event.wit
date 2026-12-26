@@ -173,7 +173,7 @@ interface event {
         player: player,
         /// The message being sent.
         message: string,
-        /// The recipients of the message. If empty, the message is broadcasted to all players.
+        /// The recipients of the message. Starts with all online players. Clear it to suppress delivery.
         recipients: list<player>,
         /// The optional 256-byte cryptographic signature of the message.
         signature: option<list<u8>>,
@@ -3068,6 +3068,38 @@ interface event {
         cancelled: bool
     }
 
+    /// Runs once after plain-text moderation. Changes affect only unsigned presentation.
+    record player-chat-render-event {
+        player: player,
+        original-message: text-component,
+        signature: option<list<u8>>,
+        /// Timestamp and salt from the Java packet, both zero for other sources.
+        timestamp: s64,
+        salt: s64,
+        message: text-component,
+        display-name: text-component,
+        /// Replacing this component overrides the configured format.
+        rendered: text-component,
+        /// Empty means no delivery.
+        recipients: list<player>,
+        cancelled: bool
+    }
+
+    /// Runs only for selected recipients. Cancelling suppresses delivery to this viewer alone.
+    record player-chat-viewer-event {
+        player: player,
+        viewer: player,
+        original-message: text-component,
+        signature: option<list<u8>>,
+        /// Timestamp and salt from the Java packet, both zero for other sources.
+        timestamp: s64,
+        salt: s64,
+        message: text-component,
+        display-name: text-component,
+        rendered: text-component,
+        cancelled: bool
+    }
+
     enum event-type {
         player-join,
         player-leave,
@@ -3354,6 +3386,8 @@ interface event {
         raid-stop,
         raid-trigger,
         lightning-strike,
+        player-chat-render,
+        player-chat-viewer,
     }
 
     resource event {
@@ -4214,5 +4248,11 @@ interface event {
 
         get-lightning-strike: func() -> result<lightning-strike-event>;
         set-lightning-strike: func(data: lightning-strike-event) -> result;
+
+        get-player-chat-render: func() -> result<player-chat-render-event>;
+        set-player-chat-render: func(data: player-chat-render-event) -> result;
+
+        get-player-chat-viewer: func() -> result<player-chat-viewer-event>;
+        set-player-chat-viewer: func(data: player-chat-viewer-event) -> result;
     }
 }

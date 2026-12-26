@@ -292,6 +292,58 @@ fn test_server(loader: Arc<TestLoader>) -> TestServer {
     .expect("a fresh world sets up")
 }
 
+#[test]
+fn blocking_handlers_run_by_priority_then_registration_before_notifications() {
+    use crate::plugin::server::ServerBroadcastEvent;
+    use pumpkin_util::text::TextComponent;
+
+    struct Append(&'static str);
+    impl EventRwHandler<ServerBroadcastEvent> for Append {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut ServerBroadcastEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                event.message = event.message.clone().add_child(TextComponent::text(self.0));
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct Observer(std::sync::OnceLock<String>);
+    impl EventRoHandler<ServerBroadcastEvent> for Observer {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a ServerBroadcastEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                assert!(self.0.set(event.message.clone().get_text()).is_ok());
+            })
+        }
+    }
+
+    let server = test_server(Arc::new(TestLoader::default()));
+    let manager = &server.plugin_manager;
+    let observer = Arc::new(Observer::default());
+    manager.register_nonblocking(Arc::clone(&observer), EventPriority::Lowest, None);
+    for (priority, name) in [
+        (EventPriority::High, "E"),
+        (EventPriority::Normal, "C"),
+        (EventPriority::Highest, "F"),
+        (EventPriority::Lowest, "A"),
+        (EventPriority::Normal, "D"),
+        (EventPriority::Low, "B"),
+    ] {
+        manager.register_blocking(Arc::new(Append(name)), priority, Some(name.into()));
+    }
+    let event = ServerBroadcastEvent::new(TextComponent::empty(), TextComponent::empty());
+    let result = server.runtime.block_on(manager.fire(&server, event));
+    assert_eq!(result.message.get_text(), "ABCDEF");
+    assert_eq!(observer.0.get().map(String::as_str), Some("ABCDEF"));
+}
+
 /// Waits for `condition`, failing the test after the drain timeout and a margin.
 async fn eventually(condition: impl Fn() -> bool) {
     let waited = tokio::time::timeout(HANDLER_DRAIN_TIMEOUT * 2, async {

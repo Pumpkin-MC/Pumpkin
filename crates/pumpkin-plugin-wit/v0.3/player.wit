@@ -539,6 +539,20 @@ interface player {
         server-listing: bool,
     }
 
+    /// Why the server rejected a player message or slash command.
+    enum chat-error {
+        /// The handle no longer refers to an online session.
+        player-offline,
+        /// The message exceeds 256 UTF-16 code units.
+        message-too-long,
+        /// The message contains a character forbidden in chat.
+        illegal-characters,
+        /// The call would re-enter an active chat callback.
+        recursive-call,
+        /// A plugin cancelled the message or command before dispatch.
+        cancelled,
+    }
+
     /// The chat visibility settings for a player.
     enum chat-mode {
         /// Chat is fully enabled.
@@ -1052,6 +1066,10 @@ interface player {
         perform-command: async func(command: string) -> bool;
         /// Makes the player send a chat message, or executes a command if it begins with '/'.
         chat: async func(message: string);
+        /// Like chat, but reports why a message or slash command was rejected.
+        /// Success means accepted for dispatch. Delivery and command execution can still fail.
+        /// An empty audience or cancellation for a single viewer still counts as success.
+        try-chat: async func(message: string) -> result<_, chat-error>;
         /// Adds custom chat completions to this player's client.
         add-custom-chat-completions: func(completions: list<string>);
         /// Removes custom chat completions from this player's client.
