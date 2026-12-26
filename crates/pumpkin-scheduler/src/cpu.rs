@@ -24,7 +24,7 @@ use std::{
 
 use futures::channel::oneshot;
 
-use crate::SchedulerError;
+use crate::{RegionContext, SchedulerError};
 
 const MIN_BACKGROUND_WORKERS: usize = 2;
 
@@ -185,7 +185,13 @@ static CPU_WORKERS: OnceLock<Result<Arc<WorkerPools>, String>> = OnceLock::new()
 /// [`run_single_threaded`](Self::run_single_threaded) so generation can use
 /// the remaining CPU time.
 ///
+/// # Region access and cancellation
+///
 /// Queued jobs retain their inputs. The caller must bound the memory they hold.
+/// A job inherits the caller's [`RegionContext`], but copying the context does
+/// not keep a region reserved. A job that accesses live state must keep its
+/// reservation until the worker finishes, even if the caller is cancelled.
+/// Use [`RegionOwner::run_on`](crate::RegionOwner::run_on) for that case.
 #[derive(Clone)]
 pub struct CpuExecutor {
     pools: Arc<WorkerPools>,
@@ -251,8 +257,9 @@ impl CpuExecutor {
     }
 
     fn enqueue(&self, job: impl FnOnce() + Send + 'static, single_threaded: bool) {
+        let region = RegionContext::current();
         let job = Job {
-            work: Box::new(job),
+            work: Box::new(move || RegionContext::with_optional(region, job)),
             single_threaded,
         };
         let mut queues = self
@@ -270,7 +277,7 @@ impl CpuExecutor {
     /// local caches and runs without access to any gameplay region.
     pub fn spawn_broadcast(&self, job: impl Fn() + Send + Sync + 'static) {
         let pool = self.pools.pool(self.class);
-        pool.spawn_broadcast(move |_| job());
+        pool.spawn_broadcast(move |_| RegionContext::with_optional(None, &job));
     }
 
     /// Queues a job and waits for its result without blocking the calling worker.
@@ -319,23 +326,42 @@ impl CpuExecutor {
     ///
     /// A background worker keeps its slot during this call. The simulation
     /// must not wait for another job on that worker's queue.
+    /// Release any region state borrows first. The worker runs the job as
+    /// a step of the caller's region operation. If that operation has expired
+    /// or a region has stopped, the job is rejected before it starts.
     ///
     /// # Panics
     ///
     /// Panics if called on an executor other than [`CpuWorkClass::Simulation`].
-    pub fn install<T: Send>(&self, job: impl FnOnce() -> T + Send) -> T {
+    pub fn install<T: Send>(&self, job: impl FnOnce() -> T + Send) -> Result<T, SchedulerError> {
         assert_eq!(self.class, CpuWorkClass::Simulation);
+        let region = RegionContext::current();
+        let run = move || match region {
+            Some(context) => {
+                // Validate after taking the permit and keep shutdown waiting
+                // until execute has invalidated the region on panic.
+                let mut invocation = None;
+                let result = context.execute(|| {
+                    invocation = Some(context.retain()?);
+                    Ok(job())
+                });
+                drop(invocation);
+                result
+            }
+            None => Ok(RegionContext::with_optional(None, job)),
+        };
         let pools = &self.pools;
         if pools.simulation.current_thread_index().is_some() {
-            return job();
+            return run();
         }
-        // An install can wait behind worker-local maintenance. Reserve its share
-        // before Rayon queues it, just as we do for queued simulation jobs.
+        // Reserve capacity before queueing, but let the worker take the caller's permit.
         let slot = pools.reserve_install();
-        pools.simulation.install(move || {
-            // The caller can still be running stolen work when this job finishes.
-            let _finished = slot;
-            job()
+        RegionContext::suspend_execution(|| {
+            pools.simulation.install(move || {
+                // The caller can still be running stolen work when this job finishes.
+                let _finished = slot;
+                run()
+            })
         })
     }
 
@@ -350,6 +376,130 @@ impl CpuExecutor {
 mod tests {
     use super::*;
     use std::{sync::mpsc, time::Duration};
+
+    #[test]
+    fn installed_simulation_can_reenter_the_calling_region() {
+        use crate::{RegionDomainId, RegionOwner, RegionRoute};
+
+        let simulation = CpuExecutor {
+            pools: CpuExecutor::build(1).unwrap(),
+            class: CpuWorkClass::Simulation,
+        };
+        let caller = CpuExecutor {
+            pools: simulation.pools.clone(),
+            class: CpuWorkClass::Compute,
+        };
+        let route = RegionRoute {
+            id: RegionDomainId::new(42),
+            generation: 1,
+        };
+        let owner = RegionOwner::new(route, ());
+        let (send, receive) = mpsc::channel();
+        caller.spawn(move || {
+            let result = owner.try_run(|_| {
+                simulation
+                    .install(|| owner.invoke(&RegionContext::current().unwrap(), || 42))
+                    .unwrap()
+            });
+            send.send(result).unwrap();
+        });
+        let result = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(result, Ok(Some(Ok(42)))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_installed_jobs_and_rejects_later_installs() {
+        use crate::{RegionDomainId, RegionOwner, RegionRoute};
+        use futures::FutureExt;
+
+        let simulation = CpuExecutor {
+            pools: CpuExecutor::build(1).unwrap(),
+            class: CpuWorkClass::Simulation,
+        };
+        for on_worker in [false, true] {
+            let route = RegionRoute {
+                id: RegionDomainId::new(42),
+                generation: 1,
+            };
+            let owner = RegionOwner::new(route, ());
+            let session = owner.begin(route).await.unwrap();
+            let check = || {
+                session.context().with(|| {
+                    simulation
+                        .install(|| {
+                            owner.stop();
+                            let joined =
+                                RegionContext::with_optional(None, || owner.join().now_or_never());
+                            assert!(joined.is_none());
+                        })
+                        .unwrap();
+                    assert!(matches!(
+                        simulation.install(|| panic!("installed work after shutdown")),
+                        Err(SchedulerError::Stopped)
+                    ));
+                });
+            };
+            if on_worker {
+                simulation.pools.simulation.install(check);
+            } else {
+                check();
+            }
+            owner.join().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn cpu_jobs_keep_the_operation_context_without_leaking_it_to_later_jobs() {
+        use crate::{RegionDomainId, RegionOwner, RegionRoute};
+        let pools = CpuExecutor::build(1).unwrap();
+        let background = CpuExecutor {
+            pools: pools.clone(),
+            class: CpuWorkClass::Compute,
+        };
+        let simulation = CpuExecutor {
+            pools,
+            class: CpuWorkClass::Simulation,
+        };
+        let route = RegionRoute {
+            id: RegionDomainId::new(42),
+            generation: 1,
+        };
+        let owner = RegionOwner::new(route, 0u32);
+        let session = owner.begin(route).await.unwrap();
+        let context = session.context();
+        let target = owner.clone();
+        context
+            .clone()
+            .scope(background.run(move || {
+                target
+                    .step_in(&RegionContext::current().unwrap(), None, |state, _| {
+                        *state += 1;
+                    })
+                    .unwrap();
+            }))
+            .await
+            .unwrap();
+        context.with(|| {
+            simulation
+                .install(|| {
+                    owner
+                        .step_in(&RegionContext::current().unwrap(), None, |state, _| {
+                            *state += 1;
+                        })
+                        .unwrap();
+                })
+                .unwrap();
+        });
+        assert_eq!(session.step(None, |state, _| *state).unwrap(), 2);
+        background
+            .run(|| assert!(RegionContext::current().is_none()))
+            .await
+            .unwrap();
+        simulation
+            .install(|| assert!(RegionContext::current().is_none()))
+            .unwrap();
+        assert!(RegionContext::current().is_none());
+    }
 
     #[tokio::test]
     async fn single_threaded_simulation_leaves_capacity_for_generation() {
@@ -590,7 +740,7 @@ mod tests {
             .collect();
         assert_eq!(pools.queues.lock().unwrap().jobs[1].len(), 1);
         drop(workers);
-        pending.join().unwrap();
+        pending.join().unwrap().unwrap();
         drop(holds);
     }
 
@@ -624,14 +774,16 @@ mod tests {
         let other = compute.clone();
         compute.spawn(move || {
             let next = simulation.clone();
-            simulation.install(move || {
-                other.spawn(move || {
-                    next.spawn(move || completed.send(()).unwrap());
-                    stolen.send(()).unwrap();
-                    let _ = wait.recv_timeout(Duration::from_secs(10));
-                });
-                running.recv_timeout(timeout).unwrap();
-            });
+            simulation
+                .install(move || {
+                    other.spawn(move || {
+                        next.spawn(move || completed.send(()).unwrap());
+                        stolen.send(()).unwrap();
+                        let _ = wait.recv_timeout(Duration::from_secs(10));
+                    });
+                    running.recv_timeout(timeout).unwrap();
+                })
+                .unwrap();
         });
         result.recv_timeout(timeout).unwrap();
         drop(release);
@@ -658,7 +810,7 @@ mod tests {
                     request.send(generated).unwrap();
                     chunk.recv_timeout(Duration::from_secs(10))
                 });
-                let _ = done.send(result);
+                let _ = done.send(result.unwrap());
             });
         }
 
@@ -692,6 +844,6 @@ mod tests {
             });
             receive.recv_timeout(Duration::from_secs(5)).unwrap()
         });
-        assert_eq!(value, 42);
+        assert_eq!(value.unwrap(), 42);
     }
 }
