@@ -17,7 +17,7 @@ use pumpkin_core::{
 };
 use pumpkin_data::{
     BlockDirection as InternalBlockDirection, BlockId, BlockStateId, dimension::Dimension,
-    entity::EntityType as InternalEntityType,
+    entity::EntityType as InternalEntityType, structures::StructureKeys,
 };
 use pumpkin_macros::api;
 use pumpkin_util::math::{
@@ -1779,6 +1779,25 @@ impl WorldHandle {
                 !w.get_block_state(pos).is_air()
             })
             .map(|(p, _)| (f64::from(p.0.x), f64::from(p.0.y), f64::from(p.0.z)))
+    }
+
+    /// Whether a piece of one of the `structures`, such as `minecraft:village_plains`, covers `pos`.
+    /// Unknown names are ignored. It is always false in worlds without vanilla structures, and
+    /// structures placed by a command or a plugin don't count.
+    #[api(blocking, since = "0.3.0")]
+    #[must_use]
+    pub fn is_in_structure(&self, pos: BlockPos, structures: &[String]) -> bool {
+        let wanted: Vec<_> = structures
+            .iter()
+            .filter_map(|name| StructureKeys::from_name(name))
+            .collect();
+        !wanted.is_empty()
+            && self
+                .0
+                .level
+                .world_gen
+                .load()
+                .has_structure_piece_at(pos.into(), &wanted)
     }
 
     /// Performs a raycast from start position to end position to hit blocks, with optional fluid handling.
