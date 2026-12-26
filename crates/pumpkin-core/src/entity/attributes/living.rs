@@ -73,13 +73,37 @@ struct EquipmentAnswers {
         &'static Attributes,
         Option<ApprovedRemoval>,
     )>,
-    /// The modifier is `None` when a plugin cancelled it.
-    additions: Vec<(
-        usize,
-        EquipmentModifier,
-        &'static Attributes,
-        Option<Modifier>,
-    )>,
+    additions: Vec<EquipmentAddition>,
+}
+
+impl EquipmentAnswers {
+    /// The latest approved addition of `id` for a slot still `current`, with its position.
+    fn latest_addition(
+        &self,
+        attribute: u8,
+        id: &str,
+        current: impl Fn(usize) -> bool,
+    ) -> Option<(usize, (f64, ModifierOperation))> {
+        self.additions
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(position, addition)| {
+                let approved = addition.approved.as_ref()?;
+                (addition.tracked.is(attribute, id) && current(addition.slot))
+                    .then_some((position, (approved.amount, approved.operation)))
+            })
+    }
+}
+
+struct EquipmentAddition {
+    slot: usize,
+    tracked: EquipmentModifier,
+    attribute: &'static Attributes,
+    /// `None` when a plugin cancelled it.
+    approved: Option<Modifier>,
+    /// The earlier addition of the batch it replaces, which the answer counts on.
+    replaces: Option<usize>,
 }
 
 /// Ids equipment updates, so an older one cannot commit over a newer one.
@@ -272,16 +296,16 @@ impl LivingEntity {
                 .collect()
         };
         let answers = self.ask_equipment_updates(updates, &previous, hand_over);
-        let orphaned = self.commit_equipment_updates(updates, &previous, answers);
-        if orphaned.is_empty() {
+        let again = self.commit_equipment_updates(updates, &previous, answers);
+        if again.is_empty() {
             return;
         }
-        // Nobody took these over, as a newer update holds the slot or a plugin cancelled it.
-        // Their old slots remove them after all, this time without handing over.
+        // A newer update holds a slot these counted on, or a plugin cancelled a modifier that
+        // was to move. They settle on their own, without handing over.
         let rest: Vec<EquipmentUpdate<'_>> = updates
             .iter()
             .enumerate()
-            .filter(|(index, _)| orphaned.contains(index))
+            .filter(|(index, _)| again.contains(index))
             .map(|(_, update)| EquipmentUpdate { ..*update })
             .collect();
         self.apply_equipment_updates(&rest, false);
@@ -337,18 +361,12 @@ impl LivingEntity {
             for (attribute, modifier, cause) in desired[index].iter().cloned() {
                 let requested = modifier_value(modifier.amount, modifier.operation);
                 // What this one replaces: an earlier slot's of this batch, else the current one.
-                let batched = answers
-                    .additions
-                    .iter()
-                    .rev()
-                    .find(|(other, tracked, _, approved)| {
-                        approved.is_some()
-                            && tracked.is(attribute.id, &modifier.id)
-                            && !superseded(&updates[*other])
-                    })
-                    .and_then(|(.., approved)| approved.as_ref())
-                    .map(|modifier| (modifier.amount, modifier.operation));
-                let old = batched.or_else(|| self.get_attribute_modifier(attribute, &modifier.id));
+                let batched = answers.latest_addition(attribute.id, &modifier.id, |slot| {
+                    !superseded(&updates[slot])
+                });
+                let old = batched
+                    .map(|(_, earlier)| earlier)
+                    .or_else(|| self.get_attribute_modifier(attribute, &modifier.id));
                 // The same request as last time (a durability-only change) keeps its outcome:
                 // an amount a plugin rewrote stays, a veto is not asked again.
                 if let Some(same) = previous[index].iter().find(|previous| {
@@ -390,16 +408,20 @@ impl LivingEntity {
                     }),
                     _ => self.approve_modifier_over(attribute, modifier, cause, old),
                 };
-                answers
-                    .additions
-                    .push((index, tracked, attribute, approved));
+                answers.additions.push(EquipmentAddition {
+                    slot: index,
+                    tracked,
+                    attribute,
+                    approved,
+                    replaces: batched.map(|(replaces, _)| replaces),
+                });
             }
         }
         answers
     }
 
-    /// Commits the slots `updates` still own. Returns those still holding a modifier no other
-    /// slot took over.
+    /// Commits the slots `updates` still own. Returns those to ask about again: they hold a
+    /// modifier no other slot took over, or counted on one that never came.
     fn commit_equipment_updates(
         &self,
         updates: &[EquipmentUpdate<'_>],
@@ -433,10 +455,31 @@ impl LivingEntity {
                 applied[index].push(previous);
             }
         }
-        for (index, mut tracked, attribute, approved) in answers.additions {
+        let mut again = Vec::new();
+        let mut committed = vec![false; answers.additions.len()];
+        for (position, addition) in answers.additions.into_iter().enumerate() {
+            let EquipmentAddition {
+                slot: index,
+                mut tracked,
+                attribute,
+                approved,
+                replaces,
+            } = addition;
             if !owned[index] {
                 continue;
             }
+            // The one it was to replace never came, so plugins answered about something else.
+            if replaces.is_some_and(|replaces| !committed[replaces]) {
+                applied[index].extend(
+                    previous[index]
+                        .iter()
+                        .find(|previous| previous.is(tracked.attribute, &tracked.id))
+                        .cloned(),
+                );
+                again.push(index);
+                continue;
+            }
+            committed[position] = true;
             // A cancelled change may leave an amount these slots set in place; it stays
             // tracked. One they never set is not theirs to remove.
             let ours = approved.is_some()
@@ -461,7 +504,6 @@ impl LivingEntity {
             }
         }
 
-        let mut orphaned = Vec::new();
         for (index, moved) in answers.moved {
             let taken_over = map.values().any(|entry| {
                 entry
@@ -474,10 +516,10 @@ impl LivingEntity {
                 && let Some(entry) = map.get_mut(updates[index].slot)
             {
                 entry.modifiers.push(moved);
-                orphaned.push(index);
+                again.push(index);
             }
         }
-        orphaned
+        again
     }
 
     /// Vanilla `ItemStack.forEachModifier`: the stack's own modifiers, then its enchantments'.
@@ -808,7 +850,8 @@ impl LivingEntity {
             .map(|modifier| (modifier.amount, modifier.operation))
     }
 
-    /// Adds `modifier`, replacing one with the same id. `false` when a plugin cancels.
+    /// Adds `modifier`, replacing one with the same id, also one a listener just added.
+    /// `false` when a plugin cancels.
     pub fn add_attribute_modifier(
         &self,
         attribute: &Attributes,
@@ -946,7 +989,8 @@ impl LivingEntity {
         cause: AttributeCause,
         old: Option<(f64, ModifierOperation)>,
     ) -> Option<Modifier> {
-        // Re-adding the same modifier changes nothing, so plugins are not asked.
+        // Re-adding the same modifier changes no value, so plugins are not asked, also when it
+        // is no longer saved.
         if old.map(|(amount, operation)| modifier_value(amount, operation))
             == Some(modifier_value(modifier.amount, modifier.operation))
         {
@@ -2288,6 +2332,70 @@ mod tests {
             assert_eq!(hand_modifier(&living), Some(4.0));
             server.shutdown().await;
         }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_about_a_slot_that_never_commits_is_asked_again() -> TestResult {
+        use pumpkin_data::item::Item;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        // The off hand asks for another amount than the main hand, and for the same one.
+        for amount in [8.0, 6.0] {
+            let living = Arc::new(test_support::living(&world, &EntityType::PLAYER));
+            living.add_attribute_modifier(
+                &Attributes::ARMOR,
+                Modifier {
+                    id: HAND_MODIFIER.into(),
+                    amount: 4.0,
+                    operation: ModifierOperation::AddValue,
+                },
+                AttributeCause::Unknown,
+            );
+            let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (inner, log) = (living.clone(), asked.clone());
+            server.plugin_manager.register_blocking(
+                Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                    if event.entity_id != inner.entity.entity_id {
+                        return;
+                    }
+                    if event.modifier_id.as_deref() == Some(HAND_MODIFIER) {
+                        log.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push((event.old_value, event.value));
+                    } else if event.attribute.id == Attributes::ARMOR.id {
+                        // The boots come last: both hands are answered, none is committed.
+                        inner.apply_equipment_attribute_modifiers(&[(
+                            EquipmentSlot::MAIN_HAND,
+                            ItemStack::EMPTY.clone(),
+                        )]);
+                    }
+                })),
+                EventPriority::Normal,
+                None,
+            );
+            let current = living.apply_equipment_attribute_modifiers(&[
+                (EquipmentSlot::MAIN_HAND, hand_item(6.0)),
+                (EquipmentSlot::OFF_HAND, hand_item(amount)),
+                (EquipmentSlot::FEET, ItemStack::new(1, &Item::DIAMOND_BOOTS)),
+            ]);
+            assert_eq!(current, [false, true, true]);
+            assert_eq!(hand_modifier(&living), Some(amount));
+            let asked = asked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            assert_eq!(asked.last(), Some(&(Some(4.0), amount)));
+
+            living.apply_equipment_attribute_modifiers(&[(
+                EquipmentSlot::OFF_HAND,
+                ItemStack::EMPTY.clone(),
+            )]);
+            assert_eq!(hand_modifier(&living), None);
+        }
+        server.shutdown().await;
         Ok(())
     }
 }
