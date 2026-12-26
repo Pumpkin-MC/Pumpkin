@@ -175,7 +175,7 @@ use crate::block::fluid::water::FlowingWater;
 use crate::block::{
     BlockBehaviour, BlockHitResult, BlockMetadata, BlockPlaceContext, BonemealArgs, BounceOnArgs,
     FluidMetadata, GetInsideCollisionShapeArgs, GetScreenHandlerFactoryArgs, OnEntityCollisionArgs,
-    OnEntityStepArgs, OnLandedUponArgs, OnProjectileHitArgs, PathComputationType,
+    OnEntityStepArgs, OnLandedUponArgs, OnProjectileHitArgs, PathComputationType, block_item,
 };
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
@@ -185,6 +185,7 @@ use pumpkin_data::BlockStateId;
 use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::fluid::Fluid;
+use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockState};
@@ -737,6 +738,14 @@ impl BlockRegistry {
             });
         }
         BlockActionResult::Pass
+    }
+
+    #[must_use]
+    pub fn get_clone_item(&self, block: &Block) -> Option<&'static Item> {
+        self.get_pumpkin_block(block.id).map_or_else(
+            || block_item(block),
+            |pumpkin_block| pumpkin_block.get_clone_item(block),
+        )
     }
 
     pub fn get_screen_handler_factory(

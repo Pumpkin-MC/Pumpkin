@@ -14,12 +14,8 @@ impl JavaClient {
         let world = player.world();
         let (block, state_id) = world.get_block_and_state_id(&pick_item.pos);
 
-        if block.item_id == 0 {
-            // Invalid block id (blocks such as tall seagrass)
-            return;
-        }
-
-        let Some(item) = Item::from_id(block.item_id) else {
+        // Blocks such as tall seagrass have no item
+        let Some(item) = world.block_registry.get_clone_item(block) else {
             return;
         };
         let mut stack = ItemStack::new(1, item);

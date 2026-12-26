@@ -24,6 +24,7 @@ use crate::server::Server;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::data_component_impl::EquipmentSlot;
+use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::screen_handler::ScreenHandlerFactory;
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -43,6 +44,14 @@ pub trait BlockMetadata {
 
 pub trait FluidMetadata {
     fn ids() -> Box<[u16]>;
+}
+
+/// Vanilla `Block.asItem`, or `None` for blocks without an item.
+#[must_use]
+pub fn block_item(block: &Block) -> Option<&'static Item> {
+    (block.item_id != 0)
+        .then(|| Item::from_id(block.item_id))
+        .flatten()
 }
 
 pub trait BlockBehaviour: Send + Sync {
@@ -104,6 +113,11 @@ pub trait BlockBehaviour: Send + Sync {
     /// getPlacementState in source code
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
         args.block.default_state.id
+    }
+
+    /// Vanilla `getCloneItemStack`: the item pick block gives for this block.
+    fn get_clone_item(&self, block: &Block) -> Option<&'static Item> {
+        block_item(block)
     }
 
     fn random_tick(&self, _args: RandomTickArgs<'_>) {}
