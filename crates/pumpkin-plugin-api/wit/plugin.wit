@@ -19321,6 +19321,10 @@ interface %world {
         get-last-damage: func() -> f32;
         /// Sets the amount of damage last received by this living entity.
         set-last-damage: func(damage: f32);
+        /// Stops this entity and `other` from pushing each other, or takes that back. They push again once
+        /// neither of them exempts the other. A client still predicts pushes on its own player.
+        @since(version = 0.3.0)
+        set-collidable-with: func(other: uuid, collidable: bool);
         get-absorption: func() -> f32;
         set-absorption: func(amount: f32);
         get-attribute-value: func(attr: attribute) -> f64;

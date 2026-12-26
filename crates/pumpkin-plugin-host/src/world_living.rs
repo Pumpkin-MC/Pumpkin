@@ -1,6 +1,7 @@
 use crate::{
     common::Hand,
     status_effect::{StatusEffectInstance, StatusEffectType},
+    uuid::Uuid,
 };
 use pumpkin_core::entity::{
     EntityBase, attributes::send_attribute_updates_for_living, living::LivingEntity as CoreLiving,
@@ -164,6 +165,23 @@ impl LivingEntityHandle {
     pub fn set_last_damage(&self, damage: f32) {
         if let Some(living) = self.0.get_living_entity() {
             living.last_damage_taken.store(damage);
+        }
+    }
+
+    /// Stops this entity and `other` from pushing each other, or takes that back. They push again once
+    /// neither of them exempts the other. A client still predicts pushes on its own player.
+    #[api(since = "0.3.0")]
+    pub fn set_collidable_with(&self, other: Uuid, collidable: bool) {
+        if let Some(living) = self.0.get_living_entity() {
+            let other = other.into();
+            let mut exemptions = living
+                .collidable_exemptions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            exemptions.retain(|exempt| *exempt != other);
+            if !collidable {
+                exemptions.push(other);
+            }
         }
     }
 

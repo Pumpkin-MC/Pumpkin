@@ -327,7 +327,9 @@ pub(crate) fn push_entity<T: EntityBase + ?Sized>(this: &T, entity: &dyn EntityB
         return;
     }
 
-    if this.is_passenger_of_same_vehicle(entity) {
+    if this.is_passenger_of_same_vehicle(entity)
+        || living::LivingEntity::is_pair_collision_exempt(this, entity)
+    {
         return;
     }
 
