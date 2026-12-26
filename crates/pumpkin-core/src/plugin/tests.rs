@@ -35,6 +35,8 @@ impl Plugin for TestPlugin {
 struct TestLoader {
     plugins: SyncMutex<HashMap<PathBuf, Arc<Hooks>>>,
     dependencies: SyncMutex<HashMap<PathBuf, Vec<String>>>,
+    /// Declared names that differ from the file's
+    names: SyncMutex<HashMap<PathBuf, String>>,
     unloaded: AtomicU64,
     /// Without `can_unload`
     resident: bool,
@@ -57,6 +59,13 @@ impl TestLoader {
             .insert(path.to_path_buf(), vec![on.to_string()]);
     }
 
+    fn rename(&self, path: &Path, name: &str) {
+        self.names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path.to_path_buf(), name.to_string());
+    }
+
     fn unloaded(&self) -> u64 {
         self.unloaded.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -73,9 +82,18 @@ impl PluginLoader for TestLoader {
                 .cloned()
                 .ok_or(LoaderError::InvalidLoaderData)?;
             let plugin: Arc<dyn Plugin> = Arc::new(TestPlugin(hooks));
-            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            let renamed = self
+                .names
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(path)
+                .cloned();
+            let name = renamed.unwrap_or_else(|| {
+                let stem = path.file_stem().unwrap_or_default();
+                stem.to_string_lossy().into_owned()
+            });
             let metadata = PluginMetadata {
-                name: name.into_owned(),
+                name,
                 version: "1".to_string(),
                 authors: Vec::new(),
                 description: String::new(),
@@ -661,31 +679,61 @@ fn hot_reloaded_owner_brings_its_children_back() {
     });
 }
 
-/// Hot-reloads `path`, whose child `c` initializes until `gate` opens, and expects it to wait.
-async fn hot_reload_waits_for_c(server: &Arc<Server>, path: PathBuf, gate: &Notify) {
+/// An `on_load` that tells it started and finishes once `open` is notified.
+#[derive(Clone, Default)]
+struct Gate {
+    started: Arc<Notify>,
+    open: Arc<Notify>,
+}
+
+impl Gate {
+    fn hook(&self) -> Hook {
+        let gate = self.clone();
+        hook(move |_| {
+            let gate = gate.clone();
+            async move {
+                gate.started.notify_one();
+                gate.open.notified().await;
+                Ok(())
+            }
+        })
+    }
+}
+
+/// Hot-reloads `path`, the file of `p`, whose new child `c` has `gate`, and expects it to wait.
+async fn hot_reload_waits_for_c(server: &Arc<Server>, path: PathBuf, gate: &Gate) {
     let manager = &server.plugin_manager;
     let reloading = Arc::clone(server);
     let mut reload =
         tokio::spawn(async move { reloading.plugin_manager.hot_reload(&reloading, &path).await });
-    eventually(|| manager.is_plugin_active("p") && manager.is_plugin_loaded("c")).await;
+    // The new c, so p is the new one as well
+    gate.started.notified().await;
+    eventually(|| manager.is_plugin_active("p")).await;
     let waits = tokio::time::timeout(HANDLER_DRAIN_POLL * 5, &mut reload)
         .await
         .is_err();
     assert!(waits, "the reload returned while c was initializing");
     assert!(!manager.is_plugin_active("c"));
 
-    gate.notify_one();
+    gate.open.notify_one();
     reload.await.expect("reload task panicked");
     assert!(manager.is_plugin_active("c"));
 }
 
-/// An `on_load` that finishes once `gate` opens.
-fn gated(gate: &Arc<Notify>) -> Hook {
-    let gate = Arc::clone(gate);
-    hook(move |_| {
-        let gate = Arc::clone(&gate);
+/// Registers one of `loaders` per load. With files waiting, lets the retry take `awaited` first.
+fn registers_and_awaits(loaders: Vec<Arc<TestLoader>>, awaited: &'static str) -> Hook {
+    let loaders = SyncMutex::new(loaders);
+    hook(move |context| {
+        let loader = loaders.lock().unwrap_or_else(PoisonError::into_inner).pop();
         async move {
-            gate.notified().await;
+            if let Some(loader) = loader {
+                let manager = Arc::clone(&context.plugin_manager);
+                let retries = !manager.unloaded_files.read().await.is_empty();
+                context.register_plugin_loader(loader).await;
+                if retries {
+                    eventually(|| manager.is_plugin_loaded(awaited)).await;
+                }
+            }
             Ok(())
         }
     })
@@ -694,35 +742,14 @@ fn gated(gate: &Arc<Notify>) -> Hook {
 #[test]
 fn hot_reload_waits_for_a_child_its_loaders_retry_took() {
     let loader = Arc::new(TestLoader::default());
-    let gate = Arc::new(Notify::new());
+    let gate = Gate::default();
     let (first, second) = (
         Arc::new(TestLoader::default()),
         Arc::new(TestLoader::default()),
     );
     let child = first.add("c", ok(), ok());
-    second.add("c", gated(&gate), ok());
-    let child_loaders = SyncMutex::new(vec![second, first]);
-    let owner = loader.add(
-        "p",
-        hook(move |context| {
-            let child_loader = child_loaders
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .pop();
-            async move {
-                if let Some(child_loader) = child_loader {
-                    let manager = Arc::clone(&context.plugin_manager);
-                    let retries = !manager.unloaded_files.read().await.is_empty();
-                    context.register_plugin_loader(child_loader).await;
-                    if retries {
-                        eventually(|| manager.is_plugin_loaded("c")).await;
-                    }
-                }
-                Ok(())
-            }
-        }),
-        ok(),
-    );
+    second.add("c", gate.hook(), ok());
+    let owner = loader.add("p", registers_and_awaits(vec![second, first], "c"), ok());
     let server = test_server(Arc::clone(&loader));
     server.runtime.block_on(async {
         let manager = &server.plugin_manager;
@@ -737,7 +764,7 @@ fn hot_reload_waits_for_a_child_its_loaders_retry_took() {
 #[test]
 fn hot_reload_waits_for_a_blocked_child_a_later_retry_took() {
     let loader = Arc::new(TestLoader::default());
-    let gate = Arc::new(Notify::new());
+    let gate = Gate::default();
     let (first, second) = (
         Arc::new(TestLoader::default()),
         Arc::new(TestLoader::default()),
@@ -745,10 +772,12 @@ fn hot_reload_waits_for_a_blocked_child_a_later_retry_took() {
     let child = first.add("c", ok(), ok());
     let failing = first.add("f", ok(), ok());
     // The new c needs d, which only comes while f loads. f fails, so nothing else loads
-    second.add("c", gated(&gate), ok());
+    second.add("c", gate.hook(), ok());
     second.depend(&child, "d");
     let late = Arc::new(TestLoader::default());
     let dependency = late.add("d", ok(), ok());
+    // Once p's retry took it, that retry can no longer pick up c and hide it from f's
+    let marker = second.add("m", ok(), ok());
     second.add(
         "f",
         hook(move |context| {
@@ -762,8 +791,7 @@ fn hot_reload_waits_for_a_blocked_child_a_later_retry_took() {
         }),
         ok(),
     );
-    let child_loaders = Arc::new(SyncMutex::new(vec![second, first]));
-    let owner = loader.add("p", registers_one_of(child_loaders), ok());
+    let owner = loader.add("p", registers_and_awaits(vec![second, first], "m"), ok());
     let server = test_server(Arc::clone(&loader));
     server.runtime.block_on(async {
         let manager = &server.plugin_manager;
@@ -771,7 +799,8 @@ fn hot_reload_waits_for_a_blocked_child_a_later_retry_took() {
             assert!(manager.try_load_plugin(&server, path).await.is_ok());
         }
 
-        manager.unloaded_files.write().await.insert(dependency);
+        let waiting = [dependency, marker];
+        manager.unloaded_files.write().await.extend(waiting);
         hot_reload_waits_for_c(&server, owner, &gate).await;
     });
 }
@@ -822,6 +851,36 @@ fn hot_reloaded_owner_brings_back_a_child_depending_on_a_later_one() {
 
         manager.hot_reload(&server, &owner).await;
         for name in ["p", "q", "c", "d"] {
+            assert!(manager.is_plugin_active(name), "{name} is not back");
+        }
+    });
+}
+
+#[test]
+fn hot_reload_counts_a_renamed_child_as_loaded() {
+    let loader = Arc::new(TestLoader::default());
+    let (first, second) = (
+        Arc::new(TestLoader::default()),
+        Arc::new(TestLoader::default()),
+    );
+    let dependent = first.add("d", ok(), ok());
+    let child = first.add("c", ok(), ok());
+    second.add("d", ok(), ok());
+    second.add("c", ok(), ok());
+    // d comes first and is blocked on the new name, so it needs another pass
+    second.rename(&child, "renamed");
+    second.depend(&dependent, "renamed");
+    let child_loaders = Arc::new(SyncMutex::new(vec![second, first]));
+    let owner = loader.add("p", registers_one_of(child_loaders), ok());
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        for path in [&owner, &dependent, &child] {
+            assert!(manager.try_load_plugin(&server, path).await.is_ok());
+        }
+
+        manager.hot_reload(&server, &owner).await;
+        for name in ["p", "renamed", "d"] {
             assert!(manager.is_plugin_active(name), "{name} is not back");
         }
     });

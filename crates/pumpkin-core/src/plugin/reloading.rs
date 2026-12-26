@@ -243,7 +243,11 @@ impl PluginManager {
                         let mut failure = None;
                         if !self.is_plugin_loaded(&child) {
                             match self.try_load_plugin(server, &child_path).await {
-                                Ok(_) => {}
+                                // Counts under any name, the new file may declare another one
+                                Ok(_) => {
+                                    loaded = true;
+                                    continue;
+                                }
                                 Err(e @ ManagerError::DependencyError(_)) => {
                                     blocked.push((child, child_path, e));
                                     continue;
