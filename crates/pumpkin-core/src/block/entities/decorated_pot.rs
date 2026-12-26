@@ -1,4 +1,5 @@
 use super::BlockEntity;
+use crate::block::entities::BlockEntityChanges;
 use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
 use crate::world::World;
 use crate::world::loot::{LootContextParameters, generate_loot_with_optional_seed};
@@ -23,8 +24,7 @@ pub struct DecoratedPotBlockEntity {
     pub loot_table: Mutex<Option<String>>,
     pub loot_table_seed: AtomicI64,
     rolling_loot: AtomicBool,
-    pub dirty: AtomicBool,
-    pub comparator_dirty: AtomicBool,
+    pub changes: BlockEntityChanges,
 }
 
 impl BlockEntity for DecoratedPotBlockEntity {
@@ -190,20 +190,8 @@ impl BlockEntity for DecoratedPotBlockEntity {
         Some(self)
     }
 
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
-    }
-
-    fn is_comparator_dirty(&self) -> bool {
-        self.comparator_dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_comparator_dirty(&self) {
-        self.comparator_dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -225,8 +213,7 @@ impl DecoratedPotBlockEntity {
             loot_table: Mutex::new(None),
             loot_table_seed: AtomicI64::new(0),
             rolling_loot: AtomicBool::new(false),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -406,8 +393,7 @@ impl Inventory for DecoratedPotBlockEntity {
     }
 
     fn mark_dirty(&self) {
-        self.dirty.store(true, Ordering::Relaxed);
-        self.comparator_dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_changed();
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -657,6 +643,40 @@ mod tests {
             .ok_or("missing saved inventory")?
             .get_stack(0);
         assert!(stack.are_equal(&saved));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_flush_saves_loot_that_a_read_rolled() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = place_loot_pot(&server);
+        world.flush_block_entities();
+        let entity = world.get_block_entity(&POS).ok_or("missing pot")?;
+        assert!(!entity.is_dirty());
+
+        let stack = pot_inventory(&world)
+            .ok_or("missing inventory")?
+            .get_stack(0);
+        assert!(!stack.is_empty());
+        assert!(entity.is_dirty() && entity.is_comparator_dirty());
+        world.flush_block_entities();
+
+        assert!(!entity.is_dirty() && !entity.is_comparator_dirty());
+        let chunk = world
+            .level
+            .read_chunk_sync(&POS.chunk_position(), Arc::clone)
+            .ok_or("missing chunk")?;
+        let saved = chunk
+            .pending_block_entities
+            .lock()
+            .unwrap()
+            .get(&POS)
+            .cloned()
+            .ok_or("missing saved pot")?;
+        let restored = DecoratedPotBlockEntity::from_nbt(&saved, POS);
+        assert!(!restored.has_loot_table());
+        assert!(stack.are_equal(&restored.get_stack(0)));
         Ok(())
     }
 

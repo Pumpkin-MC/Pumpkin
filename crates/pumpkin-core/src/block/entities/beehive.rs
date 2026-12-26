@@ -1,6 +1,7 @@
 use super::BlockEntity;
 use crate::block::blocks::beehive::BeehiveBlock;
 use crate::block::blocks::campfire::CampfireBlock;
+use crate::block::entities::BlockEntityChanges;
 use crate::entity::ageable::AgeableMob;
 use crate::entity::mob::Mob;
 use crate::entity::passive::bee::BeeEntity;
@@ -24,7 +25,7 @@ use pumpkin_util::random::RandomImpl;
 use pumpkin_world::world::BlockFlags;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+    atomic::{AtomicUsize, Ordering::Relaxed},
 };
 
 pub const MAX_OCCUPANTS: usize = 3;
@@ -70,7 +71,7 @@ pub struct BeehiveBlockEntity {
     pub bees: Mutex<Vec<NbtTag>>,
     pub flower_pos: Mutex<Option<BlockPos>>,
     releasing: AtomicUsize,
-    dirty: AtomicBool,
+    changes: BlockEntityChanges,
 }
 
 impl BlockEntity for BeehiveBlockEntity {
@@ -110,7 +111,7 @@ impl BlockEntity for BeehiveBlockEntity {
             bees: Mutex::new(bees),
             flower_pos: Mutex::new(flower_pos),
             releasing: AtomicUsize::new(0),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -144,12 +145,8 @@ impl BlockEntity for BeehiveBlockEntity {
         true
     }
 
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn has_unsaved_changes(&self, saved: &NbtCompound) -> bool {
@@ -224,7 +221,7 @@ impl BlockEntity for BeehiveBlockEntity {
         if !self.is_empty() && self.is_fire_nearby(world) {
             self.empty_all_living_from_hive(world, world.get_block_state_id(&self.position), None);
         }
-        self.dirty.store(true, Relaxed);
+        self.changes.mark_unsaved();
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -262,7 +259,7 @@ impl BeehiveBlockEntity {
             bees: Mutex::new(Vec::new()),
             flower_pos: Mutex::new(None),
             releasing: AtomicUsize::new(0),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -349,7 +346,7 @@ impl BeehiveBlockEntity {
             &GameEventContext::new(Some(bee), Some(state)),
         );
         world.remove_entity(bee);
-        self.dirty.store(true, Relaxed);
+        self.changes.mark_unsaved();
     }
 
     pub fn empty_all_living_from_hive(
@@ -417,7 +414,7 @@ impl BeehiveBlockEntity {
             }
         }
         if !spawned.is_empty() {
-            self.dirty.store(true, Relaxed);
+            self.changes.mark_unsaved();
         }
         spawned
     }
@@ -492,7 +489,7 @@ impl BeehiveBlockEntity {
             }
         }
         if changed {
-            self.dirty.store(true, Relaxed);
+            self.changes.mark_unsaved();
         }
     }
 
@@ -679,6 +676,7 @@ impl BeehiveBlockEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
 
     #[test]
     fn failed_release_restores_over_capacity_nbt_in_order() {

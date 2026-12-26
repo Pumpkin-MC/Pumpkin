@@ -862,7 +862,7 @@ async fn comparator_callback_updates_and_saves_a_second_chest_in_the_same_flush(
         None,
     );
     first.mark_dirty();
-    world.flush_block_entities(vec![first, second.clone()]);
+    world.flush_block_entities();
 
     assert_eq!(second.get_stack(0).item_count, 5);
     let saved = chunk
@@ -2905,49 +2905,161 @@ fn set_test_ticket(world: &super::World, chunk_pos: Vector2<i32>, add: bool) {
 }
 
 #[tokio::test]
-async fn stale_block_entity_snapshot_cannot_undo_a_save_or_removal()
+async fn a_stale_flush_keeps_the_changes_of_an_entity_that_moved_to_another_world()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
     use pumpkin_world::chunk::ChunkData;
+
+    let folders = [tempfile::tempdir()?, tempfile::tempdir()?];
+    let [old, new] = [0, 1].map(|i| crate::entity::ai::test_support::world(&folders[i]));
+    let chunks = [&old, &new].map(|world| {
+        let chunk = ChunkData::empty_sync(0, 0);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), chunk.clone());
+        chunk
+    });
+    let chest = Arc::new(ChestBlockEntity::new(BlockPos::new(3, 64, 3)));
+    old.add_block_entity(chest.clone());
+    // What a flush of the old world has gathered when the chest moves.
+    let gathered: [Arc<dyn BlockEntity>; 1] = [chest.clone()];
+    old.remove_block_entity(&chest.position);
+    new.add_block_entity(chest.clone());
+    new.flush_block_entities();
+
+    chest.set_stack(0, ItemStack::new(5, &Item::DIAMOND));
+    old.write_block_entities_to_chunk(&chunks[0], &gathered);
+    assert!(chest.is_dirty(), "only the owning world clears the flag");
+    new.flush_block_entities();
+
+    assert!(!chest.is_dirty());
+    let saved = |chunk: &ChunkData| {
+        let pending = chunk.pending_block_entities.lock().unwrap();
+        pending
+            .get(&chest.position)
+            .map(|nbt| ChestBlockEntity::from_nbt(nbt, chest.position))
+    };
+    assert!(saved(&chunks[0]).is_none());
+    assert_eq!(
+        saved(&chunks[1]).map(|chest| chest.get_stack(0).item_count),
+        Some(5)
+    );
+    old.level.shutdown().await;
+    new.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn changes_in_an_unpublished_chunk_are_flushed_once_it_is_back()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let chunk_pos = Vector2::new(0, 0);
+    let chunk = ChunkData::empty_sync(0, 0);
+    let publish = || world.level.loaded_chunks.insert(chunk_pos, chunk.clone());
+    publish();
+    let chest = Arc::new(ChestBlockEntity::new(BlockPos::new(3, 64, 3)));
+    // Reads the chest to its north.
+    let comparator = chest.position.add(0, 0, 1);
+    let flags = BlockFlags::UPDATE_KNOWN_SHAPE | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK;
+    for (pos, block) in [
+        (chest.position, &Block::CHEST),
+        (comparator.down(), &Block::STONE),
+        (comparator, &Block::COMPARATOR),
+    ] {
+        world.set_block_state(&pos, block.default_state.id, flags);
+    }
+    world.add_block_entity(chest.clone());
+    world.flush_block_entities();
+
+    // Relighting takes the chunk back while its block entities stay live.
+    world.level.loaded_chunks.remove(&chunk_pos);
+    chest.set_stack(0, ItemStack::new(5, &Item::DIAMOND));
+    for _ in 0..2 {
+        world.flush_block_entities();
+        assert!(chest.is_dirty() && chest.is_comparator_dirty());
+    }
+    publish();
+    assert!(!world.is_block_tick_scheduled(&comparator, &Block::COMPARATOR));
+    world.flush_block_entities();
+
+    assert!(!chest.is_dirty() && !chest.is_comparator_dirty());
+    assert!(
+        world.is_block_tick_scheduled(&comparator, &Block::COMPARATOR),
+        "the comparator reacts to the new inventory"
+    );
+    let saved = chunk
+        .pending_block_entities
+        .lock()
+        .unwrap()
+        .get(&chest.position)
+        .cloned()
+        .ok_or("missing saved chest")?;
+    let restored = ChestBlockEntity::from_nbt(&saved, chest.position);
+    assert_eq!(restored.get_stack(0).item_count, 5);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+/// Pauses its next save between reading its value and returning the NBT.
+struct PausedSnapshot {
+    value: std::sync::atomic::AtomicI32,
+    changes: crate::block::entities::BlockEntityChanges,
+    captured: std::sync::mpsc::Sender<()>,
+    resume: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl crate::block::entities::BlockEntity for PausedSnapshot {
+    fn write_nbt(&self, nbt: &mut NbtCompound) {
+        let value = self.value.load(std::sync::atomic::Ordering::Relaxed);
+        let resume = self.resume.lock().unwrap().take();
+        if let Some(resume) = resume {
+            self.captured.send(()).unwrap();
+            resume
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+        }
+        nbt.put_int("value", value);
+    }
+
+    fn from_nbt(_: &NbtCompound, _: BlockPos) -> Self {
+        panic!("the snapshot fixture is never loaded")
+    }
+
+    fn resource_location(&self) -> &'static str {
+        crate::block::entities::chest::ChestBlockEntity::ID
+    }
+
+    fn get_position(&self) -> BlockPos {
+        BlockPos::new(1, 64, 1)
+    }
+
+    fn changes(&self) -> Option<&crate::block::entities::BlockEntityChanges> {
+        Some(&self.changes)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+#[tokio::test]
+async fn a_chunk_cleanup_during_a_flush_keeps_the_change() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::block::entities::{BlockEntity, BlockEntityChanges};
+    use pumpkin_world::chunk::{ChunkData, io::Dirtiable};
     use std::{
-        any::Any,
-        sync::{Arc, Mutex, atomic::AtomicI32, atomic::Ordering::Relaxed, mpsc},
+        sync::{atomic::AtomicI32, atomic::Ordering, mpsc},
         time::Duration,
     };
-
-    struct PausedSnapshot {
-        value: AtomicI32,
-        captured: mpsc::Sender<()>,
-        resume: Mutex<Option<mpsc::Receiver<()>>>,
-    }
-
-    impl BlockEntity for PausedSnapshot {
-        fn write_nbt(&self, nbt: &mut NbtCompound) {
-            let value = self.value.load(Relaxed);
-            let resume = self.resume.lock().unwrap().take();
-            if let Some(resume) = resume {
-                self.captured.send(()).unwrap();
-                resume.recv_timeout(Duration::from_secs(5)).unwrap();
-            }
-            nbt.put_int("value", value);
-        }
-
-        fn from_nbt(_: &NbtCompound, _: BlockPos) -> Self {
-            panic!("the snapshot fixture is never loaded")
-        }
-
-        fn resource_location(&self) -> &'static str {
-            ChestBlockEntity::ID
-        }
-
-        fn get_position(&self) -> BlockPos {
-            BlockPos::new(1, 64, 1)
-        }
-
-        fn as_any(&self) -> &dyn Any {
-            self
-        }
-    }
 
     let folder = tempfile::tempdir()?;
     let world = crate::entity::ai::test_support::world(&folder);
@@ -2960,6 +3072,59 @@ async fn stale_block_entity_snapshot_cannot_undo_a_save_or_removal()
     let (resume_tx, resume_rx) = mpsc::channel();
     let entity = Arc::new(PausedSnapshot {
         value: AtomicI32::new(1),
+        changes: BlockEntityChanges::new_unsaved(),
+        captured: captured_tx,
+        resume: std::sync::Mutex::default(),
+    });
+    let pos = entity.get_position();
+    let saved = || {
+        let pending = chunk.pending_block_entities.lock().unwrap();
+        pending.get(&pos).and_then(|nbt| nbt.get_int("value"))
+    };
+    world.add_block_entity(entity.clone());
+    world.flush_block_entities();
+    assert_eq!(saved(), Some(1));
+    chunk.mark_dirty(false);
+
+    entity.value.store(2, Ordering::Relaxed);
+    entity.changes.mark_unsaved();
+    *entity.resume.lock().unwrap() = Some(resume_rx);
+    std::thread::scope(|scope| {
+        scope.spawn(|| world.flush_block_entities());
+        captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        world.sync_block_entities_to_chunk(&chunk, true);
+        resume_tx.send(()).unwrap();
+    });
+    assert!(world.block_entities.is_empty());
+    assert_eq!(saved(), Some(2));
+    assert!(chunk.is_dirty());
+
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_block_entity_snapshot_cannot_undo_a_save_or_removal()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::block::entities::{BlockEntity, BlockEntityChanges};
+    use pumpkin_world::chunk::ChunkData;
+    use std::{
+        sync::{Mutex, atomic::AtomicI32, atomic::Ordering::Relaxed, mpsc},
+        time::Duration,
+    };
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let chunk = ChunkData::empty_sync(0, 0);
+    world
+        .level
+        .loaded_chunks
+        .insert(Vector2::new(0, 0), chunk.clone());
+    let (captured_tx, captured_rx) = mpsc::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
+    let entity = Arc::new(PausedSnapshot {
+        value: AtomicI32::new(1),
+        changes: BlockEntityChanges::new(),
         captured: captured_tx,
         resume: Mutex::new(Some(resume_rx)),
     });

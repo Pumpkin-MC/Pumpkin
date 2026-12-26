@@ -78,6 +78,7 @@ pub struct GenerationSchedule {
 
     public_chunk_map: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     loaded_chunk_changes: Arc<crossbeam::queue::SegQueue<LoadedChunkChange>>,
+    chunk_replacements: Arc<std::sync::atomic::AtomicU64>,
     chunk_map: HashMap<ChunkPos, ChunkHolder>,
     unload_chunks: HashSetType<ChunkPos>,
 
@@ -108,14 +109,16 @@ pub struct GenerationSchedule {
 
 impl GenerationSchedule {
     fn publish_chunk(&self, pos: ChunkPos, chunk: SyncChunk) -> Option<SyncChunk> {
-        let previous = self.public_chunk_map.insert(pos, chunk);
-        if previous.is_none() {
-            self.loaded_chunk_changes
-                .push(LoadedChunkChange::Loaded(pos));
-        }
-        previous
+        crate::level::publish_loaded_chunk(
+            &self.public_chunk_map,
+            &self.loaded_chunk_changes,
+            &self.chunk_replacements,
+            pos,
+            chunk,
+        )
     }
 
+    /// For a regular unload, which holds the unload gate.
     fn unpublish_chunk(&self, pos: ChunkPos) -> Option<SyncChunk> {
         let removed = self.public_chunk_map.remove(&pos).map(|(_, chunk)| chunk);
         if removed.is_some() {
@@ -189,6 +192,7 @@ impl GenerationSchedule {
                     send_level: level_channel,
                     public_chunk_map: level_sched.loaded_chunks.clone(),
                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
+                    chunk_replacements: level_sched.chunk_replacements.clone(),
                     unload_chunks: HashSetType::default(),
                     waiting_for_chunks: HashSetType::default(),
                     blocked_stages: HashMapType::default(),
@@ -1255,6 +1259,11 @@ impl GenerationSchedule {
                     );
                 }
                 debug_assert_eq!(holder.current_stage, StagedChunkEnum::None);
+                // A public holder is `Full` and has no tasks left, so no read is sent for it.
+                debug_assert!(
+                    !holder.public,
+                    "read a chunk that is still public at {pos:?}"
+                );
 
                 let stage = StagedChunkEnum::from(chunk.get_stage_id());
                 self.drop_satisfied_tasks(&mut holder, stage);
@@ -1286,7 +1295,13 @@ impl GenerationSchedule {
                                 "Chunk {:?} downgraded to Proto for relighting, marking as non-public",
                                 pos
                             );
-                            self.unpublish_chunk(pos);
+                            // Bypasses the unload gate, so tick collection has to notice it.
+                            crate::level::retire_loaded_chunk(
+                                &self.public_chunk_map,
+                                &self.loaded_chunk_changes,
+                                &self.chunk_replacements,
+                                pos,
+                            );
                             holder.public = false;
                         }
                     }

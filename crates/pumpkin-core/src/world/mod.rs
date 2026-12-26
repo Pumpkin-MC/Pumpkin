@@ -442,6 +442,12 @@ pub struct World {
     /// Subset of `block_entities` where `BlockEntity::is_ticking()` is true.
     ticking_block_entities:
         DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
+    /// Positions of live block entities whose change flags were set; drained after the
+    /// block entity tick.
+    changed_block_entities: Arc<crate::block::entities::changes::ChangeQueue>,
+    /// Chunks whose block entities are being saved, once per save. Their unsaved flags are
+    /// already clear, but the new NBT is not in the chunk yet.
+    block_entity_saves: std::sync::Mutex<Vec<Vector2<i32>>>,
     /// Moving blocks, for their tick order and collisions.
     pub(crate) moving_blocks: redstone::moving_blocks::MovingBlocks,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
@@ -638,6 +644,8 @@ impl World {
             command_block_edit_lock: std::sync::Mutex::new(()),
             block_entities: DashMap::default(),
             ticking_block_entities: DashMap::default(),
+            changed_block_entities: Arc::default(),
+            block_entity_saves: std::sync::Mutex::default(),
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             generation_retries: crossbeam::queue::SegQueue::new(),
@@ -1381,8 +1389,6 @@ impl World {
     }
 
     fn serialize_block_entity_nbt(&self, block_entity: &dyn BlockEntity) -> NbtCompound {
-        // Clear dirty before reading live state so a concurrent mutation isn't lost.
-        block_entity.clear_dirty();
         let mut nbt = NbtCompound::new();
         block_entity.write_internal(&mut nbt);
         if let Some(custom_data) = self
@@ -1395,25 +1401,44 @@ impl World {
         nbt
     }
 
+    fn lock_block_entity_saves(&self) -> std::sync::MutexGuard<'_, Vec<Vector2<i32>>> {
+        self.block_entity_saves
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn write_block_entities_to_chunk(
         &self,
         chunk: &ChunkData,
         block_entities: &[impl AsRef<dyn BlockEntity>],
     ) {
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
+        let _saving = BlockEntitySave::start(self, chunk_pos);
         loop {
             let revision = chunk.block_entity_snapshot_revision.load(Ordering::Acquire);
-            let mut serialized: Vec<_> = block_entities
-                .iter()
-                .map(|entity| {
-                    let entity = entity.as_ref();
-                    (
-                        entity.get_position(),
-                        entity,
-                        self.serialize_block_entity_nbt(entity),
-                    )
-                })
-                .collect();
+            let is_live = |live: &FxHashMap<BlockPos, Arc<dyn BlockEntity>>,
+                           pos: &BlockPos,
+                           entity: &dyn BlockEntity| {
+                live.get(pos)
+                    .is_some_and(|current| std::ptr::addr_eq(current.as_ref(), entity))
+            };
+            let mut serialized: Vec<_> = {
+                let Some(live) = self.block_entities.get(&chunk_pos) else {
+                    return;
+                };
+                block_entities
+                    .iter()
+                    .map(|entity| (entity.as_ref().get_position(), entity.as_ref()))
+                    .filter(|(pos, entity)| is_live(&live, pos, *entity))
+                    // Clear dirty before reading live state so a concurrent mutation isn't lost,
+                    // but only while the entity is in this world: another one may own it by now.
+                    .inspect(|(_, entity)| entity.clear_dirty())
+                    .map(|(pos, entity)| (pos, entity, NbtCompound::new()))
+                    .collect()
+            };
+            for (_, entity, nbt) in &mut serialized {
+                *nbt = self.serialize_block_entity_nbt(*entity);
+            }
             let mut pending = chunk
                 .pending_block_entities
                 .lock()
@@ -1426,10 +1451,7 @@ impl World {
             let Some(live) = self.block_entities.get(&chunk_pos) else {
                 return;
             };
-            serialized.retain(|(pos, entity, _)| {
-                live.get(pos)
-                    .is_some_and(|current| std::ptr::addr_eq(current.as_ref(), *entity))
-            });
+            serialized.retain(|(pos, entity, _)| is_live(&live, pos, *entity));
             if serialized.is_empty() {
                 return;
             }
@@ -1472,7 +1494,10 @@ impl World {
                     }
                 })
             })
-        };
+        }
+        // Another save may have cleared the flags and drops its NBT if the entities are removed
+        // below. Checked after the flags, because it registers before it clears them.
+        || self.lock_block_entity_saves().contains(&chunk_pos);
         if needs_sync {
             self.write_block_entities_to_chunk(chunk, &block_entities);
         }
@@ -1940,10 +1965,7 @@ impl World {
             }
         }
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
-        self.flush_block_entities(Self::active_block_entities(
-            &self.block_entities,
-            &active_chunks,
-        ));
+        self.flush_block_entities();
         if self.level.chunk_save_hook.load().is_none() {
             self.attach_level_hooks();
         }
@@ -6136,29 +6158,83 @@ impl World {
         snapshot
     }
 
-    /// Sends output-signal updates and persists dirty block entities changed this tick.
-    fn flush_block_entities(self: &Arc<Self>, mut entities: Vec<Arc<dyn BlockEntity>>) {
-        // A comparator callback can dirty another entity during this pass.
-        for be in &entities {
-            // Vanilla `BlockEntity.setChanged` -> `Level.updateNeighbourForOutputSignal`.
-            if !be.is_comparator_dirty() {
-                continue;
+    /// Sends output-signal updates and persists the block entities changed since the last
+    /// flush. Only queued entities are visited: vanilla `BlockEntity.setChanged` does this work
+    /// for the changed entity only, right when it changes.
+    pub(crate) fn flush_block_entities(self: &Arc<Self>) {
+        /// Rounds before the rest waits for the next tick, in case callbacks keep changing
+        /// each other.
+        const MAX_ROUNDS: usize = 64;
+        let mut unsaved = Vec::new();
+        // The chunk system can take a published chunk back for relighting, with its entities
+        // still live. Marked again after the drain, so they wait for the next tick.
+        let mut skipped_comparators = Vec::new();
+        let mut skipped_saves = Vec::new();
+        // A comparator callback can change another entity, so drain until nothing is queued.
+        for _ in 0..MAX_ROUNDS {
+            let mut batch: Vec<BlockPos> =
+                std::iter::from_fn(|| self.changed_block_entities.pop()).collect();
+            if batch.is_empty() {
+                break;
             }
-            be.clear_comparator_dirty();
-            let pos = be.get_position();
-            // The chunk may have unloaded since the entity was collected.
-            if let Some(state_id) = self.get_block_state_id_if_loaded(&pos) {
-                self.update_neighbour_for_output_signal(&pos, state_id.to_block());
+            // Pushed from parallel ticks, so sort for a stable update order.
+            batch.sort_unstable_by_key(|pos| (pos.0.x, pos.0.z, pos.0.y));
+            batch.dedup();
+            for pos in batch {
+                // Taken under the shard lock, so not from an entity that moved to another world.
+                let taken = self
+                    .block_entities
+                    .get(&pos.chunk_position())
+                    .and_then(|live| {
+                        let be = live.get(&pos)?;
+                        Some((be.clone(), be.changes()?.take_pending()))
+                    });
+                // Removed or unloaded since it was queued.
+                let Some((be, pending)) = taken else {
+                    continue;
+                };
+                // Vanilla `BlockEntity.setChanged` -> `Level.updateNeighbourForOutputSignal`.
+                if pending.comparator {
+                    if let Some(state_id) = self.get_block_state_id_if_loaded(&pos) {
+                        self.update_neighbour_for_output_signal(&pos, state_id.to_block());
+                    } else {
+                        skipped_comparators.push(be.clone());
+                    }
+                }
+                if pending.unsaved {
+                    unsaved.push(be);
+                }
             }
         }
-        entities.retain(|be| be.is_dirty());
-        for group in entities
+        unsaved.sort_unstable_by_key(|be| {
+            let pos = be.get_position();
+            (
+                pos.chunk_position().x,
+                pos.chunk_position().y,
+                pos.0.x,
+                pos.0.z,
+                pos.0.y,
+            )
+        });
+        unsaved.dedup_by(|a, b| Arc::ptr_eq(a, b));
+        // A callback can save an entity it changed.
+        unsaved.retain(|be| be.is_dirty());
+        for group in unsaved
             .chunk_by(|a, b| a.get_position().chunk_position() == b.get_position().chunk_position())
         {
             let chunk_pos = group[0].get_position().chunk_position();
-            self.level.read_chunk_sync(&chunk_pos, |chunk| {
+            let written = self.level.read_chunk_sync(&chunk_pos, |chunk| {
                 self.write_block_entities_to_chunk(chunk, group);
             });
+            if written.is_none() {
+                skipped_saves.extend_from_slice(group);
+            }
+        }
+        for changes in skipped_comparators.iter().filter_map(|be| be.changes()) {
+            changes.mark_comparator();
+        }
+        for changes in skipped_saves.iter().filter_map(|be| be.changes()) {
+            changes.mark_unsaved();
         }
     }
 
@@ -6441,6 +6517,10 @@ impl World {
             self.custom_block_entity_data
                 .insert(*block_pos, custom_data.clone());
         }
+        // Attached under the shard lock, so the flush finds the entity it queues.
+        if let Some(changes) = entity.changes() {
+            changes.attach(&self.changed_block_entities, *block_pos);
+        }
         live.insert(*block_pos, entity.clone());
         self.track_ticking_block_entity(chunk_pos, *block_pos, &entity);
         // MovingBlocks::tick holds the order lock while it reads block_entities.
@@ -6610,6 +6690,10 @@ impl World {
         let moving = MovingBlocks::is_moving_block(block_entity.as_ref());
         let mut live = self.block_entities.entry(chunk_pos).or_default();
         self.track_ticking_block_entity(chunk_pos, block_pos, &block_entity);
+        // Attached under the shard lock, so the flush finds the entity it queues.
+        if let Some(changes) = block_entity.changes() {
+            changes.attach(&self.changed_block_entities, block_pos);
+        }
         live.insert(block_pos, block_entity);
         drop(live);
         if moving {
@@ -7364,6 +7448,28 @@ fn spawn_list_for_tick(
         spawn_enemies,
         spawn_passives,
     )
+}
+
+/// Keeps a chunk in `World::block_entity_saves` while its block entities are being saved.
+struct BlockEntitySave<'a> {
+    world: &'a World,
+    chunk_pos: Vector2<i32>,
+}
+
+impl<'a> BlockEntitySave<'a> {
+    fn start(world: &'a World, chunk_pos: Vector2<i32>) -> Self {
+        world.lock_block_entity_saves().push(chunk_pos);
+        Self { world, chunk_pos }
+    }
+}
+
+impl Drop for BlockEntitySave<'_> {
+    fn drop(&mut self) {
+        let mut saves = self.world.lock_block_entity_saves();
+        if let Some(index) = saves.iter().position(|pos| *pos == self.chunk_pos) {
+            saves.swap_remove(index);
+        }
+    }
 }
 
 impl ChunkSaveHook for World {

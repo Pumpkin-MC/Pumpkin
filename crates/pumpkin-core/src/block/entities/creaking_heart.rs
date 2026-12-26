@@ -1,5 +1,6 @@
+use crate::block::entities::BlockEntityChanges;
 use std::any::Any;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use pumpkin_data::block_properties::{
@@ -89,7 +90,7 @@ pub struct CreakingHeartBlockEntity {
     position: BlockPos,
     state: Mutex<HeartState>,
     output_signal: AtomicU8,
-    comparator_dirty: AtomicBool,
+    changes: BlockEntityChanges,
 }
 
 /// Older pale oak decorators wrote the block without its ticking entity.
@@ -187,8 +188,8 @@ impl BlockEntity for CreakingHeartBlockEntity {
         state.ticker = ticker;
         state.emitter = emitter;
         self.output_signal.store(previous.output_signal(), Relaxed);
-        self.comparator_dirty
-            .store(previous.is_comparator_dirty(), Relaxed);
+        self.changes
+            .assign_comparator(previous.is_comparator_dirty());
     }
 
     fn is_ticking(&self) -> bool {
@@ -230,7 +231,7 @@ impl BlockEntity for CreakingHeartBlockEntity {
                 .floor() as u8
         });
         if self.output_signal.swap(signal, Relaxed) != signal {
-            self.comparator_dirty.store(true, Relaxed);
+            self.changes.mark_comparator();
         }
         self.tick_hurt_emitter(world, protector.as_deref());
 
@@ -282,12 +283,8 @@ impl BlockEntity for CreakingHeartBlockEntity {
         let _ = self.destroy_protector(world, None, None, None);
     }
 
-    fn is_comparator_dirty(&self) -> bool {
-        self.comparator_dirty.load(Relaxed)
-    }
-
-    fn clear_comparator_dirty(&self) {
-        self.comparator_dirty.store(false, Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -315,7 +312,7 @@ impl CreakingHeartBlockEntity {
                 retired: false,
             }),
             output_signal: AtomicU8::new(0),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -857,6 +854,7 @@ mod tests {
         },
         server::Server,
     };
+    use std::sync::atomic::AtomicBool;
 
     struct RemoveProtector {
         world: Arc<World>,

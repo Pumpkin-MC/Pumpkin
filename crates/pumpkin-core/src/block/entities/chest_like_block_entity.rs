@@ -27,8 +27,7 @@ macro_rules! impl_block_entity_for_chest {
                     items: std::sync::RwLock::new(std::array::from_fn(|_| {
                         ItemStack::EMPTY.clone()
                     })),
-                    dirty: std::sync::atomic::AtomicBool::new(false),
-                    comparator_dirty: std::sync::atomic::AtomicBool::new(false),
+                    changes: $crate::block::entities::BlockEntityChanges::new(),
                     viewers: $crate::block::viewer::ViewerCountTracker::new(),
                     loot_table: StdMutex::new(loot_table_key),
                     loot_table_seed,
@@ -95,23 +94,8 @@ macro_rules! impl_block_entity_for_chest {
                 Some(self)
             }
 
-            fn is_comparator_dirty(&self) -> bool {
-                self.comparator_dirty
-                    .load(std::sync::atomic::Ordering::Relaxed)
-            }
-
-            fn clear_comparator_dirty(&self) {
-                self.comparator_dirty
-                    .store(false, std::sync::atomic::Ordering::Relaxed);
-            }
-
-            fn is_dirty(&self) -> bool {
-                self.dirty.load(std::sync::atomic::Ordering::Relaxed)
-            }
-
-            fn clear_dirty(&self) {
-                self.dirty
-                    .store(false, std::sync::atomic::Ordering::Relaxed);
+            fn changes(&self) -> Option<&$crate::block::entities::BlockEntityChanges> {
+                Some(&self.changes)
             }
 
             fn chunk_data_nbt(&self) -> Option<pumpkin_nbt::compound::NbtCompound> {
@@ -291,9 +275,7 @@ macro_rules! impl_inventory_for_chest {
             }
 
             fn mark_dirty(&self) {
-                self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
-                self.comparator_dirty
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                self.changes.mark_changed();
             }
 
             fn as_any(&self) -> &dyn std::any::Any {
@@ -393,13 +375,11 @@ macro_rules! impl_chest_helper_methods {
                 use std::array::from_fn;
                 use std::sync::Mutex as StdMutex;
                 use std::sync::RwLock;
-                use std::sync::atomic::AtomicBool;
 
                 Self {
                     position,
                     items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
-                    dirty: AtomicBool::new(false),
-                    comparator_dirty: AtomicBool::new(false),
+                    changes: $crate::block::entities::BlockEntityChanges::new(),
                     viewers: $crate::block::viewer::ViewerCountTracker::new(),
                     loot_table: StdMutex::new(None),
                     loot_table_seed: 0,

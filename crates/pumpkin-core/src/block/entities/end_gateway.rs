@@ -1,4 +1,5 @@
 use super::BlockEntity;
+use crate::block::entities::BlockEntityChanges;
 use crate::world::generation_cache::WorldGenerationCache;
 use pumpkin_data::Block;
 use pumpkin_nbt::compound::NbtCompound;
@@ -9,7 +10,6 @@ use pumpkin_util::random::{RandomGenerator, legacy_rand::LegacyRand};
 use pumpkin_world::generation::feature::features::{
     end_gateway::EndGatewayFeature, end_island::EndIslandFeature,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::world::World;
@@ -17,8 +17,7 @@ use crate::world::World;
 pub struct EndGatewayBlockEntity {
     pub position: BlockPos,
     pub age: Mutex<i64>,
-    dirty: AtomicBool,
-    comparator_dirty: AtomicBool,
+    changes: BlockEntityChanges,
     pub teleport_cooldown: Mutex<i32>,
     pub exact_teleport: Mutex<bool>,
     pub exit_portal: Mutex<Option<BlockPos>>,
@@ -61,8 +60,7 @@ impl BlockEntity for EndGatewayBlockEntity {
             .filter(|pos| World::is_valid(*pos));
         Self {
             position,
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
             age: Mutex::new(age),
             teleport_cooldown: Mutex::new(0),
             exact_teleport: Mutex::new(exact_teleport),
@@ -95,20 +93,8 @@ impl BlockEntity for EndGatewayBlockEntity {
         Some(nbt)
     }
 
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
-    }
-
-    fn is_comparator_dirty(&self) -> bool {
-        self.comparator_dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_comparator_dirty(&self) {
-        self.comparator_dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn has_unsaved_changes(&self, saved: &NbtCompound) -> bool {
@@ -192,8 +178,7 @@ impl EndGatewayBlockEntity {
     pub const fn new(position: BlockPos) -> Self {
         Self {
             position,
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
             age: Mutex::new(0),
             teleport_cooldown: Mutex::new(0),
             exact_teleport: Mutex::new(false),
@@ -224,8 +209,7 @@ impl EndGatewayBlockEntity {
     }
 
     fn set_changed(&self) {
-        self.dirty.store(true, Ordering::Relaxed);
-        self.comparator_dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_changed();
     }
 
     pub fn trigger_cooldown(&self, world: &World, pos: BlockPos) {
