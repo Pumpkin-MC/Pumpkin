@@ -2928,7 +2928,7 @@ impl World {
 
         client
             .enqueue_client_packet(&CUpdateAttributes {
-                target_runtime_id: runtime_id,
+                target_runtime_id: runtime_id.into(),
                 attribute_list: vec![
                     AttributeData {
                         min_value: 0.0,
@@ -2991,7 +2991,7 @@ impl World {
                         modifiers: Vec::new(),
                     },
                 ],
-                tick: 0,
+                tick: PlayerInputTick(0),
             })
             .await;
 

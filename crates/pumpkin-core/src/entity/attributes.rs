@@ -3,6 +3,7 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::entity::EntityType;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
+use pumpkin_protocol::bedrock::types::PlayerInputTick;
 use rustc_hash::FxHashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
@@ -323,9 +324,9 @@ pub fn send_attribute_updates_for_living(
         (false, true) => {
             let runtime_id = living.entity.entity_id as u64;
             let be_packet = BePacket {
-                target_runtime_id: runtime_id,
+                target_runtime_id: runtime_id.into(),
                 attribute_list: be_attributes,
-                tick: 0,
+                tick: PlayerInputTick(0),
             };
             world.broadcast_bedrock_all(&be_packet);
         }
@@ -333,9 +334,9 @@ pub fn send_attribute_updates_for_living(
             let je_packet = JePacket::new(living.entity.entity_id.into(), je_properties);
             let runtime_id = living.entity.entity_id as u64;
             let be_packet = BePacket {
-                target_runtime_id: runtime_id,
+                target_runtime_id: runtime_id.into(),
                 attribute_list: be_attributes,
-                tick: 0,
+                tick: PlayerInputTick(0),
             };
             world.broadcast_editioned(&je_packet, &be_packet);
         }

@@ -6894,7 +6894,7 @@ impl Player {
                 self.hunger_manager.saturation.load(),
             ),
             &CBedrockAttributes {
-                target_runtime_id: self.entity_id() as u64,
+                target_runtime_id: (self.entity_id() as u64).into(),
                 attribute_list: vec![
                     attribute(
                         "minecraft:health",
@@ -6917,7 +6917,7 @@ impl Player {
                 ],
                 // This is a client input tick, not our independent server tick counter.
                 // Zero applies the authoritative values without prediction-history matching.
-                tick: 0,
+                tick: PlayerInputTick(0),
             },
         );
     }
@@ -7828,7 +7828,7 @@ impl Player {
             self.try_enqueue_packet_editioned(
                 &CSetExperience::new(progress.clamp(0.0, 1.0), level.into(), points.into()),
                 &CBedrockAttributes {
-                    target_runtime_id: self.entity_id() as u64,
+                    target_runtime_id: (self.entity_id() as u64).into(),
                     attribute_list: vec![
                         attribute("minecraft:player.experience", progress.clamp(0.0, 1.0), 1.0),
                         attribute(
@@ -7837,7 +7837,7 @@ impl Player {
                             BEDROCK_MAX_LEVEL as f32,
                         ),
                     ],
-                    tick: 0,
+                    tick: PlayerInputTick(0),
                 },
             );
         }
