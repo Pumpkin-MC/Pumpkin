@@ -948,6 +948,12 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:tripwire_entity_collision" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/tripwire_entity_collision.json"
         )),
+        "pumpkin:vault_player_detection" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/vault_player_detection.json"
+        )),
+        "pumpkin:vault_unlock_and_eject" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/vault_unlock_and_eject.json"
+        )),
         "pumpkin:villager_stays_when_player_is_far" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/villager_stays_when_player_is_far.json"
         )),
@@ -1347,6 +1353,8 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:trapdoor_wooden_variants_redstone",
         "pumpkin:trial_spawner_loads_slime_data",
         "pumpkin:tripwire_entity_collision",
+        "pumpkin:vault_player_detection",
+        "pumpkin:vault_unlock_and_eject",
         "pumpkin:villager_stays_when_player_is_far",
         "pumpkin:vindicator_ignores_baby_villager",
         "pumpkin:vindicator_ignores_dropped_items",
