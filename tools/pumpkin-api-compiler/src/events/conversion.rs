@@ -54,14 +54,17 @@ fn resource(
             ))
         }
         Conversion::List(inner) => {
-            let (add, take) = resource(inner, quote!(item), quote!(handle))?;
+            let (add, mut take) = resource(inner, quote!(item), quote!(handle))?;
+            if **inner == Conversion::SharedItemStack {
+                take = Some(quote!(enchantment::take_item(state, handle)));
+            }
             Some((
                 quote!(map_event_resources(state, #value.iter(), |state, item| #add)),
                 take.map(|expr| {
-                    let callback = if **inner == Conversion::OwnedResource {
-                        quote!(take_event_resource)
-                    } else {
-                        quote!(|state, handle| #expr)
+                    let callback = match **inner {
+                        Conversion::OwnedResource => quote!(take_event_resource),
+                        Conversion::SharedItemStack => quote!(enchantment::take_item),
+                        _ => quote!(|state, handle| #expr),
                     };
                     quote!(consume_event_resources(state, #input, #callback))
                 }),
