@@ -20,8 +20,14 @@ pub struct VillagerTrade {
 pub enum VillagerTradeModifier {
     None,
     EnchantRandomly,
-    EnchantWithLevels { min: i32, max: i32 },
-    ExplorationMap { destination: &'static str },
+    EnchantWithLevels {
+        min: i32,
+        max: i32,
+        include_additional_cost_component: bool,
+    },
+    ExplorationMap {
+        destination: &'static str,
+    },
     RandomDyes,
     RandomPotion,
     SuspiciousStew(&'static [(&'static str, i32)]),
@@ -279,6 +285,7 @@ pub const TRADES_ARMORER_LEVEL_4: &[VillagerTrade] = &[
         modifier: VillagerTradeModifier::EnchantWithLevels {
             min: 5i32,
             max: 19i32,
+            include_additional_cost_component: true,
         },
         allowed_types: &[],
     },
@@ -298,6 +305,7 @@ pub const TRADES_ARMORER_LEVEL_4: &[VillagerTrade] = &[
         modifier: VillagerTradeModifier::EnchantWithLevels {
             min: 5i32,
             max: 19i32,
+            include_additional_cost_component: true,
         },
         allowed_types: &[],
     },
@@ -319,6 +327,7 @@ pub const TRADES_ARMORER_LEVEL_5: &[VillagerTrade] = &[
         modifier: VillagerTradeModifier::EnchantWithLevels {
             min: 5i32,
             max: 19i32,
+            include_additional_cost_component: true,
         },
         allowed_types: &[],
     },
@@ -338,6 +347,7 @@ pub const TRADES_ARMORER_LEVEL_5: &[VillagerTrade] = &[
         modifier: VillagerTradeModifier::EnchantWithLevels {
             min: 5i32,
             max: 19i32,
+            include_additional_cost_component: true,
         },
         allowed_types: &[],
     },
@@ -1687,6 +1697,7 @@ pub const TRADES_FISHERMAN_LEVEL_3: &[VillagerTrade] = &[
         modifier: VillagerTradeModifier::EnchantWithLevels {
             min: 5i32,
             max: 19i32,
+            include_additional_cost_component: true,
         },
         allowed_types: &[],
     },
@@ -1959,6 +1970,7 @@ pub const TRADES_FLETCHER_LEVEL_4: &[VillagerTrade] = &[
         modifier: VillagerTradeModifier::EnchantWithLevels {
             min: 5i32,
             max: 19i32,
+            include_additional_cost_component: true,
         },
         allowed_types: &[],
     },
@@ -1996,6 +2008,7 @@ pub const TRADES_FLETCHER_LEVEL_5: &[VillagerTrade] = &[
         modifier: VillagerTradeModifier::EnchantWithLevels {
             min: 5i32,
             max: 19i32,
+            include_additional_cost_component: true,
         },
         allowed_types: &[],
     },
@@ -4762,6 +4775,7 @@ pub const TRADES_TOOLSMITH_LEVEL_3: &[VillagerTrade] = &[
         modifier: VillagerTradeModifier::EnchantWithLevels {
             min: 5i32,
             max: 19i32,
+            include_additional_cost_component: true,
         },
         allowed_types: &[],
     },
@@ -4781,6 +4795,7 @@ pub const TRADES_TOOLSMITH_LEVEL_3: &[VillagerTrade] = &[
         modifier: VillagerTradeModifier::EnchantWithLevels {
             min: 5i32,
             max: 19i32,
+            include_additional_cost_component: true,
         },
         allowed_types: &[],
     },
@@ -4800,6 +4815,7 @@ pub const TRADES_TOOLSMITH_LEVEL_3: &[VillagerTrade] = &[
         modifier: VillagerTradeModifier::EnchantWithLevels {
             min: 5i32,
             max: 19i32,
+            include_additional_cost_component: true,
         },
         allowed_types: &[],
     },
@@ -4837,6 +4853,7 @@ pub const TRADES_TOOLSMITH_LEVEL_4: &[VillagerTrade] = &[
         modifier: VillagerTradeModifier::EnchantWithLevels {
             min: 5i32,
             max: 19i32,
+            include_additional_cost_component: true,
         },
         allowed_types: &[],
     },
@@ -4856,6 +4873,7 @@ pub const TRADES_TOOLSMITH_LEVEL_4: &[VillagerTrade] = &[
         modifier: VillagerTradeModifier::EnchantWithLevels {
             min: 5i32,
             max: 19i32,
+            include_additional_cost_component: true,
         },
         allowed_types: &[],
     },
@@ -4892,6 +4910,7 @@ pub const TRADES_TOOLSMITH_LEVEL_5: &[VillagerTrade] = &[VillagerTrade {
     modifier: VillagerTradeModifier::EnchantWithLevels {
         min: 5i32,
         max: 19i32,
+        include_additional_cost_component: true,
     },
     allowed_types: &[],
 }];
@@ -6516,6 +6535,7 @@ pub const TRADES_WANDERING_TRADER_UNCOMMON: &[VillagerTrade] = &[
         modifier: VillagerTradeModifier::EnchantWithLevels {
             min: 5i32,
             max: 19i32,
+            include_additional_cost_component: true,
         },
         allowed_types: &[],
     },
@@ -6585,6 +6605,7 @@ pub const TRADES_WEAPONSMITH_LEVEL_1: &[VillagerTrade] = &[
         modifier: VillagerTradeModifier::EnchantWithLevels {
             min: 5i32,
             max: 19i32,
+            include_additional_cost_component: true,
         },
         allowed_types: &[],
     },
@@ -6656,6 +6677,7 @@ pub const TRADES_WEAPONSMITH_LEVEL_4: &[VillagerTrade] = &[
         modifier: VillagerTradeModifier::EnchantWithLevels {
             min: 5i32,
             max: 19i32,
+            include_additional_cost_component: true,
         },
         allowed_types: &[],
     },
@@ -6692,6 +6714,7 @@ pub const TRADES_WEAPONSMITH_LEVEL_5: &[VillagerTrade] = &[VillagerTrade {
     modifier: VillagerTradeModifier::EnchantWithLevels {
         min: 5i32,
         max: 19i32,
+        include_additional_cost_component: true,
     },
     allowed_types: &[],
 }];
