@@ -1,13 +1,12 @@
 use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashSet};
 use std::sync::{Arc, Mutex, Weak, atomic::Ordering as AtomicOrdering};
 
 use crate::plugin::WasmPlugin;
-use crate::pumpkin::plugin::scheduler;
-use crate::state::PluginHostState;
-use pumpkin_core::server::Server;
-use std::collections::{BinaryHeap, HashSet};
-
 use crate::runtime::guest_exports;
+use pumpkin_core::server::Server;
+use pumpkin_plugin_host::scheduler::TaskOwner;
+
 pub type TaskId = u32;
 
 pub struct ScheduledTask {
@@ -233,20 +232,12 @@ fn run_task(server: &Arc<Server>, task: &ScheduledTask) {
             .call_guest(move |mut guest| {
                 Box::pin(async move {
                     let instance = guest_exports::<crate::Plugin>(&plugin_instance)?;
-                    let (server_resource, server_rep) = guest.with(|mut store| {
-                        let resource = store.data_mut().add(server_clone)?;
-                        let rep = resource.rep();
-                        Ok::<_, wasmtime::Error>((resource, rep))
-                    })?;
-                    let result = instance
+                    let server_resource =
+                        guest.with(|mut store| store.data_mut().add(server_clone))?;
+                    // The guest owns this resource and may drop it before reusing its slot.
+                    instance
                         .call_handle_task(&mut guest, handler_id, server_resource)
-                        .await;
-                    guest.with(|mut store| {
-                        let _ = store.data_mut().resource_table.delete::<Arc<Server>>(
-                            wasmtime::component::Resource::new_own(server_rep),
-                        );
-                    });
-                    result
+                        .await
                 })
             })
             .await
@@ -256,52 +247,35 @@ fn run_task(server: &Arc<Server>, task: &ScheduledTask) {
     });
 }
 
-impl scheduler::Host for PluginHostState {
-    fn schedule_delayed_task(&mut self, handler_id: u32, delay: u64) -> wasmtime::Result<u32> {
-        let plugin = self
-            .plugin
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| wasmtime::Error::msg("Plugin not found"))?;
-        let server = self
-            .server
-            .as_ref()
-            .ok_or_else(|| wasmtime::Error::msg("Server not found"))?;
-        let tick_count = server.tick_count.load(AtomicOrdering::Relaxed) as u64;
-        let task_scheduler = Arc::clone(&plugin.task_scheduler);
-        let task_id = task_scheduler.schedule_delayed_task(plugin, handler_id, delay, tick_count);
-        Ok(task_id)
+impl TaskOwner for WasmPlugin {
+    fn schedule_delayed_task(
+        self: Arc<Self>,
+        handler_id: u32,
+        delay_ticks: u64,
+        current_tick: u64,
+    ) -> u32 {
+        let task_scheduler = Arc::clone(&self.task_scheduler);
+        task_scheduler.schedule_delayed_task(self, handler_id, delay_ticks, current_tick)
     }
 
     fn schedule_repeating_task(
-        &mut self,
+        self: Arc<Self>,
         handler_id: u32,
-        delay: u64,
-        period: u64,
-    ) -> wasmtime::Result<u32> {
-        let plugin = self
-            .plugin
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| wasmtime::Error::msg("Plugin not found"))?;
-        let server = self
-            .server
-            .as_ref()
-            .ok_or_else(|| wasmtime::Error::msg("Server not found"))?;
-        let tick_count = server.tick_count.load(AtomicOrdering::Relaxed) as u64;
-        let task_scheduler = Arc::clone(&plugin.task_scheduler);
-        let task_id =
-            task_scheduler.schedule_repeating_task(plugin, handler_id, delay, period, tick_count);
-        Ok(task_id)
+        delay_ticks: u64,
+        period_ticks: u64,
+        current_tick: u64,
+    ) -> u32 {
+        let task_scheduler = Arc::clone(&self.task_scheduler);
+        task_scheduler.schedule_repeating_task(
+            self,
+            handler_id,
+            delay_ticks,
+            period_ticks,
+            current_tick,
+        )
     }
 
-    fn cancel_task(&mut self, task_id: u32) -> wasmtime::Result<()> {
-        let plugin = self
-            .plugin
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| wasmtime::Error::msg("Plugin not found"))?;
-        plugin.task_scheduler.cancel_task(task_id);
-        Ok(())
+    fn cancel_task(&self, task_id: u32) {
+        self.task_scheduler.cancel_task(task_id);
     }
 }

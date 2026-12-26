@@ -1,0 +1,24 @@
+@since(version = 0.2.0)
+interface gametest-callbacks {
+    use gametest.{
+        test,
+        block-permutation,
+        void-callback-id,
+        test-callback-id,
+        async-test-callback-id,
+        block-predicate-callback-id,
+        entity-predicate-callback-id,
+    };
+    use %world.{entity};
+
+    invoke-void: func(callback: void-callback-id);
+
+    /// The plugin can retain this handle for callbacks scheduled after invocation.
+    invoke-test: func(callback: test-callback-id, test: test);
+
+    invoke-async-test: async func(callback: async-test-callback-id, test: test);
+
+    invoke-block-predicate: func(callback: block-predicate-callback-id, permutation: block-permutation) -> bool;
+
+    invoke-entity-predicate: func(callback: entity-predicate-callback-id, entity: borrow<entity>) -> bool;
+}

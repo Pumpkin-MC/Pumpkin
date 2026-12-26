@@ -8,6 +8,7 @@ use crate::entity::player::Player;
 /// An event that occurs when a player names an entity using a name tag.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerNameEntityEvent {
     /// The player naming the entity.
     pub player: Arc<Player>,
@@ -16,6 +17,7 @@ pub struct PlayerNameEntityEvent {
     pub entity_id: i32,
 
     /// The custom name applied.
+    #[event(writable)]
     pub name: TextComponent,
 }
 

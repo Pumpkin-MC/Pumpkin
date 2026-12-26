@@ -1,4 +1,5 @@
 mod allay_interaction;
+mod block_placement_parity;
 mod block_tuning_and_invert;
 mod brewing_stand;
 mod bubble_columns;
@@ -39,6 +40,7 @@ mod redstone_gates;
 mod redstone_inputs;
 mod redstone_lamps_and_bulbs;
 mod redstone_logic_circuits;
+mod redstone_observer;
 mod redstone_parity;
 mod redstone_wire_and_power;
 mod scaffolding;
@@ -117,6 +119,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:slime_scales_in_place", slime::test_slime_scales_in_place);
         register_test_function("pumpkin:slime_splits_into_named_halves", slime::test_slime_splits_into_named_halves);
         register_test_function("pumpkin:trial_spawner_loads_slime_data", slime::test_trial_spawner_loads_slime_data);
+        register_test_function("pumpkin:mob_walks_through_open_door", vindicator::test_mob_walks_through_open_door);
         register_test_function("pumpkin:vindicator_johnny_attacks_non_player_mobs", vindicator::test_vindicator_johnny_attacks_non_player_mobs);
         register_test_function("pumpkin:vindicator_without_johnny_name_leaves_mobs_alone", vindicator::test_vindicator_without_johnny_name_leaves_mobs_alone);
         register_test_function("pumpkin:vindicator_ignores_baby_villager", vindicator::test_vindicator_ignores_baby_villager);
@@ -127,6 +130,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:block_tuning_and_invert", block_tuning_and_invert::test_block_tuning_and_invert);
         register_test_function("pumpkin:commands_gamemode_give_setblock", commands_and_gamemode::test_commands_gamemode_give_setblock);
         register_test_function("pumpkin:team_join_moves_membership", commands_and_gamemode::test_team_join_moves_membership);
+        register_test_function("pumpkin:scoreboard_automatic_criteria", commands_and_gamemode::test_scoreboard_automatic_criteria);
         register_test_function("pumpkin:spreadplayers_lands_under_height_limit", commands_and_gamemode::test_spreadplayers_lands_under_height_limit);
         register_test_function("pumpkin:spreadplayers_respects_teams", commands_and_gamemode::test_spreadplayers_respects_teams);
         register_test_function("pumpkin:list_counts_visible_simulated_players", commands_and_gamemode::test_list_counts_visible_simulated_players);
@@ -137,11 +141,13 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:simulated_player_is_ephemeral", simulated_player::test_simulated_player_is_ephemeral);
         register_test_function("pumpkin:simulated_player_slot_change_stops_item_use", simulated_player::test_simulated_player_slot_change_stops_item_use);
         register_test_function("pumpkin:world_block_use_and_break", world_interaction::test_world_block_use_and_break);
+        register_test_function("pumpkin:spawner_egg_and_mining", world_interaction::test_spawner_egg_and_mining);
         register_test_function("pumpkin:mining_snow_layers_drops_loot", world_interaction::test_mining_snow_layers_drops_loot);
         register_test_function("pumpkin:mining_infested_stone_releases_silverfish", world_interaction::test_mining_infested_stone_releases_silverfish);
         register_test_function("pumpkin:silverfish_merges_with_deepslate", silverfish::test_silverfish_merges_with_deepslate);
         register_test_function("pumpkin:silverfish_wakes_friends", |test| silverfish::test_silverfish_wakes_friends(test, true));
         register_test_function("pumpkin:silverfish_wakes_friends_without_griefing", |test| silverfish::test_silverfish_wakes_friends(test, false));
+        register_test_function("pumpkin:beacon_payment", world_interaction::test_beacon_payment);
         register_test_function("pumpkin:shulker_box_open_blocked", world_interaction::test_shulker_box_open_blocked);
         register_test_function("pumpkin:sleep_skips_daytime_thunderstorm", world_interaction::test_sleep_skips_daytime_thunderstorm);
         register_test_function("pumpkin:sleeper_wakes_at_daytime", world_interaction::test_sleeper_wakes_at_daytime);
@@ -158,6 +164,16 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:end_portal_frame_and_respawn_anchor_comparators", note_and_comparators::test_end_portal_frame_and_respawn_anchor_comparators);
         register_test_function("pumpkin:note_block_instrument_and_power", note_and_comparators::test_note_block_instrument_and_power);
         register_test_function("pumpkin:redstone_observer_pulse", redstone_inputs::test_redstone_observer_pulse);
+        register_test_function("pumpkin:redstone_observer_pulse_length", redstone_observer::test_redstone_observer_pulse_length);
+        register_test_function("pumpkin:redstone_observer_chain", redstone_observer::test_redstone_observer_chain);
+        register_test_function("pumpkin:redstone_observer_clock", redstone_observer::test_redstone_observer_clock);
+        register_test_function("pumpkin:redstone_observer_indirect_changes", redstone_observer::test_redstone_observer_indirect_changes);
+        register_test_function("pumpkin:redstone_observer_chunk_border", redstone_observer::test_redstone_observer_chunk_border);
+        register_test_function("pumpkin:redstone_observer_ignores_other_sides", redstone_observer::test_redstone_observer_ignores_other_sides);
+        register_test_function("pumpkin:redstone_observer_rapid_changes", redstone_observer::test_redstone_observer_rapid_changes);
+        register_test_function("pumpkin:redstone_observer_output_through_block", redstone_observer::test_redstone_observer_output_through_block);
+        register_test_function("pumpkin:redstone_observer_output_source", redstone_observer::test_redstone_observer_output_source);
+        register_test_function("pumpkin:redstone_observer_clock_bench", redstone_observer::test_redstone_observer_clock_bench);
         register_test_function("pumpkin:stone_button_pulse", redstone_inputs::test_stone_button_pulse);
         register_test_function("pumpkin:lever_toggles_power", redstone_inputs::test_lever_toggles_power);
         register_test_function("pumpkin:pressure_plate_entity_activation", redstone_inputs::test_pressure_plate_entity_activation);
@@ -313,11 +329,27 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:hopper_chain_three_hoppers_to_chest", containers_and_hoppers_extended::test_hopper_chain_three_hoppers_to_chest);
         register_test_function("pumpkin:hopper_locked_by_redstone_stops_transfer", containers_and_hoppers_extended::test_hopper_locked_by_redstone_stops_transfer);
         register_test_function("pumpkin:hopper_unlocks_when_redstone_removed", containers_and_hoppers_extended::test_hopper_unlocked_resumes_transfer);
+        register_test_function("pumpkin:hopper_shelf_transfers", containers_and_hoppers_extended::test_hopper_shelf_transfers);
         register_test_function("pumpkin:hopper_feeds_furnace_top_and_side", containers_and_hoppers_extended::test_hopper_feeds_furnace_top_and_side);
         register_test_function("pumpkin:blast_furnace_smelts_raw_iron", containers_and_hoppers_extended::test_blast_furnace_smelts_raw_iron);
         register_test_function("pumpkin:smoker_cooks_raw_beef", containers_and_hoppers_extended::test_smoker_cooks_raw_beef);
         register_test_function("pumpkin:crafter_crafts_iron_ingot_from_nuggets", containers_and_hoppers_extended::test_crafter_crafts_iron_ingot_from_nuggets);
         register_test_function("pumpkin:crafter_crafts_sticks_from_two_planks", containers_and_hoppers_extended::test_crafter_disabled_slots_skip_items);
+        register_test_function("pumpkin:block_entity_replacement", containers_and_hoppers_extended::test_block_entity_replacement);
+
+        // block_placement_parity
+        register_test_function("pumpkin:potent_sulfur", block_placement_parity::test_potent_sulfur);
+        register_test_function("pumpkin:chiseled_bookshelf_contents", block_placement_parity::test_chiseled_bookshelf_contents);
+        register_test_function("pumpkin:decorated_pot_contents", block_placement_parity::test_decorated_pot_contents);
+        register_test_function("pumpkin:banner_placement_and_drops", block_placement_parity::test_banner_placement_and_drops);
+        register_test_function("pumpkin:end_portal_frame_ring", block_placement_parity::test_end_portal_frame_ring);
+        register_test_function("pumpkin:skull_placement_and_power", block_placement_parity::test_skull_placement_and_power);
+        register_test_function("pumpkin:slab_placement_follows_the_click", block_placement_parity::test_slab_placement_follows_the_click);
+        register_test_function("pumpkin:trapdoor_placement_follows_the_click", block_placement_parity::test_trapdoor_placement_follows_the_click);
+        register_test_function("pumpkin:placement_replaces_like_vanilla", block_placement_parity::test_placement_replaces_like_vanilla);
+        register_test_function("pumpkin:placement_obstruction_and_game_modes", block_placement_parity::test_placement_obstruction_and_game_modes);
+        register_test_function("pumpkin:block_entity_replacement_side_effects", block_placement_parity::test_block_entity_replacement_side_effects);
+        register_test_function("pumpkin:suspicious_blocks_break_when_they_land", block_placement_parity::test_suspicious_blocks_break_when_they_land);
         register_test_function("pumpkin:barrel_and_trapped_chest_store_items", containers_and_hoppers_extended::test_barrel_and_trapped_chest_inventories);
 
         // walls_stairs_and_shapes
@@ -395,6 +427,8 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:zoglin_parity", zoglin::test_zoglin_parity);
 
         // redstone_parity
+        register_test_function("pumpkin:shelf_reconnects_on_waterlogging", redstone_parity::test_shelf_reconnects_on_waterlogging);
+        register_test_function("pumpkin:shelf_swaps_hotbar", redstone_parity::test_shelf_swaps_hotbar);
         register_test_function("pumpkin:redstone_parity_qc_piston_bud_extend_and_retract", redstone_parity::test_redstone_qc_piston_bud_extend_and_retract);
         register_test_function("pumpkin:redstone_parity_qc_dropper_and_dispenser_bud", redstone_parity::test_redstone_qc_dropper_and_dispenser_bud);
         register_test_function("pumpkin:redstone_parity_transparent_block_one_way_dust_diode", redstone_parity::test_redstone_transparent_block_one_way_dust_diode);

@@ -6,10 +6,12 @@ use std::sync::Arc;
 /// An event that occurs when player inputs are received.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerInputEvent {
     /// The player.
     pub player: Arc<Player>,
     /// Input descriptor.
+    #[event(writable)]
     pub input: String,
 }
 

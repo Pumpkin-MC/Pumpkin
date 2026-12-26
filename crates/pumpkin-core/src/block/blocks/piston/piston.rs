@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use crate::block::entities::{has_block_block_entity, piston::PistonBlockEntity};
+use crate::block::entities::piston::PistonBlockEntity;
 use crate::entity::EntityBase;
 use pumpkin_data::BlockId;
 use pumpkin_data::{
@@ -71,7 +71,7 @@ impl PistonBlock {
             pumpkin_data::block_state::PistonBehavior::PushOnly => return dir == piston_dir,
             _ => {}
         }
-        !has_block_block_entity(block)
+        !block.has_block_entity()
     }
 }
 
@@ -567,4 +567,32 @@ fn move_piston(
     }
 
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PistonBlock;
+    use pumpkin_data::{Block, BlockDirection};
+
+    #[test]
+    fn blocks_with_block_entities_are_not_movable() {
+        for block in [
+            &Block::OAK_SIGN,
+            &Block::SOUL_CAMPFIRE,
+            &Block::WHITE_BANNER,
+            &Block::COPPER_CHEST,
+        ] {
+            assert!(
+                !PistonBlock::is_movable(
+                    block,
+                    block.default_state,
+                    BlockDirection::North,
+                    true,
+                    BlockDirection::North,
+                ),
+                "{} has a block entity and must not be movable by pistons",
+                block.name
+            );
+        }
+    }
 }

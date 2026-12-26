@@ -3,10 +3,12 @@ use pumpkin_macros::{Event, cancellable};
 /// An event that occurs when a horse jumps.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct HorseJumpEvent {
     /// Horse entity ID.
     pub entity_id: i32,
     /// Jump power.
+    #[event(writable)]
     pub power: f32,
 }
 

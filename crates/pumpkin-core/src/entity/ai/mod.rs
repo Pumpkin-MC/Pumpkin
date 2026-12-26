@@ -18,6 +18,7 @@ pub(crate) mod test_support {
         AdvancedConfiguration, BasicConfiguration, TelemetryConfig, world::LevelConfig,
     };
     use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::math::vector2::Vector2;
     use pumpkin_util::world_seed::Seed;
     use pumpkin_world::{level::Level, world_info::LevelData};
 
@@ -27,6 +28,14 @@ pub(crate) mod test_support {
 
     pub async fn server(
         folder: &tempfile::TempDir,
+    ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
+        server_with(folder, |_| {}).await
+    }
+
+    /// [`server`] with `configure` applied to the advanced config.
+    pub async fn server_with(
+        folder: &tempfile::TempDir,
+        configure: impl FnOnce(&mut AdvancedConfiguration),
     ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
         let basic_config = BasicConfiguration {
             default_level_name: folder.path().to_string_lossy().into_owned(),
@@ -40,6 +49,7 @@ pub(crate) mod test_support {
         advanced_config.networking.java.online_mode = false;
         advanced_config.networking.bedrock.enabled = false;
         advanced_config.networking.bedrock.authentication.enabled = false;
+        configure(&mut advanced_config);
         Server::new(
             basic_config,
             advanced_config,
@@ -152,6 +162,15 @@ pub(crate) mod test_support {
             }
         })
         .await?
+    }
+
+    /// Makes a chunk's entities live, so its scheduled ticks run (vanilla `areEntitiesLoaded`).
+    /// Tests that insert chunks directly skip the async activation of the real loading path.
+    pub fn load_entities(world: &Arc<World>, pos: Vector2<i32>) {
+        world.level.spawn_entity_generation(pos);
+        if let Some(chunk) = world.level.get_entity_chunk_sync(&pos) {
+            world.activate_entity_chunk(&chunk);
+        }
     }
 
     pub fn world(folder: &tempfile::TempDir) -> Arc<World> {

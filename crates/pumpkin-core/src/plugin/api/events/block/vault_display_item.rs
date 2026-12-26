@@ -8,6 +8,7 @@ use crate::world::World;
 /// An event that occurs when a vault displays an item.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct VaultDisplayItemEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,

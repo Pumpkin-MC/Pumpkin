@@ -1,2 +1,27 @@
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
-interface entity { use %world.{entity, living-entity, mob, path-node-type, dye-color, villager-profession, mob-data, sheep-data, wolf-data, cat-data, villager-data, creeper-data, slime-data, enderman-data, iron-golem-data, fox-data, ageable-data, zombie-data, shulker-data, raycast-result, ray-trace-block-result, ray-trace-entity-result, block-direction}; }
+interface entity {
+    use %world.{ageable-data};
+    use %world.{block-direction};
+    use %world.{cat-data};
+    use %world.{creeper-data};
+    use %world.{dye-color};
+    use %world.{enderman-data};
+    use %world.{entity};
+    use %world.{fox-data};
+    use %world.{iron-golem-data};
+    use %world.{living-entity};
+    use %world.{mob};
+    use %world.{mob-data};
+    use %world.{path-node-type};
+    use %world.{ray-trace-block-result};
+    use %world.{ray-trace-entity-result};
+    use %world.{raycast-result};
+    use %world.{sheep-data};
+    use %world.{shulker-data};
+    use %world.{slime-data};
+    use %world.{villager-data};
+    use %world.{villager-profession};
+    use %world.{wolf-data};
+    use %world.{zombie-data};
+}
