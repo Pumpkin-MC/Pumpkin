@@ -10539,17 +10539,14 @@ impl MessageCache {
             .collect()
     }
 
-    /// Not used for caching seen messages. Only for non-indexed signatures from senders.
+    /// Moves `signatures`, ordered oldest to newest, to the front like vanilla's `MessageSignatureCache.push`.
     pub fn cache_signatures(&mut self, signatures: &[Box<[u8]>]) {
-        for sig in signatures.iter().rev() {
-            if self.full_cache.contains(sig) {
-                continue;
-            }
-            // If the cache is maxed, and someone sends a signature older than the oldest in cache, ignore it
-            if self.full_cache.len() < MAX_CACHED_SIGNATURES as usize {
-                self.full_cache.push_back(sig.clone()); // Recipient never saw this message so it must be older than the oldest in cache
-            }
+        self.full_cache
+            .retain(|cached| !signatures.contains(cached));
+        for signature in signatures {
+            self.full_cache.push_front(signature.clone());
         }
+        self.full_cache.truncate(MAX_CACHED_SIGNATURES as usize);
     }
 
     /// Adds a seen signature to `last_seen` and `full_cache`.
@@ -10558,11 +10555,7 @@ impl MessageCache {
             self.last_seen.0.remove(0);
         }
         self.last_seen.0.push(signature.into());
-        // This probably doesn't need to be a loop, but better safe than sorry
-        while self.full_cache.len() >= MAX_CACHED_SIGNATURES as usize {
-            self.full_cache.pop_back();
-        }
-        self.full_cache.push_front(signature.into()); // Since recipient saw this message it will be most recent in cache
+        self.cache_signatures(&[signature.into()]);
     }
 }
 

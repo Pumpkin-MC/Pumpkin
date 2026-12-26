@@ -690,7 +690,9 @@ impl PlayerAdvancement {
                 ],
             );
 
-            player.world().broadcast_editioned(&je_packet, &be_packet);
+            if let Some(server) = player.world().server.upgrade() {
+                server.broadcast_editioned(&je_packet, &be_packet);
+            }
         }
     }
 

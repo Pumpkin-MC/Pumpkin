@@ -107,14 +107,14 @@ mod view_tests {
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
     use std::time::Duration;
 
-    use pumpkin_data::Block;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::game_rules::{GameRule, GameRuleValue};
     use pumpkin_data::packet::CURRENT_MC_VERSION;
+    use pumpkin_data::{Advancement, Block};
     use pumpkin_protocol::java::client::play::{
         CDisguisedChatMessage, CGameEvent, CKeepAlive, CPlayerChatMessage, CPlayerInfoUpdate,
-        CPlayerPosition, CRemovePlayerInfo, CRespawn, GameEvent, InitChat, PlayerAction,
-        PlayerInfoFlags,
+        CPlayerPosition, CRemovePlayerInfo, CRespawn, CSystemChatMessage, GameEvent, InitChat,
+        PlayerAction, PlayerInfoFlags,
     };
     use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
     use pumpkin_protocol::java::server::play::{SChatMessage, SClientCommand, SConfirmTeleport};
@@ -641,6 +641,17 @@ mod view_tests {
         )
         .await;
         sender.set_tab_list_latency(42);
+        let advancement = Advancement::STORY_MINE_STONE;
+        let award = sender
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .award(advancement, "get_stone");
+        crate::entity::player::advancement::PlayerAdvancement::finish_award(
+            &sender,
+            advancement,
+            award,
+        );
 
         let chat_id = CDisguisedChatMessage::to_id(CURRENT_MC_VERSION);
         let update_id = CPlayerInfoUpdate::to_id(CURRENT_MC_VERSION);
@@ -654,6 +665,14 @@ mod view_tests {
                             .windows(message.len())
                             .any(|bytes| bytes == message.as_bytes())
                 })
+                .count(),
+            1
+        );
+        let announcement_id = CSystemChatMessage::to_id(CURRENT_MC_VERSION);
+        assert_eq!(
+            packets
+                .iter()
+                .filter(|(id, _)| *id == announcement_id)
                 .count(),
             1
         );
@@ -796,6 +815,17 @@ mod view_tests {
         assert_eq!(data.get_var_int()?.0, 1);
         assert_eq!(data.get_var_int()?.0, 0);
         assert_eq!(data.read_slice_borrowed(UNCACHED.len())?, UNCACHED);
+
+        // The client moves the message and its whole history to the front, newest first.
+        let cache_ids = viewer
+            .signature_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pack_signatures(&[Box::from(SIGNATURE), Box::from(UNCACHED), Box::from(CACHED)])
+            .iter()
+            .map(|previous| previous.id.0)
+            .collect::<Vec<_>>();
+        assert_eq!(cache_ids, [1, 2, 3]);
         Ok(())
     }
 
