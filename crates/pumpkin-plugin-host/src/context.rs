@@ -129,13 +129,21 @@ impl Context {
     }
 
     /// Admits Java clients on these raw network protocol versions besides the server's own.
-    /// Replaces this plugin's earlier list; dropped when it unloads.
-    pub fn register_java_versions(&self, protocols: Vec<u32>) {
-        self.0.core.register_java_versions(
-            protocols
-                .into_iter()
-                .map(JavaMinecraftVersion::from_protocol),
-        );
+    /// Replaces this plugin's earlier list, unless the server does not know one. Dropped on unload.
+    pub fn register_java_versions(&self, protocols: Vec<u32>) -> Result<(), String> {
+        let versions = protocols
+            .into_iter()
+            .map(
+                |protocol| match JavaMinecraftVersion::from_protocol(protocol) {
+                    JavaMinecraftVersion::Unknown => {
+                        Err(format!("Unknown Java protocol {protocol}"))
+                    }
+                    version => Ok(version),
+                },
+            )
+            .collect::<Result<Vec<_>, _>>()?;
+        self.0.core.register_java_versions(versions);
+        Ok(())
     }
 
     /// Admits Bedrock clients on these raw network protocol versions besides the server's own.
