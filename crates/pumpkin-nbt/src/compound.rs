@@ -64,13 +64,14 @@ impl NbtCompound {
 
     /// Advances a reader past a compound's payload without allocating its tags.
     pub fn skip_content<'a, R: NbtReadHelper<'a>>(reader: &mut R) -> Result<(), Error> {
-        Self::skip_content_depth(reader, 0)
+        Self::skip_content_depth(reader, 0, crate::MAX_ARRAY_LENGTH)
     }
 
     /// Advances a reader past a compound's payload with depth tracking.
     pub fn skip_content_depth<'a, R: NbtReadHelper<'a>>(
         reader: &mut R,
         depth: usize,
+        max_array_length: usize,
     ) -> Result<(), Error> {
         if depth > crate::MAX_NBT_DEPTH {
             return Err(Error::MaxDepthExceeded);
@@ -90,7 +91,7 @@ impl NbtCompound {
             reader.skip_string()?;
 
             // Skip Value
-            NbtTag::skip_data_depth(reader, tag_id, depth + 1)?;
+            NbtTag::skip_data_depth(reader, tag_id, depth + 1, max_array_length)?;
         }
 
         Ok(())
@@ -98,13 +99,14 @@ impl NbtCompound {
 
     /// Deserializes a compound payload, starting after the compound's name.
     pub fn deserialize_content<'a, R: NbtReadHelper<'a>>(reader: &mut R) -> Result<Self, Error> {
-        Self::deserialize_content_depth(reader, 0)
+        Self::deserialize_content_depth(reader, 0, crate::MAX_ARRAY_LENGTH)
     }
 
     /// Deserializes a compound payload with depth tracking.
     pub fn deserialize_content_depth<'a, R: NbtReadHelper<'a>>(
         reader: &mut R,
         depth: usize,
+        max_array_length: usize,
     ) -> Result<Self, Error> {
         if depth > crate::MAX_NBT_DEPTH {
             return Err(Error::MaxDepthExceeded);
@@ -124,7 +126,7 @@ impl NbtCompound {
             }
 
             let name = reader.get_string()?;
-            let tag = NbtTag::deserialize_data_depth(reader, tag_id, depth + 1)?;
+            let tag = NbtTag::deserialize_data_depth(reader, tag_id, depth + 1, max_array_length)?;
 
             compound.child_tags.insert(name.into(), tag);
         }

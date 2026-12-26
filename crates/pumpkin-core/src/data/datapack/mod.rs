@@ -32,9 +32,10 @@ use tracing::{info, warn};
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::registry::RegistryEntryData;
 use pumpkin_nbt::tag::NbtTag;
-use pumpkin_nbt::{NbtCompound, nbt_compress::read_gzip_compound_tag};
+use pumpkin_nbt::{NbtCompound, nbt_compress::read_gzip_compound_tag_with_limit};
 use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use pumpkin_util::loot_table::DynamicLootTable;
+use pumpkin_world::generation::structure::template::MAX_STRUCTURE_ARRAY_LENGTH;
 
 use crate::command::context::command_source::CommandSource;
 use crate::server::Server;
@@ -1282,7 +1283,7 @@ impl DatapackManager {
                 let file = fs::File::open(&candidate).map_err(|error| {
                     format!("Failed to open structure '{display_path}': {error}")
                 })?;
-                return read_gzip_compound_tag(file).map_err(|error| {
+                return read_gzip_compound_tag_with_limit(file, MAX_STRUCTURE_ARRAY_LENGTH).map_err(|error| {
                     format!("Failed to parse structure '{display_path}': {error}")
                 });
             }
@@ -1301,7 +1302,7 @@ impl DatapackManager {
                             format!("Failed to open structure '{display_path}': {error}")
                         })?;
 
-                        return read_gzip_compound_tag(file).map_err(|error| {
+                        return read_gzip_compound_tag_with_limit(file, MAX_STRUCTURE_ARRAY_LENGTH).map_err(|error| {
                             format!("Failed to parse structure '{display_path}': {error}")
                         });
                     }

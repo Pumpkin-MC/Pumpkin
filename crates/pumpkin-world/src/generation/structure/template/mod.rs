@@ -49,8 +49,9 @@ pub use processor::{
 };
 pub use pumpkin_data::{BlockState, Mirror as BlockMirror, Rotation as BlockRotation};
 pub use structure_template::{
-    JigsawBlockInfo, Palette, PaletteEntry, SimplePalette, StructureBlockInfo, StructureEntityInfo,
-    StructurePlaceSettings, StructureTemplate, TemplateBlock, TemplateEntity,
+    JigsawBlockInfo, MAX_STRUCTURE_ARRAY_LENGTH, Palette, PaletteEntry, SimplePalette,
+    StructureBlockInfo, StructureEntityInfo, StructurePlaceSettings, StructureTemplate,
+    TemplateBlock, TemplateEntity,
 };
 pub use template_piece::TemplatePiece;
 
