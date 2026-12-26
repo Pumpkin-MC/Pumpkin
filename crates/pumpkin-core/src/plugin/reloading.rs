@@ -65,7 +65,7 @@ impl PluginManager {
             )));
         }
 
-        let resident = self.resident_plugins().await;
+        let resident = self.resident_plugins();
         let unloading = self.unload_order(|p| !resident.contains(&p.metadata.name));
         let names: HashSet<&String> = unloading.iter().map(|(name, _)| name).collect();
         let (unloaded, result) = self
@@ -86,13 +86,12 @@ impl PluginManager {
         Ok(())
     }
 
-    pub(super) async fn resident_plugins(&self) -> HashSet<String> {
-        let owned = self.owned_loaders().await;
+    pub(super) fn resident_plugins(&self) -> HashSet<String> {
         let plugins = self
             .plugins
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Self::resident_among(&plugins, &owned)
+        Self::resident_among(&plugins)
     }
 
     /// Forget plugin files that are gone from disk, so a rescan stops listing them.
@@ -197,10 +196,9 @@ impl PluginManager {
         };
 
         // Its unload takes them along, the new copy's loaders bring them back
-        let children = match &plugin_name {
-            Some(name) => self.loaded_through(name).await,
-            None => Vec::new(),
-        };
+        let children = plugin_name
+            .as_deref()
+            .map_or_else(Vec::new, |name| self.loaded_through(name));
 
         let unload_failed = if let Some(name) = plugin_name {
             info!("Hot-reloading plugin: {}", name);
@@ -268,27 +266,21 @@ impl PluginManager {
     }
 
     /// Active plugins loaded through `owner`'s loaders, or through theirs, owners first.
-    pub(super) async fn loaded_through(&self, owner: &str) -> Vec<(String, PathBuf)> {
-        let loaders = self.owned_loaders().await;
+    fn loaded_through(&self, owner: &str) -> Vec<(String, PathBuf)> {
         let plugins = self
             .plugins
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut owners = vec![owner.to_string()];
+        let Some(root) = plugins.iter().find(|p| p.metadata.name == owner) else {
+            return Vec::new();
+        };
+        let mut owners = HashSet::from([root.token]);
         let mut found = Vec::new();
-        let mut next = 0;
-        while let Some(current) = owners.get(next).cloned() {
-            next += 1;
-            for (_, loader) in loaders.iter().filter(|(name, _)| *name == current) {
-                for plugin in plugins
-                    .iter()
-                    .filter(|p| p.is_active && Arc::ptr_eq(&p.loader, loader))
-                {
-                    if !owners.contains(&plugin.metadata.name) {
-                        owners.push(plugin.metadata.name.clone());
-                        found.push((plugin.metadata.name.clone(), plugin.path.clone()));
-                    }
-                }
+        // A loader owner always precedes its children in the list of loads.
+        for plugin in plugins.iter() {
+            if plugin.is_active && plugin.loader_owner.is_some_and(|id| owners.contains(&id)) {
+                owners.insert(plugin.token);
+                found.push((plugin.metadata.name.clone(), plugin.path.clone()));
             }
         }
         found

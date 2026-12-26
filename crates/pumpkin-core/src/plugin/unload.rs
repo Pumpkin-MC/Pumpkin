@@ -1,5 +1,4 @@
 use std::{
-    any::Any,
     collections::{HashMap, HashSet},
     panic::AssertUnwindSafe,
     path::PathBuf,
@@ -11,8 +10,8 @@ use tracing::{error, warn};
 
 use super::{
     BoxFuture, Context, DynEventHandler, HANDLER_DRAIN_POLL, HANDLER_DRAIN_TIMEOUT,
-    INITIALIZING_PLUGIN, LoadedPlugin, ManagerError, Payload, Plugin, PluginId, PluginManager,
-    PluginMetadata, PluginState, PluginStatus, UNLOADING_PLUGINS, keep_library,
+    INITIALIZING_PLUGIN, LoadedPlugin, ManagerError, Payload, PendingLibrary, Plugin, PluginId,
+    PluginManager, PluginMetadata, PluginState, PluginStatus, UNLOADING_PLUGINS,
     loader::{LoaderError, PluginLoader},
 };
 
@@ -40,74 +39,9 @@ impl Registrations {
     }
 }
 
-/// Hands a plugin's library back to its loader once nothing runs its handlers, holds its
-/// services, or holds its instance.
-///
-/// `commands`: its commands stay in the command tree, the library is kept right away.
-/// `children_unloading`: plugins from its loaders still run, the library is kept right away.
-/// A loader without `can_unload` keeps it right away too, without an error.
-///
-/// Anything still running or held after `HANDLER_DRAIN_TIMEOUT` keeps the library
-/// loaded for good, releasing it would pull the code out from under that call. That is
-/// `LibraryInUse`.
-pub(super) async fn release_library(
-    name: &str,
+pub(super) struct RetiredPlugin {
     registrations: Registrations,
-    instance: Option<Arc<dyn Plugin>>,
-    loader: &Arc<dyn PluginLoader>,
-    loader_data: Box<dyn Any + Send + Sync>,
-    commands: bool,
-    children_unloading: bool,
-) -> Result<(), LoaderError> {
-    // Loader keeps the library: untracked plugin work can still run its code. That may run
-    // the loader's code too, so the loader stays held, as in `discard_loaded`
-    if !loader.can_unload() {
-        drop(registrations);
-        drop(instance);
-        keep_library(loader, loader_data);
-        return Ok(());
-    }
-    // Tree never drops nodes: executors and argument types run its code
-    // TODO: remove a plugin's nodes from the command tree after reload
-    if commands {
-        drop(registrations);
-        drop(instance);
-        warn!("Plugin {name} registered commands, keeping its library loaded");
-        keep_library(loader, loader_data);
-        return Err(LoaderError::CommandsResident);
-    }
-    if children_unloading {
-        drop(registrations);
-        drop(instance);
-        warn!("Plugins loaded by {name} are still unloading, keeping its library loaded");
-        keep_library(loader, loader_data);
-        return Err(LoaderError::LibraryInUse);
-    }
-    // Each handler is wrapped once per registration, so any count above ours is a running event.
-    // The same goes for the instance, which `send_message` holds across `on_ipc_message`
-    let drained = tokio::time::timeout(HANDLER_DRAIN_TIMEOUT, async {
-        while registrations.in_use()
-            || instance
-                .as_ref()
-                .is_some_and(|instance| Arc::strong_count(instance) > 1)
-        {
-            tokio::time::sleep(HANDLER_DRAIN_POLL).await;
-        }
-    })
-    .await
-    .is_ok();
-    // Their code lives in the library, so they go first
-    drop(registrations);
-    drop(instance);
-    if drained {
-        loader.unload(loader_data).await
-    } else {
-        warn!(
-            "Plugin {name} still has event handlers, services or IPC calls in use, keeping its library loaded"
-        );
-        keep_library(loader, loader_data);
-        Err(LoaderError::LibraryInUse)
-    }
+    children_resident: bool,
 }
 
 /// Ends an unload's claim on its record, however the unload returns.
@@ -227,47 +161,20 @@ impl PluginManager {
         (unloaded, first_error.map_or(Ok(()), Err))
     }
 
-    /// Loaders registered by a plugin, with that plugin's name
-    pub(super) async fn owned_loaders(&self) -> Vec<(String, Arc<dyn PluginLoader>)> {
-        self.loaders
-            .read()
-            .await
-            .iter()
-            .filter_map(|registered| {
-                let owner = registered.owner.clone()?;
-                Some((owner, Arc::clone(&registered.loader)))
-            })
-            .collect()
-    }
-
-    /// The active plugins a reload-all must leave running: those whose loader can't unload, and
-    /// the owners of their loaders, however deep. Unloading an owner unloads its children, and
-    /// a rescan skips a child that cannot be unloaded.
-    pub(super) fn resident_among(
-        plugins: &[LoadedPlugin],
-        owned: &[(String, Arc<dyn PluginLoader>)],
-    ) -> HashSet<String> {
-        let mut resident: HashSet<String> = plugins
-            .iter()
-            .filter(|p| p.is_active && !p.loader.can_unload())
-            .map(|p| p.metadata.name.clone())
-            .collect();
-        loop {
-            let before = resident.len();
-            for (owner, loader) in owned {
-                let keeps_child = plugins.iter().any(|p| {
-                    p.is_active
-                        && Arc::ptr_eq(&p.loader, loader)
-                        && resident.contains(&p.metadata.name)
-                });
-                if keeps_child {
-                    resident.insert(owner.clone());
+    /// Keep the owners of active non-unloadable plugins running on reload-all.
+    pub(super) fn resident_among(plugins: &[LoadedPlugin]) -> HashSet<String> {
+        let mut resident = HashSet::new();
+        let mut owners = HashSet::new();
+        // Records are appended after their loader owner and removed in place.
+        for plugin in plugins.iter().rev() {
+            if plugin.is_active && (owners.contains(&plugin.token) || !plugin.loader.can_unload()) {
+                resident.insert(plugin.metadata.name.clone());
+                if let Some(owner) = plugin.loader_owner {
+                    owners.insert(owner);
                 }
             }
-            if resident.len() == before {
-                return resident;
-            }
         }
+        resident
     }
 
     /// Unload a plugin by name
@@ -315,11 +222,6 @@ impl PluginManager {
                 None => self.wait_for_initialization(name).await?,
             }
 
-            let owned = if keep_resident {
-                self.owned_loaders().await
-            } else {
-                Vec::new()
-            };
             let mut states = self.plugin_states.write().await;
             // A load can reserve the name between the wait and the lock
             if matches!(states.get(name), Some(PluginState::Loading)) {
@@ -334,7 +236,7 @@ impl PluginManager {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // A child admitted after the caller's snapshot: its owner's unload would leave it
             // inactive. Checked in the section that claims, which also admits children
-            if keep_resident && Self::resident_among(&plugins, &owned).contains(name) {
+            if keep_resident && Self::resident_among(&plugins).contains(name) {
                 return Ok(());
             }
             // An inactive record is already unloaded, or another unload is releasing it
@@ -346,13 +248,17 @@ impl PluginManager {
                         && load.is_none_or(|token| p.token == token)
                 })
                 .ok_or_else(|| ManagerError::PluginNotFound(name.to_string()))?;
+            let context = plugin
+                .context
+                .clone()
+                .ok_or_else(|| ManagerError::PluginNotFound(name.to_string()))?;
             plugin.is_active = false;
             plugin.unloading = true;
             states.remove(name);
             break (
                 plugin.token,
                 plugin.instance.take(),
-                Arc::clone(&plugin.context),
+                context,
                 Arc::clone(&plugin.loader),
                 plugin.metadata.clone(),
                 plugin.path.clone(),
@@ -362,12 +268,11 @@ impl PluginManager {
         // Nothing frees a claimed record but this unload, so it runs on even if the caller is
         // cancelled. The task-locals go along, the deadlock checks read them
         let manager = Arc::clone(self);
-        let name = name.to_string();
         let initializing = INITIALIZING_PLUGIN.try_with(Clone::clone).ok();
         let unloading = UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
         let release = UNLOADING_PLUGINS.scope(unloading, async move {
             manager
-                .release_claimed(&name, token, instance, context, loader, metadata, path)
+                .release_claimed(token, instance, context, loader, metadata, path)
                 .await
         });
         let task = match initializing {
@@ -382,10 +287,8 @@ impl PluginManager {
     }
 
     /// Rest of `unload` for the record it claimed.
-    #[expect(clippy::too_many_arguments, reason = "the parts of the claimed record")]
-    pub(super) async fn release_claimed(
+    async fn release_claimed(
         self: &Arc<Self>,
-        name: &str,
         token: u64,
         instance: Option<Arc<dyn Plugin>>,
         context: Arc<Context>,
@@ -398,16 +301,150 @@ impl PluginManager {
             token,
         };
 
+        let retired = self.retire_plugin(token, &context, instance.as_ref()).await;
+
+        // The loader keeps the library, so the record stays as an inactive copy until restart
+        if !loader.can_unload() {
+            self.retain_loader_owner(token);
+            return Ok(());
+        }
+
+        let unloaded = self
+            .release_library(token, retired, instance, context)
+            .await;
+
+        // Listed before the record goes, so a load that reserves the name next replaces the entry
+        // instead of having it written over its own
+        let unloaded = unloaded.map_err(ManagerError::from);
+        let status = match &unloaded {
+            Ok(()) => PluginStatus::Unloaded,
+            Err(e) if e.is_library_in_use() => PluginStatus::Unloaded,
+            Err(e) => PluginStatus::Failed(e.to_string()),
+        };
+        self.mark_inactive(&path, Some(&metadata), status);
+        // Also on `LibraryInUse`: the leaked library stays mapped, a new load may start
+        self.plugins
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|p| p.token != token);
+
+        unloaded
+    }
+
+    // The record still reserves the name. PendingLibrary keeps code mapped on
+    // cancellation, a panicking destructor or any other premature exit.
+    fn take_library(&self, token: u64) -> Option<PendingLibrary> {
+        let mut plugins = self
+            .plugins
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let plugin = plugins.iter_mut().find(|p| p.token == token)?;
+        plugin.context = None;
+        Some(PendingLibrary {
+            loader: plugin.loader.clone(),
+            data: Some(plugin.loader_data.take()?),
+            artifact_hash: None,
+        })
+    }
+
+    pub(super) async fn release_library(
+        &self,
+        token: u64,
+        retired: RetiredPlugin,
+        instance: Option<Arc<dyn Plugin>>,
+        context: Arc<Context>,
+    ) -> Result<(), LoaderError> {
+        let Some(library) = self.take_library(token) else {
+            return Ok(());
+        };
+        // Catch plugin destructors here so both success and failure paths can
+        // remove their record and wake the next load of the same name.
+        let release = async move {
+            let loader = &library.loader;
+            if !loader.can_unload() {
+                return Err(LoaderError::LibraryInUse);
+            }
+            let managed = loader.callbacks_own_code();
+            if !managed && context.commands.has_published() {
+                return Err(LoaderError::CommandsResident);
+            }
+            if retired.children_resident {
+                return Err(LoaderError::LibraryInUse);
+            }
+            // Drop the instance before draining services it may itself own.
+            let drained = tokio::time::timeout(HANDLER_DRAIN_TIMEOUT, async {
+                if let Some(instance) = instance {
+                    while Arc::strong_count(&instance) > 1 {
+                        tokio::time::sleep(HANDLER_DRAIN_POLL).await;
+                    }
+                    drop(instance);
+                }
+                while retired.registrations.in_use() {
+                    tokio::time::sleep(HANDLER_DRAIN_POLL).await;
+                }
+            })
+            .await
+            .is_ok();
+            drop(retired.registrations);
+            // Even rejected registrations may still be dropping arguments.
+            // Taking the last context also prevents a racing Weak upgrade.
+            if !drained || (!managed && Arc::try_unwrap(context).is_err()) {
+                return Err(LoaderError::LibraryInUse);
+            }
+            let loader = loader.clone();
+            let data = library.claim().ok_or(LoaderError::InvalidLoaderData)?;
+            loader.unload(data).await
+        };
+        let result = AssertUnwindSafe(release)
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| {
+                error!(token, "Plugin panicked while releasing its resources");
+                Err(LoaderError::LibraryInUse)
+            });
+        if matches!(
+            result,
+            Err(LoaderError::CommandsResident | LoaderError::LibraryInUse)
+        ) {
+            self.retain_loader_owner(token);
+        }
+        result
+    }
+
+    // The retained loader Arc also protects the owner if a task is cancelled.
+    // A known permanent reference need not wait out the drain timeout.
+    fn retain_loader_owner(&self, token: u64) {
+        let mut plugins = self
+            .plugins
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(owner) = plugins
+            .iter()
+            .find(|p| p.token == token)
+            .and_then(|p| p.loader_owner)
+            && let Some(plugin) = plugins.iter_mut().find(|p| p.token == owner)
+        {
+            plugin.retained_child = true;
+        }
+    }
+
+    /// Both normal unload and failed initialization must retire the same resources
+    /// in the same order while the manager still reserves the plugin name.
+    pub(super) async fn retire_plugin(
+        self: &Arc<Self>,
+        token: u64,
+        context: &Arc<Context>,
+        instance: Option<&Arc<dyn Plugin>>,
+    ) -> RetiredPlugin {
+        let name = &context.get_metadata().name;
         // Closed first: the owner can't add a loader the children snapshot misses
-        context.close();
-        let children_unloading = !self.unload_children(name).await;
-        let owner = self.loader_owner(&loader).await;
+        let displaced = context.close();
+        let children_resident = !self.unload_children(token, name).await;
         let mut registrations = self.take_registrations(name).await;
-        context.unregister_commands();
         context.unregister_permissions();
         context.unregister_worldgen_overlays();
 
-        if let Some(instance) = &instance {
+        if let Some(instance) = instance {
             let mut unloading = UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
             unloading.push((self.id, token));
             match UNLOADING_PLUGINS
@@ -427,102 +464,38 @@ impl PluginManager {
         }
         // Last sweep: the plugin's own tasks can't register past it
         context.seal();
-        context.unregister_commands();
         context.unregister_permissions();
         context.unregister_worldgen_overlays();
-        self.pin_owner(&context, owner.as_deref());
-
-        // The loader keeps the library, so the record stays as an inactive copy until restart
-        if !loader.can_unload() {
-            return Ok(());
+        // Removing only permissions can also change another plugin's visible commands.
+        context.server.command_dispatcher.invalidate();
+        if let Some(snapshot) = displaced {
+            // An executor can own a thread that on_unload has just stopped.
+            // Do not hold the unload claim while waiting on a destructor.
+            let plugin = name.clone();
+            context.server.spawn_task(async move {
+                if let Err(error) = tokio::task::spawn_blocking(move || drop(snapshot)).await {
+                    error!(%plugin, %error, "Failed to drop retired command snapshot");
+                }
+            });
         }
 
-        let loader_data = self
-            .plugins
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter_mut()
-            .find(|p| p.token == token)
-            .and_then(|p| p.loader_data.take());
-        let unloaded = match loader_data {
-            Some(data) => {
-                let commands = context.has_commands();
-                release_library(
-                    name,
-                    registrations,
-                    instance,
-                    &loader,
-                    data,
-                    commands,
-                    children_unloading,
-                )
-                .await
-            }
-            None => Ok(()),
-        };
-
-        // Listed before the record goes, so a load that reserves the name next replaces the entry
-        // instead of having it written over its own
-        let status = match &unloaded {
-            Ok(()) => PluginStatus::Unloaded,
-            Err(e) => PluginStatus::Failed(e.to_string()),
-        };
-        self.mark_inactive(&path, Some(&metadata), status);
-        // Also on `LibraryInUse`: the leaked library stays mapped, a new load may start
-        self.plugins
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|p| p.token != token);
-
-        unloaded.map_err(ManagerError::from)
-    }
-
-    /// The plugin that registered `loader`, if a plugin did.
-    pub(super) async fn loader_owner(&self, loader: &Arc<dyn PluginLoader>) -> Option<String> {
-        self.loaders
-            .read()
-            .await
-            .iter()
-            .find(|registered| Arc::ptr_eq(&registered.loader, loader))
-            .and_then(|registered| registered.owner.clone())
-    }
-
-    /// Commands of a plugin from another plugin's loader run that plugin's code too.
-    /// Called after `on_unload`, which can still register commands.
-    pub(super) fn pin_owner(&self, context: &Context, owner: Option<&str>) {
-        let Some(owner) = owner.filter(|_| context.has_commands()) else {
-            return;
-        };
-        let plugins = self
-            .plugins
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for plugin in plugins.iter().filter(|p| p.metadata.name == owner) {
-            plugin.context.mark_commands();
+        RetiredPlugin {
+            registrations,
+            children_resident,
         }
     }
 
     /// Unloads what `owner`'s loaders loaded: it can't run without them.
     ///
-    /// `false`: a child is still unloading, so `owner`'s library must stay loaded.
-    pub(super) async fn unload_children(self: &Arc<Self>, owner: &str) -> bool {
-        let owned: Vec<Arc<dyn PluginLoader>> = self
-            .loaders
-            .read()
-            .await
-            .iter()
-            .filter(|registered| registered.owner.as_deref() == Some(owner))
-            .map(|registered| Arc::clone(&registered.loader))
-            .collect();
-        if owned.is_empty() {
-            return true;
-        }
+    /// `false`: a child is still running or resident, so `owner`'s library must stay loaded.
+    async fn unload_children(self: &Arc<Self>, owner_token: u64, owner: &str) -> bool {
+        let is_child = |plugin: &LoadedPlugin| plugin.loader_owner == Some(owner_token);
         let children: Vec<(String, u64)> = self
             .plugins
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .filter(|p| owned.iter().any(|loader| Arc::ptr_eq(loader, &p.loader)))
+            .filter(|p| is_child(p))
             .map(|p| (p.metadata.name.clone(), p.token))
             .collect();
         let mut deferred = false;
@@ -555,9 +528,7 @@ impl PluginManager {
         // state is only final once it is done. Its on_unload may itself wait on this unload,
         // directly or through a spawned task, so the wait is bounded
         let on_this_task = UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
-        let busy = |p: &LoadedPlugin| {
-            p.unloading && owned.iter().any(|loader| Arc::ptr_eq(loader, &p.loader))
-        };
+        let busy = |p: &LoadedPlugin| p.unloading && is_child(p);
         let plugins = || {
             self.plugins
                 .read()
@@ -574,14 +545,19 @@ impl PluginManager {
             loop {
                 // Create the waiter before checking, so a notify in between is not missed
                 let notified = self.state_notify.notified();
-                if !plugins().iter().any(busy) {
-                    return;
+                {
+                    let snapshot = plugins();
+                    if !snapshot.iter().any(busy) {
+                        return !snapshot
+                            .iter()
+                            .any(|p| p.token == owner_token && p.retained_child);
+                    }
                 }
                 notified.await;
             }
         })
         .await
-        .is_ok()
+        .unwrap_or(false)
     }
 
     /// Takes a plugin's handlers, services and loaders off and returns them, and drops its

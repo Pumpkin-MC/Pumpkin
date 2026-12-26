@@ -85,8 +85,7 @@ impl SimulatedPlayer {
             .server
             .upgrade()
             .ok_or_else(|| "Server stopped".to_string())?;
-        let dispatcher = server.command_dispatcher.load();
-        self.player.set_permission_lvl(&server, level, &dispatcher);
+        self.player.set_permission_lvl(&server, level);
         Ok(())
     }
 

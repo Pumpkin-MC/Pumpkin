@@ -244,8 +244,7 @@ impl OpManager {
         drop(config);
 
         if let Some(player) = self.0.get_player_by_uuid(uuid) {
-            let command_dispatcher = self.0.command_dispatcher.load();
-            player.set_permission_lvl(&self.0, internal_level, &command_dispatcher);
+            player.set_permission_lvl(&self.0, internal_level);
         }
     }
 
@@ -265,8 +264,7 @@ impl OpManager {
         };
 
         if removed && let Some(player) = self.0.get_player_by_uuid(uuid) {
-            let command_dispatcher = self.0.command_dispatcher.load();
-            player.set_permission_lvl(&self.0, PermissionLvl::Zero, &command_dispatcher);
+            player.set_permission_lvl(&self.0, PermissionLvl::Zero);
         }
 
         removed
@@ -724,7 +722,7 @@ impl Server {
             CommandSender::Console => CoreCommandSender::Console,
             CommandSender::Player(player) => CoreCommandSender::Player(player),
         };
-        let dispatcher = self.0.command_dispatcher.load();
+        let dispatcher = self.0.command_dispatcher();
         dispatcher.handle_command(&native_sender.into_source(&self.0), command);
     }
 

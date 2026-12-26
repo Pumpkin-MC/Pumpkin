@@ -1411,9 +1411,7 @@ impl Player {
         level: PermissionLevel,
     ) -> HostResult<()> {
         let server = ctx.require_server()?;
-        let command_dispatcher = server.command_dispatcher.load();
-        self.0
-            .set_permission_lvl(server, level.into(), &command_dispatcher);
+        self.0.set_permission_lvl(server, level.into());
         Ok(())
     }
 
@@ -1483,7 +1481,7 @@ impl Player {
     pub fn perform_command(&self, ctx: &HostContext<'_>, command: &str) -> HostResult<bool> {
         let server = ctx.require_server()?;
         let command_str = command.strip_prefix('/').unwrap_or(command);
-        let dispatcher = server.command_dispatcher.load();
+        let dispatcher = server.command_dispatcher();
         let source = self.0.get_command_source(server);
         dispatcher.handle_command(&source, command_str);
         Ok(true)

@@ -212,6 +212,12 @@ impl PluginLoader for NativeWitPluginLoader {
         !cfg!(target_os = "windows")
     }
 
+    // Command handlers upgrade a weak runtime handle for each call. The
+    // instance owns the guest code. Windows still respects can_unload().
+    fn callbacks_own_code(&self) -> bool {
+        true
+    }
+
     fn is_signed(&self, _path: &Path) -> bool {
         // Native dynamic libraries have no Pumpkin signature format yet, so reject them when
         // `allow_unsigned = false` is configured.
@@ -276,6 +282,12 @@ impl PluginLoader for WasmPluginLoader {
     }
 
     fn can_unload(&self) -> bool {
+        true
+    }
+
+    // Command handlers upgrade a weak runtime handle for each call. The
+    // instance owns the guest code. Windows still respects can_unload().
+    fn callbacks_own_code(&self) -> bool {
         true
     }
 

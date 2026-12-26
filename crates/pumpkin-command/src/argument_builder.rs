@@ -119,7 +119,6 @@ pub struct CommandArgumentBuilder<S: CommandSource = DummySource> {
     common: CommonArgumentBuilder<S>,
     literal: Cow<'static, str>,
     description: Cow<'static, str>,
-    source: Option<String>,
 }
 
 /// A builder that builds an argument [`DetachedNode`].
@@ -374,15 +373,7 @@ impl<S: CommandSource> CommandArgumentBuilder<S> {
             common: CommonArgumentBuilder::new(),
             literal: literal.into(),
             description: description.into(),
-            source: None,
         }
-    }
-
-    /// Sets the source (e.g. plugin name) that registered this command.
-    #[must_use]
-    pub fn with_source(mut self, source: impl Into<String>) -> Self {
-        self.source = Some(source.into());
-        self
     }
 }
 
@@ -446,7 +437,6 @@ impl<S: CommandSource> ArgumentBuilder<S, CommandDetachedNode<S>> for CommandArg
             self.common.modifier,
             self.common.forks,
         );
-        node.meta.source = self.source;
         node.children = self.common.arguments;
         node
     }

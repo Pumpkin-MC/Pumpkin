@@ -23,6 +23,19 @@ const GENERATION_GRACE: Duration = Duration::from_secs(10);
 pub type TestWorld = Fixture<World>;
 pub type TestServer = Fixture<Server>;
 
+impl Server {
+    pub(crate) fn register_test_command(
+        &self,
+        command: impl Into<crate::command::node::detached::CommandDetachedNode>,
+    ) -> Arc<pumpkin_command::node::registration::CommandScope> {
+        let scope = Arc::default();
+        self.command_dispatcher
+            .register(&scope, &command.into(), &[], None)
+            .expect("unique test command");
+        scope
+    }
+}
+
 pub fn worker_count() -> usize {
     thread::available_parallelism().map_or(12, std::num::NonZero::get)
 }

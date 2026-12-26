@@ -1,23 +1,26 @@
 use crate::argument_builder::{ArgumentBuilder, CommandArgumentBuilder};
 use crate::context::command_context::{CommandContext, CommandContextBuilder, ContextChain};
+use crate::context::string_range::StringRange;
 use crate::errors::command_syntax_error::CommandSyntaxError;
 use crate::errors::error_types::{
-    DISPATCHER_EXPECTED_ARGUMENT_SEPARATOR, DISPATCHER_UNKNOWN_ARGUMENT,
-    DISPATCHER_UNKNOWN_COMMAND, LiteralCommandErrorType,
+    DISPATCHER_EXPECTED_ARGUMENT_SEPARATOR, DISPATCHER_UNKNOWN_ARGUMENT, DISPATCHER_UNKNOWN_COMMAND,
 };
 use crate::node::Redirection;
-use crate::node::attached::{CommandNodeId, NodeId};
+use crate::node::attached::{AttachedNode, CommandNodeId, NodeId};
 use crate::node::detached::CommandDetachedNode;
-use crate::node::tree::{NodeIdClassification, ROOT_NODE_ID, Tree};
+use crate::node::registration::{CommandFamily, CommandScope, Registration, RegistrationError};
+use crate::node::tree::{ROOT_NODE_ID, Tree};
 use crate::source::{CommandSource, DummySource, ReturnValue};
 use crate::string_reader::StringReader;
 use crate::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
+use crate::suggestion::{Suggestion, SuggestionText};
 use pumpkin_data::translation::java::COMMAND_CONTEXT_HERE;
 use pumpkin_protocol::java::client::play::CommandSuggestion;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::click::ClickEvent;
 use pumpkin_util::text::color::{Color, NamedColor};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -30,10 +33,35 @@ pub const USAGE_REQUIRED_OPEN: &str = "(";
 pub const USAGE_REQUIRED_CLOSE: &str = ")";
 pub const USAGE_OR: &str = "|";
 
-/// Thrown when redirection could not be resolved.
-/// This shouldn't happen, and only happens when the command is incorrectly configured.
-pub const UNRESOLVED_REDIRECT: LiteralCommandErrorType =
-    LiteralCommandErrorType::new("Could not resolve redirect to node");
+/// What a source can do after consuming a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeAccess {
+    Hidden,
+    /// Continue with the node's own children.
+    Direct,
+    /// The target is unavailable, but the node itself can still execute.
+    ExecuteOnly,
+    /// Continue with the target's children and the modifier on `via`.
+    Redirect {
+        via: NodeId,
+        target: NodeId,
+    },
+}
+
+impl NodeAccess {
+    #[must_use]
+    pub const fn is_visible(self) -> bool {
+        !matches!(self, Self::Hidden)
+    }
+
+    #[must_use]
+    pub const fn redirect_target(self) -> Option<NodeId> {
+        match self {
+            Self::Redirect { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+}
 
 /// Represents the result of parsing.
 pub struct ParsingResult<'a, S: CommandSource = DummySource> {
@@ -95,11 +123,6 @@ pub struct CommandDispatcher<S: CommandSource = DummySource> {
     /// configuration. A disabled command behaves as if it does not exist: it
     /// cannot be executed and is left out of listings and suggestions.
     disabled: FxHashSet<String>,
-
-    /// Commands whose plugin source is currently unloaded. These are kept
-    /// separate from configuration disables so loading the plugin again can
-    /// make its commands available without overriding server configuration.
-    inactive_plugin_commands: FxHashSet<String>,
 }
 
 impl<S: CommandSource> Default for CommandDispatcher<S> {
@@ -122,7 +145,6 @@ impl<S: CommandSource> CommandDispatcher<S> {
             tree,
             consumer: Arc::new(ResultDeferrer),
             disabled: FxHashSet::default(),
-            inactive_plugin_commands: FxHashSet::default(),
         }
     }
 
@@ -135,122 +157,163 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// which internal dispatcher it lives on.
     pub fn disable_command(&mut self, name: impl Into<String>) {
         let name = name.into();
-        self.disabled.insert(Self::normalize_command_name(&name));
+        self.disabled
+            .insert(Self::normalize_command_name(name.trim_start_matches('/')));
     }
 
-    /// Makes a plugin command unavailable until it is registered again.
-    fn deactivate_plugin_command(&mut self, name: impl AsRef<str>) {
-        self.inactive_plugin_commands
-            .insert(Self::normalize_command_name(name.as_ref()));
-    }
-
-    /// Makes a plugin command and its aliases unavailable until registration.
-    pub fn deactivate_plugin_command_and_aliases(&mut self, name: &str) {
-        let primary_name = self.primary_command_name(name);
-        for alias in self.tree_alias_names(&primary_name) {
-            self.deactivate_plugin_command(alias);
-        }
-        self.deactivate_plugin_command(primary_name);
-    }
-
-    /// Makes every root command registered by a plugin source unavailable.
-    pub fn deactivate_commands_from_source(&mut self, source: &str) {
-        let primary_names = self
+    /// Remove one family by its primary name or an actual alias.
+    /// Revokes its callbacks in all snapshots, including already parsed input.
+    pub(super) fn unregister_owned(&mut self, scope: &Arc<CommandScope>, name: &str) -> bool {
+        let primary = self.registration_name(name);
+        if self
             .tree
-            .get_root_children()
-            .into_iter()
-            .filter_map(|node_id| {
-                let metadata = &self.tree[node_id].meta;
-                (metadata.source.as_deref() == Some(source)).then(|| metadata.literal.to_string())
-            })
-            .collect::<Vec<_>>();
-
-        for primary_name in primary_names {
-            self.deactivate_plugin_command_and_aliases(&primary_name);
+            .owners
+            .get(primary.as_str())
+            .is_some_and(|family| Arc::ptr_eq(&family.scope, scope))
+            && let Some(id) = self.tree.get(&primary)
+        {
+            self.tree.remove_roots(vec![id.into()])
+        } else {
+            false
         }
     }
 
-    /// Returns `true` if a command is disabled or its plugin is inactive.
+    /// Remove all registrations of this load in one pass. Also revoke their
+    /// callbacks in all snapshots, including already parsed input.
+    pub(super) fn unregister_owner(&mut self, scope: &Arc<CommandScope>) -> bool {
+        let roots = self
+            .tree
+            .owners
+            .iter()
+            .filter(|(_, family)| Arc::ptr_eq(&family.scope, scope))
+            .filter_map(|(name, _)| self.tree.get(name).map(NodeId::from))
+            .collect();
+        self.tree.remove_roots(roots)
+    }
+
+    /// Returns whether server configuration disables this name or its primary.
     #[must_use]
     pub fn is_disabled(&self, name: &str) -> bool {
-        Self::contains_command_name(&self.disabled, name)
-            || Self::contains_command_name(&self.inactive_plugin_commands, name)
-    }
-
-    fn contains_command_name(commands: &FxHashSet<String>, name: &str) -> bool {
-        let name = Self::normalize_command_name(name);
-        if commands.contains(&name) {
-            return true;
+        if self.disabled.is_empty() {
+            return false;
         }
-
-        let base_name = name.trim_start_matches('/');
-        commands.contains(base_name)
-            || commands.contains(&format!("/{base_name}"))
-            || commands.contains(&format!("//{base_name}"))
+        let lower;
+        let name = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+            lower = name.to_ascii_lowercase();
+            lower.as_str()
+        } else {
+            name
+        };
+        self.disabled.contains(name.trim_start_matches('/'))
+            || self
+                .alias_target(name)
+                .is_some_and(|primary| self.disabled.contains(primary.trim_start_matches('/')))
     }
 
-    fn reactivate_plugin_command(&mut self, name: &str) {
-        let name = Self::normalize_command_name(name);
-        let base_name = name.trim_start_matches('/');
-        self.inactive_plugin_commands.remove(&name);
-        self.inactive_plugin_commands.remove(base_name);
-        self.inactive_plugin_commands
-            .remove(&format!("/{base_name}"));
-        self.inactive_plugin_commands
-            .remove(&format!("//{base_name}"));
+    fn is_disabled_root(&self, id: NodeId) -> bool {
+        !self.disabled.is_empty()
+            && match &self.tree[id] {
+                AttachedNode::Command(node) => self.is_disabled(&node.meta.literal),
+                AttachedNode::Literal(node) if node.owned.parent == Some(ROOT_NODE_ID) => {
+                    self.is_disabled(&node.meta.literal)
+                }
+                _ => false,
+            }
+    }
+
+    /// Use one set of permission decisions while building a client tree. Links
+    /// and restriction flags must agree even for stateful requirements.
+    pub fn cached_access<'a>(&'a self, source: &'a S) -> impl Fn(NodeId) -> NodeAccess + 'a {
+        let allowed = vec![OnceCell::new(); self.tree.len()];
+        move |id| {
+            self.node_access_if(id, |node| {
+                *allowed[node.0.get() - 1].get_or_init(|| self.tree.can_use(node, source))
+            })
+        }
+    }
+
+    fn node_access_if(&self, id: NodeId, permitted: impl Fn(NodeId) -> bool) -> NodeAccess {
+        if self.is_disabled_root(id) || !permitted(id) {
+            return NodeAccess::Hidden;
+        }
+        self.redirect_access(id, permitted)
+    }
+
+    /// Resolve a command's own requirements and those of its redirect target.
+    #[must_use]
+    pub fn node_access(&self, id: NodeId, source: &S) -> NodeAccess {
+        self.node_access_if(id, |node| self.tree.can_use(node, source))
+    }
+
+    fn redirect_access(&self, id: NodeId, permitted: impl Fn(NodeId) -> bool) -> NodeAccess {
+        let Some((via, edge)) = self.tree.redirect_edge(id) else {
+            return NodeAccess::Direct;
+        };
+        // An explicit alias has already checked its primary's requirements.
+        let alias = id == via
+            && matches!(&self.tree[id], AttachedNode::Command(cmd)
+            if self.tree.aliases.contains_key(cmd.meta.literal.as_ref()));
+        if let Some(target) = self.tree.resolve(edge)
+            && (alias
+                || self.tree.path_permitted(target, &|node| {
+                    !self.is_disabled_root(node) && permitted(node)
+                }))
+        {
+            NodeAccess::Redirect { via, target }
+        } else if self.tree[id].command().is_some() {
+            NodeAccess::ExecuteOnly
+        } else {
+            NodeAccess::Hidden
+        }
     }
 
     /// Returns `true` if a command (or alias) with the given name is registered
     /// on the node-based tree.
     #[must_use]
     pub fn has_command(&self, name: &str) -> bool {
-        self.tree.get(name).is_some()
+        self.tree
+            .get(name)
+            .is_some_and(|id| self.tree.branch_available(id.into()))
     }
 
-    /// Collects the names of every root-level alias that redirects to the command
-    /// with the given primary name.
-    ///
-    /// Node-based commands model their aliases as extra root literals that
-    /// redirect to the primary node (see `register_with_aliases`). When a command
-    /// is disabled we also need to turn those aliases off, otherwise a player
-    /// could still reach the live executor through one of them.
+    /// Collect aliases registered for a primary command.
     #[must_use]
     pub fn tree_alias_names(&self, primary: &str) -> Vec<String> {
-        let primary = Self::normalize_command_name(primary);
-        let Some(primary_id) = self.tree.get(&primary) else {
-            return Vec::new();
-        };
-        let primary_node: NodeId = primary_id.into();
-
-        let mut names = Vec::new();
-        for child in self.tree.get_root_children() {
-            // Index by `NodeId` so we get the `AttachedNode` enum (which exposes
-            // `redirect`/`name`) rather than the inner command node.
-            let node_id: NodeId = child.into();
-            let node = &self.tree[node_id];
-            if let Some(redirect) = node.redirect()
-                && self.tree.resolve(redirect) == Some(primary_node)
-            {
-                names.push(node.name().to_ascii_lowercase());
-            }
-        }
-        names
+        self.aliases_for(primary).map(str::to_owned).collect()
     }
 
-    /// Resolves the primary name of a command from either an alias or a primary name.
+    fn aliases_for<'a>(&'a self, primary: &'a str) -> impl Iterator<Item = &'a str> {
+        self.tree
+            .aliases
+            .iter()
+            .filter(move |(_, target)| target.eq_ignore_ascii_case(primary))
+            .map(|(alias, _)| alias.as_ref())
+    }
+
+    /// Return the primary literal of a registered alias, using its exact tree spelling.
+    /// A redirect with its own definition is not an alias.
+    #[must_use]
+    pub fn alias_target(&self, literal: &str) -> Option<&str> {
+        self.tree.aliases.get(literal).map(AsRef::as_ref)
+    }
+
+    /// Resolve an alias without following unrelated redirects.
     #[must_use]
     pub fn primary_command_name(&self, name: &str) -> String {
         let name = Self::normalize_command_name(name);
-        if let Some(node_id) = self.tree.get(&name) {
-            let node = &self.tree[NodeId::from(node_id)];
-            if let Some(redirect) = node.redirect()
-                && let Some(resolved) = self.tree.resolve(redirect)
-            {
-                return self.tree[resolved].name().to_ascii_lowercase();
-            }
-            return node.name().to_ascii_lowercase();
-        }
-        name
+        self.alias_target(&name).map(str::to_owned).unwrap_or(name)
+    }
+
+    // Accept an optional command prefix only if the exact spelling isn't
+    // registered. A different owner's slash command must still win lookup.
+    fn registration_name(&self, name: &str) -> String {
+        let name = Self::normalize_command_name(name);
+        let literal = if self.tree.get(&name).is_none() {
+            name.strip_prefix('/').unwrap_or(&name)
+        } else {
+            &name
+        };
+        self.alias_target(literal).unwrap_or(literal).to_owned()
     }
 
     /// Extracts the command name (the first whitespace-separated token) from a
@@ -266,99 +329,132 @@ impl<S: CommandSource> CommandDispatcher<S> {
         )
     }
 
-    /// Registers a command which can then be dispatched.
-    /// Returns the local ID of the node attached to the tree.
-    ///
-    /// Note that, at least for now with this system, there is no way to
-    /// unregister a command. This is due to redirection to
-    /// potentially unregistered (freed) nodes.
-    pub fn register(&mut self, command_node: impl Into<CommandDetachedNode<S>>) -> CommandNodeId {
-        let mut node = command_node.into();
-        let name = Self::normalize_command_name(&node.meta.literal);
-        node.meta.literal = name.clone().into();
-        node.meta.literal_lowercase.clone_from(&name);
-        self.reactivate_plugin_command(&name);
-        let main_node_id = self.tree.add_child_to_root(node);
-
-        // For double-slash or slash-prefixed commands (e.g. //set or /set),
-        // automatically register the alternate slash variant as an alias.
-        if let Some(stripped) = name.strip_prefix("//") {
-            let single_slash = format!("/{stripped}");
-            if self.tree.get(&single_slash).is_none() {
-                let main_node = &self.tree[main_node_id];
-                let description = main_node.meta.description.clone();
-                let mut alias =
-                    crate::argument_builder::CommandArgumentBuilder::new(single_slash, description)
-                        .overwrite_requirements(main_node.owned.requirements.clone());
-                if let Some(executor) = &main_node.owned.command {
-                    alias = alias.executes_arc(executor.clone());
-                }
-                alias = alias.redirect(crate::node::Redirection::Local(main_node_id.into()));
-                self.tree.add_child_to_root(alias.build());
-            }
-        } else if let Some(stripped) = name.strip_prefix('/') {
-            let double_slash = format!("//{stripped}");
-            if self.tree.get(&double_slash).is_none() {
-                let main_node = &self.tree[main_node_id];
-                let description = main_node.meta.description.clone();
-                let mut alias =
-                    crate::argument_builder::CommandArgumentBuilder::new(double_slash, description)
-                        .overwrite_requirements(main_node.owned.requirements.clone());
-                if let Some(executor) = &main_node.owned.command {
-                    alias = alias.executes_arc(executor.clone());
-                }
-                alias = alias.redirect(crate::node::Redirection::Local(main_node_id.into()));
-                self.tree.add_child_to_root(alias.build());
-            }
-        }
-
-        main_node_id
+    /// Register a standalone command, returning its snapshot-local ID.
+    pub fn register(&mut self, node: impl Into<CommandDetachedNode<S>>) -> CommandNodeId {
+        self.register_with_aliases(node, &[] as &[&str])
     }
 
-    /// Registers a command which can then be dispatched, along with its
-    /// aliases as the second argument. Returns the local ID of the node attached to the tree.
-    ///
-    /// Behind the scenes, `redirect` and `executes_arc` calls are made
-    /// for each provided alias. This method is for convenience.
-    ///
-    /// Note that, at least for now with this system, there is no way to
-    /// unregister a command. This is due to redirection to
-    /// potentially unregistered (freed) nodes.
+    /// Register a command and its explicit and slash aliases.
     pub fn register_with_aliases<Str: AsRef<str>>(
         &mut self,
-        command_node: impl Into<CommandDetachedNode<S>>,
+        node: impl Into<CommandDetachedNode<S>>,
         aliases: &[Str],
     ) -> CommandNodeId {
-        let main_node_id = self.register(command_node);
+        let mut node = node.into();
+        let primary = Self::prepare_primary(&mut node);
+        self.insert_family(&primary, node, aliases, &mut Vec::new())
+    }
 
-        let main_node = &self.tree[main_node_id];
-        let description = &main_node.meta.description;
+    /// Extend a command in this scope or register a new primary. Other primaries
+    /// and aliases cannot be replaced. Conflicting aliases are skipped and returned.
+    /// Each distinct fully qualified permission applies to the whole family.
+    /// Existing literal paths can gain children, requirements or an executor.
+    /// Declare an argument with all of its branches together. Its parser and
+    /// suggestion provider cannot be merged. Use global IDs or the root for
+    /// redirects because local indices belong to a single snapshot.
+    pub(super) fn register_owned(
+        &mut self,
+        scope: &Arc<CommandScope>,
+        mut node: CommandDetachedNode<S>,
+        aliases: &[String],
+        permission: Option<&str>,
+    ) -> Result<Vec<String>, RegistrationError> {
+        if scope.is_closed() {
+            return Err(RegistrationError::Closed);
+        }
+        let primary = Self::prepare_primary(&mut node);
+        let merging = self.tree.get(&primary).is_some();
+        if merging
+            && !self
+                .tree
+                .owners
+                .get(&primary)
+                .is_some_and(|family| Arc::ptr_eq(&family.scope, scope))
+        {
+            return Err(RegistrationError::Occupied(node.meta.literal.into_owned()));
+        }
+        self.tree.validate_registration(&node)?;
+        let family = self
+            .tree
+            .owners
+            .entry(Arc::clone(&primary))
+            .or_insert_with(|| CommandFamily::new(scope.clone()));
+        if let Some(permission) = permission {
+            family.require(&mut node, permission);
+        }
+        let mut conflicts = Vec::new();
+        self.insert_family(&primary, node, aliases, &mut conflicts);
+        Ok(conflicts)
+    }
 
-        let mut built_nodes = Vec::with_capacity(aliases.len());
+    fn prepare_primary(node: &mut CommandDetachedNode<S>) -> Arc<str> {
+        let literal = node.meta.literal.to_mut();
+        literal.make_ascii_lowercase();
+        node.meta.literal_lowercase.clone_from(literal);
+        Arc::from(literal.as_str())
+    }
 
-        for alias in aliases {
-            let mut alias =
-                CommandArgumentBuilder::new(alias.as_ref().to_string(), description.clone());
-
-            // We take a look at the original node's owned data.
-            let reference = &main_node.owned;
-            alias = alias.overwrite_requirements(reference.requirements.clone());
-            if let Some(executor) = &reference.command {
-                alias = alias.executes_arc(executor.clone());
+    fn insert_family<Str: AsRef<str>>(
+        &mut self,
+        name: &Arc<str>,
+        node: CommandDetachedNode<S>,
+        aliases: &[Str],
+        conflicts: &mut Vec<String>,
+    ) -> CommandNodeId {
+        let merging = self.has_command(name);
+        let id = self.tree.add_child_to_root(node);
+        if merging {
+            // Aliases share the merged executor and all its access checks.
+            let alias_ids: Vec<_> = self
+                .aliases_for(name)
+                .filter_map(|alias| self.tree.get(alias))
+                .collect();
+            for alias_id in alias_ids {
+                let command = self.tree[id].owned.command.clone();
+                let requirements = self.tree[id].owned.requirements.clone();
+                self.tree[alias_id].owned.command = command;
+                self.tree[alias_id].owned.requirements = requirements;
             }
-
-            // And we redirect to the node.
-            alias = alias.redirect(Redirection::Local(main_node_id.into()));
-
-            // Build the nodes.
-            built_nodes.push(alias.build());
         }
-
-        for alias in built_nodes {
-            self.register(alias);
+        let slash_primary = name.starts_with('/').then_some(name.as_ref());
+        for literal in slash_primary
+            .into_iter()
+            .chain(aliases.iter().map(AsRef::as_ref))
+        {
+            let alias = literal.to_ascii_lowercase();
+            let alternate = alias
+                .strip_prefix("//")
+                .map(|tail| format!("/{tail}"))
+                .or_else(|| alias.strip_prefix('/').map(|tail| format!("//{tail}")));
+            for candidate in std::iter::once(alias).chain(alternate) {
+                if candidate == name.as_ref()
+                    || self.alias_target(&candidate) == Some(name.as_ref())
+                {
+                    continue;
+                }
+                if self.tree.get(&candidate).is_some() {
+                    conflicts.push(candidate);
+                    continue;
+                }
+                let alias = Arc::from(candidate.as_str());
+                let main = &self.tree[id];
+                let mut builder =
+                    CommandArgumentBuilder::new(candidate, main.meta.description.clone())
+                        .overwrite_requirements(main.owned.requirements.clone());
+                if let Some(command) = &main.owned.command {
+                    builder = builder.executes_arc(command.clone());
+                }
+                let mut alias_node = builder.redirect(Redirection::Local(id.into())).build();
+                // Removing the primary's outgoing redirect must not sever
+                // the alias's own redirect to surviving local children.
+                if let Some(family) = self.tree.owners.get(name) {
+                    alias_node.owned.registration = Some(Registration::new(&family.scope));
+                }
+                self.tree.add_child_to_root(alias_node);
+                self.tree.aliases.insert(alias, Arc::clone(name));
+            }
         }
-
-        main_node_id
+        id
     }
 
     /// Executes the given command with the provided source, returning a result of execution.
@@ -466,7 +562,8 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let cursor = original_reader.cursor();
 
         for child in self.tree.get_relevant_nodes(original_reader, node) {
-            if !self.tree.can_use(child, &source) {
+            let access = self.node_access(child, &source);
+            if !access.is_visible() {
                 continue;
             }
             let mut context = context_so_far.clone();
@@ -491,18 +588,18 @@ impl<S: CommandSource> CommandDispatcher<S> {
 
             let child_node = &self.tree[child];
             context.with_command(child_node.command().clone());
-            let redirect = self.tree[child].redirect();
-            if reader.can_read_chars(if redirect.is_some() { 2 } else { 1 }) {
+            if access != NodeAccess::ExecuteOnly
+                && reader.can_read_chars(if access == NodeAccess::Direct { 1 } else { 2 })
+            {
                 reader.skip();
-                if let Some(redirect) = redirect {
-                    let Some(redirect) = self.tree.resolve(redirect) else {
-                        errors.insert(child, UNRESOLVED_REDIRECT.create(&reader));
-                        reader.set_cursor(cursor);
-                        continue;
-                    };
+                if let NodeAccess::Redirect { via, target } = access {
+                    if via != child {
+                        context.modifier = self.tree[via].modifier().clone();
+                        context.forks = self.tree[via].forks();
+                    }
                     let child_context =
-                        CommandContextBuilder::new(self, source, redirect, reader.cursor());
-                    let parsed = self.parse_nodes(redirect, &mut reader, &child_context);
+                        CommandContextBuilder::new(self, source, target, reader.cursor());
+                    let parsed = self.parse_nodes(target, &mut reader, &child_context);
                     context.with_child(parsed.context);
                     return ParsingResult {
                         context,
@@ -548,7 +645,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
     ///
     /// If the input starts with one slash (`/`), it is removed
     /// inside the call itself.
-    pub fn handle_command<'a>(&'a self, source: &S, mut input: &'a str) {
+    pub fn handle_command(&self, source: &S, mut input: &str) {
         // If input starts with '/', but the command with that leading slash is NOT
         // registered, while the stripped command IS registered (or if it's an unknown command
         // starting with a single slash, e.g. from console input), strip one leading slash.
@@ -564,18 +661,13 @@ impl<S: CommandSource> CommandDispatcher<S> {
             }
         }
 
-        // A command that has been turned off in the configuration must behave as
-        // if it does not exist, so we report the usual "unknown command" error
-        // before either dispatcher gets a chance to run it.
-        if self.is_disabled(Self::command_name(input)) {
-            let reader = StringReader::new(input);
-            Self::send_error_to_source(source, Self::unknown_command_error(&reader), input);
-            return;
-        }
+        self.handle_command_input(source, input);
+    }
 
-        let output = self.execute_input(input, source);
-
-        if let Err(error) = output {
+    /// Dispatch input whose command prefix has already been consumed, as
+    /// in player packets. Any remaining slash is part of the literal.
+    pub fn handle_command_input(&self, source: &S, input: &str) {
+        if let Err(error) = self.execute_input(input, source) {
             Self::send_error_to_source(source, error, input);
         }
     }
@@ -642,78 +734,116 @@ impl<S: CommandSource> CommandDispatcher<S> {
         self.get_completion_suggestions(parsing_result, length)
     }
 
-    /// Returns a new [`Suggestions`] structure
-    /// from the given parsing result, which was a command that was parsed.
-    ///
-    /// This is useful to tell the client on what suggestions are there next.
+    fn retired_path(&self, context: &CommandContext<S>, via: Option<NodeId>) -> bool {
+        if self.tree.owners.is_empty() {
+            return false;
+        }
+        via.is_some_and(|id| self.tree.redirect_retired(id))
+            || std::iter::successors(Some(context), |stage| stage.child.as_deref()).any(|stage| {
+                !self.tree.branch_available(stage.root)
+                    || stage
+                        .nodes
+                        .iter()
+                        .any(|node| !self.tree.branch_available(node.node))
+                    || (stage.child.is_some()
+                        && stage
+                            .nodes
+                            .last()
+                            .is_some_and(|last| self.tree.redirect_retired(last.node)))
+            })
+    }
+
+    /// Complete an input parsed against this dispatcher at the given cursor.
     #[must_use]
     pub fn get_completion_suggestions(
         &self,
         parsing_result: ParsingResult<'_, S>,
         cursor: usize,
     ) -> Suggestions {
+        if !std::ptr::eq(self, parsing_result.context.dispatcher) {
+            // Node IDs belong to the dispatcher which parsed the input.
+            return Suggestions::empty();
+        }
         let context = parsing_result.context;
-        let (parent, start) = {
-            let node_before_cursor = context.find_suggestion_context(cursor);
-            (
-                node_before_cursor.parent,
-                node_before_cursor.starting_position.min(cursor),
-            )
-        };
-
         let full_input = parsing_result.reader.string();
+        let truncated_input = &full_input[..cursor.min(full_input.len())];
+        let node_before_cursor = context.find_suggestion_context(cursor);
+        let parent = node_before_cursor.parent;
+        let start = node_before_cursor
+            .starting_position
+            .min(truncated_input.len());
 
-        let truncated_input = &full_input[0..cursor.min(full_input.len())];
-
-        // Alias nodes only redirect to their target and have no children of their own,
-        // so when the cursor sits right after an alias (e.g. `/alias `), suggest the
-        // children of the node it redirects to.
-        let suggestion_parent = self.tree[parent]
-            .redirect()
-            .and_then(|redirect| self.tree.resolve(redirect))
-            .unwrap_or(parent);
-        let children = self.tree.get_children(suggestion_parent);
+        // A trailing space can follow a redirect without a child context.
+        // Only recheck that edge if we actually use its target for completion.
+        let (via, suggestion_parent) =
+            match self.redirect_access(parent, |id| self.tree.can_use(id, &context.source)) {
+                NodeAccess::Redirect { via, target } => (Some(via), target),
+                NodeAccess::Direct => (None, parent),
+                NodeAccess::Hidden | NodeAccess::ExecuteOnly => return Suggestions::empty(),
+            };
         let context = context.build(truncated_input);
-        let mut suggestions = Vec::with_capacity(children.len());
-
-        for child in children {
-            let builder = SuggestionsBuilder::new(truncated_input, start);
-
-            match self.tree.classify_id(child) {
-                NodeIdClassification::Root => {}
-                NodeIdClassification::Literal(literal_node_id) => {
-                    let node = &self.tree[literal_node_id];
-                    if node
-                        .meta
-                        .literal_lowercase
-                        .starts_with(builder.remaining_lowercase())
+        if self.retired_path(&context, via) || !self.tree.branch_available(suggestion_parent) {
+            return Suggestions::empty();
+        }
+        let children = self.tree[suggestion_parent].children_ref();
+        let mut suggestions = Vec::new();
+        // Compare literals against one prefix, preserving their order relative
+        // to provider results when suggestions differ only in case.
+        let range = StringRange::between(start, truncated_input.len());
+        let remaining = &truncated_input[start..];
+        let mut prefix = None;
+        for &child in children.values() {
+            let (name, lowercase) = match &self.tree[child] {
+                AttachedNode::Root(_) => continue,
+                AttachedNode::Literal(node) => (&node.meta.literal, &node.meta.literal_lowercase),
+                AttachedNode::Command(node) => (&node.meta.literal, &node.meta.literal_lowercase),
+                AttachedNode::Argument(node) => {
+                    if !self.node_access(child, &context.source).is_visible()
+                        || !node.owned.is_active()
                     {
-                        suggestions.push(builder.suggest(&*node.meta.literal).build());
+                        continue;
                     }
+                    let builder = SuggestionsBuilder::new(truncated_input, start);
+                    suggestions.push((
+                        child,
+                        if let Some(provider) = node.meta.suggestion_provider.as_ref() {
+                            provider.suggest(&context, builder)
+                        } else {
+                            node.meta.argument_type.list_suggestions(&context, builder)
+                        },
+                    ));
+                    continue;
                 }
-                NodeIdClassification::Command(command_node_id) => {
-                    let node = &self.tree[command_node_id];
-                    if node
-                        .meta
-                        .literal_lowercase
-                        .starts_with(builder.remaining_lowercase())
-                    {
-                        suggestions.push(builder.suggest(&*node.meta.literal).build());
-                    }
-                }
-                NodeIdClassification::Argument(argument_node_id) => {
-                    let node = &self.tree[argument_node_id];
-                    if let Some(provider) = &node.meta.suggestion_provider {
-                        suggestions.push(provider.suggest(&context, builder));
-                    } else {
-                        suggestions
-                            .push(node.meta.argument_type.list_suggestions(&context, builder));
-                    }
-                }
+            };
+            let prefix = prefix.get_or_insert_with(|| remaining.to_lowercase());
+            if !lowercase.starts_with(prefix.as_str())
+                || !self.node_access(child, &context.source).is_visible()
+            {
+                continue;
+            }
+            if name == remaining {
+                suggestions.push((child, Suggestions::empty()));
+            } else {
+                let suggestion = Suggestion::without_tooltip(range, name.as_ref());
+                suggestions.push((child, Suggestions::new(range, vec![suggestion])));
             }
         }
 
-        Suggestions::merge(full_input, suggestions)
+        // A provider can unregister its command while producing suggestions.
+        if self.retired_path(&context, via) || !self.tree.branch_available(suggestion_parent) {
+            return Suggestions::empty();
+        }
+        // A later predicate can remove an earlier candidate. Do not rerun predicates.
+        if !self.tree.owners.is_empty() {
+            suggestions.retain(|(id, _)| self.tree.branch_available(*id));
+        }
+        if suggestions.len() == 1 {
+            return suggestions.pop().unwrap().1;
+        }
+        Suggestions::merge(
+            full_input,
+            suggestions.into_iter().map(|(_, result)| result),
+        )
     }
 
     /// Gets all the suggestions as a [`Vec`] of [`CommandSuggestion`].
@@ -728,7 +858,12 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .suggestions
             .into_iter()
             .map(|suggestion| CommandSuggestion {
-                suggestion: suggestion.text.cached_text().clone(),
+                suggestion: match suggestion.text {
+                    SuggestionText::Text(text)
+                    | SuggestionText::Integer {
+                        cached_text: text, ..
+                    } => text,
+                },
                 tooltip: suggestion.tooltip,
             })
             .collect()
@@ -754,7 +889,9 @@ impl<S: CommandSource> CommandDispatcher<S> {
 
         for command in self.tree.get_root_children() {
             let meta = &self.tree[command].meta;
-            if self.is_disabled(&meta.literal_lowercase) {
+            if !self.tree.branch_available(command.into())
+                || self.is_disabled(&meta.literal_lowercase)
+            {
                 continue;
             }
             commands.insert(&meta.literal_lowercase, &meta.description);
@@ -772,11 +909,8 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let mut commands: BTreeMap<&str, &str> = BTreeMap::new();
 
         for command in self.tree.get_root_children() {
-            if self.tree.can_use(command.into(), source) {
+            if self.node_access(command.into(), source).is_visible() {
                 let meta = &self.tree[command].meta;
-                if self.is_disabled(&meta.literal_lowercase) {
-                    continue;
-                }
                 commands.insert(&meta.literal_lowercase, &meta.description);
             }
         }
@@ -813,23 +947,17 @@ impl<S: CommandSource> CommandDispatcher<S> {
         source: &S,
         plugin_name: &str,
     ) -> BTreeMap<&str, (&str, Box<str>)> {
-        let mut commands: BTreeMap<&str, (&str, Box<str>)> = BTreeMap::new();
-
-        for (command_node_id, usage) in self.get_usage_of_commands(source) {
-            let meta = &self.tree[command_node_id].meta;
-            if self.is_disabled(&meta.literal_lowercase) {
-                continue;
-            }
-            if let Some(src) = &meta.source
-                && src == plugin_name
-            {
-                let command_name = meta.literal.as_ref();
-                let command_description = meta.description.as_ref();
-                commands.insert(command_name, (command_description, usage.into_boxed_str()));
-            }
-        }
-
-        commands
+        self.tree
+            .owners
+            .iter()
+            .filter(|(_, family)| family.scope.name == plugin_name)
+            .filter_map(|(name, _)| {
+                let id = self.tree.get(name)?;
+                let literal = self.tree[id].meta.literal.as_ref();
+                self.get_permitted_command_usage(source, literal)
+                    .map(|usage| (literal, usage))
+            })
+            .collect()
     }
 
     /// Gets the description and usage of a given command of the given source.
@@ -843,6 +971,9 @@ impl<S: CommandSource> CommandDispatcher<S> {
         source: &S,
         command: &str,
     ) -> Option<(&str, Box<str>)> {
+        if self.is_disabled(command) {
+            return None;
+        }
         let command_node_id = self.tree.get(command)?;
 
         // This propagates `None` to the function result if permissions are insufficient.
@@ -871,7 +1002,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let mut map = FxHashMap::default();
 
         let is_optional = self.tree[node].command().is_some();
-        for child in self.tree.get_children(node) {
+        for &child in self.tree[node].children_ref().values() {
             if let Some(usage) = self.get_usage_recursive(child, source, is_optional, false, None) {
                 map.insert(child, usage);
             }
@@ -903,7 +1034,13 @@ impl<S: CommandSource> CommandDispatcher<S> {
         deep: bool,
         redirector_usage_text: Option<String>,
     ) -> Option<String> {
-        if !self.tree.can_use(node, source) {
+        let access = if redirector_usage_text.is_some() {
+            // The redirect already checked this path. Follow only one edge per token.
+            NodeAccess::Direct
+        } else {
+            self.node_access(node, source)
+        };
+        if !access.is_visible() {
             return None;
         }
 
@@ -916,79 +1053,76 @@ impl<S: CommandSource> CommandDispatcher<S> {
         });
         let child_optional = self.tree[node].command().is_some();
 
-        if !deep {
-            if let Some(redirect) = self.tree[node].redirect() {
-                if let Some(target) = self.tree.resolve(redirect) {
-                    let target_usage = if target == node {
-                        "...".to_string()
-                    } else if self.tree.is_command_node(node) && self.tree.is_command_node(target) {
-                        // Show the target's usage under the alias name, not as a redirect.
-                        return self.get_usage_recursive(
-                            target,
-                            source,
-                            is_optional,
-                            deep,
-                            Some(usage_text),
-                        );
-                    } else {
-                        format!("-> {}", self.tree[target].usage_text())
-                    };
-                    return Some(format!("{usage_text}{ARG_SEPARATOR}{target_usage}"));
+        if !deep && access != NodeAccess::ExecuteOnly {
+            if let Some(target) = access.redirect_target() {
+                let target_usage = if target == node {
+                    "...".to_string()
+                } else if self.tree.is_command_node(node) && self.tree.is_command_node(target) {
+                    // Show the target's usage under the alias name, not as a redirect.
+                    return self.get_usage_recursive(
+                        target,
+                        source,
+                        is_optional,
+                        deep,
+                        Some(usage_text),
+                    );
+                } else {
+                    format!("-> {}", self.tree[target].usage_text())
+                };
+                return Some(format!("{usage_text}{ARG_SEPARATOR}{target_usage}"));
+            }
+            let mut children = Vec::new();
+            for &child in self.tree[node].children_ref().values() {
+                if self.node_access(child, source).is_visible() {
+                    children.push(child);
                 }
-            } else {
-                let mut children = Vec::new();
-                for child in self.tree.get_children(node) {
-                    if self.tree.can_use(child, source) {
-                        children.push(child);
-                    }
-                }
+            }
 
-                if children.len() == 1 {
-                    let child = children[0];
+            if children.len() == 1 {
+                let child = children[0];
+                if let Some(child_usage_text) =
+                    self.get_usage_recursive(child, source, child_optional, true, None)
+                {
+                    return Some(format!("{usage_text}{ARG_SEPARATOR}{child_usage_text}"));
+                }
+            } else if !children.is_empty() {
+                let mut child_usages = Vec::new();
+                // TODO: Optimize this set algorithm while keeping insertion order.
+                for child in children {
                     if let Some(child_usage_text) =
                         self.get_usage_recursive(child, source, child_optional, true, None)
+                        && !child_usages.contains(&child_usage_text)
                     {
-                        return Some(format!("{usage_text}{ARG_SEPARATOR}{child_usage_text}"));
+                        child_usages.push(child_usage_text);
                     }
-                } else if !children.is_empty() {
-                    let mut child_usages = Vec::new();
-                    // TODO: Optimize this set algorithm while keeping insertion order.
-                    for child in children {
-                        if let Some(child_usage_text) =
-                            self.get_usage_recursive(child, source, child_optional, true, None)
-                            && !child_usages.contains(&child_usage_text)
-                        {
-                            child_usages.push(child_usage_text);
-                        }
+                }
+                if child_usages.len() == 1 {
+                    let mut child_usage = child_usages.pop().unwrap_or_default();
+                    if is_optional {
+                        child_usage =
+                            format!("{USAGE_OPTIONAL_OPEN}{child_usage}{USAGE_OPTIONAL_CLOSE}");
                     }
-                    if child_usages.len() == 1 {
-                        let mut child_usage = child_usages.pop().unwrap_or_default();
-                        if is_optional {
-                            child_usage =
-                                format!("{USAGE_OPTIONAL_OPEN}{child_usage}{USAGE_OPTIONAL_CLOSE}");
-                        }
-                        return Some(format!("{usage_text}{ARG_SEPARATOR}{child_usage}"));
-                    } else if !child_usages.is_empty() {
-                        let (open, close) = if child_optional {
-                            (USAGE_OPTIONAL_OPEN, USAGE_OPTIONAL_CLOSE)
-                        } else {
-                            (USAGE_REQUIRED_OPEN, USAGE_REQUIRED_CLOSE)
-                        };
+                    return Some(format!("{usage_text}{ARG_SEPARATOR}{child_usage}"));
+                } else if !child_usages.is_empty() {
+                    let (open, close) = if child_optional {
+                        (USAGE_OPTIONAL_OPEN, USAGE_OPTIONAL_CLOSE)
+                    } else {
+                        (USAGE_REQUIRED_OPEN, USAGE_REQUIRED_CLOSE)
+                    };
 
-                        let mut result_usage = usage_text;
-                        result_usage += ARG_SEPARATOR;
-                        result_usage += open;
-                        let mut first = true;
-                        for child_usage in child_usages {
-                            if !first {
-                                result_usage += USAGE_OR;
-                            }
-                            result_usage += &*child_usage;
-                            first = false;
+                    let mut result_usage = usage_text;
+                    result_usage += ARG_SEPARATOR;
+                    result_usage += open;
+                    let mut first = true;
+                    for child_usage in child_usages {
+                        if !first {
+                            result_usage += USAGE_OR;
                         }
-                        result_usage += close;
-                        return Some(result_usage);
+                        result_usage += &*child_usage;
+                        first = false;
                     }
+                    result_usage += close;
+                    return Some(result_usage);
                 }
             }
         }
@@ -1084,60 +1218,248 @@ mod test {
 
     #[test]
     fn plugin_commands_follow_unload_and_reload_lifecycle() {
+        use super::{Arc, CommandScope};
+
         let mut dispatcher = CommandDispatcher::new();
-        let executor: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(1);
-        let command = || {
-            CommandArgumentBuilder::new("Plugin-Command", "A plugin command")
-                .with_source("test-plugin")
-                .executes(executor)
-        };
-
-        dispatcher.register_with_aliases(command(), &["Plugin-Alias"]);
+        let load = || Arc::new(CommandScope::new("test-plugin"));
+        let first = load();
         let source = DummySource::dummy();
-        assert_eq!(dispatcher.execute_input("plugin-command", &source), Ok(1));
-        assert_eq!(dispatcher.execute_input("plugin-alias", &source), Ok(1));
+        let run: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(1);
+        let command =
+            || CommandArgumentBuilder::new("Plugin-Command", "A plugin command").executes(run);
+        let aliases = ["Plugin-Alias".to_string()];
+        let original = command().then(LiteralArgumentBuilder::new("old").executes(run));
+        dispatcher
+            .register_owned(&first, original.build(), &aliases, None)
+            .unwrap();
+        assert_eq!(dispatcher.execute_input("plugin-alias old", &source), Ok(1));
+        assert!(dispatcher.unregister_owner(&first));
+        assert_eq!(dispatcher.tree.len(), 1);
 
-        dispatcher.deactivate_commands_from_source("test-plugin");
+        let second = load();
+        dispatcher
+            .register_owned(&second, command().build(), &aliases, None)
+            .unwrap();
+        assert!(!dispatcher.unregister_owner(&first));
         assert!(
             dispatcher
-                .execute_input("plugin-command", &source)
-                .is_err_and(|error| error.error_type == &DISPATCHER_UNKNOWN_COMMAND)
+                .get_all_permitted_commands_usage_by_plugin(&source, "test-plugin")
+                .contains_key("plugin-command")
         );
-        assert!(
-            dispatcher
-                .execute_input("plugin-alias", &source)
-                .is_err_and(|error| error.error_type == &DISPATCHER_UNKNOWN_COMMAND)
-        );
-
-        dispatcher.register_with_aliases(command(), &["Plugin-Alias"]);
-        assert_eq!(dispatcher.execute_input("plugin-command", &source), Ok(1));
-        assert_eq!(dispatcher.execute_input("plugin-alias", &source), Ok(1));
         assert_eq!(
             dispatcher.tree_alias_names("PLUGIN-COMMAND"),
-            vec!["plugin-alias"]
+            ["plugin-alias"]
         );
-
-        dispatcher.deactivate_plugin_command_and_aliases("PLUGIN-ALIAS");
-        assert!(
-            dispatcher
-                .execute_input("plugin-command", &source)
-                .is_err_and(|error| error.error_type == &DISPATCHER_UNKNOWN_COMMAND)
-        );
-        assert!(
-            dispatcher
-                .execute_input("plugin-alias", &source)
-                .is_err_and(|error| error.error_type == &DISPATCHER_UNKNOWN_COMMAND)
-        );
-
-        dispatcher.register_with_aliases(command(), &["Plugin-Alias"]);
+        for name in ["plugin-command", "plugin-alias"] {
+            assert!(
+                dispatcher
+                    .execute_input(&format!("{name} old"), &source)
+                    .is_err()
+            );
+            assert_eq!(dispatcher.execute_input(name, &source), Ok(1));
+        }
+        assert!(dispatcher.unregister_owned(&second, "PLUGIN-ALIAS"));
+        assert_eq!(dispatcher.tree.len(), 1);
         dispatcher.disable_command("PLUGIN-COMMAND");
-        dispatcher.deactivate_commands_from_source("test-plugin");
-        dispatcher.register_with_aliases(command(), &["Plugin-Alias"]);
+        dispatcher
+            .register_owned(&load(), command().build(), &aliases, None)
+            .unwrap();
+        for name in ["plugin-command", "plugin-alias"] {
+            assert!(
+                dispatcher
+                    .execute_input(name, &source)
+                    .is_err_and(|error| error.error_type == &DISPATCHER_UNKNOWN_COMMAND)
+            );
+        }
+    }
+
+    #[test]
+    fn player_input_does_not_fall_back_to_an_unrelated_command_after_unload() {
+        use super::{Arc, CommandScope};
+        use crate::argument_builder::command;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut dispatcher = CommandDispatcher::new();
+        let source = DummySource::dummy();
+        let primary = Arc::new(CommandScope::default());
+        let slashed = Arc::new(CommandScope::default());
+        let hits = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+        for (index, scope, name) in [(0, &primary, "clear"), (1, &slashed, "//clear")] {
+            let calls = Arc::clone(&hits);
+            let node = command(name, "").executes(move |_: &CommandContext| {
+                calls[index].fetch_add(1, Ordering::Relaxed);
+                Ok(1)
+            });
+            dispatcher
+                .register_owned(scope, node.build(), &[], None)
+                .unwrap();
+        }
+        dispatcher.handle_command_input(&source, "/clear");
+        assert_eq!(hits[1].load(Ordering::Relaxed), 1);
+        assert!(!dispatcher.unregister_owned(&primary, "/clear"));
+        assert!(dispatcher.unregister_owned(&slashed, "/clear"));
+        dispatcher.handle_command_input(&source, "/clear");
+        assert_eq!(hits[0].load(Ordering::Relaxed), 0);
+        assert_eq!(hits[1].load(Ordering::Relaxed), 1);
+        dispatcher.handle_command(&source, "/clear");
+        assert_eq!(hits[0].load(Ordering::Relaxed), 1);
+        assert!(dispatcher.unregister_owned(&primary, "/CLEAR"));
+    }
+
+    #[test]
+    fn extending_a_command_preserves_independent_redirect_requirements() {
+        use crate::argument_builder::{command, literal};
+        let mut dispatcher = CommandDispatcher::new();
+        let source = DummySource::dummy();
+        let base = dispatcher.register(
+            command("base", "").then(literal("run").executes(|_: &CommandContext| Ok(7))),
+        );
+        dispatcher.register(
+            command("via", "")
+                .requires(|_: &DummySource| false)
+                .redirect(base),
+        );
+        dispatcher.register(command("base", "").then(literal("extra")));
+        assert!(dispatcher.alias_target("via").is_none());
+        assert!(dispatcher.execute_input("via run", &source).is_err());
+        assert!(dispatcher.suggest("via ", &source).is_empty());
+    }
+
+    #[test]
+    fn redirects_cannot_enter_restricted_branches_but_can_keep_their_own_executor() {
+        use super::{Arc, CommandScope};
+        use crate::argument_builder::{command, literal};
+
+        let mut dispatcher = CommandDispatcher::new();
+        let source = DummySource::dummy();
+        let run = |_: &CommandContext| Ok(1);
+        let nested = literal("tools").then(literal("run").executes(run));
+        let target = nested.id();
+        dispatcher.register(
+            command("admin", "")
+                .requires(|_: &DummySource| false)
+                .then(nested),
+        );
+        let scope = Arc::new(CommandScope::new("demo"));
+        dispatcher
+            .register_owned(
+                &scope,
+                command("via", "").redirect(target).build(),
+                &["alias".into()],
+                None,
+            )
+            .unwrap();
+        let disabled =
+            dispatcher.register(command("disabled", "").then(literal("run").executes(run)));
+        dispatcher.register(command("direct", "").executes(run).redirect(disabled));
+        dispatcher.disable_command("disabled");
+        for name in ["via", "alias", "direct"] {
+            assert!(
+                dispatcher
+                    .execute_input(&format!("{name} run"), &source)
+                    .is_err()
+            );
+            assert!(dispatcher.suggest(&format!("{name} "), &source).is_empty());
+        }
+        let listing = dispatcher.get_all_permitted_commands_usage(&source);
+        assert!(!listing.contains_key("via"));
+        assert!(!listing.contains_key("alias"));
+        assert_eq!(listing["direct"].1.as_ref(), "/direct");
+        assert_eq!(dispatcher.execute_input("direct", &source), Ok(1));
+    }
+
+    #[test]
+    fn completions_skip_unrelated_and_disabled_predicates() {
+        use crate::argument_builder::command;
+        let mut dispatcher = CommandDispatcher::new();
+        dispatcher.register(command("help", ""));
+        for name in ["unrelated", "held"] {
+            dispatcher.register(
+                command(name, "")
+                    .requires(|_: &DummySource| -> bool { panic!("unexpected permission check") }),
+            );
+        }
+        dispatcher.disable_command("held");
+        let matches = dispatcher.suggest("he", &DummySource::dummy());
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].suggestion, "help");
+    }
+
+    #[test]
+    fn usage_of_cyclic_redirects_terminates() {
+        use crate::argument_builder::command;
+        let mut dispatcher = CommandDispatcher::new();
+        let first = command("first", "");
+        let second = dispatcher.register(command("second", "").redirect(first.id()));
+        dispatcher.register(first.redirect(second));
+        let usage = dispatcher.get_all_permitted_commands_usage(&DummySource::dummy());
+        assert_eq!(usage["first"].1.as_ref(), "/first");
+        assert_eq!(usage["second"].1.as_ref(), "/second");
+    }
+
+    #[test]
+    fn removing_a_family_preserves_other_owners_and_redirects() {
+        use super::{Arc, CommandScope};
+        use crate::node::Redirection;
+        let mut dispatcher = CommandDispatcher::<DummySource>::new();
+        let scope_a = Arc::new(CommandScope::default());
+        let scope_b = Arc::new(CommandScope::default());
+        let command = |name| CommandArgumentBuilder::new(name, "").build();
+        dispatcher.register(command("builtin"));
         assert!(
             dispatcher
-                .execute_input("plugin-command", &source)
-                .is_err_and(|error| error.error_type == &DISPATCHER_UNKNOWN_COMMAND)
+                .register_owned(&scope_a, command("builtin"), &[], None)
+                .is_err()
         );
+        dispatcher
+            .register_owned(&scope_a, command("//first"), &["x".into()], None)
+            .unwrap();
+        assert!(
+            dispatcher
+                .register_owned(&scope_b, command("x"), &[], None)
+                .is_err()
+        );
+        assert_eq!(
+            dispatcher
+                .register_owned(&scope_b, command("second"), &["X".into(), "y".into()], None)
+                .unwrap(),
+            ["x"]
+        );
+        let mut dispatcher = CommandDispatcher::from_existing_tree(dispatcher.tree);
+        assert_eq!(dispatcher.primary_command_name("x"), "//first");
+        assert!(!dispatcher.unregister_owned(&scope_b, "x"));
+        let first = dispatcher.tree.get("//first").unwrap();
+        let global = dispatcher.tree[first].owned.global_id;
+        dispatcher
+            .register_owned(
+                &scope_b,
+                CommandArgumentBuilder::new("dependent", "")
+                    .redirect(Redirection::Global(global))
+                    .build(),
+                &[],
+                None,
+            )
+            .unwrap();
+        let last = dispatcher.tree.get("dependent").unwrap().into();
+        assert_eq!(
+            dispatcher.tree.resolve(Redirection::Local(last)),
+            Some(last)
+        );
+        assert!(dispatcher.unregister_owned(&scope_a, "X"));
+        for name in ["/first", "//first", "x", "dependent"] {
+            assert!(!dispatcher.has_command(name));
+        }
+        assert_eq!(dispatcher.tree.resolve(Redirection::Global(global)), None);
+        let alias = dispatcher.tree.get("y").unwrap();
+        assert_eq!(
+            dispatcher
+                .tree
+                .resolve(dispatcher.tree[alias].redirect.unwrap()),
+            dispatcher.tree.get("second").map(Into::into)
+        );
+        assert!(dispatcher.unregister_owner(&scope_b));
+        assert_eq!(dispatcher.tree.len(), 2);
+        assert!(dispatcher.has_command("builtin"));
     }
 
     #[test]

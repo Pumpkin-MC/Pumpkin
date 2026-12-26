@@ -254,13 +254,7 @@ impl ResourceArgument {
             DISPATCHER_PARSE_EXCEPTION.create_without_context(TextComponent::text(format!(
                 "argument with name '{name}' isn't a ResourceArgument"
             )));
-        let result_argument = node
-            .meta
-            .argument_type
-            .as_any()
-            .downcast_ref::<Self>()
-            .ok_or(invalid_argument)?;
-        let registry_name = result_argument.0;
+        let registry_name = node.meta.resource_registry.ok_or(invalid_argument)?;
         let identifier = context
             .arguments
             .get(name)
