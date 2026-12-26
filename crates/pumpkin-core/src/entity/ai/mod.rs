@@ -11,6 +11,10 @@ pub mod util;
 
 #[cfg(test)]
 pub(crate) mod test_support {
+    use crate::entity::Entity;
+    use crate::entity::living::LivingEntity;
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
     use std::sync::{Arc, Weak};
 
     use arc_swap::ArcSwap;
@@ -58,6 +62,15 @@ pub(crate) mod test_support {
             Vec::new(),
         )
         .await
+    }
+
+    /// A living entity of `entity_type` at the spawn, not added to the world.
+    pub fn living(world: &Arc<World>, entity_type: &'static EntityType) -> LivingEntity {
+        crate::entity::living::LivingEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            entity_type,
+        ))
     }
 
     pub fn java_sound_recipient(

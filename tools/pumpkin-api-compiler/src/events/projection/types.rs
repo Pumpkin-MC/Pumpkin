@@ -68,6 +68,13 @@ pub(super) fn map(ty: &Type) -> Result<(Wit, Conversion), String> {
                 },
             ))
         }
+        Type::Reference {
+            lifetime: Some(lifetime),
+            mutable: false,
+            target,
+        } if lifetime == "'static" && named(target, "pumpkin_data::attributes::Attributes") => {
+            Ok((Wit::named("attribute"), C::Registered))
+        }
         Type::Tuple(items) => match items.as_slice() {
             [id, bytes] if named(id, "i32") && named(bytes, "bytes::Bytes") => {
                 Ok((Wit::named("raw-packet"), C::RawPacket))

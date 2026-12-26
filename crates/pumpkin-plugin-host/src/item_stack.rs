@@ -1,6 +1,5 @@
 use crate::HostResult;
-use pumpkin_core::entity::attributes::ModifierOperation;
-use pumpkin_data::data_component_impl::combat::{Modifier, Operation};
+use pumpkin_data::data_component_impl::combat::Modifier;
 use pumpkin_data::data_component_impl::{
     AttributeModifiersImpl, CustomNameImpl, EnchantmentsImpl, LoreImpl, MAX_ENCHANTMENT_LEVEL,
 };
@@ -16,7 +15,7 @@ pub const API_REEXPORTS: &[&str] = &["common.nbt-entry", "common.nbt-tree", "com
 #[api(import = "attributes", constants = pumpkin_data::attributes::Attributes)]
 pub type Attribute = &'static pumpkin_data::attributes::Attributes;
 #[api(import = "attributes")]
-pub type AttributeModifier = pumpkin_core::entity::attributes::Modifier;
+pub type AttributeModifier = crate::attribute_modifier::AttributeModifier;
 #[api(import = "data-components", generate_from)]
 pub type DataComponent = pumpkin_data::data_component::DataComponent;
 #[api(import = "enchantments")]
@@ -467,11 +466,7 @@ impl ItemStack {
                     modifier: AttributeModifier {
                         id: m.id.to_string(),
                         amount: m.amount,
-                        operation: match m.operation {
-                            Operation::AddValue => ModifierOperation::Add,
-                            Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
-                            Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
-                        },
+                        operation: m.operation,
                     },
                     slot: m.slot.clone(),
                 });
@@ -485,11 +480,7 @@ impl ItemStack {
         let mut stack = self.0.lock().await;
         let attr = modifier.attribute;
         let slot = modifier.slot;
-        let op = match modifier.modifier.operation {
-            ModifierOperation::Add => Operation::AddValue,
-            ModifierOperation::MultiplyBase => Operation::AddMultipliedBase,
-            ModifierOperation::MultiplyTotal => Operation::AddMultipliedTotal,
-        };
+        let op = modifier.modifier.operation;
         let mod_id = modifier.modifier.id;
 
         let mut current_mods = stack

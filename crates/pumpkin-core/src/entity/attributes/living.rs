@@ -1,0 +1,1570 @@
+//! The attributes of a living entity: changing them, equipment modifiers and syncing.
+
+use pumpkin_data::attributes::Attributes;
+use pumpkin_data::data_component_impl::{AttributeModifiersImpl, EnchantmentsImpl, EquipmentSlot};
+use pumpkin_data::item_stack::ItemStack;
+
+use crate::enchantment::EnchantmentHelper;
+use crate::entity::EntityBase;
+use crate::entity::living::LivingEntity;
+use pumpkin_util::stack_list::StackList;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use pumpkin_protocol::bedrock::client::update_attributes::CUpdateAttributes as BeUpdateAttributes;
+use pumpkin_protocol::java::client::play::CUpdateAttributes as JeUpdateAttributes;
+
+use super::{
+    ATTRIBUTE_COUNT, ApprovedRemoval, AttributeInstance, Modifier, ModifierId, ModifierOperation,
+    ModifierSpec, attribute_modifier_slot_matches, attributes_by_id, bedrock_attribute_update,
+    get_attribute_behaviour, java_attribute_update, modifier_value,
+    movement_speed::POWDER_SNOW_SLOW,
+};
+use crate::entity::player::Player;
+use crate::net::ClientPlatform;
+use crate::plugin::api::events::entity::{
+    AttributeAction, AttributeCause, AttributeItemCause, EntityAttributeChangeEvent,
+};
+
+/// An equipment modifier a slot asked for: what it requested and whether it is installed,
+/// so an unchanged request is not asked about again.
+#[derive(Clone, Debug)]
+pub(crate) struct EquipmentModifier {
+    attribute: u8,
+    id: ModifierId,
+    requested: (u64, ModifierOperation),
+    installed: bool,
+    /// Equipment or enchantment, also when the modifier is taken off again.
+    cause: AttributeCause,
+}
+
+/// A slot's equipment modifiers and the update that set them; a newer update for the slot
+/// takes over from one still asking plugins.
+#[derive(Debug, Default)]
+pub(crate) struct EquipmentSlotModifiers {
+    request: u64,
+    modifiers: Vec<EquipmentModifier>,
+}
+
+/// Ids equipment updates, so an older one cannot commit over a newer one.
+static NEXT_EQUIPMENT_REQUEST: AtomicU64 = AtomicU64::new(0);
+
+/// Marks a [`LivingEntity`] as reading its saved NBT until dropped.
+pub struct NbtLoad<'a>(&'a LivingEntity);
+
+impl Drop for NbtLoad<'_> {
+    fn drop(&mut self) {
+        self.0.loading_nbt.store(false, Ordering::Relaxed);
+    }
+}
+
+impl LivingEntity {
+    /// Restores saved state without asking plugins: attribute changes made while the
+    /// returned guard lives, like a mob's baby or size bonus, fire no
+    /// `EntityAttributeChangeEvent`.
+    #[must_use]
+    pub fn load_nbt(&self) -> NbtLoad<'_> {
+        self.loading_nbt.store(true, Ordering::Relaxed);
+        NbtLoad(self)
+    }
+
+    /// Applies the attribute modifiers of the given stacks to their slots. Returns, per entry,
+    /// whether its slot still holds this update: `false` when a newer one (e.g. one a listener
+    /// made) took the slot over meanwhile.
+    pub fn apply_equipment_attribute_modifiers(
+        &self,
+        equipment: &[(EquipmentSlot, ItemStack)],
+    ) -> Vec<bool> {
+        // Every slot is claimed before the first listener runs, so a nested update of a later
+        // slot also wins over this batch.
+        let requests: Vec<u64> = {
+            let mut map = self
+                .equipment_attribute_modifier_ids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            equipment
+                .iter()
+                .map(|(slot, _)| {
+                    let request = NEXT_EQUIPMENT_REQUEST.fetch_add(1, Ordering::Relaxed) + 1;
+                    map.entry(slot.clone()).or_default().request = request;
+                    request
+                })
+                .collect()
+        };
+        let applied: Vec<bool> = equipment
+            .iter()
+            .zip(&requests)
+            .map(|((slot, stack), &request)| {
+                self.apply_equipment_slot_attribute_modifiers(slot, stack, request)
+            })
+            .collect();
+        // A listener of a later slot may have taken over an earlier one after it committed.
+        let map = self
+            .equipment_attribute_modifier_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        equipment
+            .iter()
+            .zip(requests)
+            .zip(applied)
+            .map(|(((slot, _), request), applied)| {
+                applied && Self::owns_equipment_slot(&map, slot, request)
+            })
+            .collect()
+    }
+
+    /// Re-applies the attribute modifiers of every equipped stack.
+    pub fn apply_current_equipment_attribute_modifiers(&self) {
+        self.apply_equipment_attribute_modifiers(&self.snapshot_equipped_stacks());
+    }
+
+    /// Whether `request` still owns the slot; an empty slot no update holds counts as taken.
+    fn owns_equipment_slot(
+        map: &crate::entity::living::EquipmentModifierIds,
+        slot: &EquipmentSlot,
+        request: u64,
+    ) -> bool {
+        map.get(slot).is_some_and(|entry| entry.request == request)
+    }
+
+    /// Every slot, like vanilla `collectEquipmentChanges`: empty slots still holding modifiers
+    /// included, and a player's main hand, which lives in its inventory.
+    pub(crate) fn snapshot_equipped_stacks(&self) -> Vec<(EquipmentSlot, ItemStack)> {
+        let mut stacks: Vec<(EquipmentSlot, ItemStack)> = self
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .equipment
+            .iter()
+            .map(|(slot, stack)| (slot.clone(), stack.clone()))
+            .collect();
+        if let Some(player) = self
+            .entity
+            .world
+            .load()
+            .get_player_by_id(self.entity.entity_id)
+        {
+            stacks.retain(|(slot, _)| !matches!(slot, EquipmentSlot::MainHand(_)));
+            stacks.push((EquipmentSlot::MAIN_HAND, player.inventory.held_item()));
+        }
+        let tracked: Vec<EquipmentSlot> = self
+            .equipment_attribute_modifier_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(_, entry)| entry.modifiers.iter().any(|modifier| modifier.installed))
+            .map(|(slot, _)| slot.clone())
+            .collect();
+        for slot in tracked {
+            if !stacks.iter().any(|(held, _)| *held == slot) {
+                stacks.push((slot, ItemStack::EMPTY.clone()));
+            }
+        }
+        stacks
+    }
+
+    /// Drops every modifier but those of active effects, as a vanilla respawn keeps only
+    /// base values.
+    /// The `(attribute, modifier id)` of every active effect's modifiers.
+    fn effect_modifiers(&self) -> Vec<(u8, &'static str)> {
+        self.active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .flat_map(|effect_type| effect_type.attribute_modifiers)
+            .map(|modifier| (modifier.attribute.id, modifier.id))
+            .collect()
+    }
+
+    pub fn clear_attribute_modifiers(&self) {
+        // The powder snow slow is gone too, so it is set again on the next tick.
+        self.powder_snow_slow_ticks.store(0, Ordering::Relaxed);
+        self.equipment_attribute_modifier_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        let effect_modifiers = self.effect_modifiers();
+        let owned_by_effect = |attribute: u8, id: &str| {
+            effect_modifiers
+                .iter()
+                .any(|&(owner, owned)| owner == attribute && owned == id)
+        };
+        for (&attribute, instance) in self
+            .attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter_mut()
+        {
+            instance
+                .permanent_modifiers
+                .retain(|id| owned_by_effect(attribute, id));
+            let before = instance.modifiers.len();
+            instance
+                .modifiers
+                .retain(|modifier| owned_by_effect(attribute, &modifier.id));
+            if instance.modifiers.len() != before {
+                instance.mark_dirty();
+            }
+        }
+    }
+
+    /// Swaps the slot's equipment modifiers for the ones `stack` gives.
+    ///
+    /// Plugins are asked first, then everything is committed at once, and only if no newer
+    /// update for the slot (e.g. one a listener made) took over meanwhile. Modifiers the slot
+    /// already has and still wants (a durability-only change) stay as they are, without
+    /// asking plugins again.
+    fn apply_equipment_slot_attribute_modifiers(
+        &self,
+        slot: &EquipmentSlot,
+        stack: &ItemStack,
+        request: u64,
+    ) -> bool {
+        let previous = {
+            let map = self
+                .equipment_attribute_modifier_ids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !Self::owns_equipment_slot(&map, slot, request) {
+                return false;
+            }
+            map.get(slot)
+                .map(|entry| entry.modifiers.clone())
+                .unwrap_or_default()
+        };
+        let desired = Self::equipment_modifiers(slot, stack);
+        let wanted = |attr_id: u8, id: &str| {
+            desired
+                .iter()
+                .any(|(attribute, modifier, _)| attribute.id == attr_id && *modifier.id == *id)
+        };
+
+        let mut removals = Vec::new();
+        for previous in &previous {
+            if wanted(previous.attribute, &previous.id) || !previous.installed {
+                continue;
+            }
+            if let Some(attribute) = attributes_by_id(previous.attribute) {
+                let approval =
+                    self.approve_modifier_removal(attribute, &previous.id, previous.cause);
+                removals.push((previous, attribute, approval));
+            }
+        }
+        let mut applied = Vec::new();
+        let mut additions = Vec::new();
+        for (attribute, modifier, cause) in desired {
+            let requested = modifier_value(modifier.amount, modifier.operation);
+            let id = modifier.id.clone();
+            // The same request as last time (a durability-only change) keeps its outcome: an
+            // amount a plugin rewrote stays, a veto is not asked again.
+            if let Some(same) = previous.iter().find(|previous| {
+                previous.attribute == attribute.id
+                    && previous.id == id
+                    && previous.requested == requested
+            }) && (!same.installed || self.get_attribute_modifier(attribute, &id).is_some())
+            {
+                applied.push(same.clone());
+                continue;
+            }
+            // Vanilla `AttributeMap.getInstance` is null for attributes the type lacks: nothing
+            // to track, so the request is made again once the attribute exists.
+            if !self.has_attribute(attribute) {
+                continue;
+            }
+            let approved = self.approve_modifier_add(attribute, modifier, cause);
+            additions.push((attribute, id, requested, cause, approved));
+        }
+
+        let mut map = self
+            .equipment_attribute_modifier_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !Self::owns_equipment_slot(&map, slot, request) {
+            return false;
+        }
+        // A removal a plugin cancels stays tracked, so the next change can still take it off.
+        for (previous, attribute, approval) in removals {
+            if let Some(approval) = approval {
+                self.remove_approved_modifier(attribute, &previous.id, &approval);
+            }
+            if self
+                .get_attribute_modifier(attribute, &previous.id)
+                .is_some()
+            {
+                applied.push(previous.clone());
+            }
+        }
+        for (attribute, id, requested, cause, approved) in additions {
+            if let Some(modifier) = approved {
+                self.add_approved_modifier(attribute, modifier, false);
+            }
+            // A cancelled change may leave the previous amount in place; it stays tracked.
+            applied.push(EquipmentModifier {
+                attribute: attribute.id,
+                installed: self.get_attribute_modifier(attribute, &id).is_some(),
+                id,
+                requested,
+                cause,
+            });
+        }
+        if let Some(entry) = map.get_mut(slot) {
+            entry.modifiers = applied;
+        }
+        true
+    }
+
+    /// Vanilla `ItemStack.forEachModifier`: the stack's own modifiers, then its enchantments'.
+    fn equipment_modifiers(
+        slot: &EquipmentSlot,
+        stack: &ItemStack,
+    ) -> Vec<(&'static Attributes, Modifier, AttributeCause)> {
+        let mut desired = Vec::new();
+        // A broken item gives nothing.
+        if stack.is_empty() || stack.is_broken() {
+            return desired;
+        }
+        let modifiers = stack.get_data_component::<AttributeModifiersImpl>();
+        for item_mod in modifiers.iter().flat_map(|m| m.attribute_modifiers.iter()) {
+            if !attribute_modifier_slot_matches(&item_mod.slot, slot) {
+                continue;
+            }
+            desired.push((
+                item_mod.r#type,
+                Modifier {
+                    id: item_mod.id.clone(),
+                    amount: item_mod.amount,
+                    operation: item_mod.operation,
+                },
+                AttributeCause::Item(AttributeItemCause::Equipment),
+            ));
+        }
+
+        // Vanilla `EnchantmentAttributeEffect`: one modifier per slot, id suffixed with it.
+        let enchantments = stack.get_data_component::<EnchantmentsImpl>();
+        for (enchantment, level) in enchantments.iter().flat_map(|e| e.enchantment.iter()) {
+            if !enchantment
+                .slots
+                .iter()
+                .any(|enchantment_slot| attribute_modifier_slot_matches(enchantment_slot, slot))
+            {
+                continue;
+            }
+            for effect in enchantment.effects.attributes {
+                desired.push((
+                    effect.attribute,
+                    EnchantmentHelper::attribute_modifier(
+                        effect.id,
+                        &effect.amount,
+                        &effect.operation,
+                        *level,
+                        slot,
+                    ),
+                    AttributeCause::Item(AttributeItemCause::Enchantment),
+                ));
+            }
+        }
+        desired
+    }
+
+    /// Vanilla `refreshDirtyAttributes`: reports every attribute modified since the last refresh.
+    pub(crate) fn refresh_dirty_attributes(&self, caller: &dyn EntityBase) {
+        // Runs every tick, so the load before the swap keeps clean cache lines clean.
+        let updated = StackList::<u8, ATTRIBUTE_COUNT>::collect(
+            0,
+            self.attributes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter(|(_, instance)| {
+                    instance.updated.load(Ordering::Relaxed)
+                        && instance.updated.swap(false, Ordering::Relaxed)
+                })
+                .map(|(id, _)| *id),
+        );
+        for &attribute in updated.iter() {
+            self.on_attribute_updated(caller, attribute);
+        }
+        if let Some(mob) = caller.get_mob() {
+            for &attribute in updated.iter() {
+                mob.get_mob_entity().on_attribute_updated(attribute);
+            }
+        }
+    }
+
+    /// Vanilla `LivingEntity.onAttributeUpdated`. Scale is handled by `update_scale` every tick.
+    fn on_attribute_updated(&self, caller: &dyn EntityBase, attribute: u8) {
+        if let Some(behaviour) = get_attribute_behaviour(attribute) {
+            behaviour.on_updated(self, caller);
+        }
+    }
+
+    /// Vanilla `ServerEntity.sendDirtyEntityData` for attributes: sends the ones changed since
+    /// the last call to the entity's viewers and, for a player, to itself.
+    pub fn send_dirty_attributes(&self) {
+        // One slot per attribute plus absorption, on the stack.
+        let mut changed = StackList::<&'static Attributes, { ATTRIBUTE_COUNT + 1 }>::collect(
+            &Attributes::ALL[0],
+            self.attributes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter(|(_, instance)| {
+                    instance.synced.load(Ordering::Relaxed)
+                        && instance.synced.swap(false, Ordering::Relaxed)
+                })
+                .filter_map(|(id, _)| attributes_by_id(*id)),
+        );
+        // Bedrock also resyncs absorption, which it carries on `MAX_ABSORPTION`:
+        // one list, Java sends its first `java_len` entries.
+        let java_len = changed.len();
+        if self.absorption_synced.load(Ordering::Relaxed)
+            && self.absorption_synced.swap(false, Ordering::Relaxed)
+            && !changed
+                .iter()
+                .any(|attribute| attribute.id == Attributes::MAX_ABSORPTION.id)
+        {
+            changed.push(&Attributes::MAX_ABSORPTION);
+        }
+        if changed.is_empty() {
+            return;
+        }
+        let packets = || {
+            (
+                java_attribute_update(self, &changed[..java_len]),
+                bedrock_attribute_update(self, &changed),
+            )
+        };
+        let world = self.entity.world.load();
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(self.entity.entity_id);
+        if let Some(tracked) = &tracked {
+            let player = tracked.entity.get_player();
+            if player.is_none() && !tracked.has_viewers() {
+                return;
+            }
+            let (java, bedrock) = packets();
+            if let Some(java) = &java {
+                tracked.send_to_tracking_players(java, &world);
+            }
+            if let Some(bedrock) = &bedrock {
+                tracked.send_to_paired_bedrock_viewers(bedrock);
+            }
+            if let Some(player) = player {
+                send_to_self(player, java.as_ref(), bedrock.as_ref());
+            }
+        } else if let Some(player) = world.get_player_by_id(self.entity.entity_id) {
+            let (java, bedrock) = packets();
+            send_to_self(&player, java.as_ref(), bedrock.as_ref());
+        }
+    }
+
+    /// Drops every modifier but those of active effects and restores the entity type's base
+    /// value. `false` when a plugin cancels.
+    ///
+    /// Plugins are asked about the base value (`SetBase`, whose value they may change) and
+    /// each modifier (`RemoveModifier`) before anything changes, so any veto leaves the
+    /// attribute as it was. A reset that changes nothing asks nobody.
+    pub fn reset_attribute(&self, attribute: &Attributes, cause: AttributeCause) -> bool {
+        let default_base = self.default_attribute_base(attribute);
+        // An active effect keeps its modifiers; effects end through their own removal.
+        let effect_modifiers = self.effect_modifiers();
+        let Some((old_base, modifiers)) = self
+            .attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&attribute.id)
+            .map(|instance| {
+                (
+                    instance.base_value,
+                    instance
+                        .modifiers
+                        .iter()
+                        .filter(|modifier| {
+                            !effect_modifiers.iter().any(|&(owner, owned)| {
+                                owner == attribute.id && owned == &*modifier.id
+                            })
+                        })
+                        .map(|modifier| modifier.id.clone())
+                        .collect::<Vec<ModifierId>>(),
+                )
+            })
+        else {
+            // Vanilla `AttributeMap.getInstance` is null for attributes the type lacks.
+            return true;
+        };
+        let base_unchanged = old_base.to_bits() == default_base.to_bits();
+        if base_unchanged && modifiers.is_empty() {
+            return true;
+        }
+        let base = if base_unchanged {
+            default_base
+        } else {
+            let Some(base) = self.attribute_event(
+                attribute,
+                AttributeAction::SetBase,
+                cause,
+                default_base,
+                None,
+                Some(old_base),
+            ) else {
+                return false;
+            };
+            base
+        };
+        let mut approvals = Vec::with_capacity(modifiers.len());
+        for id in modifiers {
+            let Some(approval) = self.approve_modifier_removal(attribute, &id, cause) else {
+                return false;
+            };
+            approvals.push((id, approval));
+        }
+
+        // An effect a listener started meanwhile keeps its modifiers too.
+        let effect_modifiers = self.effect_modifiers();
+        approvals.retain(|(id, _)| {
+            !effect_modifiers
+                .iter()
+                .any(|&(owner, owned)| owner == attribute.id && owned == &**id)
+        });
+        let mut map = self
+            .attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(instance) = map.get_mut(&attribute.id) else {
+            return true;
+        };
+        // A listener that set the base meanwhile wins over the reset's stale approval.
+        if !base_unchanged && instance.base_value.to_bits() != old_base.to_bits() {
+            return false;
+        }
+        if !base_unchanged {
+            instance.base_value = base;
+        }
+        // Only the modifiers plugins were asked about: one a listener added or changed
+        // meanwhile stays.
+        for (id, approval) in &approvals {
+            approval.commit(instance, id);
+        }
+        // Health and absorption get clamped like after any other change.
+        instance.mark_dirty();
+        drop(map);
+        if attribute.id == Attributes::MOVEMENT_SPEED.id {
+            self.powder_snow_slow_ticks.store(0, Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Queues every attribute for the next sync, for a client that dropped them.
+    pub fn sync_all_attributes(&self) {
+        for instance in self
+            .attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+        {
+            instance.synced.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn get_attribute_value(&self, attribute: &Attributes) -> f64 {
+        self.attributes.value(attribute)
+    }
+
+    /// The base value of `attribute`, or the type's default when the entity lacks it.
+    pub fn get_attribute_base(&self, attribute: &Attributes) -> f64 {
+        let map = self
+            .attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(instance) = map.get(&attribute.id) {
+            return instance.base_value;
+        }
+        drop(map);
+        self.default_attribute_base(attribute)
+    }
+
+    /// The entity type's base value for `attribute`, or the attribute's own default.
+    pub fn default_attribute_base(&self, attribute: &Attributes) -> f64 {
+        self.entity
+            .entity_type
+            .attributes
+            .iter()
+            .find(|a| a.0.id == attribute.id)
+            .map_or(attribute.default_value, |a| a.1)
+    }
+
+    /// Asks plugins about an attribute change: `None` when cancelled, else the value to use.
+    fn attribute_event(
+        &self,
+        attribute: &Attributes,
+        action: AttributeAction,
+        cause: AttributeCause,
+        value: f64,
+        modifier: Option<(&str, ModifierOperation)>,
+        old_value: Option<f64>,
+    ) -> Option<f64> {
+        let unchanged = Some(value);
+        if self.loading_nbt.load(Ordering::Relaxed) {
+            return unchanged;
+        }
+        let Some(attribute) = attributes_by_id(attribute.id) else {
+            return unchanged;
+        };
+        let Some(event) = self.entity.world.load().plugin_event(|| {
+            EntityAttributeChangeEvent::new(
+                self.entity.entity_id,
+                attribute,
+                action,
+                cause,
+                value,
+                modifier.map(|(id, _)| id.to_owned()),
+                modifier.map(|(_, operation)| operation),
+                old_value,
+            )
+        }) else {
+            return unchanged;
+        };
+        (!event.cancelled).then_some(event.value)
+    }
+
+    /// Amount and operation of the modifier `id`, if the attribute has it.
+    pub fn get_attribute_modifier(
+        &self,
+        attribute: &Attributes,
+        id: &str,
+    ) -> Option<(f64, ModifierOperation)> {
+        self.attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&attribute.id)?
+            .modifiers
+            .iter()
+            .find(|modifier| &*modifier.id == id)
+            .map(|modifier| (modifier.amount, modifier.operation))
+    }
+
+    /// Adds `modifier`, replacing one with the same id. `false` when a plugin cancels.
+    pub fn add_attribute_modifier(
+        &self,
+        attribute: &Attributes,
+        modifier: Modifier,
+        cause: AttributeCause,
+    ) -> bool {
+        self.add_modifier_as(attribute, modifier, false, cause)
+    }
+
+    /// Like [`Self::add_attribute_modifier`], and saved with the entity.
+    pub fn add_permanent_attribute_modifier(
+        &self,
+        attribute: &Attributes,
+        modifier: Modifier,
+        cause: AttributeCause,
+    ) -> bool {
+        self.add_modifier_as(attribute, modifier, true, cause)
+    }
+
+    fn add_modifier_as(
+        &self,
+        attribute: &Attributes,
+        modifier: Modifier,
+        permanent: bool,
+        cause: AttributeCause,
+    ) -> bool {
+        // Vanilla `AttributeMap.getInstance` is null for attributes the type lacks.
+        if !self.has_attribute(attribute) {
+            return false;
+        }
+        let Some(modifier) = self.approve_modifier_add(attribute, modifier, cause) else {
+            return false;
+        };
+        self.add_approved_modifier(attribute, modifier, permanent);
+        true
+    }
+
+    /// Vanilla `/attribute ... modifier add`: adds a saved modifier only if the id is free.
+    /// `None` when the id is taken, also by a listener meanwhile; `Some(false)` when a plugin
+    /// cancels.
+    pub fn add_new_permanent_attribute_modifier(
+        &self,
+        attribute: &Attributes,
+        modifier: Modifier,
+        cause: AttributeCause,
+    ) -> Option<bool> {
+        if self
+            .get_attribute_modifier(attribute, &modifier.id)
+            .is_some()
+        {
+            return None;
+        }
+        let Some(modifier) = self.approve_modifier_add(attribute, modifier, cause) else {
+            return Some(false);
+        };
+        let mut map = self
+            .attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(instance) = map.get_mut(&attribute.id) else {
+            return Some(false);
+        };
+        if instance.modifiers.iter().any(|m| m.id == modifier.id) {
+            return None;
+        }
+        instance.add_or_replace_permanent_modifier(modifier);
+        Some(true)
+    }
+
+    /// Adds an effect's modifier without asking plugins, like before attribute events.
+    // TODO: effects ask plugins once the effect rework retires effects in two phases.
+    pub(crate) fn add_effect_modifier(&self, attribute: &Attributes, modifier: Modifier) {
+        self.add_approved_modifier(attribute, modifier, true);
+    }
+
+    /// Removes an effect's modifier without asking plugins, see [`Self::add_effect_modifier`].
+    pub(crate) fn remove_effect_modifier(&self, attribute: &Attributes, id: &str) {
+        if let Some(instance) = self
+            .attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(&attribute.id)
+        {
+            instance.remove_modifier(id);
+        }
+    }
+
+    /// Whether the entity's type has `attribute` at all.
+    #[must_use]
+    pub fn has_attribute(&self, attribute: &Attributes) -> bool {
+        self.attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&attribute.id)
+    }
+
+    /// Asks plugins about adding `modifier`, without adding it yet: `None` when a plugin
+    /// cancels, else the modifier with the approved amount, for [`Self::add_approved_modifier`].
+    pub(crate) fn approve_modifier_add(
+        &self,
+        attribute: &Attributes,
+        modifier: Modifier,
+        cause: AttributeCause,
+    ) -> Option<Modifier> {
+        let old = self.get_attribute_modifier(attribute, &modifier.id);
+        // Re-adding the same modifier changes nothing, so plugins are not asked.
+        if old.map(|(amount, operation)| modifier_value(amount, operation))
+            == Some(modifier_value(modifier.amount, modifier.operation))
+        {
+            return Some(modifier);
+        }
+        let amount = self.attribute_event(
+            attribute,
+            AttributeAction::AddModifier,
+            cause,
+            modifier.amount,
+            Some((&modifier.id, modifier.operation)),
+            old.map(|(amount, _)| amount),
+        )?;
+        Some(Modifier { amount, ..modifier })
+    }
+
+    /// Adds a modifier [`Self::approve_modifier_add`] approved, without asking again.
+    pub(crate) fn add_approved_modifier(
+        &self,
+        attribute: &Attributes,
+        modifier: Modifier,
+        permanent: bool,
+    ) {
+        if let Some(instance) = self
+            .attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(&attribute.id)
+        {
+            if permanent {
+                instance.add_or_replace_permanent_modifier(modifier);
+            } else {
+                instance.add_or_replace_modifier(modifier);
+            }
+        }
+    }
+
+    /// Adds `spec` when `enabled`, replacing one with the same id like vanilla's remove and
+    /// add, else removes it. `false` when a plugin cancels.
+    // TODO: a listener that toggles the same modifier meanwhile (sprinting, a mob's target)
+    // loses to the outer call, so the modifier no longer matches the state behind it.
+    pub fn toggle_modifier(
+        &self,
+        spec: &ModifierSpec,
+        enabled: bool,
+        cause: AttributeCause,
+    ) -> bool {
+        self.toggle_modifier_amount(spec, enabled.then_some(spec.amount), cause)
+    }
+
+    /// Like [`Self::toggle_modifier`], but keeps one with the same id: for the callers that
+    /// check vanilla `hasModifier` first.
+    pub fn toggle_missing_modifier(
+        &self,
+        spec: &ModifierSpec,
+        enabled: bool,
+        cause: AttributeCause,
+    ) -> bool {
+        if enabled
+            && self
+                .get_attribute_modifier(spec.attribute, spec.id)
+                .is_some()
+        {
+            return true;
+        }
+        self.toggle_modifier(spec, enabled, cause)
+    }
+
+    /// Adds `spec` with `amount`, or removes it for `None`. `false` when a plugin cancels.
+    pub(super) fn toggle_modifier_amount(
+        &self,
+        spec: &ModifierSpec,
+        amount: Option<f64>,
+        cause: AttributeCause,
+    ) -> bool {
+        // Already as asked: no modifier to build, no plugin event.
+        let current = self.get_attribute_modifier(spec.attribute, spec.id);
+        // An equal temporary modifier still becomes permanent, through `add_modifier_as`
+        // without an event or resync.
+        if current.map(|(amount, operation)| modifier_value(amount, operation))
+            == amount.map(|amount| modifier_value(amount, spec.operation))
+            && !(spec.permanent && amount.is_some() && !self.is_permanent_modifier(spec))
+        {
+            return true;
+        }
+        amount.map_or_else(
+            // Removing a modifier the attribute does not have is no failure.
+            || {
+                self.remove_attribute_modifier(spec.attribute, spec.id, cause)
+                    || self
+                        .get_attribute_modifier(spec.attribute, spec.id)
+                        .is_none()
+            },
+            |amount| {
+                self.add_modifier_as(spec.attribute, spec.modifier(amount), spec.permanent, cause)
+            },
+        )
+    }
+
+    fn is_permanent_modifier(&self, spec: &ModifierSpec) -> bool {
+        self.attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&spec.attribute.id)
+            .is_some_and(|instance| {
+                instance
+                    .permanent_modifiers
+                    .iter()
+                    .any(|id| &**id == spec.id)
+            })
+    }
+
+    /// `false` when the attribute does not have it, a plugin cancels, or a listener replaced it
+    /// before the removal.
+    pub fn remove_attribute_modifier(
+        &self,
+        attribute: &Attributes,
+        id: &str,
+        cause: AttributeCause,
+    ) -> bool {
+        if self.get_attribute_modifier(attribute, id).is_none() {
+            return false;
+        }
+        let Some(approval) = self.approve_modifier_removal(attribute, id, cause) else {
+            return false;
+        };
+        // A listener that removed it meanwhile did the removal, not this call.
+        approval.0.is_some() && self.remove_approved_modifier(attribute, id, &approval)
+    }
+
+    /// Asks plugins whether the modifier `id` may go, without removing it yet: `None` when a
+    /// plugin cancels. Lets a caller resolve every veto before it commits a change that takes
+    /// several modifiers with it, like an effect ending.
+    pub(crate) fn approve_modifier_removal(
+        &self,
+        attribute: &Attributes,
+        id: &str,
+        cause: AttributeCause,
+    ) -> Option<ApprovedRemoval> {
+        let Some((amount, operation)) = self.get_attribute_modifier(attribute, id) else {
+            return Some(ApprovedRemoval(None));
+        };
+        self.attribute_event(
+            attribute,
+            AttributeAction::RemoveModifier,
+            cause,
+            amount,
+            Some((id, operation)),
+            Some(amount),
+        )?;
+        Some(ApprovedRemoval(Some(modifier_value(amount, operation))))
+    }
+
+    /// Removes the modifier `id` [`Self::approve_modifier_removal`] approved, without asking
+    /// again. One a listener replaced meanwhile stays, and the result is then `false`.
+    pub(crate) fn remove_approved_modifier(
+        &self,
+        attribute: &Attributes,
+        id: &str,
+        approval: &ApprovedRemoval,
+    ) -> bool {
+        if approval.0.is_none() {
+            return true;
+        }
+        let removed = self
+            .attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(&attribute.id)
+            .is_some_and(|instance| approval.commit(instance, id));
+        // A removed powder snow slow is set again on the next tick, like vanilla does.
+        if removed && attribute.id == Attributes::MOVEMENT_SPEED.id && id == POWDER_SNOW_SLOW.id {
+            self.powder_snow_slow_ticks.store(0, Ordering::Relaxed);
+        }
+        removed
+    }
+
+    /// Sets the base value, inserting the attribute if needed. `false` when a plugin cancels.
+    pub fn set_attribute_base(
+        &self,
+        attribute: &Attributes,
+        new_base: f64,
+        cause: AttributeCause,
+    ) -> bool {
+        let old = self.get_attribute_base(attribute);
+        let new_base = if old.to_bits() == new_base.to_bits() {
+            new_base
+        } else {
+            let Some(value) = self.attribute_event(
+                attribute,
+                AttributeAction::SetBase,
+                cause,
+                new_base,
+                None,
+                Some(old),
+            ) else {
+                return false;
+            };
+            value
+        };
+        let mut map = self
+            .attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(inst) = map.get_mut(&attribute.id) {
+            if inst.base_value.to_bits() != new_base.to_bits() {
+                inst.base_value = new_base;
+                inst.mark_dirty();
+            }
+        } else {
+            let ai = AttributeInstance::new(new_base);
+            ai.mark_dirty();
+            map.insert(attribute.id, ai);
+        }
+        true
+    }
+}
+
+fn send_to_self(
+    player: &Player,
+    java: Option<&JeUpdateAttributes>,
+    bedrock: Option<&BeUpdateAttributes>,
+) {
+    match player.client.as_ref() {
+        ClientPlatform::Java(client) => {
+            if let Some(java) = java {
+                client.try_send_packet(java);
+            }
+        }
+        ClientPlatform::Bedrock(client) => {
+            if let Some(bedrock) = bedrock
+                && let Ok(data) = client.serialize_packet(bedrock)
+            {
+                player.client.try_enqueue_packet_data(data);
+            }
+        }
+        ClientPlatform::SimulatedPlayer(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::entity::ai::test_support;
+    use std::sync::Arc;
+
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_data::entity::EntityType;
+
+    use super::*;
+    use crate::plugin::api::events::EventPriority;
+    use crate::plugin::api::events::entity::AttributeMobCause;
+    use crate::plugin::{BoxFuture, EventRwHandler, Payload};
+    use crate::server::Server;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    struct Listener<F>(F);
+
+    impl<E: Payload, F: Fn(&mut E) + Send + Sync> EventRwHandler<E> for Listener<F> {
+        fn handle<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut E) -> BoxFuture<'a, ()> {
+            Box::pin(async move { (self.0)(event) })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn enchantment_attributes_follow_the_slot_they_are_held_in() -> TestResult {
+        use pumpkin_data::Enchantment;
+        use pumpkin_data::item::Item;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = test_support::living(&world, &EntityType::PLAYER);
+        let mut pickaxe = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
+        pickaxe.add_enchantment(&Enchantment::EFFICIENCY, 3);
+        let mining = &Attributes::MINING_EFFICIENCY;
+
+        living.apply_equipment_attribute_modifiers(&[(EquipmentSlot::MAIN_HAND, pickaxe.clone())]);
+        // Vanilla `EnchantmentAttributeEffect.makeId`; Efficiency III gives 3² + 1.
+        assert_eq!(
+            living.get_attribute_modifier(mining, "minecraft:enchantment.efficiency/mainhand"),
+            Some((10.0, ModifierOperation::AddValue))
+        );
+
+        // Efficiency only counts in the main hand.
+        living.apply_equipment_attribute_modifiers(&[
+            (EquipmentSlot::MAIN_HAND, ItemStack::EMPTY.clone()),
+            (EquipmentSlot::OFF_HAND, pickaxe),
+        ]);
+        assert_eq!(
+            living.get_attribute_value(mining).to_bits(),
+            0.0f64.to_bits()
+        );
+
+        // Vanilla `AttributeMap.getInstance` is null for an attribute the type lacks.
+        let zombie = test_support::living(&world, &EntityType::ZOMBIE);
+        zombie.apply_equipment_attribute_modifiers(&[(
+            EquipmentSlot::MAIN_HAND,
+            ItemStack::new(1, &Item::DIAMOND_SWORD),
+        )]);
+        assert!(
+            !zombie
+                .attributes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&Attributes::ATTACK_SPEED.id)
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bedrock_attributes_carry_current_health_and_absorption() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = test_support::living(&world, &EntityType::PIG);
+        living.health.store(4.0);
+        living.set_absorption(2.0);
+        // A changed amount is queued for the next Bedrock sync.
+        assert!(living.absorption_synced.swap(false, Ordering::Relaxed));
+        let attributes = [
+            &Attributes::MAX_HEALTH,
+            &Attributes::MAX_ABSORPTION,
+            &Attributes::ARMOR,
+        ];
+
+        let packet = bedrock_attribute_update(&living, &attributes).ok_or("no packet")?;
+        let health = &packet.attribute_list[0];
+        assert_eq!(health.name, "minecraft:health");
+        assert_eq!(health.current_value.to_bits(), 4.0f32.to_bits());
+        assert_eq!(health.max_value.to_bits(), 10.0f32.to_bits());
+        let absorption = &packet.attribute_list[1];
+        assert_eq!(absorption.name, "minecraft:absorption");
+        assert_eq!(absorption.current_value.to_bits(), 2.0f32.to_bits());
+        // Armor is Java-only.
+        assert_eq!(packet.attribute_list.len(), 2);
+
+        // Health above a lowered max is sent capped at that max.
+        living.health.store(30.0);
+        let packet = bedrock_attribute_update(&living, &attributes).ok_or("no packet")?;
+        assert_eq!(
+            packet.attribute_list[0].current_value.to_bits(),
+            10.0f32.to_bits()
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_listener_changing_the_slot_mid_update_keeps_its_modifiers_tracked() -> TestResult {
+        use pumpkin_data::Enchantment;
+        use pumpkin_data::item::Item;
+        use std::sync::atomic::AtomicBool;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = Arc::new(test_support::living(&world, &EntityType::PLAYER));
+        let mut axe = ItemStack::new(1, &Item::IRON_AXE);
+        axe.add_enchantment(&Enchantment::EFFICIENCY, 3);
+        let (inner, nested) = (living.clone(), AtomicBool::new(false));
+        // While the sword is asked about, a listener puts the axe in the same slot.
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                if event.attribute.id == Attributes::ATTACK_DAMAGE.id
+                    && matches!(event.action, AttributeAction::AddModifier)
+                    && !nested.swap(true, Ordering::Relaxed)
+                {
+                    inner.apply_equipment_attribute_modifiers(&[(
+                        EquipmentSlot::MAIN_HAND,
+                        axe.clone(),
+                    )]);
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        let mining = &Attributes::MINING_EFFICIENCY;
+        let damage = &Attributes::ATTACK_DAMAGE;
+        let base_damage = living.get_attribute_value(damage);
+
+        living.apply_equipment_attribute_modifiers(&[(
+            EquipmentSlot::MAIN_HAND,
+            ItemStack::new(1, &Item::DIAMOND_SWORD),
+        )]);
+        assert!(
+            living
+                .get_attribute_modifier(mining, "minecraft:enchantment.efficiency/mainhand")
+                .is_some()
+        );
+
+        // The newer update owns the slot, so taking the item off removes all of it.
+        living.apply_equipment_attribute_modifiers(&[(
+            EquipmentSlot::MAIN_HAND,
+            ItemStack::EMPTY.clone(),
+        )]);
+        assert_eq!(
+            living.get_attribute_value(mining).to_bits(),
+            0.0f64.to_bits()
+        );
+        assert_eq!(
+            living.get_attribute_value(damage).to_bits(),
+            base_damage.to_bits()
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_nested_update_of_a_later_slot_wins_over_the_batch() -> TestResult {
+        use pumpkin_data::item::Item;
+        use std::sync::atomic::AtomicBool;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = Arc::new(test_support::living(&world, &EntityType::PLAYER));
+        let (inner, nested) = (living.clone(), AtomicBool::new(false));
+        // While the main hand is asked about, a listener empties the off hand.
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                if matches!(event.action, AttributeAction::AddModifier)
+                    && !nested.swap(true, Ordering::Relaxed)
+                {
+                    inner.apply_equipment_attribute_modifiers(&[(
+                        EquipmentSlot::OFF_HAND,
+                        ItemStack::EMPTY.clone(),
+                    )]);
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+
+        let current = living.apply_equipment_attribute_modifiers(&[
+            (
+                EquipmentSlot::MAIN_HAND,
+                ItemStack::new(1, &Item::DIAMOND_SWORD),
+            ),
+            (
+                EquipmentSlot::OFF_HAND,
+                ItemStack::new(1, &Item::DIAMOND_SWORD),
+            ),
+        ]);
+        assert_eq!(current, [true, false]);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reset_keeps_the_modifiers_of_active_effects() -> TestResult {
+        use pumpkin_data::effect::StatusEffect;
+        use pumpkin_data::potion::Effect;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = test_support::living(&world, &EntityType::PLAYER);
+        let speed = &Attributes::MOVEMENT_SPEED;
+        living.add_effect(Effect::new(&StatusEffect::SPEED, 200, 0));
+        living.add_permanent_attribute_modifier(
+            speed,
+            Modifier {
+                id: "test:command".into(),
+                amount: 1.0,
+                operation: ModifierOperation::AddValue,
+            },
+            AttributeCause::Command,
+        );
+
+        assert!(living.reset_attribute(speed, AttributeCause::Plugin));
+        assert!(
+            living
+                .get_attribute_modifier(speed, "test:command")
+                .is_none()
+        );
+        assert!(
+            living
+                .get_attribute_modifier(speed, "minecraft:effect.speed")
+                .is_some()
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reset_keeps_the_modifier_of_an_effect_a_listener_starts() -> TestResult {
+        use pumpkin_data::effect::StatusEffect;
+        use pumpkin_data::potion::Effect;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = Arc::new(test_support::living(&world, &EntityType::PLAYER));
+        let speed = &Attributes::MOVEMENT_SPEED;
+        let id = "minecraft:effect.speed";
+        living.add_permanent_attribute_modifier(
+            speed,
+            Modifier {
+                id: id.into(),
+                amount: 1.0,
+                operation: ModifierOperation::AddValue,
+            },
+            AttributeCause::Command,
+        );
+        living.set_attribute_base(speed, 0.5, AttributeCause::Command);
+        let inner = living.clone();
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                if matches!(event.action, AttributeAction::SetBase) {
+                    inner.add_effect(Effect::new(&StatusEffect::SPEED, 200, 0));
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+
+        assert!(living.reset_attribute(speed, AttributeCause::Plugin));
+        assert!(living.get_attribute_modifier(speed, id).is_some());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_nested_update_of_an_earlier_slot_wins_over_the_batch() -> TestResult {
+        use pumpkin_data::item::Item;
+        use std::sync::atomic::AtomicBool;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = Arc::new(test_support::living(&world, &EntityType::PLAYER));
+        let (inner, nested) = (living.clone(), AtomicBool::new(false));
+        // While the helmet is asked about, the main hand already committed; a listener empties it.
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                if event.attribute.id == Attributes::ARMOR.id
+                    && matches!(event.action, AttributeAction::AddModifier)
+                    && !nested.swap(true, Ordering::Relaxed)
+                {
+                    inner.apply_equipment_attribute_modifiers(&[(
+                        EquipmentSlot::MAIN_HAND,
+                        ItemStack::EMPTY.clone(),
+                    )]);
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+
+        let current = living.apply_equipment_attribute_modifiers(&[
+            (
+                EquipmentSlot::MAIN_HAND,
+                ItemStack::new(1, &Item::DIAMOND_SWORD),
+            ),
+            (
+                EquipmentSlot::HEAD,
+                ItemStack::new(1, &Item::DIAMOND_HELMET),
+            ),
+        ]);
+        assert_eq!(current, [false, true]);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn plugins_can_cancel_and_change_every_attribute_action() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(|event: &mut EntityAttributeChangeEvent| {
+                match (event.action, event.cause) {
+                    (
+                        AttributeAction::AddModifier | AttributeAction::RemoveModifier,
+                        AttributeCause::Mob(AttributeMobCause::Behavior),
+                    ) => {
+                        event.cancelled = true;
+                    }
+                    (AttributeAction::SetBase, AttributeCause::Command) => event.value = 7.0,
+                    (AttributeAction::AddModifier, AttributeCause::Plugin) => event.value = 0.5,
+                    _ => {}
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        let living = test_support::living(&world, &EntityType::PIG);
+        let modifier = || Modifier {
+            id: "test:boost".into(),
+            amount: 0.1,
+            operation: ModifierOperation::AddValue,
+        };
+        let speed = &Attributes::MOVEMENT_SPEED;
+
+        assert!(!living.add_attribute_modifier(
+            speed,
+            modifier(),
+            AttributeCause::Mob(AttributeMobCause::Behavior)
+        ));
+        assert!(living.get_attribute_modifier(speed, "test:boost").is_none());
+
+        assert!(living.add_attribute_modifier(speed, modifier(), AttributeCause::Plugin));
+        assert_eq!(
+            living.get_attribute_modifier(speed, "test:boost"),
+            Some((0.5, ModifierOperation::AddValue))
+        );
+        assert!(!living.remove_attribute_modifier(
+            speed,
+            "test:boost",
+            AttributeCause::Mob(AttributeMobCause::Behavior)
+        ));
+        assert!(living.get_attribute_modifier(speed, "test:boost").is_some());
+        assert!(living.remove_attribute_modifier(speed, "test:boost", AttributeCause::Plugin));
+        assert!(living.get_attribute_modifier(speed, "test:boost").is_none());
+
+        assert!(living.set_attribute_base(&Attributes::MAX_HEALTH, 20.0, AttributeCause::Command));
+        assert_eq!(
+            living.get_attribute_base(&Attributes::MAX_HEALTH).to_bits(),
+            7.0f64.to_bits()
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_a_missing_modifier_toggle_keeps_another_amount() -> TestResult {
+        const BOOST: ModifierSpec = ModifierSpec::new(
+            &Attributes::MOVEMENT_SPEED,
+            "test:boost",
+            0.1,
+            ModifierOperation::AddValue,
+        );
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = test_support::living(&world, &EntityType::PIG);
+        let amount = || {
+            living
+                .get_attribute_modifier(BOOST.attribute, BOOST.id)
+                .map(|(amount, _)| amount)
+        };
+        let cause = AttributeCause::Mob(AttributeMobCause::Behavior);
+        living.add_attribute_modifier(
+            BOOST.attribute,
+            BOOST.modifier(0.5),
+            AttributeCause::Command,
+        );
+
+        assert!(living.toggle_missing_modifier(&BOOST, true, cause));
+        assert_eq!(amount(), Some(0.5));
+        assert!(living.toggle_modifier(&BOOST, true, cause));
+        assert_eq!(amount(), Some(0.1));
+        assert!(living.toggle_missing_modifier(&BOOST, false, cause));
+        assert_eq!(amount(), None);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_join_restores_the_main_hand_without_asking_plugins() -> TestResult {
+        use pumpkin_data::item::Item;
+        use pumpkin_inventory::Inventory;
+        use pumpkin_nbt::compound::NbtCompound;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "JoinTest")?;
+        player.inventory.set_stack(
+            usize::from(player.inventory.get_selected_slot()),
+            ItemStack::new(1, &Item::DIAMOND_SWORD),
+        );
+        let mut nbt = NbtCompound::new();
+        EntityBase::write_nbt(player.as_ref(), &mut nbt);
+
+        // `Server::add_player` reads the save before the player is in the world.
+        world.players.store(Arc::new(Vec::new()));
+        let asked = Arc::new(AtomicU64::new(0));
+        let count = asked.clone();
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |_: &mut EntityAttributeChangeEvent| {
+                count.fetch_add(1, Ordering::Relaxed);
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        let living = &player.living_entity;
+        let bare = living.get_attribute_value(&Attributes::ATTACK_DAMAGE);
+        player.read_nbt_non_mut(&nbt);
+        let restored = living.get_attribute_value(&Attributes::ATTACK_DAMAGE);
+        assert!(restored > bare);
+
+        world.add_player(&player)?;
+        living.apply_current_equipment_attribute_modifiers();
+        player.tick(&server);
+        assert_eq!(
+            living
+                .get_attribute_value(&Attributes::ATTACK_DAMAGE)
+                .to_bits(),
+            restored.to_bits()
+        );
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn durability_changes_keep_a_rewritten_or_vetoed_equipment_modifier() -> TestResult {
+        use pumpkin_data::item::Item;
+        use std::sync::atomic::{AtomicU8, AtomicUsize};
+
+        const REWRITE: u8 = 0;
+        const VETO: u8 = 1;
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let mode = Arc::new(AtomicU8::new(REWRITE));
+        let (counter, listener_mode) = (asked.clone(), mode.clone());
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                if event.cause != AttributeCause::Item(AttributeItemCause::Equipment)
+                    || event.attribute.id != Attributes::ATTACK_DAMAGE.id
+                {
+                    return;
+                }
+                counter.fetch_add(1, Ordering::Relaxed);
+                if listener_mode.load(Ordering::Relaxed) == REWRITE {
+                    event.value = 1.0;
+                } else {
+                    event.cancelled = true;
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        let damage = &Attributes::ATTACK_DAMAGE;
+
+        for listener in [REWRITE, VETO] {
+            mode.store(listener, Ordering::Relaxed);
+            asked.store(0, Ordering::Relaxed);
+            let living = test_support::living(&world, &EntityType::PLAYER);
+            let base = living.get_attribute_value(damage);
+            let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
+            living
+                .apply_equipment_attribute_modifiers(&[(EquipmentSlot::MAIN_HAND, sword.clone())]);
+            assert_eq!(asked.load(Ordering::Relaxed), 1);
+            let expected = if listener == REWRITE {
+                base + 1.0
+            } else {
+                base
+            };
+            assert_eq!(
+                living.get_attribute_value(damage).to_bits(),
+                expected.to_bits()
+            );
+
+            sword.set_damage(10);
+            living.apply_equipment_attribute_modifiers(&[(EquipmentSlot::MAIN_HAND, sword)]);
+            assert_eq!(asked.load(Ordering::Relaxed), 1);
+            assert_eq!(
+                living.get_attribute_value(damage).to_bits(),
+                expected.to_bits()
+            );
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn durability_changes_keep_equipment_modifiers_without_asking_again() -> TestResult {
+        use pumpkin_data::item::Item;
+        use std::sync::atomic::AtomicUsize;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = asked.clone();
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                if event.cause == AttributeCause::Item(AttributeItemCause::Equipment) {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        let living = test_support::living(&world, &EntityType::PLAYER);
+        let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
+        let damage = &Attributes::ATTACK_DAMAGE;
+
+        living.apply_equipment_attribute_modifiers(&[(EquipmentSlot::MAIN_HAND, sword.clone())]);
+        let equipped = asked.load(Ordering::Relaxed);
+        assert!(equipped > 0);
+        let value = living.get_attribute_value(damage);
+
+        sword.set_damage(10);
+        living.apply_equipment_attribute_modifiers(&[(EquipmentSlot::MAIN_HAND, sword)]);
+        assert_eq!(asked.load(Ordering::Relaxed), equipped);
+        assert_eq!(
+            living.get_attribute_value(damage).to_bits(),
+            value.to_bits()
+        );
+
+        // Taking it off still removes them, each asked about once.
+        living.apply_equipment_attribute_modifiers(&[(
+            EquipmentSlot::MAIN_HAND,
+            ItemStack::EMPTY.clone(),
+        )]);
+        assert_eq!(asked.load(Ordering::Relaxed), 2 * equipped);
+        assert!(living.get_attribute_value(damage) < value);
+        server.shutdown().await;
+        Ok(())
+    }
+}

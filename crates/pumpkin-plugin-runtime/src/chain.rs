@@ -6,7 +6,7 @@ use std::{
     pin::pin,
     sync::{
         Arc, Mutex, OnceLock, PoisonError, Weak,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -406,6 +406,8 @@ pub struct ReentryState {
     next_scope_id: AtomicU64,
     active_contexts: Mutex<Vec<(u64, ReentryContext)>>,
     groups: Mutex<TaskGroups>,
+    /// Imports holding this Store's driver thread, see [`BlockedStore`].
+    blocked: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -421,6 +423,7 @@ impl ReentryState {
             next_scope_id: AtomicU64::new(0),
             active_contexts: Mutex::new(Vec::new()),
             groups: Mutex::new(TaskGroups::default()),
+            blocked: AtomicUsize::new(0),
         }
     }
 
@@ -467,6 +470,13 @@ impl ReentryState {
             .any(|(_, active)| {
                 active.admission_id == context.admission_id && active.chain_id == context.chain_id
             })
+    }
+
+    /// Whether a guest call from the current chain could never start, as an import of the
+    /// chain holds this Store's driver until the call returns.
+    pub fn waits_for_current_chain(&self) -> bool {
+        self.blocked.load(Ordering::Acquire) > 0
+            && ReentryContext::current().is_some_and(|context| self.has_active_context(context))
     }
 
     fn remove_active_context(&self, id: u64) {
@@ -544,6 +554,26 @@ impl<'a> DriverReentryGuard<'a> {
 impl Drop for DriverReentryGuard<'_> {
     fn drop(&mut self) {
         DRIVER_REENTRY.with_borrow_mut(|current| mem::swap(current, self.0));
+    }
+}
+
+/// Marks a Store as unable to run guest calls until dropped, as one of its imports blocks the
+/// driver's thread on them.
+pub struct BlockedStore(Arc<ReentryState>);
+
+impl BlockedStore {
+    /// Call from a thread that blocks. `None` when it drives no Store.
+    #[must_use]
+    pub fn current() -> Option<Self> {
+        let state = DRIVER_REENTRY.with_borrow(Clone::clone)?;
+        state.blocked.fetch_add(1, Ordering::AcqRel);
+        Some(Self(state))
+    }
+}
+
+impl Drop for BlockedStore {
+    fn drop(&mut self) {
+        self.0.blocked.fetch_sub(1, Ordering::AcqRel);
     }
 }
 

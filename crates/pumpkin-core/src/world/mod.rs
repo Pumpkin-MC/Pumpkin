@@ -2942,7 +2942,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 3.402_823_5E38,
                         default_value: 0.1,
-                        name: "minecraft:movement".to_string(),
+                        name: "minecraft:movement".into(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -2952,7 +2952,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 3.402_823_5E38,
                         default_value: 0.02,
-                        name: "minecraft:underwater_movement".to_string(),
+                        name: "minecraft:underwater_movement".into(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -2962,7 +2962,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 1.0,
                         default_value: 0.08,
-                        name: "minecraft:gravity".to_string(),
+                        name: "minecraft:gravity".into(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -2972,7 +2972,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 400.0,
                         default_value: 400.0,
-                        name: "minecraft:air".to_string(),
+                        name: "minecraft:air".into(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -2982,7 +2982,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 20.0,
                         default_value: 20.0,
-                        name: "minecraft:health".to_string(),
+                        name: "minecraft:health".into(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -2992,7 +2992,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 20.0,
                         default_value: 20.0,
-                        name: "minecraft:player.hunger".to_string(),
+                        name: "minecraft:player.hunger".into(),
                         modifiers: Vec::new(),
                     },
                 ],
@@ -3010,7 +3010,7 @@ impl World {
         self.send_player_equipment(&player);
         player
             .living_entity
-            .send_current_equipment_attribute_modifiers();
+            .apply_current_equipment_attribute_modifiers();
 
         // Broadcast metadata to Java players so they can correctly interact with the new player
         let skin_parts = player.config.load().skin_parts;
@@ -3442,7 +3442,7 @@ impl World {
         self.send_player_equipment(player);
         player
             .living_entity
-            .send_current_equipment_attribute_modifiers();
+            .apply_current_equipment_attribute_modifiers();
 
         if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
             && server.advanced_config.recipe.send_recipes
@@ -3532,6 +3532,8 @@ impl World {
         // it dropped its entity data; push it again or things like the second skin layer
         // stay hidden until the next change.
         player.get_entity().refresh_synced_data();
+        // It dropped the attributes as well.
+        player.living_entity.sync_all_attributes();
 
         chunker::update_position(player);
         // Update commands
@@ -3782,6 +3784,14 @@ impl World {
             return;
         }
 
+        // A respawned player starts like a new entity: only base values and no sprint. Done once
+        // the destination admits it, and before `PlayerRespawnEvent` so its listeners' modifiers
+        // survive.
+        if !alive {
+            player.living_entity.clear_attribute_modifiers();
+            player.living_entity.set_sprinting(false);
+        }
+
         // Notify plugins that the player has respawned (non-cancellable).
         if let Some(server) = self.server.upgrade() {
             server
@@ -3857,6 +3867,11 @@ impl World {
         player.get_entity().set_pos(position);
         player.get_entity().set_rotation(yaw, pitch);
         player.get_entity().last_pos.store(position);
+        if !alive {
+            player
+                .living_entity
+                .apply_current_equipment_attribute_modifiers();
+        }
         // Restore health last so pickups only resume at the respawn position.
         player.living_entity.reset_state();
 
@@ -3879,16 +3894,6 @@ impl World {
                 .repair_respawned_player(player, &target_world);
         }
 
-        player
-            .living_entity
-            .send_current_equipment_attribute_modifiers();
-        player
-            .living_entity
-            .apply_and_send_equipment_attribute_modifiers(&[(
-                pumpkin_data::data_component_impl::EquipmentSlot::MAIN_HAND,
-                player.inventory.held_item(),
-            )]);
-
         // Load chunks and send world info FIRST (before teleport packet)
         target_world.send_world_info(player);
         if !target_world.send_center_chunk(player).await {
@@ -3899,6 +3904,8 @@ impl World {
         player.request_teleport(position, yaw, pitch);
 
         target_world.refresh_java_player_for_bedrock(player).await;
+        // Bedrock viewers re-created the actor above, after the respawn's own resync.
+        player.living_entity.sync_all_attributes();
     }
 
     // NOTE: This function doesn't actually await on anything, it just spawns two tokio tasks

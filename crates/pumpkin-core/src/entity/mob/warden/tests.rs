@@ -1,5 +1,6 @@
 use super::*;
 use crate::entity::{ai::test_support, passive::cow::CowEntity};
+use crate::plugin::api::events::entity::entity_attribute_change::AttributeCause;
 use crate::test_support::{TestServer, TestWorld};
 use crate::{
     plugin::{
@@ -783,6 +784,7 @@ impl EventRwHandler<EntityDamageEvent> for ResistOnHit {
                 living.set_attribute_base(
                     &pumpkin_data::attributes::Attributes::KNOCKBACK_RESISTANCE,
                     0.5,
+                    AttributeCause::Plugin,
                 );
             }
         })
@@ -819,7 +821,7 @@ async fn check_sonic_boom(move_target: bool) -> TestResult {
     let body = warden(&world);
     let target = cow(&world, 8.0);
     let living = target.get_living_entity().ok_or("cow must be alive")?;
-    living.set_attribute_base(&Attributes::MAX_HEALTH, 30.0);
+    living.set_attribute_base(&Attributes::MAX_HEALTH, 30.0, AttributeCause::Unknown);
     living.set_health(30.0);
     if move_target {
         server.plugin_manager.register_blocking(

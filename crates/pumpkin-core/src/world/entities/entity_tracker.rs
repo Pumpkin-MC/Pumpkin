@@ -382,7 +382,7 @@ impl TrackedEntity {
                     entity.last_sent_pitch.store(pitch, Relaxed);
                 }
                 entity.last_sent_pos.store(self.entity.tracking_position());
-                entity.send_dirty_entity_data();
+                self.send_dirty_data(entity);
                 self.was_riding.store(true, Relaxed);
             } else if let Some(steps) = self.entity.minecart_lerp_steps() {
                 self.send_minecart_steps(entity, steps, tick, rot_changed, world);
@@ -397,7 +397,7 @@ impl TrackedEntity {
                 if let Some(sync) = sync {
                     self.send_move(entity, sync, yaw, pitch, world);
                 }
-                entity.send_dirty_entity_data();
+                self.send_dirty_data(entity);
                 if let Some(sync) = sync {
                     if sync.sends_position() {
                         entity.last_sent_pos.store(pos);
@@ -487,7 +487,7 @@ impl TrackedEntity {
         rot_changed: bool,
         world: &World,
     ) {
-        entity.send_dirty_entity_data();
+        self.send_dirty_data(entity);
         let pos = entity.pos.load();
         let steps = std::mem::take(&mut *steps.lock().unwrap_or_else(PoisonError::into_inner));
         let id = VarInt(self.entity_id);
@@ -867,6 +867,14 @@ impl TrackedEntity {
                 effective_range,
                 chunk_changed,
             );
+        }
+    }
+
+    /// Vanilla `sendDirtyEntityData`: changed entity data, then changed attributes.
+    fn send_dirty_data(&self, entity: &Entity) {
+        entity.send_dirty_entity_data();
+        if let Some(living) = self.entity.get_living_entity() {
+            living.send_dirty_attributes();
         }
     }
 
@@ -1826,6 +1834,18 @@ impl TrackedEntity {
         any
     }
 
+    /// Sends `packet` to the paired Bedrock viewers without holding the viewer lock while
+    /// packet observers run, each send checked against the viewer's current pairing. A warden
+    /// still waits for its queued spawn, like its other updates.
+    pub fn send_to_paired_bedrock_viewers<P: BClientPacket + Sync>(&self, packet: &P) {
+        let needs_spawn = self.entity.get_entity().entity_type == &EntityType::WARDEN;
+        for viewer in self.bedrock_viewers() {
+            if !needs_spawn || viewer.bedrock_spawn_queued.load(Ordering::Acquire) {
+                self.send_bedrock_viewer(&viewer, packet, || Some(()));
+            }
+        }
+    }
+
     pub fn send_to_tracking_players_editioned<J: ClientPacket + Sync, B: BClientPacket + Sync>(
         &self,
         je_packet: &J,
@@ -2160,8 +2180,8 @@ impl EntityTracker {
         tracked_entities.par_iter().for_each(|tracked| {
             if tracked.entity.get_player().is_none() {
                 tracked.send_changes(world);
-            } else if tracked.entity.get_entity().synched_data.is_dirty() {
-                tracked.entity.get_entity().send_dirty_entity_data();
+            } else {
+                tracked.send_dirty_data(tracked.entity.get_entity());
             }
         });
     }

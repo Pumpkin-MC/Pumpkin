@@ -2,9 +2,8 @@ use crate::{
     common::Hand,
     status_effect::{StatusEffectInstance, StatusEffectType},
 };
-use pumpkin_core::entity::{
-    EntityBase, attributes::send_attribute_updates_for_living, living::LivingEntity as CoreLiving,
-};
+use pumpkin_core::entity::{EntityBase, living::LivingEntity as CoreLiving};
+use pumpkin_core::plugin::api::events::entity::AttributeCause;
 use pumpkin_data::{
     data_component_impl::EquipmentSlot as InternalEquipmentSlot, entity::EntityPose,
 };
@@ -24,8 +23,10 @@ pub type TextComponent = pumpkin_util::text::TextComponent;
 
 #[api(import = "attributes")]
 pub type Attribute = crate::item_stack::Attribute;
+#[api(import = "attributes")]
+pub type ModifierOperation = pumpkin_core::entity::attributes::ModifierOperation;
 #[api(structural, import = "attributes")]
-pub type AttributeModifier = pumpkin_core::entity::attributes::Modifier;
+pub type AttributeModifier = crate::attribute_modifier::AttributeModifier;
 #[api(import = "damage-types")]
 pub type DamageType = pumpkin_data::damage::DamageType;
 
@@ -111,7 +112,7 @@ impl LivingEntityHandle {
 
     pub fn set_max_health(&self, max_health: f32) {
         if let Some(living) = self.0.get_living_entity() {
-            living.set_max_health(max_health);
+            living.set_max_health(max_health, AttributeCause::Plugin);
         }
     }
 
@@ -198,22 +199,27 @@ impl LivingEntityHandle {
 
     pub fn set_attribute_base(&self, attr: Attribute, value: f64) {
         if let Some(living) = self.0.get_living_entity() {
-            living.set_attribute_base(attr, value);
-            send_attribute_updates_for_living(living, vec![attr.clone()]);
+            living.set_attribute_base(attr, value, AttributeCause::Plugin);
         }
     }
 
     pub fn add_attribute_modifier(&self, attr: Attribute, modifier: AttributeModifier) {
         if let Some(living) = self.0.get_living_entity() {
-            living.update_attribute(attr, |inst| inst.add_or_replace_modifier(modifier));
-            send_attribute_updates_for_living(living, vec![attr.clone()]);
+            // Like before, an attribute the type lacks is created for it.
+            if !living.has_attribute(attr) {
+                living.set_attribute_base(
+                    attr,
+                    living.default_attribute_base(attr),
+                    AttributeCause::Plugin,
+                );
+            }
+            living.add_attribute_modifier(attr, modifier.into(), AttributeCause::Plugin);
         }
     }
 
     pub fn remove_attribute_modifier(&self, attr: Attribute, id: &str) {
         if let Some(living) = self.0.get_living_entity() {
-            living.update_attribute(attr, |inst| inst.remove_modifier(id));
-            send_attribute_updates_for_living(living, vec![attr.clone()]);
+            living.remove_attribute_modifier(attr, id, AttributeCause::Plugin);
         }
     }
 
@@ -225,7 +231,7 @@ impl LivingEntityHandle {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(inst) = map.get(&attr.id) {
-                return inst.modifiers.clone();
+                return inst.modifiers.iter().map(Into::into).collect();
             }
         }
         Vec::new()
@@ -233,20 +239,17 @@ impl LivingEntityHandle {
 
     pub fn reset_attribute(&self, attr: Attribute) {
         if let Some(living) = self.0.get_living_entity() {
-            {
-                let mut map = living
-                    .attributes
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                map.remove(&attr.id)
-            };
-            send_attribute_updates_for_living(living, vec![attr.clone()]);
+            living.reset_attribute(attr, AttributeCause::Plugin);
         }
     }
 
     pub fn reset_all_attributes(&self) {
         if let Some(living) = self.0.get_living_entity() {
+            // Ends active effects too, `clear-effects` does only that.
             living.reset_effects_and_attributes();
+            for attribute in pumpkin_data::attributes::Attributes::ALL {
+                living.reset_attribute(attribute, AttributeCause::Plugin);
+            }
         }
     }
 

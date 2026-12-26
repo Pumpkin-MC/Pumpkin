@@ -27,9 +27,9 @@ use super::experience_orb::ExperienceOrbEntity;
 use super::{Entity, EntityBase, GearDamage, NBTStorageInit};
 use crate::entity::NBTStorage;
 use crate::entity::ai::util::RandomExt;
-use crate::entity::attributes::Modifier;
-use crate::entity::attributes::ModifierOperation;
-use crate::entity::attributes::{AttributeInstance, apply_attributes, pack_attributes};
+use crate::entity::attributes::{
+    AttributeInstance, AttributeMap, Modifier, apply_attributes, pack_attributes,
+};
 use crate::entity::breath::DROWNING_INTERVAL;
 use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_after_resistance};
 use crate::entity::mob::neutral::find_by_uuid;
@@ -38,14 +38,12 @@ use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
 use crate::server::Server;
 use crate::world::loot::LootContextParameters;
 use crossbeam::atomic::AtomicCell;
-use pumpkin_data::AttributeModifierSlot;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::block_properties::{LadderLikeProperties, OakTrapdoorLikeProperties};
-use pumpkin_data::data_component_impl::Operation;
 use pumpkin_data::data_component_impl::food::{ConsumableImpl, ConsumeAnimation, ConsumeEffect};
 use pumpkin_data::data_component_impl::{
-    AttributeModifiersImpl, BlocksAttacksImpl, DeathProtectionImpl, EnchantmentsImpl,
-    EquipmentSlot, EquippableImpl, FoodImpl, UseRemainderImpl,
+    BlocksAttacksImpl, DeathProtectionImpl, EnchantmentsImpl, EquipmentSlot, EquippableImpl,
+    FoodImpl, UseRemainderImpl,
 };
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::{EntityPose, EntityStatus, EntityType};
@@ -69,7 +67,10 @@ use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 use rand::RngExt;
-use std::sync::RwLock;
+
+/// Attribute id and modifier id of each modifier an equipment slot added.
+pub(crate) type EquipmentModifierIds =
+    FxHashMap<EquipmentSlot, crate::entity::attributes::living::EquipmentSlotModifiers>;
 
 #[derive(Clone, Copy)]
 struct LastHurtByMob {
@@ -79,7 +80,7 @@ struct LastHurtByMob {
 
 pub type ActiveLocationEffects = FxHashMap<
     crate::enchantment::helper::ActiveLocationEffectKey,
-    &'static pumpkin_data::Enchantment,
+    crate::enchantment::helper::ActiveLocationEffect,
 >;
 
 /// Represents a living entity within the game world.
@@ -102,6 +103,12 @@ pub struct LivingEntity {
     pub health: AtomicCell<f32>,
     /// The current absorption (yellow hearts) on the entity.
     pub absorption: AtomicCell<f32>,
+    /// Absorption changed since the last Bedrock `minecraft:absorption` sync.
+    pub(crate) absorption_synced: AtomicBool,
+    /// Frozen ticks the powder snow slow was last asked for, so unchanged ticks skip it.
+    pub(crate) powder_snow_slow_ticks: AtomicI32,
+    /// Set while the entity reads its saved NBT: restoring attributes asks no plugin.
+    pub(crate) loading_nbt: AtomicBool,
     pub item_use_time: AtomicI32,
     pub item_in_use: std::sync::Mutex<Option<ItemStack>>,
     pub active_hand: std::sync::Mutex<Option<Hand>>,
@@ -171,10 +178,10 @@ pub struct LivingEntity {
     pub auto_spin_attack_item_stack: std::sync::Mutex<Option<(ItemStack, Option<EquipmentSlot>)>>,
 
     /// The attributes of the entity
-    pub attributes: RwLock<FxHashMap<u8, AttributeInstance>>,
+    pub attributes: AttributeMap,
     /// Modifier ids applied from the current item in each equipment slot.
     /// Used to remove them on unequip without the previous stack.
-    equipment_attribute_modifier_ids: std::sync::Mutex<FxHashMap<EquipmentSlot, Vec<(u8, String)>>>,
+    pub(crate) equipment_attribute_modifier_ids: std::sync::Mutex<EquipmentModifierIds>,
 }
 
 #[derive(Clone)]
@@ -526,7 +533,7 @@ impl LivingEntity {
                     }
                     m.insert(attr.id, AttributeInstance::new(*base));
                 }
-                std::sync::RwLock::new(m)
+                AttributeMap::new(m)
             },
             health: AtomicCell::new(max_health), // Initial health value from attributes
             entity,
@@ -537,6 +544,9 @@ impl LivingEntity {
             remove_stinger_time: AtomicI32::new(0),
             last_damage_taken: AtomicCell::new(0.0),
             absorption: AtomicCell::new(0.0),
+            absorption_synced: AtomicBool::new(false),
+            powder_snow_slow_ticks: AtomicI32::new(0),
+            loading_nbt: AtomicBool::new(false),
             death_time: AtomicU8::new(0),
             dead: AtomicBool::new(false),
             item_use_time: AtomicI32::new(0),
@@ -745,6 +755,15 @@ impl LivingEntity {
     }
 
     pub fn send_equipment_changes(&self, equipment: &[(EquipmentSlot, ItemStack)]) {
+        // A slot a listener changed meanwhile was already published with its newer stack.
+        let current = self.apply_equipment_attribute_modifiers(equipment);
+        let equipment: Vec<(EquipmentSlot, ItemStack)> = equipment
+            .iter()
+            .zip(current)
+            .filter(|(_, current)| *current)
+            .map(|(entry, _)| entry.clone())
+            .collect();
+        let equipment = equipment.as_slice();
         if equipment.is_empty() {
             return;
         }
@@ -769,7 +788,6 @@ impl LivingEntity {
         };
         let any_changed = changed.contains(&true);
         let nested = any_changed && self.refreshing_location_effects.swap(true, Relaxed);
-        self.apply_and_send_equipment_attribute_modifiers(equipment);
 
         let equipment_java: Vec<(i8, ItemStackSerializer)> = equipment
             .iter()
@@ -786,13 +804,6 @@ impl LivingEntity {
 
         let mut armor_changed = false;
         for (slot, stack) in equipment {
-            if *slot == EquipmentSlot::MAIN_HAND {
-                self.update_weapon_attributes(if stack.is_broken() {
-                    ItemStack::EMPTY
-                } else {
-                    stack
-                });
-            }
             if *slot == EquipmentSlot::MAIN_HAND || *slot == EquipmentSlot::OFF_HAND {
                 let window_id = if *slot == EquipmentSlot::OFF_HAND {
                     pumpkin_protocol::bedrock::server::inventory_transaction::WINDOW_ID_OFF_HAND
@@ -936,108 +947,6 @@ impl LivingEntity {
         }
     }
 
-    /// Applies the held item's attack attribute modifiers to this entity's
-    /// attribute map and sends the changed attributes to clients. Without this
-    /// the client never sees the reduced attack speed and does not show the
-    /// crosshair attack indicator.
-    fn update_weapon_attributes(&self, stack: &ItemStack) {
-        let component = stack.get_data_component::<AttributeModifiersImpl>();
-
-        // Single pass over the item's modifiers, split by attribute.
-        let mut speed_modifiers: Vec<Modifier> = Vec::new();
-        let mut damage_modifiers: Vec<Modifier> = Vec::new();
-        for modifier in component
-            .into_iter()
-            .flat_map(|c| c.attribute_modifiers.iter())
-        {
-            let target = if modifier.r#type == &Attributes::ATTACK_SPEED {
-                &mut speed_modifiers
-            } else if modifier.r#type == &Attributes::ATTACK_DAMAGE {
-                &mut damage_modifiers
-            } else {
-                continue;
-            };
-            target.push(Modifier {
-                id: modifier.id.to_string(),
-                amount: modifier.amount,
-                operation: match modifier.operation {
-                    Operation::AddValue => ModifierOperation::Add,
-                    Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
-                    Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
-                },
-            });
-        }
-
-        let mut changed: Vec<Attributes> = Vec::new();
-        {
-            let mut attributes = self
-                .attributes
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (attribute, modifiers) in [
-                (Attributes::ATTACK_SPEED, speed_modifiers),
-                (Attributes::ATTACK_DAMAGE, damage_modifiers),
-            ] {
-                let instance = attributes
-                    .entry(attribute.id)
-                    .or_insert_with(|| AttributeInstance::new(attribute.default_value));
-                if instance.modifiers == modifiers {
-                    continue;
-                }
-                instance.modifiers = modifiers;
-                instance.mark_dirty();
-                changed.push(attribute);
-            }
-        }
-        if !changed.is_empty() {
-            crate::entity::attributes::send_attribute_updates_for_living(self, changed);
-        }
-    }
-
-    /// Applies item `attribute_modifiers` for the given slots and notifies clients.
-    ///
-    /// The local HUD armor bar is driven by `minecraft:armor` / `minecraft:armor_toughness`
-    /// on `UPDATE_ATTRIBUTES`, not by `SET_EQUIPMENT`.
-    pub fn apply_and_send_equipment_attribute_modifiers(
-        &self,
-        equipment: &[(EquipmentSlot, ItemStack)],
-    ) {
-        let mut touched = Vec::new();
-        for (slot, stack) in equipment {
-            self.apply_equipment_slot_attribute_modifiers(slot, stack, &mut touched);
-        }
-        if !touched.is_empty() {
-            crate::entity::attributes::send_attribute_updates_for_living(self, touched);
-        }
-    }
-
-    /// Re-applies modifiers from every currently equipped stack without notifying clients.
-    pub fn apply_current_equipment_attribute_modifiers(&self) {
-        let equipment = self.snapshot_equipped_stacks();
-        let mut touched = Vec::new();
-        for (slot, stack) in &equipment {
-            self.apply_equipment_slot_attribute_modifiers(slot, stack, &mut touched);
-        }
-    }
-
-    /// Re-applies modifiers from every currently equipped stack and sends updates.
-    pub fn send_current_equipment_attribute_modifiers(&self) {
-        let mut equipment = self.snapshot_equipped_stacks();
-        for slot in self
-            .equipment_attribute_modifier_ids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-        {
-            if *slot != EquipmentSlot::MAIN_HAND
-                && equipment.iter().all(|(equipped, _)| equipped != slot)
-            {
-                equipment.push((slot.clone(), ItemStack::EMPTY.clone()));
-            }
-        }
-        self.apply_and_send_equipment_attribute_modifiers(&equipment);
-    }
-
     pub(crate) fn report_equipment_changes(&self, player: &crate::entity::player::Player) {
         let mut changed = Vec::new();
         let reported = self
@@ -1055,100 +964,6 @@ impl LivingEntity {
         );
         drop(reported);
         self.send_equipment_changes(&changed);
-    }
-
-    fn snapshot_equipped_stacks(&self) -> Vec<(EquipmentSlot, ItemStack)> {
-        let guard = self
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .equipment
-            .iter()
-            .map(|(slot, stack)| (slot.clone(), stack.clone()))
-            .collect()
-    }
-
-    fn apply_equipment_slot_attribute_modifiers(
-        &self,
-        slot: &EquipmentSlot,
-        stack: &ItemStack,
-        touched: &mut Vec<Attributes>,
-    ) {
-        let previous = {
-            let mut map = self
-                .equipment_attribute_modifier_ids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.remove(slot).unwrap_or_default()
-        };
-        for (attr_id, modifier_id) in previous {
-            if let Some(attr) = attributes_by_id(attr_id) {
-                self.update_attribute(attr, |inst| inst.remove_modifier(&modifier_id));
-                push_unique_attribute(touched, attr);
-            }
-        }
-
-        if stack.is_empty() || stack.is_broken() {
-            return;
-        }
-
-        let mut applied = Vec::new();
-        if let Some(modifiers) = stack.get_data_component::<AttributeModifiersImpl>() {
-            for item_mod in modifiers.attribute_modifiers.iter() {
-                if !attribute_modifier_slot_matches(&item_mod.slot, slot) {
-                    continue;
-                }
-                let operation = match item_mod.operation {
-                    Operation::AddValue => ModifierOperation::Add,
-                    Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
-                    Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
-                };
-                self.update_attribute(item_mod.r#type, |inst| {
-                    inst.add_or_replace_modifier(Modifier {
-                        id: item_mod.id.to_string(),
-                        amount: item_mod.amount,
-                        operation,
-                    });
-                });
-                applied.push((item_mod.r#type.id, item_mod.id.to_string()));
-                push_unique_attribute(touched, item_mod.r#type);
-            }
-        }
-
-        if let Some(enchantments) = stack.get_data_component::<EnchantmentsImpl>() {
-            for (enchantment, level) in enchantments.enchantment.iter() {
-                if !enchantment
-                    .slots
-                    .iter()
-                    .any(|modifier_slot| attribute_modifier_slot_matches(modifier_slot, slot))
-                {
-                    continue;
-                }
-                for effect in enchantment.effects.attributes {
-                    let modifier = crate::enchantment::EnchantmentHelper::attribute_modifier(
-                        effect.id,
-                        &effect.amount,
-                        &effect.operation,
-                        *level,
-                        slot,
-                    );
-                    applied.push((effect.attribute.id, modifier.id.clone()));
-                    self.update_attribute(effect.attribute, |inst| {
-                        inst.add_or_replace_modifier(modifier);
-                    });
-                    push_unique_attribute(touched, effect.attribute);
-                }
-            }
-        }
-
-        if !applied.is_empty() {
-            let mut map = self
-                .equipment_attribute_modifier_ids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.insert(slot.clone(), applied);
-        }
     }
 
     /// Vanilla `Mob.pickUpItem` steps shared by every mob: pickup event, `onItemPickup`, `take`,
@@ -1524,36 +1339,9 @@ impl LivingEntity {
             .set_synced_data(tracked_data::living_entity::DATA_HEALTH_ID, clamped);
     }
 
-    /// Returns the current maximum health for this entity
-    pub fn get_max_health(&self) -> f32 {
-        self.get_attribute_value(&Attributes::MAX_HEALTH) as f32
-    }
-
-    /// Sets the maximum health for this entity
-    pub fn set_max_health(&self, max_health: f32) {
-        // Update base attribute
-        self.set_attribute_base(&Attributes::MAX_HEALTH, max_health as f64);
-
-        // Broadcast the attribute change
-        crate::entity::attributes::send_attribute_updates_for_living(
-            self,
-            vec![Attributes::MAX_HEALTH],
-        );
-
-        // Clamp current health to new max if needed and send metadata update
-        let current_health = self.health.load();
-        if current_health > max_health {
-            self.set_health(max_health);
-        }
-    }
-
     /// Returns the current absorption amount for this entity (yellow hearts)
     pub fn get_absorption(&self) -> f32 {
         self.absorption.load()
-    }
-
-    pub fn get_max_absorption(&self) -> f32 {
-        self.get_attribute_value(&Attributes::MAX_ABSORPTION) as f32
     }
 
     /// Sets the current absorption amount for this entity (yellow hearts)
@@ -1561,74 +1349,16 @@ impl LivingEntity {
         // Must be at least 0
         let new_abs = new_abs.max(0.0);
 
-        // Set local state
-        self.absorption.store(new_abs);
-
-        // Broadcast attribute update for max_absorption so clients receive
-        // the updated absorption value via the attribute packet.
-        crate::entity::attributes::send_attribute_updates_for_living(
-            self,
-            vec![Attributes::MAX_ABSORPTION],
-        );
+        // Set local state; a changed amount, a clamp included, goes to Bedrock with the next
+        // attribute sync.
+        if self.absorption.swap(new_abs).to_bits() != new_abs.to_bits() {
+            self.absorption_synced.store(true, Relaxed);
+        }
 
         // Send absorption metadata for players (visual yellow hearts)
         if self.entity.entity_type == &EntityType::PLAYER {
             self.entity
                 .set_synced_data(tracked_data::player::DATA_PLAYER_ABSORPTION_ID, new_abs);
-        }
-    }
-
-    /// Convenience helper to mutate an attribute instance. Automatically inserts
-    /// a new instance populated from the registry base if needed.
-    pub fn update_attribute<F: FnOnce(&mut AttributeInstance)>(
-        &self,
-        attribute: &Attributes,
-        f: F,
-    ) {
-        let mut map = self
-            .attributes
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        let inst = map.entry(attribute.id).or_insert_with(|| {
-            let base = self
-                .entity
-                .entity_type
-                .attributes
-                .iter()
-                .find(|a| a.0.id == attribute.id)
-                .map_or_else(
-                    || {
-                        tracing::debug!(
-                            "Entity type {} has no base value for attribute {}; falling back to default {}",
-                            self.entity.entity_type.resource_name,
-                            attribute.name,
-                            attribute.default_value,
-                        );
-                        attribute.default_value
-                    },
-                    |a| a.1,
-                );
-            AttributeInstance::new(base)
-        });
-
-        f(inst);
-        inst.mark_dirty();
-    }
-
-    /// Vanilla `refreshDirtyAttributes`: reports every attribute modified since the last refresh.
-    fn refresh_dirty_attributes(&self, caller: &dyn EntityBase) {
-        let updated: Vec<u8> = self
-            .attributes
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter_mut()
-            .filter_map(|(id, instance)| std::mem::take(instance.updated.get_mut()).then_some(*id))
-            .collect();
-        if let Some(mob) = caller.get_mob() {
-            for attribute in updated {
-                mob.get_mob_entity().on_attribute_updated(attribute);
-            }
         }
     }
 
@@ -1686,39 +1416,6 @@ impl LivingEntity {
         (f64::from(ticks) * self.get_attribute_value(&Attributes::BURNING_TIME)).ceil() as u32
     }
 
-    /// Returns the computed value for `attribute` using the local instance, falling back
-    /// to `attribute.default_value` if no local instance exists.
-    pub fn get_attribute_value(&self, attribute: &Attributes) -> f64 {
-        let map = self
-            .attributes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.get(&attribute.id)
-            .map_or(attribute.default_value, |instance| {
-                instance.sanitized_value(attribute)
-            })
-    }
-
-    /// Returns the base attribute value for `attribute` for this entity's type.
-    pub fn get_attribute_base(&self, attribute: &Attributes) -> f64 {
-        // Check the local base value first (could be modified)
-        let map = self
-            .attributes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(instance) = map.get(&attribute.id) {
-            return instance.base_value;
-        }
-
-        // Fall back to registry base value if no local instance exists
-        self.entity
-            .entity_type
-            .attributes
-            .iter()
-            .find(|a| a.0.id == attribute.id)
-            .map_or(attribute.default_value, |a| a.1)
-    }
-
     /// Undead: healing hurts them, harming heals them.
     #[must_use]
     pub fn is_inverted_heal_and_harm(&self) -> bool {
@@ -1770,23 +1467,6 @@ impl LivingEntity {
             dyn_self.damage_with_context(&*dyn_self, scaled(6), damage_type, None, direct, owner);
         }
         true
-    }
-
-    /// Update or insert the base value for an attribute on this entity.
-    /// If the attribute doesn't exist locally yet, it will be inserted.
-    pub fn set_attribute_base(&self, attribute: &Attributes, new_base: f64) {
-        let mut map = self
-            .attributes
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(inst) = map.get_mut(&attribute.id) {
-            inst.base_value = new_base;
-            inst.mark_dirty();
-        } else {
-            let ai = AttributeInstance::new(new_base);
-            ai.mark_dirty();
-            map.insert(attribute.id, ai);
-        }
     }
 
     pub fn reset_effects_and_attributes(&self) {
@@ -1996,52 +1676,33 @@ impl LivingEntity {
     }
 
     fn refresh_effect(&self, effect: &Effect, added: bool) {
-        if !effect.effect_type.attribute_modifiers.is_empty() {
-            for m in effect.effect_type.attribute_modifiers {
-                let op = match m.operation {
-                    Operation::AddValue => ModifierOperation::Add,
-                    Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
-                    Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
-                };
-                let mod_inst = Modifier {
-                    id: m.id.to_string(),
+        for m in effect.effect_type.attribute_modifiers {
+            self.add_effect_modifier(
+                m.attribute,
+                Modifier {
+                    id: m.id.into(),
                     amount: m.base_value * (f64::from(effect.amplifier) + 1.),
-                    operation: op,
-                };
-                self.update_attribute(m.attribute, |inst| {
-                    inst.add_or_replace_permanent_modifier(mod_inst.clone());
-                });
-            }
-
-            let mut touched_attrs: Vec<pumpkin_data::attributes::Attributes> = Vec::new();
-            for m in effect.effect_type.attribute_modifiers {
-                if !touched_attrs.iter().any(|a| a.id == m.attribute.id) {
-                    touched_attrs.push(m.attribute.clone());
-                }
-            }
-            let touches_max_health = touched_attrs
-                .iter()
-                .any(|a| a.id == pumpkin_data::attributes::Attributes::MAX_HEALTH.id);
-            let touches_max_absorption = touched_attrs
-                .iter()
-                .any(|a| a.id == pumpkin_data::attributes::Attributes::MAX_ABSORPTION.id);
-            crate::entity::attributes::send_attribute_updates_for_living(self, touched_attrs);
-
-            if touches_max_health {
-                let max_health = self.get_max_health();
-                if self.health.load() > max_health {
-                    self.set_health(max_health);
-                }
-            }
-            if touches_max_absorption {
-                let max_absorption = self.get_max_absorption();
-                if self.absorption.load() > max_absorption {
-                    self.set_absorption(max_absorption);
-                }
-            }
+                    operation: m.operation,
+                },
+            );
+        }
+        if !added && !effect.effect_type.attribute_modifiers.is_empty() {
+            self.refresh_dirty_attributes_now();
         }
 
         self.send_effect_update(effect, added);
+    }
+
+    /// Vanilla `refreshDirtyAttributes` outside the tick: clamps health and absorption at once.
+    fn refresh_dirty_attributes_now(&self) {
+        if let Some(caller) = self
+            .entity
+            .world
+            .load()
+            .get_entity_by_id(self.entity.entity_id)
+        {
+            self.refresh_dirty_attributes(caller.as_ref());
+        }
     }
 
     /// `added` marks a newly added effect, which the client blends in.
@@ -2150,31 +1811,11 @@ impl LivingEntity {
             .load()
             .send_remove_mob_effect(&self.entity, effect_type);
 
-        // Remove attribute modifiers, if any
+        for m in effect_type.attribute_modifiers {
+            self.remove_effect_modifier(m.attribute, m.id);
+        }
         if !effect_type.attribute_modifiers.is_empty() {
-            let mut touched_attrs = Vec::new();
-
-            for m in effect_type.attribute_modifiers {
-                let id = m.id.to_string();
-
-                // Clean local server state
-                self.update_attribute(m.attribute, |inst| {
-                    inst.remove_modifier(&id);
-                });
-
-                // Track unique attributes for the packet update
-                if !touched_attrs
-                    .iter()
-                    .any(|a: &Attributes| a.id == m.attribute.id)
-                {
-                    touched_attrs.push(m.attribute.clone());
-                }
-            }
-
-            // Sync the clean state to the client
-            if !touched_attrs.is_empty() {
-                crate::entity::attributes::send_attribute_updates_for_living(self, touched_attrs);
-            }
+            self.refresh_dirty_attributes_now();
         }
 
         // If absorption effect removed, clear current absorption amount and notify clients
@@ -4652,31 +4293,6 @@ impl LivingEntity {
         }
     }
 
-    /// Calculates damage after armor reduction, mirroring vanilla `LivingEntity.getDamageAfterArmorAbsorb`.
-    pub fn get_damage_after_armor_absorb(
-        &self,
-        caller: &dyn EntityBase,
-        damage: f32,
-        damage_type: &DamageType,
-        source: Option<&dyn EntityBase>,
-    ) -> f32 {
-        if damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_ARMOR) {
-            return damage;
-        }
-
-        self.do_hurt_equipment(
-            *damage_type,
-            damage,
-            caller.hurt_gear_slots(GearDamage::Armor),
-        );
-        let armor = self.get_attribute_value(&Attributes::ARMOR).floor() as f32;
-        let toughness = self.get_attribute_value(&Attributes::ARMOR_TOUGHNESS) as f32;
-
-        let weapon = source_weapon_item(source);
-
-        CombatRules::get_damage_after_absorb(damage, armor, toughness, weapon.as_ref())
-    }
-
     /// Calculates damage after magic/resistance/enchantment reduction, mirroring vanilla `LivingEntity.getDamageAfterMagicAbsorb`.
     pub fn get_damage_after_magic_absorb(
         &self,
@@ -5583,28 +5199,7 @@ const LAST_HURT_BY_PLAYER_MEMORY_TIME: i32 = 100;
 /// Ticks of the hurt animation; the damage cooldown runs twice as long.
 const HURT_DURATION: i32 = 10;
 
-pub const SPEED_MODIFIER_SPRINTING_ID: &str = "minecraft:sprinting";
-pub const SPEED_MODIFIER_SPRINTING_AMOUNT: f64 = 0.300_000_011_920_928_96;
-
 impl LivingEntity {
-    pub fn set_sprinting(&self, is_sprinting: bool) {
-        self.entity.set_sprinting(is_sprinting);
-        self.update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
-            speed.remove_modifier(SPEED_MODIFIER_SPRINTING_ID);
-            if is_sprinting {
-                speed.add_or_replace_modifier(Modifier {
-                    id: SPEED_MODIFIER_SPRINTING_ID.to_string(),
-                    amount: SPEED_MODIFIER_SPRINTING_AMOUNT,
-                    operation: ModifierOperation::MultiplyTotal,
-                });
-            }
-        });
-        crate::entity::attributes::send_attribute_updates_for_living(
-            self,
-            vec![Attributes::MOVEMENT_SPEED],
-        );
-    }
-
     #[must_use]
     pub fn get_block_speed_factor(&self) -> f32 {
         let efficiency = self.get_attribute_value(&Attributes::MOVEMENT_EFFICIENCY) as f32;
@@ -6063,47 +5658,6 @@ fn random_teleport_coordinate(center: f64, diameter: f32, random: f64) -> f64 {
     center + (random - 0.5) * f64::from(diameter)
 }
 
-pub(crate) fn attributes_by_id(id: u8) -> Option<&'static Attributes> {
-    Attributes::ALL.iter().find(|attr| attr.id == id)
-}
-
-fn push_unique_attribute(touched: &mut Vec<Attributes>, attr: &Attributes) {
-    if !touched.iter().any(|existing| existing.id == attr.id) {
-        touched.push(attr.clone());
-    }
-}
-
-pub(crate) const fn attribute_modifier_slot_matches(
-    modifier_slot: &AttributeModifierSlot,
-    equipment_slot: &EquipmentSlot,
-) -> bool {
-    match modifier_slot {
-        AttributeModifierSlot::Any => true,
-        AttributeModifierSlot::MainHand => matches!(equipment_slot, EquipmentSlot::MainHand(_)),
-        AttributeModifierSlot::OffHand => matches!(equipment_slot, EquipmentSlot::OffHand(_)),
-        AttributeModifierSlot::Hand => {
-            matches!(
-                equipment_slot,
-                EquipmentSlot::MainHand(_) | EquipmentSlot::OffHand(_)
-            )
-        }
-        AttributeModifierSlot::Feet => matches!(equipment_slot, EquipmentSlot::Feet(_)),
-        AttributeModifierSlot::Legs => matches!(equipment_slot, EquipmentSlot::Legs(_)),
-        AttributeModifierSlot::Chest => matches!(equipment_slot, EquipmentSlot::Chest(_)),
-        AttributeModifierSlot::Head => matches!(equipment_slot, EquipmentSlot::Head(_)),
-        AttributeModifierSlot::Armor => matches!(
-            equipment_slot,
-            EquipmentSlot::Feet(_)
-                | EquipmentSlot::Legs(_)
-                | EquipmentSlot::Chest(_)
-                | EquipmentSlot::Head(_)
-                | EquipmentSlot::Body(_)
-        ),
-        AttributeModifierSlot::Body => matches!(equipment_slot, EquipmentSlot::Body(_)),
-        AttributeModifierSlot::Saddle => matches!(equipment_slot, EquipmentSlot::Saddle(_)),
-    }
-}
-
 pub const INFINITE_DURATION: i32 = -1;
 const EFFECT_RESEND_INTERVAL: i32 = 600;
 
@@ -6257,6 +5811,7 @@ pub fn source_weapon_item(source: Option<&dyn EntityBase>) -> Option<ItemStack> 
 
 #[cfg(test)]
 mod tests {
+    use crate::plugin::api::events::entity::AttributeCause;
     #[tokio::test]
     async fn mounted_shulker_scale_relocates_until_rider_position_is_restored()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -6274,10 +5829,7 @@ mod tests {
         let living = shulker.get_living_entity().ok_or("missing living entity")?;
         living.entity.set_pos(seat);
         living.entity.first_tick.store(false, Relaxed);
-        living.update_attribute(&Attributes::SCALE, |attribute| {
-            attribute.base_value = 2.0;
-            attribute.mark_dirty();
-        });
+        living.set_attribute_base(&Attributes::SCALE, 2.0, AttributeCause::Unknown);
         living.update_scale();
         assert!(living.entity.pos.load().y < seat.y);
         crate::entity::position_rider(vehicle.as_ref(), shulker.as_ref());
@@ -6287,10 +5839,7 @@ mod tests {
         assert_eq!(living.entity.entity_dimension.load().width, 2.0);
         assert_eq!(living.entity.bounding_box.load().max.y, restored.y + 2.0);
 
-        living.update_attribute(&Attributes::SCALE, |attribute| {
-            attribute.base_value = 10.0;
-            attribute.mark_dirty();
-        });
+        living.set_attribute_base(&Attributes::SCALE, 10.0, AttributeCause::Unknown);
         living.update_scale();
         assert_eq!(living.entity.entity_dimension.load().width, 3.0);
         assert_eq!(
@@ -6306,10 +5855,7 @@ mod tests {
         world.spawn_entity(cow.clone());
         let living = cow.get_living_entity().ok_or("missing living entity")?;
         living.entity.first_tick.store(false, Relaxed);
-        living.update_attribute(&Attributes::SCALE, |attribute| {
-            attribute.base_value = 2.0;
-            attribute.mark_dirty();
-        });
+        living.set_attribute_base(&Attributes::SCALE, 2.0, AttributeCause::Unknown);
         living.update_scale();
         assert!(living.entity.pos.load().y < 64.0);
         world.level.shutdown().await;
@@ -6661,10 +6207,22 @@ mod ai_step_tests {
                 .create_path(living, Vector3::new(8.0, 64.0, 0.0), 0)
                 .is_some_and(|path| path.can_reach())
         };
-        living.set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0);
+        living.set_attribute_base(
+            &Attributes::FOLLOW_RANGE,
+            0.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         let initial = reaches_target();
-        living.set_attribute_base(&Attributes::FOLLOW_RANGE, 16.0);
-        living.set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0);
+        living.set_attribute_base(
+            &Attributes::FOLLOW_RANGE,
+            16.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
+        living.set_attribute_base(
+            &Attributes::FOLLOW_RANGE,
+            0.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.refresh_dirty_attributes(&mob);
         let updated = reaches_target();
         world.level.shutdown().await;
@@ -6955,7 +6513,11 @@ mod ai_step_tests {
         let world = world(&folder);
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
-        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 0.4);
+        living.set_attribute_base(
+            &Attributes::MOVEMENT_SPEED,
+            0.4,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.entity.on_ground.store(true, Ordering::Relaxed);
         living.entity.set_has_no_gravity(true);
         living.movement_input.store(Vector3::new(0.3, 0.25, 0.0));
@@ -6988,7 +6550,11 @@ mod ai_step_tests {
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
         living.entity.set_pos(Vector3::new(0.5, 64.0, 0.5));
-        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 1.0);
+        living.set_attribute_base(
+            &Attributes::MOVEMENT_SPEED,
+            1.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.movement_input.store(Vector3::new(0.0, 0.25, 0.0));
         let flags = BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE;
         world.set_block_state(
@@ -7020,7 +6586,11 @@ mod ai_step_tests {
         let world = world(&folder);
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
-        living.set_attribute_base(&Attributes::FLYING_SPEED, 0.8);
+        living.set_attribute_base(
+            &Attributes::FLYING_SPEED,
+            0.8,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.movement_input.store(Vector3::new(0.3, 0.25, 0.0));
         let mut control = FlyingMoveControl::new(20, true);
         control.set_wanted_position(0.0, 65.0, 8.0, 0.5);
@@ -7047,7 +6617,11 @@ mod ai_step_tests {
             &EntityType::DOLPHIN,
         ));
         let living = &dolphin.mob_entity.living_entity;
-        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 0.4);
+        living.set_attribute_base(
+            &Attributes::MOVEMENT_SPEED,
+            0.4,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.entity.touching_water.store(true, Ordering::Relaxed);
         {
             let mut navigator = dolphin
@@ -7108,7 +6682,11 @@ mod ai_step_tests {
         let world = world(&folder);
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
-        living.set_attribute_base(&Attributes::AIR_DRAG_MODIFIER, 0.0);
+        living.set_attribute_base(
+            &Attributes::AIR_DRAG_MODIFIER,
+            0.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.entity.set_has_no_gravity(true);
         living.entity.velocity.store(Vector3::new(1.0, 1.0, 1.0));
         living.travel_in_air(&mob);
@@ -7316,7 +6894,11 @@ mod player_wall_tests {
         assert_eq!(living.entity.pos.load(), position);
 
         // Bounciness 0.5 sends half of it back, sneaking suppresses that
-        living.set_attribute_base(&Attributes::BOUNCINESS, 0.5);
+        living.set_attribute_base(
+            &Attributes::BOUNCINESS,
+            0.5,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.entity.velocity.store(Vector3::new(0.5, 0.0, 0.0));
         living.make_move(&living);
         assert_eq!(living.entity.velocity.load().x, -0.25);
@@ -7666,6 +7248,56 @@ mod equipment_enchantment_tests {
         player.set_sprinting(true);
         player.attack(&target);
         assert!(!player.get_entity().is_sprinting());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn swapping_the_held_tool_by_slot_click_drops_its_mining_efficiency() -> TestResult {
+        use pumpkin_protocol::codec::item_stack_seralizer::OptionalItemStackHash;
+        use pumpkin_protocol::java::server::play::{SClickSlot, SlotActionType};
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "ToolSwapTest")?;
+        let mining = || {
+            player
+                .living_entity
+                .get_attribute_value(&Attributes::MINING_EFFICIENCY)
+        };
+
+        let mut enchanted = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
+        enchanted.enchant(&Enchantment::EFFICIENCY, 3);
+        let selected = player.inventory.get_selected_slot();
+        player.inventory.set_stack(usize::from(selected), enchanted);
+        player
+            .inventory
+            .set_stack(9, ItemStack::new(1, &Item::DIAMOND_PICKAXE));
+        player.tick(&server);
+        assert!((mining() - 10.0).abs() < 1.0e-6);
+
+        // Swaps the plain pickaxe from the inventory with the held one.
+        player.on_slot_click(
+            SClickSlot {
+                sync_id: 0.into(),
+                revision: 0.into(),
+                slot: 9,
+                button: selected as i8,
+                mode: SlotActionType::Swap,
+                length_of_array: 0.into(),
+                array_of_changed_slots: Vec::new(),
+                carried_item: OptionalItemStackHash(None),
+            },
+            &server,
+        );
+        assert_eq!(
+            player
+                .inventory
+                .held_item()
+                .get_enchantment_level(&Enchantment::EFFICIENCY),
+            0
+        );
+        player.tick(&server);
+        assert!(mining().abs() < 1.0e-6);
         Ok(())
     }
 

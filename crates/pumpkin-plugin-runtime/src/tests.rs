@@ -1,7 +1,7 @@
 use std::{
     ops::Deref,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
@@ -23,8 +23,8 @@ use wasmtime::{
 };
 
 use super::{
-    DriverError, DriverState, LegacyStore, LegacySyncReentry, MAX_SYNC_REENTRY_DEPTH,
-    RuntimeSpawner, SpawnError, SpawnFuture,
+    BlockedStore, DriverError, DriverState, LegacyStore, LegacySyncReentry, MAX_SYNC_REENTRY_DEPTH,
+    RuntimeSpawner, SpawnError, SpawnFuture, StoreBlockedError,
     chain::{ReentryContext, RootAdmission, before_root_release, scope},
 };
 
@@ -853,6 +853,81 @@ async fn sync_host_import_into_another_store_joins_the_chain() {
             .shutdown(|_| Box::pin(async move { Ok(()) }))
             .await
             .expect("shut down test store");
+    }
+}
+
+type RunExport = wasmtime::component::TypedFunc<(), ()>;
+
+/// A guest whose synchronous `run` import calls the `run` export in `target`. Errors it gets
+/// back go to `errors`, like a failed event handler the host skips.
+async fn sync_import_running(
+    policy: &LegacySyncReentry,
+    target: Arc<OnceLock<(TestStore, RunExport)>>,
+    errors: Arc<Mutex<Vec<bool>>>,
+) -> (TestStore, RunExport) {
+    let engine = test_engine();
+    let component = Component::new(&engine, host_call_component(false)).expect("test component");
+    let mut linker = Linker::<TestHostState>::new(&engine);
+    linker
+        .root()
+        .func_wrap("host", move |_store, ()| {
+            let (target, run) = target.get().expect("target store").clone();
+            let runtime = tokio::runtime::Handle::current();
+            // Bounded so a regression fails instead of hanging the runtime.
+            let _blocked = BlockedStore::current();
+            let result = tokio::task::block_in_place(|| {
+                runtime.block_on(timeout(
+                    Duration::from_secs(1),
+                    target.call_guest(move |mut context| {
+                        Box::pin(async move { context.call(run, ()).await })
+                    }),
+                ))
+            });
+            if let Err(error) = result.unwrap_or_else(|_| Err(wasmtime::Error::msg("timed out"))) {
+                errors
+                    .lock()
+                    .expect("errors lock")
+                    .push(error.is::<StoreBlockedError>());
+            }
+            Ok(())
+        })
+        .expect("link host function");
+    let mut store = Store::new(&engine, TestHostState);
+    let instance = linker
+        .instantiate_async(&mut store, &component)
+        .await
+        .expect("instantiate test component");
+    let run = instance
+        .get_typed_func::<(), ()>(&mut store, "run")
+        .expect("run export");
+    (legacy_store(store, policy).await, run)
+}
+
+/// A blocking import holds its Store's driver, so an event that comes back to that Store,
+/// directly or through another plugin, must fail instead of waiting forever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blocking_import_back_into_its_own_store_is_refused() {
+    for through_another in [false, true] {
+        let policy = LegacySyncReentry::new();
+        let errors = Arc::new(Mutex::new(Vec::new()));
+        let (first_target, second_target) = (Arc::default(), Arc::default());
+        let first =
+            sync_import_running(&policy, Arc::clone(&first_target), Arc::clone(&errors)).await;
+        let second =
+            sync_import_running(&policy, Arc::clone(&second_target), Arc::clone(&errors)).await;
+        let target = if through_another { &second } else { &first };
+        assert!(first_target.set(target.clone()).is_ok());
+        assert!(second_target.set(first.clone()).is_ok());
+
+        // Twice, as the refusal must not leave the Store marked as blocked.
+        for calls in 1..=2 {
+            let (driver, run) = first.clone();
+            driver
+                .call_guest(move |mut context| Box::pin(async move { context.call(run, ()).await }))
+                .await
+                .expect("the outer call still finishes");
+            assert_eq!(*errors.lock().expect("errors lock"), vec![true; calls]);
+        }
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::{
     Arc,
     atomic::{AtomicI32, Ordering},
@@ -180,11 +181,19 @@ crate::impl_abstract_horse!(HorseEntity, {
     fn randomize_attributes(&self) {
         let mut rng = self.get_random();
         let living = &self.mob_entity.living_entity;
-        living.set_max_health(generate_max_health(|bound| rng.random_range(0..bound)));
-        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, generate_speed(|| rng.random()));
+        living.set_max_health(
+            generate_max_health(|bound| rng.random_range(0..bound)),
+            AttributeCause::Mob(AttributeMobCause::Spawn),
+        );
+        living.set_attribute_base(
+            &Attributes::MOVEMENT_SPEED,
+            generate_speed(|| rng.random()),
+            AttributeCause::Mob(AttributeMobCause::Spawn),
+        );
         living.set_attribute_base(
             &Attributes::JUMP_STRENGTH,
             generate_jump_strength(|| rng.random()),
+            AttributeCause::Mob(AttributeMobCause::Spawn),
         );
     }
 });

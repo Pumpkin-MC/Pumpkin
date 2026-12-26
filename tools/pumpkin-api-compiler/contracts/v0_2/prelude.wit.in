@@ -3,6 +3,7 @@ interface event {
     use common.{block-pos, game-mode, hand, position, click-type};
     use item-stack.{item-stack};
     use enchantments.{enchantment};
+    use attributes.{attribute, modifier-operation};
     use damage-types.{damage-type};
     use screens.{screen};
     use player.{player, java-minecraft-version, bedrock-minecraft-version};
@@ -108,6 +109,49 @@ interface event {
         consumable-effect,
         dismount,
         exit-bed,
+        unknown,
+    }
+
+    /// What changes on an attribute.
+    enum attribute-action {
+        /// The base value changes.
+        set-base,
+        /// A modifier is added, or replaces one with the same id.
+        add-modifier,
+        /// A modifier is taken away.
+        remove-modifier,
+    }
+
+    /// An item the entity wears or holds.
+    enum attribute-item-cause {
+        /// An item put on or taken off.
+        equipment,
+        /// An enchantment, e.g. efficiency on the held tool.
+        enchantment,
+    }
+
+    /// The mob's own stats or behaviour.
+    enum attribute-mob-cause {
+        /// Behaviour, e.g. an angry enderman or a drinking witch.
+        behavior,
+        /// A foal inheriting its parents' stats.
+        breed,
+        /// Random stats or bonuses rolled when a mob spawns.
+        spawn,
+    }
+
+    /// Why an attribute changes, grouped by where it comes from.
+    variant attribute-cause {
+        item(attribute-item-cause),
+        mob(attribute-mob-cause),
+        command,
+        /// A status effect starting or ending.
+        effect,
+        plugin,
+        /// Starting or stopping to sprint.
+        sprint,
+        /// Freezing in powder snow.
+        freeze,
         unknown,
     }
 
