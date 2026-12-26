@@ -60,6 +60,24 @@ impl VaultConfig {
         }
     }
 
+    pub(super) fn is_valid_to_insert(&self, stack: &ItemStack) -> bool {
+        let key = &self.key_item;
+        if stack.item != key.item || stack.item_count < key.item_count {
+            return false;
+        }
+        // The item supplies the same defaults on both sides. Only patched IDs can differ.
+        key.patch.iter().chain(&stack.patch).all(|(id, _)| {
+            match (
+                key.get_data_component_by_id(*id),
+                stack.get_data_component_by_id(*id),
+            ) {
+                (Some(a), Some(b)) => a.equal(b),
+                (None, None) => true,
+                _ => false,
+            }
+        })
+    }
+
     pub(super) fn write_nbt(&self, nbt: &mut NbtCompound) {
         let mut config = NbtCompound::new();
         if self.loot_table != TRIAL_CHAMBERS_REWARD {
@@ -234,6 +252,27 @@ mod tests {
             VaultConfig::from_nbt(&nbt).key_item.item.id,
             Item::TRIAL_KEY.id
         );
+    }
+
+    #[test]
+    fn vault_key_compares_effective_components() {
+        use pumpkin_data::data_component_impl::MaxStackSizeImpl;
+
+        let mut components = NbtCompound::new();
+        components.put_int("minecraft:max_stack_size", 64);
+        let mut key = NbtCompound::new();
+        key.put_string("id", "minecraft:trial_key".into());
+        key.put_compound("components", components);
+        let mut config = NbtCompound::new();
+        config.put_compound("key_item", key);
+        let mut nbt = NbtCompound::new();
+        nbt.put_compound("config", config);
+        let config = VaultConfig::from_nbt(&nbt);
+        let mut held = ItemStack::new(1, &Item::TRIAL_KEY);
+        assert!(config.is_valid_to_insert(&held));
+        held.set_data_component(MaxStackSizeImpl { size: 16 });
+        assert!(!config.is_valid_to_insert(&held));
+        assert!(!VaultConfig::default().is_valid_to_insert(&held));
     }
 
     #[test]

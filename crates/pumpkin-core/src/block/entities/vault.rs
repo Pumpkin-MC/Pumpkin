@@ -67,7 +67,7 @@ impl BlockEntity for VaultBlockEntity {
         if now >= self.data().state_updating_resumes_at {
             let next = self.tick_and_get_next(world, props.vault_state, now);
             if next != props.vault_state {
-                self.set_vault_state(world, props, next);
+                self.set_vault_state(world, props, next, || {});
             }
         }
         if std::mem::take(&mut self.data().shared_dirty) {
@@ -145,9 +145,7 @@ impl VaultBlockEntity {
         let world = args.world;
         let now = world.get_world_age();
         let mut data = self.data();
-        let failure = if !args.item_stack.are_items_and_components_equal(key)
-            || args.item_stack.item_count < key.item_count
-        {
+        let failure = if !self.config.is_valid_to_insert(args.item_stack) {
             Some(Sound::BlockVaultInsertItemFail)
         } else if data.rewarded_players.contains(&args.player.gameprofile.id) {
             Some(Sound::BlockVaultRejectRewardedPlayer)
@@ -233,20 +231,23 @@ impl VaultBlockEntity {
         if !still_valid() {
             return;
         }
-        // Retain the item id at zero so hand sync treats a damageable key as transferred.
-        if player.gamemode.load() != GameMode::Creative {
-            stack.decrement(self.config.key_item.item_count);
+        let display_item = display.then(|| next.clone());
+        if !self.set_vault_state(world, props, VaultState::Unlocking, || {
+            // Retain the item id at zero so hand sync treats a damageable key as transferred.
+            if player.gamemode.load() != GameMode::Creative {
+                stack.decrement(self.config.key_item.item_count);
+            }
+            let mut data = self.data();
+            if let Some(item) = display_item {
+                data.set_display_item(item);
+            }
+            data.total_ejections_needed = event.items.len() as i32;
+            data.items_to_eject = event.items;
+            data.pause_until(now.wrapping_add(UNLOCKING_DELAY_TICKS));
+            data.add_to_rewarded_players(player.gameprofile.id);
+        }) {
+            return;
         }
-        let mut data = self.data();
-        if display {
-            data.set_display_item(next.clone());
-        }
-        data.total_ejections_needed = event.items.len() as i32;
-        data.items_to_eject = event.items;
-        data.pause_until(now.wrapping_add(UNLOCKING_DELAY_TICKS));
-        drop(data);
-        self.set_vault_state(world, props, VaultState::Unlocking);
-        self.data().add_to_rewarded_players(player.gameprofile.id);
         self.update_connected_players(world, self.config.deactivation_range);
     }
 
@@ -310,21 +311,35 @@ impl VaultBlockEntity {
         world: &Arc<World>,
         mut props: VaultLikeProperties,
         next: VaultState,
-    ) {
+        commit: impl FnOnce(),
+    ) -> bool {
         let expected = props.to_state_id(&Block::VAULT);
         let previous = props.vault_state;
         props.vault_state = next;
-        if !self.is_current(world)
-            || world
-                .set_block_state_if(
-                    &self.position,
-                    props.to_state_id(&Block::VAULT),
-                    BlockFlags::NOTIFY_ALL,
-                    |state| state == expected,
-                )
-                .is_none()
-        {
-            return;
+        let changed = world.set_block_state_if(
+            &self.position,
+            props.to_state_id(&Block::VAULT),
+            BlockFlags::NOTIFY_ALL,
+            |state| {
+                if state != expected {
+                    return false;
+                }
+                let Some(live) = world.block_entities.get(&self.position.chunk_position()) else {
+                    return false;
+                };
+                if !live
+                    .get(&self.position)
+                    .is_some_and(|entity| std::ptr::addr_eq(entity.as_ref(), self))
+                {
+                    return false;
+                }
+                // Commit under the block write lock, before neighbour callbacks or a save.
+                commit();
+                true
+            },
+        );
+        if changed.is_none() {
+            return false;
         }
         if previous == VaultState::Ejecting {
             self.play_sound(world, Sound::BlockVaultCloseShutter);
@@ -345,7 +360,7 @@ impl VaultBlockEntity {
                         || world.get_block_state_id(&self.position)
                             != props.to_state_id(&Block::VAULT)
                     {
-                        return;
+                        return true;
                     }
                 }
                 world.sync_world_event(
@@ -357,6 +372,7 @@ impl VaultBlockEntity {
             VaultState::Unlocking => self.play_sound(world, Sound::BlockVaultInsertItem),
             VaultState::Ejecting => self.play_sound(world, Sound::BlockVaultOpenShutter),
         }
+        true
     }
 
     fn display_next_item(&self, world: &Arc<World>) {
@@ -455,5 +471,52 @@ impl VaultData {
             1.0 - (self.items_to_eject.len() as f32 - 1.0)
                 / (self.total_ejections_needed as f32 - 1.0)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestWorld;
+    use pumpkin_world::chunk::ChunkData;
+
+    #[tokio::test]
+    async fn stale_vault_unlock_cannot_commit() -> Result<(), &'static str> {
+        let world = TestWorld::new();
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        let mut props = VaultLikeProperties::default(&Block::VAULT);
+        props.vault_state = VaultState::Active;
+        let active = props.to_state_id(&Block::VAULT);
+        world.set_block_state(&pos, active, BlockFlags::NOTIFY_ALL);
+        let entity = world.get_block_entity(&pos).ok_or("missing vault")?;
+        let vault = entity
+            .as_any()
+            .downcast_ref::<VaultBlockEntity>()
+            .ok_or("wrong entity")?;
+        let try_unlock = || {
+            let mut committed = false;
+            assert!(
+                !vault.set_vault_state(&world, props, VaultState::Unlocking, || committed = true)
+            );
+            assert!(!committed);
+        };
+
+        let mut edited = props;
+        edited.ominous = !props.ominous;
+        world.set_block_state(
+            &pos,
+            edited.to_state_id(&Block::VAULT),
+            BlockFlags::NOTIFY_ALL,
+        );
+        try_unlock();
+        world.set_block_state(&pos, active, BlockFlags::NOTIFY_ALL);
+        world.add_block_entity(Arc::new(VaultBlockEntity::new(pos)));
+        try_unlock();
+        assert_eq!(world.get_block_state_id(&pos), active);
+        Ok(())
     }
 }
