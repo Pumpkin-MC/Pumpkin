@@ -19219,6 +19219,12 @@ interface %world {
         spawn-item-with-uuid: async func(pos: position, item: item-stack, id: uuid, yaw: f32, pitch: f32) -> option<entity>;
         /// Spawns an experience orb entity with an explicit UUID, XP value, position, and rotation.
         spawn-experience-orb-with-uuid: async func(pos: position, amount: u32, id: uuid, yaw: f32, pitch: f32) -> option<entity>;
+        /// Reads all block states and block entity indices in a region.
+        /// The minimum corner is inclusive and the maximum corner is exclusive.
+        /// Returns an error if the bounds are invalid or any required chunk is unloaded.
+        /// Concurrent world changes may be reflected inconsistently across the region.
+        @since(version = 0.3.0)
+        get-region: async func(min: block-pos, max: block-pos) -> result<block-region, string>;
     }
 
     resource chunk {

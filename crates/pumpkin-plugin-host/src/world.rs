@@ -3,6 +3,7 @@ use crate::{
     common::{BlockPos, EntityPose, Position},
     uuid::Uuid,
     world_blocks::{Block, BlockFlags, BlockState, BoundingBox, to_block_state},
+    world_bulk::{self, BlockRegion},
     world_chunks::{GeneratorPhases, OverlayPhases},
 };
 use pumpkin_core::{
@@ -2303,5 +2304,14 @@ impl WorldHandle {
         );
         let entity: Entity = Arc::new(ExperienceOrbEntity::new(base, amount.min(i32::MAX as u32)));
         spawn_entity_with_rotation(&self.0, entity, yaw, pitch)
+    }
+
+    /// Reads all block states and block entity indices in a region.
+    /// The minimum corner is inclusive and the maximum corner is exclusive.
+    /// Returns an error if the bounds are invalid or any required chunk is unloaded.
+    /// Concurrent world changes may be reflected inconsistently across the region.
+    #[api(blocking, since = "0.3.0")]
+    pub fn get_region(&self, min: BlockPos, max: BlockPos) -> Result<BlockRegion, String> {
+        world_bulk::read_region(&self.0, min, max)
     }
 }
