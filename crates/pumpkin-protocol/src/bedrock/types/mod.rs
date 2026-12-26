@@ -109,6 +109,7 @@ pub mod text_packet_body;
 pub mod text_packet_type;
 pub mod title_type;
 pub mod transaction_data;
+pub mod transfer_player_ui_options;
 pub mod use_item_on_entity_transaction_data;
 pub mod use_item_transaction_data;
 
@@ -223,5 +224,6 @@ pub use text_packet_body::*;
 pub use text_packet_type::*;
 pub use title_type::*;
 pub use transaction_data::*;
+pub use transfer_player_ui_options::*;
 pub use use_item_on_entity_transaction_data::*;
 pub use use_item_transaction_data::*;

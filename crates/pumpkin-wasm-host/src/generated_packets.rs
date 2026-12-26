@@ -3579,6 +3579,8 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                 server_address: data.server_address.clone(),
                 server_port: data.server_port.try_into().unwrap(),
                 reload_world: data.reload_world.try_into().unwrap(),
+                gatherings_configuration: None,
+                server_transfer_settings: None,
             };
             let mut buf = Vec::new();
             pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
