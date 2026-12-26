@@ -19,7 +19,7 @@ use pumpkin_core::{
             advancement::{AdvancementAward, PlayerAdvancement},
         },
     },
-    net::ClientPlatform,
+    net::{ClientPlatform, java::play::attack::attack_target},
     plugin::{
         api::{
             events::{
@@ -2152,6 +2152,17 @@ impl Player {
     #[api(blocking)]
     pub fn kill(&self) {
         self.0.kill();
+    }
+
+    /// Attacks `target` with a melee hit, as a click on it would, without checking reach.
+    /// Spectators can't attack.
+    #[api(blocking, since = "0.3.0")]
+    pub fn attack(&self, ctx: &HostContext<'_>, target: &Entity) -> HostResult<()> {
+        let server = ctx.require_server()?;
+        if self.0.gamemode.load() != GameMode::Spectator {
+            attack_target(&self.0, target, server);
+        }
+        Ok(())
     }
 
     /// Gets the value of a statistic for this player in the given category and ID.
