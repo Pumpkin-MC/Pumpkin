@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_protocol::{ConnectionState, MAX_PACKET_DATA_SIZE, RawPacket};
-use pumpkin_util::version::{BedrockMinecraftVersion, JavaMinecraftVersion};
+use pumpkin_util::version::BedrockMinecraftVersion;
 use std::sync::Arc;
 
 use crate::entity::player::Player;
@@ -78,7 +78,8 @@ impl PacketSentEvent {
 #[event(writeback = "selective")]
 pub struct JavaConnectionPacketReceivedEvent {
     pub connection_id: u64,
-    pub version: JavaMinecraftVersion,
+    /// The client's raw network protocol version, 0 when the server does not know it.
+    pub protocol_version: u32,
     pub state: ConnectionState,
     #[event(writable)]
     pub packet_id: i32,
@@ -93,14 +94,14 @@ pub struct JavaConnectionPacketReceivedEvent {
 impl JavaConnectionPacketReceivedEvent {
     pub const fn new(
         connection_id: u64,
-        version: JavaMinecraftVersion,
+        protocol_version: u32,
         state: ConnectionState,
         packet_id: i32,
         payload: Bytes,
     ) -> Self {
         Self {
             connection_id,
-            version,
+            protocol_version,
             state,
             packet_id,
             payload,
@@ -117,7 +118,8 @@ impl JavaConnectionPacketReceivedEvent {
 #[event(writeback = "selective")]
 pub struct JavaConnectionPacketSentEvent {
     pub connection_id: u64,
-    pub version: JavaMinecraftVersion,
+    /// The client's raw network protocol version, 0 when the server does not know it.
+    pub protocol_version: u32,
     pub state: ConnectionState,
     #[event(writable)]
     pub packet_id: i32,
@@ -130,14 +132,14 @@ pub struct JavaConnectionPacketSentEvent {
 impl JavaConnectionPacketSentEvent {
     pub const fn new(
         connection_id: u64,
-        version: JavaMinecraftVersion,
+        protocol_version: u32,
         state: ConnectionState,
         packet_id: i32,
         payload: Bytes,
     ) -> Self {
         Self {
             connection_id,
-            version,
+            protocol_version,
             state,
             packet_id,
             payload,

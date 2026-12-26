@@ -359,13 +359,13 @@ macro_rules! sdk_exports {
     (types player) => {
         pub use $crate::host::player:: { PlayerWeather, ProjectileType, ClientGameEvent,
         KnownServerLink, ServerLinkLabel, ServerLink, PlayerAbilities, PlayerSkin,
-        SkinParts, BedrockAbility, BedrockStatusFlag, JavaMinecraftVersion,
-        BedrockMinecraftVersion, ChatError, ChatMode, JavaPlayerSettings,
-        BedrockDeviceOs, BedrockInputMode, BedrockUiProfile, BedrockGraphicsMode,
-        BedrockPlayerSettings, BedrockDisconnectReason, SocketTeardownPolicy,
-        JavaKickOptions, BedrockKickOptions, BanPlayerOptions, BanIpOptions,
-        JavaResourcePack, BedrockResourcePackEntry, BedrockResourcePacksInfo,
-        BedrockPlayer, JavaPlayer, Player };
+        SkinParts, BedrockAbility, BedrockStatusFlag, BedrockMinecraftVersion, ChatError,
+        ChatMode, JavaPlayerSettings, BedrockDeviceOs, BedrockInputMode,
+        BedrockUiProfile, BedrockGraphicsMode, BedrockPlayerSettings,
+        BedrockDisconnectReason, SocketTeardownPolicy, JavaKickOptions,
+        BedrockKickOptions, BanPlayerOptions, BanIpOptions, JavaResourcePack,
+        BedrockResourcePackEntry, BedrockResourcePacksInfo, BedrockPlayer, JavaPlayer,
+        Player };
     };
     (player) => {
         sdk_exports!(types player); pub use $crate::host::player:: { get_world_players };

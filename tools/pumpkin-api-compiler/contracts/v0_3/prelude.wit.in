@@ -5,7 +5,7 @@ interface event {
     use enchantments.{enchantment};
     use damage-types.{damage-type};
     use screens.{screen};
-    use player.{player, java-minecraft-version, bedrock-minecraft-version};
+    use player.{player, bedrock-minecraft-version};
     use text.{text-component};
     use %world.{%world, block-direction};
     use java-packets.{serverbound-packet as java-serverbound-packet, clientbound-packet as java-clientbound-packet};

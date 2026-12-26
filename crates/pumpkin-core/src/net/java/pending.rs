@@ -357,7 +357,7 @@ impl PendingConnection {
         let payload = packet_data.slice(packet_data.len() - reader.len()..);
         let mut event = JavaConnectionPacketSentEvent::new(
             self.id,
-            self.version.load(),
+            self.version.load().protocol_number(),
             self.connection_state.load(),
             packet_id.0,
             payload,
@@ -403,7 +403,7 @@ impl PendingConnection {
 
         let mut event = JavaConnectionPacketReceivedEvent::new(
             self.id,
-            self.version.load(),
+            self.version.load().protocol_number(),
             self.connection_state.load(),
             packet.id,
             packet.payload.clone(),

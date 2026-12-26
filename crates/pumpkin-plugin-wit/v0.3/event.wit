@@ -7,7 +7,7 @@ interface event {
     use item-stack.{item-stack};
     use java-dialogs.{dialog};
     use java-packets.{clientbound-packet as java-clientbound-packet, serverbound-packet as java-serverbound-packet};
-    use player.{bedrock-minecraft-version, java-minecraft-version, player};
+    use player.{bedrock-minecraft-version, player};
     use screens.{screen};
     use text.{text-component};
     use uuid.{uuid};
@@ -819,7 +819,8 @@ interface event {
     /// A Java packet from a client below `CURRENT_MC_VERSION` before play, in the client's format.
     record java-connection-packet-received-event {
         connection-id: u64,
-        version: java-minecraft-version,
+        /// The client's raw network protocol version, 0 when the server does not know it.
+        protocol-version: u32,
         state: java-connection-state,
         packet-id: s32,
         raw-payload: list<u8>,
@@ -833,7 +834,8 @@ interface event {
     /// The login encryption request and response are in the 26.3 format, which has the RSA fields.
     record java-connection-packet-sent-event {
         connection-id: u64,
-        version: java-minecraft-version,
+        /// The client's raw network protocol version, 0 when the server does not know it.
+        protocol-version: u32,
         state: java-connection-state,
         packet-id: s32,
         raw-payload: list<u8>,
