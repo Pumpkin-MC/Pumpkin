@@ -90,11 +90,7 @@
 //!   comes into block ticking range (vanilla `unpack`), so time spent unloaded or out of
 //!   range doesn't count. Ticks scheduled later count down from the start, as in vanilla.
 //! - Saved ticks outside the chunk are dropped (vanilla `filterTickListForChunk`).
-//! - Running, skipping or waiting on ticks does not mark the chunk dirty. Like vanilla
-//!   (`LevelChunkTicks` never calls `markUnsaved`), the ticks are only written when
-//!   something else marks the chunk unsaved, usually the block change a tick makes.
-//!   Persistent ticks (`schedule_persistent_block_tick`) are a Pumpkin addition that
-//!   marks the chunk dirty when scheduled.
+//! - Advancing a saved queue marks the chunk dirty so a reload cannot replay its updates.
 //!
 //! # Locks
 //! - Always lock in this order: a `loaded_chunks` shard, then `scheduled_chunks`, then
@@ -127,6 +123,7 @@ struct ChunkTickSchedulerInner<T> {
     /// Level tick of the last schedule or step, used to save delays. Under the same lock
     /// as the queue, so a save sees both from the same moment.
     now: i64,
+    snapshotted: bool,
 }
 
 impl<T: Copy> ChunkTickSchedulerInner<T> {
@@ -183,6 +180,9 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
             let Reverse(tick) = inner.queue.pop()?;
             inner.queued_ticks.remove(&(tick.position, tick.value));
             out.push(tick);
+            if inner.queued_ticks.is_empty() {
+                inner.snapshotted = false;
+            }
         }
         None
     }
@@ -218,6 +218,46 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
         }
     }
 
+    /// A cancelled callback keeps its original deadline, even if it was scheduled again.
+    pub(crate) fn restore_due(&self, tick: &OrderedTick<&'a T>) {
+        let mut inner = self.lock();
+        if !inner.queued_ticks.insert((tick.position, tick.value)) {
+            inner.queue.retain(|Reverse(other)| {
+                other.position != tick.position || other.value != tick.value
+            });
+            inner
+                .pending
+                .retain(|other| other.position != tick.position || other.value != tick.value);
+        }
+        inner.queue.push(Reverse(tick.clone()));
+    }
+
+    pub(crate) fn saved_and_pending(&self) -> bool {
+        let inner = self.lock();
+        inner.snapshotted && !inner.queued_ticks.is_empty()
+    }
+
+    pub(super) fn next_tick(&self) -> i64 {
+        self.lock().now.saturating_add(1)
+    }
+
+    /// Advances an isolated queue without a level clock.
+    #[must_use]
+    pub fn step_tick(&self) -> Vec<OrderedTick<&'a T>> {
+        let mut due = Vec::new();
+        self.append_due(&mut due);
+        due
+    }
+
+    pub(crate) fn append_due(&self, out: &mut Vec<OrderedTick<&'a T>>) -> (bool, bool) {
+        let now = self.next_tick();
+        let saved = self.saved_and_pending();
+        if self.due_head(now).is_some() {
+            self.drain_due(now, None, out);
+        }
+        (self.has_ticks(), saved)
+    }
+
     pub fn is_scheduled(&self, pos: BlockPos, value: &T) -> bool {
         self.lock().queued_ticks.contains(&(pos, value))
     }
@@ -250,7 +290,8 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
     /// ticks first, then the rest in schedule order.
     #[must_use]
     pub fn to_vec(&self) -> Vec<ScheduledTick<&'a T>> {
-        let inner = self.lock();
+        let mut inner = self.lock();
+        inner.snapshotted = !inner.queued_ticks.is_empty();
         let now = inner.now;
         let mut ticks: Vec<_> = inner.queue.iter().map(|Reverse(tick)| tick).collect();
         ticks.sort_unstable_by_key(|tick| tick.sub_tick_order);
@@ -273,14 +314,14 @@ impl<'a, T: std::hash::Hash + Eq + 'static> FromIterator<ScheduledTick<&'a T>>
     /// Loaded ticks stay pending until the level tick is known.
     fn from_iter<I: IntoIterator<Item = ScheduledTick<&'a T>>>(iter: I) -> Self {
         let scheduler = Self::default();
-        {
-            let mut inner = scheduler.lock();
-            for tick in iter {
-                if inner.queued_ticks.insert((tick.position, tick.value)) {
-                    inner.pending.push(tick);
-                }
+        let mut inner = scheduler.lock();
+        for tick in iter {
+            if inner.queued_ticks.insert((tick.position, tick.value)) {
+                inner.pending.push(tick);
             }
         }
+        inner.snapshotted = !inner.pending.is_empty();
+        drop(inner);
         scheduler
     }
 }
@@ -293,6 +334,7 @@ impl<T> Default for ChunkTickScheduler<T> {
                 queued_ticks: FxHashSet::default(),
                 pending: Vec::new(),
                 now: 0,
+                snapshotted: false,
             }),
         }
     }
@@ -335,6 +377,18 @@ mod tests {
         scheduler.schedule_tick(&high, 10, 9);
         assert!(step(&scheduler, 11).is_empty());
         assert_eq!(step(&scheduler, 12), vec![3, 2, 1]);
+        assert!(!scheduler.has_ticks());
+    }
+
+    #[test]
+    fn cancelled_due_tick_precedes_a_later_duplicate() {
+        let scheduler = ChunkTickScheduler::default();
+        scheduler.schedule_tick(&tick(1, 2, &A), 10, 1);
+        let mut due = Vec::new();
+        scheduler.drain_due(12, None, &mut due);
+        scheduler.schedule_tick(&tick(1, 8, &A), 12, 2);
+        scheduler.restore_due(&due[0]);
+        assert_eq!(step(&scheduler, 13), [1]);
         assert!(!scheduler.has_ticks());
     }
 
