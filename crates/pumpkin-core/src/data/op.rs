@@ -13,6 +13,24 @@ pub struct OperatorConfig {
 }
 
 impl OperatorConfig {
+    pub(crate) fn set_entry(&mut self, entry: op::Op) -> bool {
+        if let Some(old) = self.ops.iter_mut().find(|old| old.uuid == entry.uuid) {
+            if *old == entry {
+                return false;
+            }
+            *old = entry;
+        } else {
+            self.ops.push(entry);
+        }
+        true
+    }
+
+    pub(crate) fn remove_entry(&mut self, uuid: Uuid) -> bool {
+        let before = self.ops.len();
+        self.ops.retain(|entry| entry.uuid != uuid);
+        self.ops.len() != before
+    }
+
     #[must_use]
     pub fn get_entry(&self, uuid: &Uuid) -> Option<&op::Op> {
         self.ops.iter().find(|entry| entry.uuid.eq(uuid))

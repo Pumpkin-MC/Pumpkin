@@ -1,9 +1,10 @@
+use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
-use pumpkin_util::text::TextComponent;
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command};
 use crate::command::argument_types::game_profile::GameProfileArgumentType;
+use crate::command::commands::op::change_operators;
 use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
@@ -16,8 +17,8 @@ const DESCRIPTION: &str = "Revokes operator status from a player.";
 const PERMISSION: &str = "minecraft:command.deop";
 
 const ERROR_DEOP_FAILED: CommandErrorType<0> = CommandErrorType::new(
-    pumpkin_data::translation::java::COMMANDS_DEOP_FAILED,
-    pumpkin_data::translation::bedrock::COMMANDS_DEOP_FAILED,
+    translation::java::COMMANDS_DEOP_FAILED,
+    translation::bedrock::COMMANDS_DEOP_FAILED,
 );
 
 struct DeopExecutor;
@@ -26,39 +27,13 @@ impl CommandExecutor for DeopExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let targets = GameProfileArgumentType::get(context, "targets")?;
         let server = context.source.server();
-        let mut config = server.data.operator_config.write().unwrap();
-
-        let mut succeeded_deops: i32 = 0;
-        for profile in &targets {
-            if let Some(op_index) = config.ops.iter().position(|o| o.uuid == profile.id) {
-                config.ops.remove(op_index);
-                succeeded_deops += 1;
-
-                if let Some(player) = server.get_player_by_uuid(profile.id)
-                    && let Some(server_arc) = player.world().server.upgrade()
-                {
-                    player.set_permission_lvl(&server_arc, PermissionLvl::Zero);
-                }
-
-                let msg = TextComponent::translate_cross(
-                    pumpkin_data::translation::java::COMMANDS_DEOP_SUCCESS,
-                    pumpkin_data::translation::bedrock::COMMANDS_DEOP_SUCCESS,
-                    [TextComponent::text(profile.name.clone())],
-                );
-                context.source.send_feedback(msg, true);
-            }
+        let changed = change_operators(&context.source, targets, None);
+        if changed == 0 {
+            return Err(ERROR_DEOP_FAILED.create_without_context());
         }
-
-        if succeeded_deops == 0 {
-            Err(ERROR_DEOP_FAILED.create_without_context())
-        } else {
-            config.save();
-            drop(config);
-
-            crate::command::commands::whitelist::kick_non_whitelisted_players(server);
-
-            Ok(succeeded_deops)
-        }
+        server.data.operator_config.write().unwrap().save();
+        super::whitelist::kick_non_whitelisted_players(server);
+        Ok(changed)
     }
 }
 

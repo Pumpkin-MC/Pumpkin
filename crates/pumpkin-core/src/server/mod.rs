@@ -71,6 +71,7 @@ mod connection_cache;
 pub(crate) mod debug_profiler;
 pub mod enchantment;
 mod key_store;
+mod operators;
 pub mod perf_profiler;
 pub mod recipe;
 pub mod scheduler;

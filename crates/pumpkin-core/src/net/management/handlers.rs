@@ -1,9 +1,11 @@
 use std::{
+    collections::HashSet,
     net::IpAddr,
     str::FromStr,
     sync::{Arc, LazyLock, atomic::Ordering},
 };
 
+use indexmap::IndexMap;
 use pumpkin_config::{op::Op, whitelist::WhitelistEntry};
 use pumpkin_data::{
     game_rules::{GameRule, GameRuleValue},
@@ -21,6 +23,7 @@ use crate::{
     data::{
         SaveJSONConfiguration,
         banlist_serializer::{BannedIpEntry, BannedPlayerEntry},
+        op::OperatorConfig,
     },
     net::{DisconnectReason, GameProfile},
     server::Server,
@@ -639,144 +642,27 @@ async fn execute_method(
             Ok(serde_json::to_value(get_operators(server)).unwrap_or(Value::Null))
         }
         "minecraft:operators/add" => {
-            let add_ops: Vec<OperatorDto> = parse_param(params, "add")?;
-            {
-                let mut op_guard = server
-                    .data
-                    .operator_config
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                for op in &add_ops {
-                    let uuid = op.player.id.unwrap_or_else(Uuid::new_v4);
-                    let name = op.player.name.clone().unwrap_or_default();
-                    let level = op
-                        .permission_level
-                        .map_or(PermissionLvl::Four, u8_to_permission_lvl);
-                    let bypass = op.bypasses_player_limit.unwrap_or(false);
-                    op_guard.ops.retain(|o| o.uuid != uuid);
-                    op_guard.ops.push(Op::new(uuid, name, level, bypass));
-                    server.management_hub.broadcast_player_oped(op);
-
-                    for player in server.get_all_players() {
-                        if player.gameprofile.id == uuid {
-                            player.permission_lvl.store(level);
-                        }
-                    }
-                }
-                op_guard.save();
-            };
-            Ok(serde_json::to_value(get_operators(server)).unwrap_or(Value::Null))
+            let entries = operator_entries(server, parse_param(params, "add")?)?;
+            Ok(update_operators(server, OperatorUpdate::Add(entries)))
         }
         "minecraft:operators/remove" => {
-            let to_remove: Vec<PlayerDto> = parse_param(params, "remove")?;
-            {
-                let mut op_guard = server
-                    .data
-                    .operator_config
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                for p in &to_remove {
-                    if let Some(pos) = op_guard.ops.iter().position(|o| {
-                        p.id.is_some_and(|id| o.uuid == id)
-                            || p.name.as_ref().is_some_and(|name| &o.name == name)
-                    }) {
-                        let removed = op_guard.ops.remove(pos);
-                        let dto = OperatorDto {
-                            player: PlayerDto::new(Some(removed.uuid), Some(removed.name)),
-                            permission_level: Some(removed.level as u8),
-                            bypasses_player_limit: Some(removed.bypasses_player_limit),
-                        };
-                        server.management_hub.broadcast_player_deoped(&dto);
-
-                        for player in server.get_all_players() {
-                            if player.gameprofile.id == removed.uuid {
-                                player.permission_lvl.store(PermissionLvl::Zero);
-                            }
-                        }
-                    }
-                }
-                op_guard.save();
-            };
-            Ok(serde_json::to_value(get_operators(server)).unwrap_or(Value::Null))
+            let targets: Vec<PlayerDto> = parse_param(params, "remove")?;
+            let ids = targets
+                .iter()
+                .filter_map(|p| operator_id(server, p))
+                .collect();
+            Ok(update_operators(server, OperatorUpdate::Remove(ids)))
         }
         "minecraft:operators/clear" => {
             check_no_params(params)?;
-            {
-                let mut op_guard = server
-                    .data
-                    .operator_config
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                for removed in op_guard.ops.drain(..) {
-                    let dto = OperatorDto {
-                        player: PlayerDto::new(Some(removed.uuid), Some(removed.name)),
-                        permission_level: Some(removed.level as u8),
-                        bypasses_player_limit: Some(removed.bypasses_player_limit),
-                    };
-                    server.management_hub.broadcast_player_deoped(&dto);
-
-                    for player in server.get_all_players() {
-                        if player.gameprofile.id == removed.uuid {
-                            player.permission_lvl.store(PermissionLvl::Zero);
-                        }
-                    }
-                }
-                op_guard.save();
-            };
-            Ok(json!([]))
+            Ok(update_operators(
+                server,
+                OperatorUpdate::Set(IndexMap::new()),
+            ))
         }
         "minecraft:operators/set" => {
-            let new_ops: Vec<OperatorDto> = parse_param(params, "operators")?;
-            {
-                let mut op_guard = server
-                    .data
-                    .operator_config
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-                for old in &op_guard.ops {
-                    if !new_ops
-                        .iter()
-                        .any(|n| n.player.id.is_some_and(|id| id == old.uuid))
-                    {
-                        let dto = OperatorDto {
-                            player: PlayerDto::new(Some(old.uuid), Some(old.name.clone())),
-                            permission_level: Some(old.level as u8),
-                            bypasses_player_limit: Some(old.bypasses_player_limit),
-                        };
-                        server.management_hub.broadcast_player_deoped(&dto);
-                        for player in server.get_all_players() {
-                            if player.gameprofile.id == old.uuid {
-                                player.permission_lvl.store(PermissionLvl::Zero);
-                            }
-                        }
-                    }
-                }
-
-                let mut final_ops = Vec::new();
-                for op in &new_ops {
-                    let uuid = op.player.id.unwrap_or_else(Uuid::new_v4);
-                    let name = op.player.name.clone().unwrap_or_default();
-                    let level = op
-                        .permission_level
-                        .map_or(PermissionLvl::Four, u8_to_permission_lvl);
-                    let bypass = op.bypasses_player_limit.unwrap_or(false);
-                    final_ops.push(Op::new(uuid, name, level, bypass));
-
-                    if !op_guard.ops.iter().any(|o| o.uuid == uuid) {
-                        server.management_hub.broadcast_player_oped(op);
-                    }
-                    for player in server.get_all_players() {
-                        if player.gameprofile.id == uuid {
-                            player.permission_lvl.store(level);
-                        }
-                    }
-                }
-
-                op_guard.ops = final_ops;
-                op_guard.save();
-            };
-            Ok(serde_json::to_value(get_operators(server)).unwrap_or(Value::Null))
+            let entries = operator_entries(server, parse_param(params, "operators")?)?;
+            Ok(update_operators(server, OperatorUpdate::Set(entries)))
         }
 
         // ==========================================
@@ -1353,21 +1239,156 @@ fn get_ip_bans(server: &Server) -> Vec<IpBanDto> {
         .collect()
 }
 
+enum OperatorUpdate {
+    Add(IndexMap<Uuid, Op>),
+    Remove(HashSet<Uuid>),
+    Set(IndexMap<Uuid, Op>),
+}
+
+// Resolve name-only entries before editing. A random UUID would create an
+// operator entry disconnected from the player receiving the permission update.
+fn operator_id(server: &Server, target: &PlayerDto) -> Option<Uuid> {
+    if let Some(id) = target.id {
+        return Some(id);
+    }
+    let name = target.name.as_ref()?;
+    if let Some(player) = server
+        .player_list()
+        .iter()
+        .find(|p| p.gameprofile.name.eq_ignore_ascii_case(name))
+    {
+        return Some(player.gameprofile.id);
+    }
+    if let Some(entry) = server
+        .data
+        .user_cache
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_by_name(name)
+    {
+        return Some(entry.uuid);
+    }
+    server
+        .data
+        .operator_config
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .ops
+        .iter()
+        .find(|op| op.name.eq_ignore_ascii_case(name))
+        .map(|op| op.uuid)
+}
+
+fn operator_entries(
+    server: &Server,
+    entries: Vec<OperatorDto>,
+) -> Result<IndexMap<Uuid, Op>, RpcError> {
+    let mut resolved = IndexMap::with_capacity(entries.len());
+    for dto in entries {
+        let id = operator_id(server, &dto.player).ok_or_else(|| {
+            RpcError::invalid_params(Some(
+                "Operator needs a UUID or a known player name".to_string(),
+            ))
+        })?;
+        let name = dto
+            .player
+            .name
+            .or_else(|| {
+                server
+                    .get_player_by_uuid(id)
+                    .map(|p| p.gameprofile.name.clone())
+            })
+            .unwrap_or_default();
+        let level = dto
+            .permission_level
+            .map_or(PermissionLvl::Four, u8_to_permission_lvl);
+        resolved.insert(
+            id,
+            Op::new(id, name, level, dto.bypasses_player_limit.unwrap_or(false)),
+        );
+    }
+    Ok(resolved)
+}
+
+fn operator_dto(op: &Op) -> OperatorDto {
+    OperatorDto {
+        player: PlayerDto::new(Some(op.uuid), Some(op.name.clone())),
+        permission_level: Some(op.level as u8),
+        bypasses_player_limit: Some(op.bypasses_player_limit),
+    }
+}
+
+impl OperatorUpdate {
+    /// Apply an already resolved batch under the operator lock. A level change
+    /// does not add or remove membership, but still refreshes the player.
+    fn apply(self, server: &Server, config: &mut OperatorConfig) -> (bool, Vec<Uuid>) {
+        let mut affected = Vec::new();
+        let mut changed = false;
+        config.ops.retain(|old| {
+            let remove = match &self {
+                Self::Add(_) => false,
+                Self::Remove(ids) => ids.contains(&old.uuid),
+                Self::Set(entries) => !entries.contains_key(&old.uuid),
+            };
+            if remove {
+                affected.push(old.uuid);
+                server
+                    .management_hub
+                    .broadcast_player_deoped(&operator_dto(old));
+                changed = true;
+            }
+            !remove
+        });
+        let replace = matches!(self, Self::Set(_));
+        let (Self::Add(mut entries) | Self::Set(mut entries)) = self else {
+            return (changed, affected);
+        };
+        for entry in entries.values_mut() {
+            affected.push(entry.uuid);
+            if let Some(old) = config.get_entry(&entry.uuid) {
+                if entry.name.is_empty() {
+                    entry.name.clone_from(&old.name);
+                }
+            } else {
+                server
+                    .management_hub
+                    .broadcast_player_oped(&operator_dto(entry));
+            }
+        }
+        if replace {
+            let next = entries.into_values().collect::<Vec<_>>();
+            changed |= config.ops != next;
+            config.ops = next;
+        } else {
+            for entry in entries.into_values() {
+                changed |= config.set_entry(entry);
+            }
+        }
+        (changed, affected)
+    }
+}
+
+fn update_operators(server: &Arc<Server>, update: OperatorUpdate) -> Value {
+    let current = server.edit_operators(|config| {
+        let (changed, affected) = update.apply(server, config);
+        if changed {
+            config.save();
+        }
+        (
+            config.ops.iter().map(operator_dto).collect::<Vec<_>>(),
+            affected,
+        )
+    });
+    serde_json::to_value(current).unwrap_or(Value::Null)
+}
+
 fn get_operators(server: &Server) -> Vec<OperatorDto> {
     let guard = server
         .data
         .operator_config
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard
-        .ops
-        .iter()
-        .map(|o| OperatorDto {
-            player: PlayerDto::new(Some(o.uuid), Some(o.name.clone())),
-            permission_level: Some(o.level as u8),
-            bypasses_player_limit: Some(o.bypasses_player_limit),
-        })
-        .collect()
+    guard.ops.iter().map(operator_dto).collect()
 }
 
 fn get_gamerules(server: &Server) -> Vec<TypedGameRule> {
@@ -1447,5 +1468,125 @@ fn update_gamerule(
                 value: json!(bool_val),
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::PermissionLvl;
+
+    use super::{OperatorDto, OperatorUpdate, PlayerDto, operator_entries, operator_id};
+    use crate::{
+        entity::ai::test_support,
+        plugin::{
+            BoxFuture, EventPriority, EventRwHandler,
+            player::player_command_send::PlayerCommandSendEvent,
+        },
+        server::Server,
+    };
+
+    #[derive(Default)]
+    struct CommandRefreshes(Mutex<Vec<(PermissionLvl, bool)>>);
+
+    impl EventRwHandler<PlayerCommandSendEvent> for CommandRefreshes {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut PlayerCommandSendEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let config = server.data.operator_config.try_write().unwrap();
+                let level = event.player.permission_lvl.load();
+                assert_eq!(
+                    level,
+                    config
+                        .get_entry(&event.player.gameprofile.id)
+                        .map_or(PermissionLvl::Zero, |op| op.level)
+                );
+                let can_op = event.commands.iter().any(|name| name == "op");
+                self.0.lock().unwrap().push((level, can_op));
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn operator_changes_refresh_connected_players_outside_the_config_lock()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let server = test_support::server(&directory).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, mut peer) = test_support::java_sound_recipient(&server, &world, "Alex")?;
+        let refreshes = Arc::new(CommandRefreshes::default());
+        server
+            .plugin_manager
+            .register_blocking(refreshes.clone(), EventPriority::Normal, None);
+
+        let apply =
+            |update: OperatorUpdate| server.edit_operators(|config| update.apply(&server, config));
+        let entries = |ops| operator_entries(&server, ops).unwrap();
+        let target = PlayerDto::new(None, Some("Alex".into()));
+        let op = |level| OperatorDto {
+            player: target.clone(),
+            permission_level: Some(level),
+            bypasses_player_limit: None,
+        };
+        assert!(world.take_player_out_for_credits(&player));
+        let invalid = OperatorDto {
+            player: PlayerDto::new(None, Some("unknown".into())),
+            ..op(4)
+        };
+        assert!(operator_entries(&server, vec![op(4), invalid]).is_err());
+        assert_eq!(operator_id(&server, &target), Some(player.gameprofile.id));
+        assert!(apply(OperatorUpdate::Add(entries(vec![op(4)]))));
+        assert!(!apply(OperatorUpdate::Add(entries(vec![op(4)]))));
+        let by_id = OperatorDto {
+            player: PlayerDto::new(Some(player.gameprofile.id), None),
+            ..op(2)
+        };
+        assert!(apply(OperatorUpdate::Set(entries(vec![
+            op(4),
+            by_id.clone()
+        ]))));
+        assert_eq!(player.permission_lvl.load(), PermissionLvl::Two);
+        // A temporary grant does not change the persisted operator entry.
+        player.permission_lvl.store(PermissionLvl::Four);
+        assert!(!apply(OperatorUpdate::Set(entries(vec![op(2)]))));
+        assert_eq!(player.permission_lvl.load(), PermissionLvl::Two);
+        let remove = || OperatorUpdate::Remove([player.gameprofile.id].into());
+        assert!(apply(remove()));
+        assert!(!apply(remove()));
+
+        // During a dimension transfer only the server's player list still contains Alex.
+        server.initialize_scoreboard(&player);
+        assert!(world.remove_player(&player, false).await.is_some());
+        assert!(apply(OperatorUpdate::Set(entries(vec![op(4)]))));
+        assert!(!apply(OperatorUpdate::Add(entries(vec![OperatorDto {
+            permission_level: Some(4),
+            ..by_id
+        }]))));
+        assert!(apply(OperatorUpdate::Set(entries(Vec::new()))));
+        assert!(!apply(OperatorUpdate::Set(entries(Vec::new()))));
+
+        assert_eq!(
+            *refreshes.0.lock().unwrap(),
+            [
+                (PermissionLvl::Four, true),
+                (PermissionLvl::Two, false),
+                (PermissionLvl::Two, false),
+                (PermissionLvl::Zero, false),
+                (PermissionLvl::Four, true),
+                (PermissionLvl::Zero, false),
+            ]
+        );
+        test_support::wait_for_java_packets(&player, &mut peer).await?;
+        let client = player.client.java().unwrap();
+        client.close();
+        client.await_tasks().await;
+        server.remove_player(&player);
+        server.shutdown().await;
+        Ok(())
     }
 }
