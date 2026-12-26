@@ -27,6 +27,7 @@ use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_data::dimension::Dimension;
+use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
@@ -1080,8 +1081,7 @@ impl Server {
         let smithing_properties = recipe::encode_smithing_property_sets(&dynamic_recipes).ok();
         for player in self.player_list() {
             if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
-                if java_client.version.load()
-                    == pumpkin_util::version::JavaMinecraftVersion::V_26_4_1
+                if java_client.version.load() == CURRENT_MC_VERSION
                     && let Some(properties) = &smithing_properties
                     && let Ok(packet) = java_client.serialize_packet(
                         &pumpkin_protocol::java::client::play::CUpdateRecipes::new(properties),

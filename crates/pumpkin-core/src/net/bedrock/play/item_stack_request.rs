@@ -2110,20 +2110,35 @@ mod tests {
         Ok(())
     }
 
-    fn acknowledges_empty_slot(sent: &[bytes::Bytes], slot: u8) -> std::io::Result<bool> {
+    fn acknowledges_empty_input(
+        sent: &[bytes::Bytes],
+        container_name: ContainerName,
+        slot: u8,
+    ) -> std::io::Result<bool> {
         use pumpkin_protocol::{
-            bedrock::client::item_stack_response::ItemStackResponseSlotInfo, serial::PacketWrite,
+            bedrock::client::item_stack_response::{
+                ItemStackResponseContainerInfo, ItemStackResponseSlotInfo,
+            },
+            serial::PacketWrite,
         };
 
         let mut info = Vec::new();
-        ItemStackResponseSlotInfo {
-            requested_slot: slot,
-            slot,
-            amount: 0,
-            item_stack_net_id: VarInt(0),
-            custom_name: String::new(),
-            filtered_custom_name: String::new(),
-            durability_correction: VarInt(0),
+        ItemStackResponseContainerInfo {
+            full_container_name: FullContainerName {
+                container_name,
+                dynamic_id: None,
+            },
+            slots: [0, 1, 2, slot]
+                .map(|slot| ItemStackResponseSlotInfo {
+                    requested_slot: slot,
+                    slot,
+                    amount: 0,
+                    item_stack_net_id: VarInt(0),
+                    custom_name: String::new(),
+                    filtered_custom_name: String::new(),
+                    durability_correction: VarInt(0),
+                })
+                .into(),
         }
         .write(&mut info)?;
         Ok(sent
@@ -2222,8 +2237,12 @@ mod tests {
 
         // The emptied inputs are acknowledged under the slot numbers Bedrock consumed from.
         let sent = crate::net::bedrock::nethernet::test_packets(&client).await;
-        for slot in [51, 52, 53] {
-            assert!(acknowledges_empty_slot(&sent, slot)?, "slot {slot}");
+        for (name, slot) in [
+            (ContainerName::SmithingTableTemplate, 53),
+            (ContainerName::SmithingTableInput, 51),
+            (ContainerName::SmithingTableMaterial, 52),
+        ] {
+            assert!(acknowledges_empty_input(&sent, name, slot)?, "slot {slot}");
         }
         server.stop();
         server.shutdown().await;

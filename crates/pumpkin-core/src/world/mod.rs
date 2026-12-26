@@ -3448,7 +3448,7 @@ impl World {
             && java_client.version.load() >= JavaMinecraftVersion::V_1_21_2
         {
             let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
-            if java_client.version.load() == JavaMinecraftVersion::V_26_4_1
+            if java_client.version.load() == CURRENT_MC_VERSION
                 && let Ok(data) =
                     crate::server::recipe::encode_smithing_property_sets(&dynamic_recipes)
                 && let Ok(packet) = java_client.serialize_packet(&CUpdateRecipes::new(&data))
