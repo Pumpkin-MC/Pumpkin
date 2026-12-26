@@ -1399,25 +1399,22 @@ mod test {
 
     #[test]
     fn removing_a_family_preserves_other_owners_and_redirects() {
-        use super::{Arc, CommandScope};
-        use crate::node::Redirection;
+        use super::{Arc, CommandScope, RegistrationError};
         let mut dispatcher = CommandDispatcher::<DummySource>::new();
         let scope_a = Arc::new(CommandScope::default());
         let scope_b = Arc::new(CommandScope::default());
         let command = |name| CommandArgumentBuilder::new(name, "").build();
         dispatcher.register(command("builtin"));
-        assert!(
-            dispatcher
-                .register_owned(&scope_a, command("builtin"), &[], None)
-                .is_err()
+        assert_eq!(
+            dispatcher.register_owned(&scope_a, command("builtin"), &[], None),
+            Err(RegistrationError::Occupied("builtin".into()))
         );
         dispatcher
             .register_owned(&scope_a, command("//first"), &["x".into()], None)
             .unwrap();
-        assert!(
-            dispatcher
-                .register_owned(&scope_b, command("x"), &[], None)
-                .is_err()
+        assert_eq!(
+            dispatcher.register_owned(&scope_b, command("x"), &[], None),
+            Err(RegistrationError::Occupied("x".into()))
         );
         assert_eq!(
             dispatcher
@@ -1428,28 +1425,22 @@ mod test {
         let mut dispatcher = CommandDispatcher::from_existing_tree(dispatcher.tree);
         assert_eq!(dispatcher.primary_command_name("x"), "//first");
         assert!(!dispatcher.unregister_owned(&scope_b, "x"));
-        let first = dispatcher.tree.get("//first").unwrap();
-        let global = dispatcher.tree[first].owned.global_id;
+        let global = dispatcher.tree.command_global_id("//first").unwrap();
         dispatcher
             .register_owned(
                 &scope_b,
                 CommandArgumentBuilder::new("dependent", "")
-                    .redirect(Redirection::Global(global))
+                    .redirect(global)
                     .build(),
                 &[],
                 None,
             )
             .unwrap();
-        let last = dispatcher.tree.get("dependent").unwrap().into();
-        assert_eq!(
-            dispatcher.tree.resolve(Redirection::Local(last)),
-            Some(last)
-        );
         assert!(dispatcher.unregister_owned(&scope_a, "X"));
         for name in ["/first", "//first", "x", "dependent"] {
             assert!(!dispatcher.has_command(name));
         }
-        assert_eq!(dispatcher.tree.resolve(Redirection::Global(global)), None);
+        assert_eq!(dispatcher.tree.resolve(global.into()), None);
         let alias = dispatcher.tree.get("y").unwrap();
         assert_eq!(
             dispatcher

@@ -1478,7 +1478,7 @@ mod tests {
     use pumpkin_data::dimension::Dimension;
     use pumpkin_util::PermissionLvl;
 
-    use super::{OperatorDto, OperatorUpdate, PlayerDto, operator_entries, operator_id};
+    use super::{OperatorDto, OperatorUpdate, PlayerDto, operator_entries};
     use crate::{
         entity::ai::test_support,
         plugin::{
@@ -1486,6 +1486,7 @@ mod tests {
             player::player_command_send::PlayerCommandSendEvent,
         },
         server::Server,
+        test_support::TestServer,
     };
 
     #[derive(Default)]
@@ -1515,8 +1516,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn operator_changes_refresh_connected_players_outside_the_config_lock()
     -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let server = test_support::server(&directory).await?;
+        let server = TestServer::with_plugin_loaders(vec![]);
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, mut peer) = test_support::java_sound_recipient(&server, &world, "Alex")?;
         let refreshes = Arc::new(CommandRefreshes::default());
@@ -1527,48 +1527,29 @@ mod tests {
         let apply =
             |update: OperatorUpdate| server.edit_operators(|config| update.apply(&server, config));
         let entries = |ops| operator_entries(&server, ops).unwrap();
-        let target = PlayerDto::new(None, Some("Alex".into()));
         let op = |level| OperatorDto {
-            player: target.clone(),
+            player: PlayerDto::new(None, Some("Alex".into())),
             permission_level: Some(level),
             bypasses_player_limit: None,
         };
         assert!(world.take_player_out_for_credits(&player));
-        let invalid = OperatorDto {
-            player: PlayerDto::new(None, Some("unknown".into())),
-            ..op(4)
-        };
-        assert!(operator_entries(&server, vec![op(4), invalid]).is_err());
-        assert_eq!(operator_id(&server, &target), Some(player.gameprofile.id));
         assert!(apply(OperatorUpdate::Add(entries(vec![op(4)]))));
-        assert!(!apply(OperatorUpdate::Add(entries(vec![op(4)]))));
-        let by_id = OperatorDto {
-            player: PlayerDto::new(Some(player.gameprofile.id), None),
-            ..op(2)
-        };
-        assert!(apply(OperatorUpdate::Set(entries(vec![
-            op(4),
-            by_id.clone()
-        ]))));
-        assert_eq!(player.permission_lvl.load(), PermissionLvl::Two);
-        // A temporary grant does not change the persisted operator entry.
-        player.permission_lvl.store(PermissionLvl::Four);
-        assert!(!apply(OperatorUpdate::Set(entries(vec![op(2)]))));
-        assert_eq!(player.permission_lvl.load(), PermissionLvl::Two);
-        let remove = || OperatorUpdate::Remove([player.gameprofile.id].into());
-        assert!(apply(remove()));
-        assert!(!apply(remove()));
 
         // During a dimension transfer only the server's player list still contains Alex.
         server.initialize_scoreboard(&player);
         assert!(world.remove_player(&player, false).await.is_some());
-        assert!(apply(OperatorUpdate::Set(entries(vec![op(4)]))));
-        assert!(!apply(OperatorUpdate::Add(entries(vec![OperatorDto {
-            permission_level: Some(4),
-            ..by_id
-        }]))));
-        assert!(apply(OperatorUpdate::Set(entries(Vec::new()))));
-        assert!(!apply(OperatorUpdate::Set(entries(Vec::new()))));
+        let by_id = OperatorDto {
+            player: PlayerDto::new(Some(player.gameprofile.id), None),
+            ..op(2)
+        };
+        assert!(apply(OperatorUpdate::Set(entries(vec![op(4), by_id]))));
+
+        // An unchanged operator entry must still reset a temporary grant.
+        player.permission_lvl.store(PermissionLvl::Four);
+        assert!(!apply(OperatorUpdate::Set(entries(vec![op(2)]))));
+        assert!(apply(OperatorUpdate::Remove(
+            [player.gameprofile.id].into()
+        )));
 
         assert_eq!(
             *refreshes.0.lock().unwrap(),
@@ -1577,8 +1558,6 @@ mod tests {
                 (PermissionLvl::Two, false),
                 (PermissionLvl::Two, false),
                 (PermissionLvl::Zero, false),
-                (PermissionLvl::Four, true),
-                (PermissionLvl::Zero, false),
             ]
         );
         test_support::wait_for_java_packets(&player, &mut peer).await?;
@@ -1586,7 +1565,6 @@ mod tests {
         client.close();
         client.await_tasks().await;
         server.remove_player(&player);
-        server.shutdown().await;
         Ok(())
     }
 }

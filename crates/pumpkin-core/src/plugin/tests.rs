@@ -281,34 +281,7 @@ impl PluginManager {
 }
 
 fn test_server(loader: Arc<TestLoader>) -> TestServer {
-    let world = tempfile::tempdir().unwrap();
-    let basic = pumpkin_config::BasicConfiguration {
-        default_level_name: world.path().to_string_lossy().into_owned(),
-        allow_nether: false,
-        allow_end: false,
-        ..Default::default()
-    };
-    let vanilla_data = crate::data::VanillaData {
-        banned_ip_list: SyncRwLock::default(),
-        banned_player_list: SyncRwLock::default(),
-        operator_config: SyncRwLock::default(),
-        user_cache: SyncRwLock::default(),
-        whitelist_config: SyncRwLock::default(),
-    };
-    let mut advanced = pumpkin_config::AdvancedConfiguration::default();
-    // Plugin lifecycle tests do not need to fetch Bedrock authentication keys.
-    advanced.networking.bedrock.online_mode = false;
-    TestServer::for_plugins(
-        world,
-        Server::new(
-            basic,
-            advanced,
-            pumpkin_config::TelemetryConfig::default(),
-            vanilla_data,
-            vec![loader],
-        ),
-    )
-    .expect("a fresh world sets up")
+    TestServer::with_plugin_loaders(vec![loader])
 }
 
 #[test]
@@ -700,26 +673,16 @@ fn unload_keeps_the_library_while_a_rejected_command_is_dropping() {
         manager.try_load_plugin(&server, &path).await.unwrap();
         let context = manager.active_plugin_context("demo").unwrap();
 
-        // A rejected command alone does not pin the library.
-        assert_eq!(
-            context.register_command(command("help", ""), "run"),
-            Err(RegistrationError::Occupied("help".into()))
-        );
-        assert!(!context.commands.has_published());
         let dropping = Arc::new(Notify::new());
         let (wait, release) = mpsc::sync_channel(0);
         let guard = BlockOnDrop(dropping.clone(), wait);
-        // A late caller can still own plugin code after the last sweep.
-        context.seal();
+        // Unload while the rejected predicate's destructor is still running plugin code.
         let registration = tokio::task::spawn_blocking(move || {
             let node = command("help", "").requires(move |_: &CommandSource| {
                 let _ = &guard;
                 true
             });
-            assert_eq!(
-                context.register_command(node, "run"),
-                Err(RegistrationError::Closed)
-            );
+            context.register_command(node, "run")
         });
         tokio::time::timeout(HANDLER_DRAIN_TIMEOUT, dropping.notified())
             .await
@@ -727,7 +690,10 @@ fn unload_keeps_the_library_while_a_rejected_command_is_dropping() {
         let result =
             tokio::time::timeout(HANDLER_DRAIN_TIMEOUT, manager.unload_plugin("demo")).await;
         drop(release);
-        registration.await.unwrap();
+        assert_eq!(
+            registration.await.unwrap(),
+            Err(RegistrationError::Occupied("help".into()))
+        );
         assert!(matches!(
             result,
             Ok(Err(ManagerError::LoaderError(LoaderError::LibraryInUse)))

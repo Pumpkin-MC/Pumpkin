@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn incompatible_extensions_leave_the_whole_family_unchanged() {
-        use crate::argument_types::core::string::StringArgumentType;
+        use RegistrationError::{IncompatibleNode, RedirectOnExistingNode};
 
         let mut dispatcher = CommandDispatcher::new();
         let scope = Arc::new(CommandScope::default());
@@ -210,31 +210,36 @@ mod tests {
         dispatcher
             .register_owned(&scope, initial.build(), &["d".into()], None)
             .unwrap();
-        for extension in [
-            root().then(argument("run", IntegerArgumentType::any()).executes(run)),
-            root().then(literal("value").executes(run)),
-            root().then(argument("value", StringArgumentType::SingleWord).executes(run)),
-            root().then(argument("value", IntegerArgumentType::new(1, 5)).executes(run)),
-            root().redirect(Redirection::Root),
+        for (extension, error) in [
+            (
+                root().then(argument("run", IntegerArgumentType::any())),
+                IncompatibleNode("run".into()),
+            ),
+            (
+                root().then(literal("value")),
+                IncompatibleNode("value".into()),
+            ),
+            // Even an identical declaration may hide different parser state.
+            (
+                root().then(value().then(literal("more").executes(run))),
+                IncompatibleNode("value".into()),
+            ),
+            (
+                root().redirect(Redirection::Root),
+                RedirectOnExistingNode("demo".into()),
+            ),
         ] {
             let rejected = extension.requires(|_: &DummySource| false).build();
             let id = rejected.owned.global_id;
-            assert!(
-                dispatcher
-                    .register_owned(&scope, rejected, &["extra".into()], Some("extra"))
-                    .is_err()
+            assert_eq!(
+                dispatcher.register_owned(&scope, rejected, &["extra".into()], Some("extra")),
+                Err(error)
             );
             assert!(!dispatcher.has_command("extra"));
             assert!(dispatcher.tree.resolve(id.into()).is_none());
             assert_eq!(dispatcher.execute_input("d run", &source), Ok(1));
             assert_eq!(dispatcher.execute_input("demo 8", &source), Ok(1));
         }
-        // A parser can have state that cannot be compared by its public declaration.
-        let repeated = root().then(value().then(literal("more").executes(run)));
-        assert!(matches!(
-            dispatcher.register_owned(&scope, repeated.build(), &[], None),
-            Err(RegistrationError::IncompatibleNode(_))
-        ));
         let valid = root().then(literal("run").then(literal("more").executes(run)));
         dispatcher
             .register_owned(&scope, valid.build(), &[], None)

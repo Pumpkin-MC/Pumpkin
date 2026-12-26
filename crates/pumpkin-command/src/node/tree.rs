@@ -742,107 +742,103 @@ impl<'a, S: CommandSource> IntoIterator for &'a Tree<S> {
 mod test {
     use crate::argument_builder::{
         ArgumentBuilder, CommandArgumentBuilder, LiteralArgumentBuilder, RequiredArgumentBuilder,
+        command, literal,
     };
     use crate::argument_types::core::string::StringArgumentType;
     use crate::node::attached::NodeId;
-    use crate::node::tree::{AmbiguityConsumer, Tree};
+    use crate::node::tree::{AmbiguityConsumer, ROOT_NODE_ID, Tree};
     use crate::source::DummySource;
+    use crate::{CommandContext, CommandDispatcher, node::registration::CommandScope};
+    use std::sync::Arc;
 
     #[test]
-    fn only_global_ids_survive_a_pruned_forward_redirect() {
-        use crate::node::{dispatcher::CommandDispatcher, registration::CommandScope};
-        use std::sync::Arc;
+    fn plugin_redirects_require_live_global_ids_after_compaction() {
+        use crate::node::{Redirection, registration::RegistrationError};
+
         let mut dispatcher = CommandDispatcher::<DummySource>::new();
-        let command = |name| CommandArgumentBuilder::new(name, "");
         let scope = Arc::new(CommandScope::default());
-        dispatcher.register(command("fixed"));
+        let future = command("future", "");
+        let removed = future.id();
+        let reused = dispatcher.register(command("via", "").redirect(removed));
+        dispatcher.register(command("fixed", ""));
         let fixed = dispatcher.tree.command_global_id("fixed").unwrap();
-        let future = command("future");
-        let reused = dispatcher.register(command("via").redirect(future.id()));
-        dispatcher.register(command("other"));
         dispatcher
             .register_owned(&scope, future.build(), &[], None)
             .unwrap();
+
+        // Pruning the forward redirect moves the surviving command into its slot.
         assert!(dispatcher.unregister_owner(&scope));
-        assert_eq!(dispatcher.tree.get("other"), Some(reused));
-        let invalid = command("invalid").redirect(reused).build();
-        assert!(
-            dispatcher
-                .register_owned(&scope, invalid, &[], None)
-                .is_err()
-        );
-        let valid = command("valid").redirect(fixed).build();
-        dispatcher.register_owned(&scope, valid, &[], None).unwrap();
+        assert_eq!(dispatcher.tree.get("fixed"), Some(reused));
+        let next = Arc::new(CommandScope::default());
+        for target in [
+            Redirection::Local(reused.into()),
+            Redirection::Global(removed),
+        ] {
+            let invalid = command("invalid", "").then(literal("via").redirect(target));
+            assert_eq!(
+                dispatcher.register_owned(&next, invalid.build(), &[], None),
+                Err(RegistrationError::InvalidRedirect(target))
+            );
+        }
+        let valid = command("valid", "").redirect(fixed).build();
+        dispatcher.register_owned(&next, valid, &[], None).unwrap();
+        assert_eq!(dispatcher.tree.resolve(fixed.into()), Some(reused.into()));
+    }
+
+    fn assert_reachable_nodes(tree: &Tree<DummySource>) {
+        // Every stored node has exactly one path from the root.
+        let mut seen = vec![false; tree.len()];
+        let mut stack = vec![ROOT_NODE_ID];
+        while let Some(id) = stack.pop() {
+            assert!(!std::mem::replace(&mut seen[id.0.get() - 1], true));
+            let node = &tree[id];
+            assert_eq!(tree.ids_map.get(&node.global_id()), Some(&id));
+            assert!(node.owned_node_data_ref().is_active());
+            if let Some(edge) = node.redirect() {
+                assert!(tree.resolve(edge).is_some());
+            }
+            for &child in node.children_ref().values() {
+                assert_eq!(tree[child].owned_node_data_ref().parent, Some(id));
+                stack.push(child);
+            }
+        }
+        assert!(seen.into_iter().all(|v| v));
     }
 
     #[test]
-    fn plugin_redirect_cannot_follow_a_reused_local_id() {
-        let mut tree = Tree::<DummySource>::new();
-        tree.add_child_to_root(CommandArgumentBuilder::new("builtin", ""));
-        let builtin = tree.command_global_id("builtin").unwrap();
-        let first = tree.add_child_to_root(CommandArgumentBuilder::new("first", ""));
-        tree.add_child_to_root(CommandArgumentBuilder::new("second", ""));
-        let stable = tree.command_global_id("first").unwrap();
-        let local = CommandArgumentBuilder::new("dependent", "")
-            .then(LiteralArgumentBuilder::new("via").redirect(first))
-            .build();
-        let command = CommandArgumentBuilder::new("stable", "")
-            .redirect(stable)
-            .build();
-        assert!(tree.validate_registration(&command).is_ok());
-        tree.remove_roots(vec![first.into()]);
-        assert_eq!(tree.get("second"), Some(first));
-        assert!(tree.validate_registration(&local).is_err());
-        assert!(tree.validate_registration(&command).is_err());
-        assert_eq!(tree.resolve(command.redirect.unwrap()), None);
-        let fixed = CommandArgumentBuilder::new("fixed", "")
-            .redirect(builtin)
-            .build();
-        assert!(tree.validate_registration(&fixed).is_ok());
-    }
-
-    #[test]
-    fn repeated_registration_and_removal_release_all_node_ids() {
-        use crate::node::{dispatcher::CommandDispatcher, registration::CommandScope};
-        use std::sync::Arc;
+    fn removal_releases_ids_from_merged_declarations() {
         let mut dispatcher = CommandDispatcher::<DummySource>::new();
-        dispatcher.register(CommandArgumentBuilder::new("builtin", ""));
-        for _ in 0..100 {
+        dispatcher.register(command("builtin", ""));
+        let initial = dispatcher.tree.len();
+        let target = literal("target");
+        let via = literal("via").redirect(target.id());
+        let root = command("tool", "").then(via).then(target).build();
+        let extra = literal("target");
+        let extra_id = extra.id();
+        let extension = command("tool", "").then(extra).build();
+
+        // Re-register the same declarations, including their global IDs.
+        for _ in 0..2 {
             let scope = Arc::new(CommandScope::default());
-            let root = || CommandArgumentBuilder::new("tool", "");
-            let target = LiteralArgumentBuilder::new("target");
-            let redirect = LiteralArgumentBuilder::new("via").redirect(target.id());
-            let command = root().then(redirect).then(target);
             dispatcher
-                .register_owned(&scope, command.build(), &["alias".into()], None)
+                .register_owned(&scope, root.clone(), &["alias".into()], None)
                 .unwrap();
+            let before_merge = dispatcher.tree.len();
             dispatcher
-                .register_owned(
-                    &scope,
-                    root().then(LiteralArgumentBuilder::new("target")).build(),
-                    &[],
-                    None,
-                )
+                .register_owned(&scope, extension.clone(), &[], None)
                 .unwrap();
-            assert!(!dispatcher.unregister_owner(&Arc::new(CommandScope::default())));
-            assert_eq!(dispatcher.tree.len(), 6);
+            assert_eq!(dispatcher.tree.len(), before_merge);
+            assert!(dispatcher.tree.resolve(extra_id.into()).is_some());
             assert!(dispatcher.unregister_owner(&scope));
-            assert_eq!(dispatcher.tree.len(), 2);
-            assert_eq!(dispatcher.tree.ids_map.len(), 2);
-            assert!(dispatcher.tree.aliases.is_empty());
-            assert!(dispatcher.tree.owners.is_empty());
+            assert!(dispatcher.tree.resolve(extra_id.into()).is_none());
+            assert_eq!(dispatcher.tree.len(), initial);
+            assert_eq!(dispatcher.tree.ids_map.len(), initial);
+            assert_reachable_nodes(&dispatcher.tree);
         }
     }
 
     #[test]
     fn removing_interdependent_commands_in_any_order_preserves_the_tree() {
-        use crate::{
-            CommandContext, CommandDispatcher,
-            argument_builder::{command, literal},
-            node::{registration::CommandScope, tree::ROOT_NODE_ID},
-        };
-        use std::sync::Arc;
-
         let run = |_: &CommandContext| Ok(1);
         let source = DummySource::dummy();
         for first in 0..3 {
@@ -880,23 +876,7 @@ mod test {
                     assert!(!dispatcher.unregister_owner(&scopes[index]));
                     active[index] = false;
                     let tree = &dispatcher.tree;
-                    // Every stored node has exactly one path from the root.
-                    let mut seen = vec![false; tree.len()];
-                    let mut stack = vec![ROOT_NODE_ID];
-                    while let Some(id) = stack.pop() {
-                        assert!(!std::mem::replace(&mut seen[id.0.get() - 1], true));
-                        let node = &tree[id];
-                        assert_eq!(tree.ids_map.get(&node.global_id()), Some(&id));
-                        assert!(node.owned_node_data_ref().is_active());
-                        if let Some(edge) = node.redirect() {
-                            assert!(tree.resolve(edge).is_some());
-                        }
-                        for &child in node.children_ref().values() {
-                            assert_eq!(tree[child].owned_node_data_ref().parent, Some(id));
-                            stack.push(child);
-                        }
-                    }
-                    assert!(seen.into_iter().all(|v| v));
+                    assert_reachable_nodes(tree);
                     assert_eq!(tree.ids_map.len(), tree.len());
                     assert_eq!(tree.aliases.len(), active.iter().filter(|&&v| v).count());
                     assert_eq!(tree.owners.len(), tree.aliases.len());

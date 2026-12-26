@@ -298,6 +298,31 @@ impl TestServer {
         )
     }
 
+    pub fn with_plugin_loaders(loaders: Vec<Arc<dyn crate::plugin::loader::PluginLoader>>) -> Self {
+        use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+
+        let directory = tempfile::tempdir().expect("test server directory");
+        let basic = BasicConfiguration {
+            default_level_name: directory.path().to_string_lossy().into_owned(),
+            allow_nether: false,
+            allow_end: false,
+            ..Default::default()
+        };
+        let mut advanced = AdvancedConfiguration::default();
+        advanced.networking.bedrock.online_mode = false;
+        Self::for_plugins(
+            directory,
+            Server::new(
+                basic,
+                advanced,
+                TelemetryConfig::default(),
+                crate::data::VanillaData::default(),
+                loaders,
+            ),
+        )
+        .expect("plugin test server")
+    }
+
     pub fn for_plugins(
         directory: TempDir,
         server: impl Future<Output = Result<Arc<Server>, WorldInfoError>> + Send + 'static,
