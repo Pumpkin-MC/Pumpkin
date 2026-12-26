@@ -1690,12 +1690,6 @@ impl World {
         // Vanilla `ServerLevel.tick` is handling the tick from its start through `runBlockEvents`.
         self.handling_tick.store(true, Ordering::Relaxed);
         self.update_active_chunks();
-        if server.tick_rate_manager.runs_normally() {
-            self.worldborder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .tick();
-        }
         self.tick_environment();
         {
             let _raids_tick = self
