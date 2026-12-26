@@ -8,7 +8,6 @@ use crate::command::argument_types::client_parsed::MessageArgumentType;
 use crate::command::argument_types::core::string::StringArgumentType;
 use crate::command::argument_types::entity::EntityArgumentType;
 use crate::command::context::command_context::CommandContext;
-use crate::command::node::Redirection;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::EntityBase;
@@ -79,18 +78,11 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
     ));
 
     let [main, aliases @ ..] = NAMES;
-    let msg = dispatcher.register(
+    dispatcher.register_with_aliases(
         command(main, DESCRIPTION).requires(PERMISSION).then(
             argument("targets", EntityArgumentType::Players)
                 .then(argument("message", MessageArgumentType).executes(MsgExecutor)),
         ),
+        &aliases,
     );
-    // `tell` and `w` redirect to `msg`, as in vanilla's `MsgCommand`.
-    for alias in aliases {
-        dispatcher.register(
-            command(alias, DESCRIPTION)
-                .requires(PERMISSION)
-                .redirect(Redirection::Local(msg.into())),
-        );
-    }
 }

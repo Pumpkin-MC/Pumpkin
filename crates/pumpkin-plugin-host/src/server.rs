@@ -24,7 +24,7 @@ use pumpkin_data::dimension::Dimension as CoreDimension;
 use pumpkin_macros::api;
 use pumpkin_nbt::{Nbt, compound::NbtCompound};
 use pumpkin_protocol::java::client::play::CDeleteChat;
-use pumpkin_util::{PermissionLvl, identifier::Identifier};
+use pumpkin_util::identifier::Identifier;
 use pumpkin_world::generation::generator::{
     HybridChunkGenerator, VanillaGenerator, WorldGenerator,
 };
@@ -227,49 +227,19 @@ impl OpManager {
         level: PermissionLevel,
         bypasses_player_limit: bool,
     ) {
-        let uuid = uuid::Uuid::from(id);
-        let internal_level: PermissionLvl = level.into();
-
-        let mut config = write_ignore_poison(&self.0.data.operator_config);
-        if let Some(existing) = config.ops.iter_mut().find(|o| o.uuid == uuid) {
-            existing.level = internal_level;
-            existing.name = name;
-            existing.bypasses_player_limit = bypasses_player_limit;
-        } else {
-            config
-                .ops
-                .push(Op::new(uuid, name, internal_level, bypasses_player_limit));
-        }
-        config.save();
-        drop(config);
-
-        if let Some(player) = self.0.get_player_by_uuid(uuid) {
-            let command_dispatcher = self.0.command_dispatcher.load();
-            player.set_permission_lvl(&self.0, internal_level, &command_dispatcher);
-        }
+        self.0.grant_operator(Op::new(
+            id.into(),
+            name,
+            level.into(),
+            bypasses_player_limit,
+        ));
     }
 
     /// Revokes operator status from a player (online or offline). Returns true if the player was previously op.
     #[api(blocking)]
     #[must_use]
     pub fn deop_player(&self, id: Uuid) -> bool {
-        let uuid = uuid::Uuid::from(id);
-        let removed = {
-            let mut config = write_ignore_poison(&self.0.data.operator_config);
-            let pos = config.ops.iter().position(|o| o.uuid == uuid);
-            pos.is_some_and(|op_index| {
-                config.ops.remove(op_index);
-                config.save();
-                true
-            })
-        };
-
-        if removed && let Some(player) = self.0.get_player_by_uuid(uuid) {
-            let command_dispatcher = self.0.command_dispatcher.load();
-            player.set_permission_lvl(&self.0, PermissionLvl::Zero, &command_dispatcher);
-        }
-
-        removed
+        self.0.revoke_operator(id.into())
     }
 
     /// Returns a list of all operator entries on the server.
@@ -724,7 +694,7 @@ impl Server {
             CommandSender::Console => CoreCommandSender::Console,
             CommandSender::Player(player) => CoreCommandSender::Player(player),
         };
-        let dispatcher = self.0.command_dispatcher.load();
+        let dispatcher = self.0.command_dispatcher();
         dispatcher.handle_command(&native_sender.into_source(&self.0), command);
     }
 

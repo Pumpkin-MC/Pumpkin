@@ -1,9 +1,11 @@
 pub mod attached;
 pub mod detached;
 pub mod dispatcher;
+pub mod registration;
+pub mod registry;
 pub mod tree;
 
-use crate::argument_types::argument_type::AnyArgumentType;
+use crate::argument_types::argument_type::{AnyArgumentType, JavaClientArgumentType};
 use crate::context::command_context::CommandContext;
 use crate::errors::command_syntax_error::CommandSyntaxError;
 use crate::node::attached::NodeId;
@@ -155,11 +157,41 @@ impl<S: CommandSource> Default for Requirements<S> {
 /// Stores common owned data for a node.
 #[derive(Clone)]
 pub struct OwnedNodeData<S: CommandSource = DummySource> {
+    registration: Option<Arc<registration::Registration>>,
+    parent: Option<NodeId>,
     pub global_id: GlobalNodeId,
     pub requirements: Requirements<S>,
     pub modifier: RedirectModifier<S>,
     pub forks: bool,
     pub command: Option<Command<S>>,
+}
+
+impl<S: CommandSource> OwnedNodeData<S> {
+    /// Creates standalone node data. Plugin registration binds callbacks to the owning scope.
+    #[must_use]
+    pub const fn new(
+        global_id: GlobalNodeId,
+        requirements: Requirements<S>,
+        modifier: RedirectModifier<S>,
+        forks: bool,
+        command: Option<Command<S>>,
+    ) -> Self {
+        Self {
+            registration: None,
+            parent: None,
+            global_id,
+            requirements,
+            modifier,
+            forks,
+            command,
+        }
+    }
+
+    /// Returns whether this node still accepts new calls.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.registration.as_ref().is_none_or(|r| !r.is_retired())
+    }
 }
 
 /// Represents the extra metadata of a node storing a literal.
@@ -186,7 +218,6 @@ pub struct CommandNodeMetadata {
     pub literal: Cow<'static, str>,
     pub literal_lowercase: String,
     pub description: Cow<'static, str>,
-    pub source: Option<String>,
 }
 
 impl CommandNodeMetadata {
@@ -199,7 +230,6 @@ impl CommandNodeMetadata {
             literal: literal.clone(),
             literal_lowercase: literal.to_lowercase(),
             description: description.into(),
-            source: None,
         }
     }
 }
@@ -208,8 +238,12 @@ impl CommandNodeMetadata {
 #[derive(Clone)]
 pub struct ArgumentNodeMetadata<S: CommandSource = DummySource> {
     pub name: Cow<'static, str>,
-    pub argument_type: Arc<dyn AnyArgumentType<S>>,
-    pub suggestion_provider: Option<Arc<dyn SuggestionProvider<S>>>,
+    pub(crate) argument_type: Arc<dyn AnyArgumentType<S>>,
+    // A running command can still need the registry after its parser is retired.
+    pub(crate) resource_registry: Option<&'static pumpkin_util::identifier::Identifier>,
+    suggestion_provider: Option<Arc<dyn SuggestionProvider<S>>>,
+    /// The parser declaration captured when the argument was built.
+    pub client_parser: JavaClientArgumentType,
 }
 
 impl<S: CommandSource> ArgumentNodeMetadata<S> {
@@ -220,9 +254,20 @@ impl<S: CommandSource> ArgumentNodeMetadata<S> {
     ) -> Self {
         Self {
             name: name.into(),
+            resource_registry: argument_type
+                .as_any()
+                .downcast_ref::<crate::argument_types::resource::ResourceArgument>()
+                .map(|resource| resource.0),
+            client_parser: argument_type.client_side_parser(),
             argument_type,
             suggestion_provider,
         }
+    }
+
+    /// Returns whether the builder supplied a custom suggestion provider.
+    #[must_use]
+    pub const fn has_suggestion_provider(&self) -> bool {
+        self.suggestion_provider.is_some()
     }
 }
 
@@ -247,10 +292,10 @@ pub enum Redirection {
     /// Leads to the root of the tree.
     Root,
 
-    /// Leads to a node in the tree from its tree-local ID.
+    /// Targets a node in this snapshot. Plugin registrations reject local IDs.
     Local(NodeId),
 
-    /// Leads to a node in the tree from its global ID.
+    /// Targets a node by its stable ID, even if its position changes.
     Global(GlobalNodeId),
 }
 

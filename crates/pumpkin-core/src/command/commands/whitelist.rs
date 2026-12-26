@@ -42,15 +42,23 @@ const ERROR_REMOVE_FAILED: CommandErrorType<0> = CommandErrorType::new(
 );
 
 pub fn kick_non_whitelisted_players(server: &Server) {
-    let whitelist = server.data.whitelist_config.read().unwrap();
-    let ops = server.data.operator_config.read().unwrap();
-    if server.basic_config.enforce_whitelist && server.white_list.load(Ordering::Relaxed) {
-        for player in server.get_all_players() {
-            if ops.get_entry(&player.gameprofile.id).is_some()
-                || whitelist.is_whitelisted(&player.gameprofile)
-            {
-                continue;
-            }
+    if !server.basic_config.enforce_whitelist || !server.white_list.load(Ordering::Relaxed) {
+        return;
+    }
+    for player in server.player_list() {
+        // A kick handler can change either list before the next player is checked.
+        let is_op = {
+            let ops = server.data.operator_config.read().unwrap();
+            ops.get_entry(&player.gameprofile.id).is_some()
+        };
+        if is_op {
+            continue;
+        }
+        let allowed = {
+            let whitelist = server.data.whitelist_config.read().unwrap();
+            whitelist.is_whitelisted(&player.gameprofile)
+        };
+        if !allowed {
             player.kick(
                 DisconnectReason::Kicked,
                 &pumpkin_macros::translate_cross!(

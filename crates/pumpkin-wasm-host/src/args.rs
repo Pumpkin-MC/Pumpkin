@@ -128,7 +128,7 @@ fn declared_parser(context: &CommandContext, name: &str) -> Option<JavaClientArg
         .iter()
         .find_map(|parsed| match &context.tree[parsed.node] {
             AttachedNode::Argument(argument) if argument.meta.name == name => {
-                Some(argument.meta.argument_type.client_side_parser())
+                Some(argument.meta.client_parser.clone())
             }
             _ => None,
         })
@@ -226,6 +226,43 @@ mod tests {
             .register(command("profile", "").then(argument("target", GameProfileArgumentType)));
         let parsed = dispatcher.parse_input(input, &source());
         build_consumed_args_from_context(&parsed.context.build(input)).remove("target")
+    }
+
+    #[test]
+    fn admitted_coordinates_use_the_declaration_after_retirement() {
+        use pumpkin_core::command::{
+            ArgumentType, errors::command_syntax_error::CommandSyntaxError,
+            node::registration::CommandScope, string_reader::StringReader,
+        };
+
+        struct Position(Arc<CommandScope>);
+        impl ArgumentType<CommandSource> for Position {
+            type Item = Coordinates;
+
+            fn parse(&self, reader: &mut StringReader) -> Result<Coordinates, CommandSyntaxError> {
+                Coordinates::parse_world_integers(reader)
+            }
+
+            fn client_side_parser(&self) -> JavaClientArgumentType {
+                assert!(!self.0.is_closed(), "re-entered a retired parser");
+                JavaClientArgumentType::BlockPos
+            }
+        }
+
+        let scope = Arc::new(CommandScope::default());
+        let registry =
+            pumpkin_core::command::node::registry::CommandRegistry::new(CommandDispatcher::new());
+        let node = command("move", "").then(argument("pos", Position(scope.clone())));
+        assert!(registry.register(&scope, &node.build(), &[], None).is_ok());
+        let dispatcher = registry.load();
+        let input = "move 1 2 3";
+        let parsed = dispatcher.parse_input(input, &source());
+        let context = parsed.context.build(input);
+        drop(registry.close(&scope));
+        assert!(matches!(
+            build_consumed_args_from_context(&context).remove("pos"),
+            Some(OwnedArg::BlockPos(pos)) if pos == BlockPos::new(1, 2, 3)
+        ));
     }
 
     #[test]

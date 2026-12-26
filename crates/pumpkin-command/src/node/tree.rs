@@ -1,3 +1,4 @@
+use super::registration::{CommandFamily, CommandScope, Registration, RegistrationError};
 use crate::context::command_context::{CommandContextBuilder, ParsedArgument};
 use crate::context::string_range::StringRange;
 use crate::errors::command_syntax_error::CommandSyntaxError;
@@ -75,20 +76,28 @@ pub enum NodeIdClassification {
 ///
 /// - **Argument**:
 ///   Parses and accepts a specific type of value. This is very dynamic.
-#[derive(Clone)]
 pub struct Tree<S: CommandSource = DummySource> {
-    /// All the nodes stored in this tree.
-    ///
-    /// In this vector, indices starting at 0 indicates the first node (ID = 1),
-    /// 1 indicates the second node (ID = 2) and so on.
+    // Track aliases explicitly because independent redirects can have different owners.
+    pub(super) aliases: FxHashMap<Arc<str>, Arc<str>>,
+    pub(super) owners: FxHashMap<Arc<str>, CommandFamily>,
     nodes: Vec<AttachedNode<S>>,
 
-    /// Keys linking [`GlobalNodeId`] to the [`NodeId`] for this tree.
-    /// Useful for redirecting.
+    // Merged declarations can give one node several global IDs.
     ids_map: FxHashMap<GlobalNodeId, NodeId>,
+}
 
-    /// Cached mappings for each command.
-    command_node_mappings: FxHashMap<String, CommandNodeId>,
+impl<S: CommandSource> Clone for Tree<S> {
+    fn clone(&self) -> Self {
+        // Preserve spare capacity so appending a command to the copy can reuse it.
+        let mut nodes = Vec::with_capacity(self.nodes.capacity());
+        nodes.extend_from_slice(&self.nodes);
+        Self {
+            aliases: self.aliases.clone(),
+            owners: self.owners.clone(),
+            nodes,
+            ids_map: self.ids_map.clone(),
+        }
+    }
 }
 
 impl<S: CommandSource> Default for Tree<S> {
@@ -105,10 +114,167 @@ impl<S: CommandSource> Tree<S> {
         let mut ids_map = FxHashMap::default();
         ids_map.insert(node.owned.global_id, ROOT_NODE_ID);
         Self {
+            aliases: FxHashMap::default(),
+            owners: FxHashMap::default(),
             nodes: vec![AttachedNode::Root(node)],
             ids_map,
-            command_node_mappings: FxHashMap::default(),
         }
+    }
+
+    pub(super) fn is_standalone(&self) -> bool {
+        self.owners.is_empty()
+            && self
+                .nodes
+                .iter()
+                .all(|node| node.owned_node_data_ref().registration.is_none())
+    }
+
+    pub(super) fn active_redirect(&self, id: NodeId) -> Option<Redirection> {
+        self[id].redirect().filter(|_| !self.redirect_retired(id))
+    }
+
+    pub(super) fn alias_primary(&self, id: NodeId) -> Option<NodeId> {
+        let AttachedNode::Command(command) = &self[id] else {
+            return None;
+        };
+        let Redirection::Local(primary) = command.redirect? else {
+            return None;
+        };
+        self.aliases
+            .contains_key(command.meta.literal.as_ref())
+            .then_some(primary)
+    }
+
+    // Redirects can skip ancestors whose requirements still apply to the target.
+    pub(super) fn path_permitted(&self, id: NodeId, permitted: &impl Fn(NodeId) -> bool) -> bool {
+        let Some(parent) = self[id].owned_node_data_ref().parent else {
+            return true;
+        };
+        self.path_permitted(parent, permitted) && permitted(id)
+    }
+
+    pub(super) fn redirect_retired(&self, id: NodeId) -> bool {
+        self[id]
+            .owned_node_data_ref()
+            .registration
+            .as_ref()
+            .is_some_and(|r| r.redirect_retired())
+    }
+
+    /// Removes branches and their aliases, then renumbers the surviving nodes.
+    pub(super) fn remove_roots(&mut self, mut pending: Vec<NodeId>) -> bool {
+        #[derive(Clone, Default)]
+        struct Branch {
+            children: usize,
+            removed: bool,
+        }
+
+        if pending.is_empty() {
+            return false;
+        }
+        let index = |id: NodeId| id.0.get() - 1;
+        let mut branches = vec![Branch::default(); self.nodes.len()];
+        let mut incoming = FxHashMap::<NodeId, Vec<NodeId>>::default();
+        for (id, node) in self.iter_with_ids() {
+            branches[index(id)].children = node.children_ref().len();
+            if let Some(redirect) = node.redirect() {
+                if let Some(target) = self.resolve(redirect) {
+                    incoming.entry(target).or_default().push(id);
+                } else if matches!(redirect, Redirection::Local(_)) {
+                    // An unresolved global ID can be a forward reference.
+                    pending.push(id);
+                }
+            }
+        }
+        // A parent can lose its redirect and last child in either order.
+        while let Some(id) = pending.pop() {
+            if id == ROOT_NODE_ID || std::mem::replace(&mut branches[index(id)].removed, true) {
+                continue;
+            }
+            let removed = &self.nodes[index(id)];
+            if let Some(registration) = &removed.owned_node_data_ref().registration {
+                registration.retire();
+            }
+            pending.extend(removed.children_ref().values().copied());
+
+            if let Some(parent) = removed.owned_node_data_ref().parent {
+                let branch = &mut branches[index(parent)];
+                branch.children -= 1;
+                let node = &self.nodes[index(parent)];
+                if !branch.removed
+                    && branch.children == 0
+                    && node.command().is_none()
+                    && node.redirect().is_none()
+                {
+                    pending.push(parent);
+                }
+            }
+
+            if let Some(dependents) = incoming.remove(&id) {
+                for source in dependents {
+                    // An alias disappears with its primary even if it copied the executor.
+                    let alias = self.alias_primary(source).is_some();
+                    let node = &mut self.nodes[index(source)];
+                    if alias || (node.command().is_none() && branches[index(source)].children == 0)
+                    {
+                        pending.push(source);
+                    } else {
+                        node.set_redirect(None);
+                        let data = node.owned_node_data_mut_ref();
+                        if let Some(registration) = &data.registration {
+                            registration.retire_redirect();
+                        }
+                        data.modifier = super::RedirectModifier::KeepSource;
+                        data.forks = false;
+                    }
+                }
+            }
+        }
+
+        let mut next = 0;
+        let remap: Vec<_> = branches
+            .into_iter()
+            .map(|branch| {
+                (!branch.removed).then(|| {
+                    next += 1;
+                    NodeId(NonZero::new(next).expect("valid node index"))
+                })
+            })
+            .collect();
+        self.compact(&remap);
+        true
+    }
+
+    fn compact(&mut self, remap: &[Option<NodeId>]) {
+        let translate = |id: NodeId| remap[id.0.get() - 1];
+        let update = |id: &mut NodeId| {
+            translate(*id).is_some_and(|new| {
+                *id = new;
+                true
+            })
+        };
+        self.ids_map.retain(|_, id| update(id));
+        let mut positions = remap.iter();
+        self.nodes.retain_mut(|node| {
+            if positions.next().expect("valid node index").is_none() {
+                return false;
+            }
+            if let Some(parent) = &mut node.owned_node_data_mut_ref().parent {
+                *parent = translate(*parent).expect("surviving nodes have surviving parents");
+            }
+            node.children_mut_ref().retain(|_, id| update(id));
+            if let Some(Redirection::Local(id)) = node.redirect_mut_ref() {
+                *id = translate(*id).expect("dependent redirects removed");
+            }
+            true
+        });
+        // Shrink in powers of two so future snapshots don't inherit peak capacity.
+        self.nodes.shrink_to(self.nodes.len().next_power_of_two());
+        let roots = self.nodes[0].children_ref();
+        self.aliases
+            .retain(|name, _| roots.contains_key(name.as_ref()));
+        self.owners
+            .retain(|name, _| roots.contains_key(name.as_ref()));
     }
 
     /// Returns the number of nodes in this tree.
@@ -120,12 +286,12 @@ impl<S: CommandSource> Tree<S> {
     /// Returns `true` if the tree has no nodes.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.nodes.is_empty()
+        false
     }
 
     /// Allocates a new [`NodeId`] by creating a new unique one.
     const fn alloc(&self) -> NodeId {
-        NodeId(NonZero::new(self.nodes.len() + 1).expect("expected a non-zero id"))
+        NodeId(NonZero::new(self.len() + 1).expect("expected a non-zero id"))
     }
 
     /// Helper to attach a given [`AttachedNode`], returning
@@ -134,61 +300,78 @@ impl<S: CommandSource> Tree<S> {
         let global_id = node.global_id();
         let local_id = self.alloc();
 
-        // Update state variables.
+        for &child in node.children_ref().values() {
+            self[child].owned_node_data_mut_ref().parent = Some(local_id);
+        }
         self.nodes.push(node);
         self.ids_map.insert(global_id, local_id);
 
         local_id
     }
 
-    /// Helper to attach a [`DetachedNode`] irreversibly
-    /// into this [`Tree`], returning the ID of the now attached
-    /// node.
-    fn attach(&mut self, node: DetachedNode<S>) -> NodeId {
-        // First, we decompose this node.
-        let node = node.decompose();
-
-        // Add its children to this tree.
-        let mut children = FxHashMap::with_capacity_and_hasher(node.children.len(), FxBuildHasher);
-        for (child_name, child) in node.children {
-            let child_id = self.attach(child);
-            children.insert(child_name, child_id);
+    // Merging before allocation avoids leaving an unreachable copy of the executor.
+    fn attach(
+        &mut self,
+        node: DetachedNode<S>,
+        existing: Option<NodeId>,
+        scope: Option<&Arc<CommandScope>>,
+    ) -> NodeId {
+        let mut node = node.decompose();
+        if let Some(scope) = scope {
+            let registration = existing
+                .and_then(|id| self[id].owned_node_data_ref().registration.clone())
+                .unwrap_or_else(|| Registration::new(scope));
+            registration.bind(&mut node.owned, node.redirect.is_some());
         }
-
-        // Now create the node to be 'attached'.
-        let node = AttachedNode::from_parts(node.owned, children, node.redirect, node.meta);
-
-        self.add(node)
+        if let Some(id) = existing {
+            self.ids_map.insert(node.owned.global_id, id);
+            if scope.is_some() {
+                self[id]
+                    .owned_node_data_mut_ref()
+                    .requirements
+                    .0
+                    .extend(node.owned.requirements.0);
+            }
+            if node.owned.command.is_some() {
+                self[id].set_command(node.owned.command);
+            }
+            for (name, child) in node.children {
+                let previous = self[id].children_ref().get(&name).copied();
+                let child_id = self.attach(child, previous, scope);
+                self[child_id].owned_node_data_mut_ref().parent = Some(id);
+                self[id].children_mut_ref().insert(name, child_id);
+            }
+            return id;
+        }
+        let mut children = FxHashMap::with_capacity_and_hasher(node.children.len(), FxBuildHasher);
+        for (name, child) in node.children {
+            children.insert(name, self.attach(child, None, scope));
+        }
+        self.add(AttachedNode::from_parts(
+            node.owned,
+            children,
+            node.redirect,
+            node.meta,
+        ))
     }
 
     /// Gets the size of this [`Tree`], which is the number of nodes this tree contains.
     #[must_use]
     pub const fn size(&self) -> usize {
-        self.nodes.len()
+        self.len()
     }
 
     /// Gets the size of this [`Tree`], which is the number of nodes this tree contains.
     #[must_use]
     pub fn size_nonzero(&self) -> NonZero<usize> {
-        self.nodes
-            .len()
+        self.len()
             .try_into()
             .expect("Expected non-zero size, but Tree was somehow zero-sized")
     }
 
     /// Adds a [`CommandDetachedNode`] to the root node of this tree.
     pub fn add_child_to_root(&mut self, node: impl Into<CommandDetachedNode<S>>) -> CommandNodeId {
-        // First, attach the node to this tree.
-        let node = node.into();
-        let name = node.meta.literal.to_string();
-        let node = self.attach(node.into());
-        let node = self.add_attached_child(ROOT_NODE_ID, node);
-
-        // This is safe as the node ID now points to a `CommandAttachedNode`.
-        let node = CommandNodeId(node.0);
-
-        self.command_node_mappings.insert(name, node);
-        node
+        CommandNodeId(self.add_child(ROOT_NODE_ID, node.into()).0)
     }
 
     /// Adds a child to a given node.
@@ -206,46 +389,22 @@ impl<S: CommandSource> Tree<S> {
             "Cannot add a CommandDetachedNode as a child of a non-root node"
         );
 
-        // First, attach the node to this tree.
-        let node = self.attach(node);
-        self.add_attached_child(parent, node)
-    }
-
-    /// Adds an already-attached child to a given node.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the node to be added to a non-root node is a [`CommandAttachedNode`],
-    /// or if the node to be added to a node is a [`RootAttachedNode`],
-    ///
-    /// Essentially, this means that a [`CommandAttachedNode`] must have the root node
-    /// of the tree *as its parent*, and [`RootAttachedNode`] cannot have a parent.
-    fn add_attached_child(&mut self, parent: NodeId, node: NodeId) -> NodeId {
-        assert!(
-            parent == ROOT_NODE_ID || self[node].classification() != NodeClassification::Command,
-            "Cannot add a CommandAttachedNode as a child of a non-root node"
-        );
-
-        let node_name = self[node].name();
-
-        let child = self[parent].children_ref().get(&node_name);
-        if let Some(child) = child {
-            let node_command = self[node].command().clone();
-            let node_children: Vec<NodeId> = self[node].children_ref().values().copied().collect();
-
-            let child = *child;
-            // Merge onto the child.
-            if let Some(command) = node_command {
-                self[child].set_command(Some(command));
-            }
-            for grandchild in node_children {
-                self.add_attached_child(child, grandchild);
-            }
-            child
+        let name = node.name();
+        let existing = self[parent].children_ref().get(&name).copied();
+        let scope = if parent == ROOT_NODE_ID {
+            self.owners.get(name.as_str()).map(|family| &family.scope)
         } else {
-            self[parent].children_mut_ref().insert(node_name, node);
-            node
+            self[parent]
+                .owned_node_data_ref()
+                .registration
+                .as_ref()
+                .map(|registration| registration.scope())
         }
+        .cloned();
+        let child = self.attach(node, existing, scope.as_ref());
+        self[child].owned_node_data_mut_ref().parent = Some(parent);
+        self[parent].children_mut_ref().insert(name, child);
+        child
     }
 
     /// Gets the children of a given node in the tree.
@@ -270,7 +429,11 @@ impl<S: CommandSource> Tree<S> {
     /// Returns whether the given node is able to be used by a given source.
     #[must_use]
     pub fn can_use(&self, node: NodeId, source: &S) -> bool {
-        self[node].requirements().evaluate(source)
+        self.branch_available(node) && self[node].requirements().evaluate(source)
+    }
+
+    pub(super) fn branch_available(&self, node: NodeId) -> bool {
+        self[node].owned_node_data_ref().is_active()
     }
 
     /// Finds ambiguities of input and gives them to the [`AmbiguityConsumer`].
@@ -314,48 +477,26 @@ impl<S: CommandSource> Tree<S> {
         matches!(self[node].classification(), NodeClassification::Command)
     }
 
+    /// An exact command or literal takes precedence over all argument parsers.
     #[must_use]
-    pub fn get_relevant_nodes(&self, reader: &mut StringReader, node: NodeId) -> Vec<NodeId> {
-        let children = self.get_children(node);
-        let mut literals = Vec::new();
-        let mut commands = Vec::new();
-        let mut arguments = Vec::new();
-        for child in children {
-            let id = self.classify_id(child);
-            match id {
-                NodeIdClassification::Root => {}
-                NodeIdClassification::Literal(literal) => literals.push(literal),
-                NodeIdClassification::Command(command) => commands.push(command),
-                NodeIdClassification::Argument(arg) => arguments.push(arg),
-            }
+    pub fn get_relevant_nodes(&self, reader: &StringReader<'_>, node: NodeId) -> Vec<NodeId> {
+        let children = self[node].children_ref();
+        let input = reader.remaining_part();
+        let token = input.split_once(' ').map_or(input, |(token, _)| token);
+        if let Some(&id) = children.get(token)
+            && matches!(
+                self[id],
+                AttachedNode::Command(_) | AttachedNode::Literal(_)
+            )
+        {
+            return vec![id];
         }
 
-        // Priority order:
-        // 1. Commands > Literals
-        // 2. Arguments
-
-        if !literals.is_empty() || !commands.is_empty() {
-            let cursor = reader.cursor();
-            while !matches!(reader.peek(), None | Some(' ')) {
-                reader.skip();
-            }
-            let new_cursor = reader.cursor();
-            reader.set_cursor(cursor);
-            let text = &reader.string()[cursor..new_cursor];
-
-            for command in commands {
-                if self[command].meta.literal == text {
-                    return vec![command.into()];
-                }
-            }
-            for literal in literals {
-                if self[literal].meta.literal == text {
-                    return vec![literal.into()];
-                }
-            }
-        }
-
-        arguments.into_iter().map(ArgumentNodeId::into).collect()
+        children
+            .values()
+            .copied()
+            .filter(|&id| matches!(self[id], AttachedNode::Argument(_)))
+            .collect()
     }
 
     /// Parses the given node, returning an error on failure.
@@ -385,6 +526,10 @@ impl<S: CommandSource> Tree<S> {
             }
             AttachedNode::Argument(node) => {
                 let start = reader.cursor();
+                if !node.owned.is_active() {
+                    return Err(crate::errors::error_types::DISPATCHER_UNKNOWN_COMMAND
+                        .create(reader, TextComponent::text(node.meta.name.to_string())));
+                }
                 let result = node
                     .meta
                     .argument_type
@@ -398,29 +543,111 @@ impl<S: CommandSource> Tree<S> {
         Ok(())
     }
 
-    /// Resolves the given redirection with respect to this tree, which is the node from
-    /// which redirection takes place.
-    ///
-    /// Returns [`Some`] if the node required could be found, and
-    /// returns [`None`] otherwise.
+    /// Returns the command's stable ID for redirects across snapshots.
+    #[must_use]
+    pub fn command_global_id(&self, name: &str) -> Option<GlobalNodeId> {
+        self.get(name).map(|id| self[id].owned.global_id)
+    }
+
+    // A forward reference must resolve within the same registration.
+    pub(super) fn validate_registration(
+        &self,
+        node: &CommandDetachedNode<S>,
+    ) -> Result<(), RegistrationError> {
+        let mut ids = FxHashSet::default();
+        let mut targets = Vec::new();
+        let existing = self.get(&node.meta.literal).map(NodeId::from);
+        let mut pending = vec![(
+            node.owned.global_id,
+            node.redirect,
+            &node.children,
+            existing,
+        )];
+        while let Some((id, redirect, children, existing)) = pending.pop() {
+            if !ids.insert(id)
+                || self
+                    .ids_map
+                    .get(&id)
+                    .is_some_and(|&old| Some(old) != existing)
+            {
+                return Err(RegistrationError::DuplicateNode(id));
+            }
+            if let Some(target) = redirect {
+                if let Some(old) = existing {
+                    return Err(RegistrationError::RedirectOnExistingNode(
+                        self[old].usage_text(),
+                    ));
+                }
+                match target {
+                    // Removal can change even a built-in command's local ID.
+                    Redirection::Local(_) => {
+                        return Err(RegistrationError::InvalidRedirect(target));
+                    }
+                    Redirection::Global(global) if !self.ids_map.contains_key(&global) => {
+                        targets.push(global);
+                    }
+                    _ => {}
+                }
+            }
+            for (name, child) in children {
+                let attached =
+                    existing.and_then(|parent| self[parent].children_ref().get(name).copied());
+                // Parsers of the same Rust type can have different limits or providers.
+                if let Some(old) = attached
+                    && !matches!(
+                        (&self[old], child),
+                        (AttachedNode::Literal(_), DetachedNode::Literal(_))
+                    )
+                {
+                    return Err(RegistrationError::IncompatibleNode(name.clone()));
+                }
+                let (id, redirect, children) = match child {
+                    DetachedNode::Command(n) => (n.owned.global_id, n.redirect, &n.children),
+                    DetachedNode::Literal(n) => (n.owned.global_id, n.redirect, &n.children),
+                    DetachedNode::Argument(n) => (n.owned.global_id, n.redirect, &n.children),
+                };
+                pending.push((id, redirect, children, attached));
+            }
+        }
+        if let Some(missing) = targets.into_iter().find(|id| !ids.contains(id)) {
+            return Err(RegistrationError::InvalidRedirect(missing.into()));
+        }
+        Ok(())
+    }
+
+    /// Resolves a redirect in this snapshot, returning `None` if the target is missing.
     #[must_use]
     pub fn resolve(&self, redirect: Redirection) -> Option<NodeId> {
         match redirect {
             Redirection::Root => Some(ROOT_NODE_ID),
             Redirection::Global(id) => self.ids_map.get(&id).copied(),
-            Redirection::Local(id) => (id.0 < self.size_nonzero()).then_some(id),
+            Redirection::Local(id) => (id.0 <= self.size_nonzero()).then_some(id),
         }
     }
 
-    /// Gets the command node by ID, given its literal.
+    /// Looks up a command or alias by its exact name.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<CommandNodeId> {
-        self.command_node_mappings.get(name).copied()
+        self[ROOT_NODE_ID]
+            .children_ref()
+            .get(name)
+            .filter(|id| self.is_command_node(**id))
+            .map(|id| CommandNodeId(id.0))
     }
 
     /// Returns an iterator to all the nodes of this tree.
     pub fn iter(&self) -> std::slice::Iter<'_, AttachedNode<S>> {
         self.nodes.iter()
+    }
+
+    /// Visits nodes in storage order with their IDs in this snapshot.
+    pub fn iter_with_ids(&self) -> impl ExactSizeIterator<Item = (NodeId, &AttachedNode<S>)> {
+        self.nodes.iter().enumerate().map(|(index, node)| {
+            (
+                NodeId(NonZero::new(index + 1).expect("one-based node ID")),
+                node,
+            )
+        })
     }
 }
 
@@ -489,11 +716,167 @@ impl<'a, S: CommandSource> IntoIterator for &'a Tree<S> {
 mod test {
     use crate::argument_builder::{
         ArgumentBuilder, CommandArgumentBuilder, LiteralArgumentBuilder, RequiredArgumentBuilder,
+        command, literal,
     };
     use crate::argument_types::core::string::StringArgumentType;
     use crate::node::attached::NodeId;
-    use crate::node::tree::{AmbiguityConsumer, Tree};
+    use crate::node::tree::{AmbiguityConsumer, ROOT_NODE_ID, Tree};
     use crate::source::DummySource;
+    use crate::{CommandContext, CommandDispatcher, node::registration::CommandScope};
+    use std::sync::Arc;
+
+    #[test]
+    fn plugin_redirects_require_live_global_ids_after_compaction() {
+        use crate::node::{Redirection, registration::RegistrationError};
+
+        let mut dispatcher = CommandDispatcher::<DummySource>::new();
+        let scope = Arc::new(CommandScope::default());
+        let future = command("future", "");
+        let removed = future.id();
+        let reused = dispatcher.register(command("via", "").redirect(removed));
+        dispatcher.register(command("fixed", ""));
+        let fixed = dispatcher.tree.command_global_id("fixed").unwrap();
+        dispatcher
+            .register_owned(&scope, future.build(), &[], None)
+            .unwrap();
+
+        // Pruning the forward redirect moves the surviving command into its slot.
+        assert!(dispatcher.unregister_owner(&scope));
+        assert_eq!(dispatcher.tree.get("fixed"), Some(reused));
+        let next = Arc::new(CommandScope::default());
+        for target in [
+            Redirection::Local(reused.into()),
+            Redirection::Global(removed),
+        ] {
+            let invalid = command("invalid", "").then(literal("via").redirect(target));
+            assert_eq!(
+                dispatcher.register_owned(&next, invalid.build(), &[], None),
+                Err(RegistrationError::InvalidRedirect(target))
+            );
+        }
+        let valid = command("valid", "").redirect(fixed).build();
+        dispatcher.register_owned(&next, valid, &[], None).unwrap();
+        assert_eq!(dispatcher.tree.resolve(fixed.into()), Some(reused.into()));
+    }
+
+    fn assert_reachable_nodes(tree: &Tree<DummySource>) {
+        // Each node has exactly one path from the root through child edges alone.
+        let mut seen = vec![false; tree.len()];
+        let mut stack = vec![ROOT_NODE_ID];
+        while let Some(id) = stack.pop() {
+            assert!(!std::mem::replace(&mut seen[id.0.get() - 1], true));
+            let node = &tree[id];
+            assert_eq!(tree.ids_map.get(&node.global_id()), Some(&id));
+            assert!(node.owned_node_data_ref().is_active());
+            if let Some(edge) = node.redirect() {
+                assert!(tree.resolve(edge).is_some());
+            }
+            for &child in node.children_ref().values() {
+                assert_eq!(tree[child].owned_node_data_ref().parent, Some(id));
+                stack.push(child);
+            }
+        }
+        assert!(seen.into_iter().all(|v| v));
+    }
+
+    #[test]
+    fn removal_releases_ids_from_merged_declarations() {
+        let mut dispatcher = CommandDispatcher::<DummySource>::new();
+        dispatcher.register(command("builtin", ""));
+        let initial = dispatcher.tree.len();
+        let target = literal("target");
+        let via = literal("via").redirect(target.id());
+        let root = command("tool", "").then(via).then(target).build();
+        let extra = literal("target");
+        let extra_id = extra.id();
+        let extension = command("tool", "").then(extra).build();
+
+        // Re-register the same declarations, including their global IDs.
+        for _ in 0..2 {
+            let scope = Arc::new(CommandScope::default());
+            dispatcher
+                .register_owned(&scope, root.clone(), &["alias".into()], None)
+                .unwrap();
+            let before_merge = dispatcher.tree.len();
+            dispatcher
+                .register_owned(&scope, extension.clone(), &[], None)
+                .unwrap();
+            assert_eq!(dispatcher.tree.len(), before_merge);
+            assert!(dispatcher.tree.resolve(extra_id.into()).is_some());
+            assert!(dispatcher.unregister_owner(&scope));
+            assert!(dispatcher.tree.resolve(extra_id.into()).is_none());
+            assert_eq!(dispatcher.tree.len(), initial);
+            assert_eq!(dispatcher.tree.ids_map.len(), initial);
+            assert_reachable_nodes(&dispatcher.tree);
+        }
+    }
+
+    #[test]
+    fn removing_interdependent_commands_in_any_order_preserves_the_tree() {
+        let run = |_: &CommandContext| Ok(1);
+        let source = DummySource::dummy();
+        for first in 0..3 {
+            for second in (0..3).filter(|&n| n != first) {
+                let scopes =
+                    ["alpha", "beta", "gamma"].map(|name| Arc::new(CommandScope::new(name)));
+                let mut dispatcher = CommandDispatcher::new();
+                let fixed =
+                    dispatcher.register(command("builtin", "").then(literal("run").executes(run)));
+                let fixed_id = dispatcher.tree[fixed].owned.global_id;
+                let initial = dispatcher.tree.len();
+                let a = command("alpha", "").then(literal("run").executes(run));
+                let b = command("beta", "")
+                    .then(literal("via").redirect(a.id()))
+                    .then(literal("local").executes(run));
+                let c = command("gamma", "")
+                    .then(literal("via").redirect(b.id()))
+                    .then(literal("fallback").redirect(fixed_id));
+                for (index, node) in [a, b, c].into_iter().enumerate() {
+                    dispatcher
+                        .register_owned(
+                            &scopes[index],
+                            node.build(),
+                            &[format!("alias{index}")],
+                            None,
+                        )
+                        .unwrap();
+                }
+                let old = dispatcher.clone();
+                let pending = old.parse_input("alias2 via via run", &source);
+                assert_eq!(old.execute_input("alias2 via via run", &source), Ok(1));
+                let mut active = [true; 3];
+                for index in [first, second, 3 - first - second] {
+                    assert!(dispatcher.unregister_owner(&scopes[index]));
+                    assert!(!dispatcher.unregister_owner(&scopes[index]));
+                    active[index] = false;
+                    let tree = &dispatcher.tree;
+                    assert_reachable_nodes(tree);
+                    assert_eq!(tree.ids_map.len(), tree.len());
+                    assert_eq!(tree.aliases.len(), active.iter().filter(|&&v| v).count());
+                    assert_eq!(tree.owners.len(), tree.aliases.len());
+                    assert_eq!(dispatcher.execute_input("builtin run", &source), Ok(1));
+                    for commands in [&old, &dispatcher] {
+                        for (path, expected) in [
+                            ("alias0 run", active[0]),
+                            ("alias1 local", active[1]),
+                            ("alias1 via run", active[1] && active[0]),
+                            ("alias2 via local", active[2] && active[1]),
+                            ("alias2 via via run", active.into_iter().all(|v| v)),
+                            ("alias2 fallback run", active[2]),
+                        ] {
+                            assert_eq!(
+                                commands.execute_input(path, &source).is_ok(),
+                                expected,
+                                "{path}, {active:?}"
+                            );
+                        }
+                    }
+                }
+                assert!(old.execute(pending).is_err());
+                assert_eq!(dispatcher.tree.len(), initial);
+            }
+        }
+    }
 
     #[test]
     fn adding_nodes() {

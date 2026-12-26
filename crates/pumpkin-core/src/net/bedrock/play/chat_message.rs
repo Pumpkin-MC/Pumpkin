@@ -224,10 +224,9 @@ mod tests {
         assert_eq!(SText::read(&mut payload)?.message, "personal");
 
         let succeeded = Arc::new(AtomicUsize::new(0));
-        let mut dispatcher = (**server.command_dispatcher.load()).clone();
-        dispatcher
-            .register(command("sudo_chat", "test").executes(ChatCommand(Arc::clone(&succeeded))));
-        server.command_dispatcher.store(Arc::new(dispatcher));
+        server.register_test_command(
+            command("sudo_chat", "test").executes(ChatCommand(Arc::clone(&succeeded))),
+        );
 
         let server_bg = Arc::clone(server);
         let sender_bg = Arc::clone(sender);

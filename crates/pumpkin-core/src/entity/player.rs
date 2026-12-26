@@ -365,7 +365,6 @@ use crate::block;
 use crate::block::blocks::bed::BedBlock;
 use crate::block::blocks::straw_bed::StrawBedBlock;
 use crate::command::context::command_source::CommandSource;
-use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::{CommandSender, client_suggestions};
 use crate::data::SaveJSONConfiguration;
 use crate::log_at_level;
@@ -794,6 +793,7 @@ pub struct Player {
     pub last_food_saturation: AtomicBool,
     /// The player's permission level.
     pub permission_lvl: AtomicCell<PermissionLvl>,
+    command_list_revision: Mutex<u64>,
     pub subscribed_debug_sample: AtomicBool,
     /// Whether the client has reported that it has loaded.
     pub client_loaded: AtomicBool,
@@ -1079,6 +1079,14 @@ impl Player {
             ClientPlatform::SimulatedPlayer(_) => false,
         };
         let initially_loaded = !supports_player_loaded;
+        let permission_lvl = {
+            let operators = server
+                .data
+                .operator_config
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            server.operator_level(&operators, player_uuid)
+        };
 
         Self {
             living_entity,
@@ -1154,18 +1162,8 @@ impl Player {
             using_item: AtomicBool::new(false),
             item_use_start_time: AtomicI32::new(0),
             using_hand: AtomicCell::new(None),
-            // Minecraft has no way to change the default permission level of new players.
-            // Minecraft's default permission level is 0.
-            permission_lvl: server
-                .data
-                .operator_config
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get_entry(&player_uuid)
-                .map_or(
-                    AtomicCell::new(server.advanced_config.commands.default_op_level),
-                    |op| AtomicCell::new(op.level),
-                ),
+            command_list_revision: Mutex::new(0),
+            permission_lvl: AtomicCell::new(permission_lvl),
             inventory,
             ender_chest_inventory,
             experience_level: AtomicI32::new(0),
@@ -4686,7 +4684,8 @@ impl Player {
                 }
             }
             ClientPlatform::Bedrock(bedrock) => {
-                let is_op = self.permission_lvl.load() == PermissionLvl::Four;
+                let level = self.permission_lvl.load();
+                let is_op = level == PermissionLvl::Four;
                 let is_spectator = self.gamemode.load() == GameMode::Spectator;
 
                 // 1. Permission Mapping
@@ -4767,13 +4766,40 @@ impl Player {
                     },
                 };
 
-                if let Ok(data) = bedrock.serialize_packet(&packet) {
-                    bedrock.try_enqueue_packet(data);
-                }
+                self.send_bedrock_abilities(bedrock, &packet, level);
             }
 
             ClientPlatform::SimulatedPlayer(_) => {}
         }
+    }
+
+    fn send_bedrock_abilities(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        packet: &CUpdateAbilities,
+        level: PermissionLvl,
+    ) {
+        use pumpkin_protocol::packet::Packet;
+
+        let Ok(data) = client.serialize_packet(packet) else {
+            return;
+        };
+        // A packet observer can change operator status and enqueue another update first.
+        client.try_enqueue_packet_data_filtering(
+            data,
+            |_| {
+                let guard = self.command_list_revision();
+                (self.permission_lvl.load() == level).then_some(guard)
+            },
+            |extra| {
+                let stale =
+                    crate::net::bedrock::split_raw_packet(&extra).is_some_and(|(id, payload)| {
+                        i32::from(id) == CUpdateAbilities::PACKET_ID
+                            && payload.starts_with(&packet.data.target_player_raw_id.to_le_bytes())
+                    });
+                (!stale).then_some(extra)
+            },
+        );
     }
 
     pub fn send_stats(&self) {
@@ -5023,8 +5049,33 @@ impl Player {
         statistics::CustomStatistic::WalkOneCm
     }
 
+    // Filters and packet observers can start another refresh. Run them outside this lock.
+    fn command_list_revision(&self) -> std::sync::MutexGuard<'_, u64> {
+        self.command_list_revision
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Reserves a revision before the command tree is read.
+    pub(crate) fn begin_command_refresh(&self) -> u64 {
+        let mut revision = self.command_list_revision();
+        *revision = revision.wrapping_add(1);
+        *revision
+    }
+
+    /// Holds the current revision through enqueue, or returns `None` for a stale refresh.
+    pub(crate) fn guard_command_refresh(&self, revision: u64) -> Option<impl Drop + '_> {
+        let current = self.command_list_revision();
+        (*current == revision).then_some(current)
+    }
+
     /// Updates the client of the player's current permission level.
     pub fn send_permission_lvl_update(&self) {
+        let ClientPlatform::Java(java) = self.client.as_ref() else {
+            return;
+        };
+        // Keep the level read and enqueue together so an older status cannot arrive last.
+        let _guard = self.command_list_revision();
         let status = match self.permission_lvl.load() {
             PermissionLvl::Zero => EntityStatus::PermissionLevelAll,
             PermissionLvl::One => EntityStatus::PermissionLevelModerators,
@@ -5032,17 +5083,11 @@ impl Player {
             PermissionLvl::Three => EntityStatus::PermissionLevelAdmins,
             PermissionLvl::Four => EntityStatus::PermissionLevelOwners,
         };
-        // The player may not have a tracking entry yet after changing dimensions.
-        // Permission levels belong to this connection, not to tracking clients.
-        if let ClientPlatform::Java(java) = self.client.as_ref() {
-            let packet = pumpkin_protocol::java::client::play::CEntityStatus::new(
-                self.living_entity.entity.entity_id,
-                status as i8,
-            );
-            if let Ok(data) = java.serialize_packet(&packet) {
-                java.try_enqueue_packet(data);
-            }
-        }
+        // During a dimension transfer the player may have no tracking entry.
+        java.try_send_packet(&pumpkin_protocol::java::client::play::CEntityStatus::new(
+            self.living_entity.entity.entity_id,
+            status as i8,
+        ));
     }
 
     /// Sets the player's difficulty level.
@@ -5058,20 +5103,19 @@ impl Player {
     }
 
     /// Sets the player's permission level and notifies the client.
-    pub fn set_permission_lvl(
-        self: &Arc<Self>,
-        server: &Arc<Server>,
-        lvl: PermissionLvl,
-        command_dispatcher: &CommandDispatcher,
-    ) {
+    pub fn set_permission_lvl(self: &Arc<Self>, server: &Arc<Server>, lvl: PermissionLvl) {
         self.permission_lvl.store(lvl);
-        self.send_permission_lvl_update();
+        self.refresh_permissions(server);
+    }
 
-        if let ClientPlatform::Bedrock(_) = self.client.as_ref() {
-            client_suggestions::send_bedrock_commands_packet(self, server, command_dispatcher);
-        } else {
-            client_suggestions::send_c_commands_packet(self, server, command_dispatcher);
+    /// Refreshes permissions and commands. Call after releasing the operator list lock.
+    pub(crate) fn refresh_permissions(self: &Arc<Self>, server: &Arc<Server>) {
+        match self.client.as_ref() {
+            ClientPlatform::Java(_) => self.send_permission_lvl_update(),
+            ClientPlatform::Bedrock(_) => self.send_abilities_update(),
+            ClientPlatform::SimulatedPlayer(_) => return,
         }
+        client_suggestions::send_commands(self, server);
     }
 
     pub fn can_use_game_master_blocks(&self) -> bool {
