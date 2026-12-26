@@ -89,16 +89,16 @@ interface attributes {
     waypoint-transmit-range,
     waypoint-receive-range,
   }
-  enum modifier-operation {
-    add,
-    multiply-base,
-    multiply-total,
-  }
-  record attribute-modifier {
-    id: string,
-    amount: f64,
-    operation: modifier-operation,
-  }
+    enum modifier-operation {
+        add,
+        multiply-base,
+        multiply-total,
+    }
+    record attribute-modifier {
+        id: string,
+        amount: f64,
+        operation: modifier-operation,
+    }
 }
 
 // bedrock-packets.wit
