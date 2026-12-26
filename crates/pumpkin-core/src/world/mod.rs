@@ -21,7 +21,10 @@ use pumpkin_protocol::bedrock::{
             CVoxelShapes,
         },
     },
-    types::{ItemData, LevelEvent, PlayerInputTick},
+    types::{
+        ActorRuntimeID, ActorUniqueID, ItemData, LevelEvent, NetworkPermissions, PlayerInputTick,
+        SyncedPlayerMovementSettings,
+    },
 };
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
@@ -130,7 +133,7 @@ use pumpkin_protocol::{
             Experiments, GamePublishSetting, LevelSettings,
         },
     },
-    codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
+    codec::{var_int::VarInt, var_uint::VarUInt, var_ulong::VarULong},
     java::{
         self,
         client::play::{
@@ -2732,26 +2735,27 @@ impl World {
         };
 
         let start_game = CStartGame {
-            entity_id: VarLong(runtime_id as _),
-            runtime_entity_id: VarULong(runtime_id),
-            player_gamemode: player.gamemode.load().into(),
+            entity_id: ActorUniqueID(runtime_id as _),
+            runtime_entity_id: ActorRuntimeID(runtime_id),
+            game_type: player.gamemode.load().into(),
             // Bedrock represents the local player at eye height; Pumpkin stores feet position.
             position: Vector3::new(
                 position.x as f32,
                 position.y as f32 + player.get_entity().entity_type.eye_height,
                 position.z as f32,
             ),
-            pitch,
-            yaw,
-            level_settings,
+            rotation: Vector2::new(pitch, yaw),
+            settings: level_settings,
             level_id: String::new(),
             level_name: "Pumpkin world".to_string(),
-            premium_world_template_id: String::new(),
+            template_content_identity: String::new(),
             is_trial: false,
             // Vanilla rewind window so a tick-tagged `SetActorMotion` can replay a jump
-            rewind_history_size: VarInt(40),
-            server_authoritative_block_breaking: true,
-            current_level_time: self.get_world_age() as _,
+            movement_settings: SyncedPlayerMovementSettings {
+                rewind_history_size: VarInt(40),
+                server_authoritative_block_breaking: true,
+            },
+            level_current_time: self.get_world_age() as _,
             enchantment_seed: VarInt(0),
             block_properties: DATA_DRIVEN_BLOCKS
                 .get_or_init(|| {
@@ -2772,18 +2776,18 @@ impl World {
                 .clone(),
             // TODO Make this unique
             multiplayer_correlation_id: Uuid::default().to_string(),
-            enable_itemstack_net_manager: true,
+            enable_item_stack_net_manager: true,
             server_version: "Pumpkin Rust Server".to_string(),
-            compound_id: 10,
-            compound_len: VarUInt(0),
-            compound_end: 0,
-            block_registry_checksum: 0,
+            player_property_data: NbtCompound::default(),
+            server_block_type_registry_checksum: 0,
             world_template_id: Uuid::nil(),
-            enable_clientside_generation: false,
-            blocknetwork_ids_are_hashed: true,
-            server_auth_sounds: true,
-            server_join_information: None,
-            telemetry: ServerTelemetryData {
+            server_enabled_clientside_generation: false,
+            blocknetworkids_are_hashes: true,
+            network_permissions: NetworkPermissions {
+                server_auth_sounds: true,
+            },
+            server_configuration_join_into: None,
+            server_telemetry_data: ServerTelemetryData {
                 server_id: String::new(),
                 scenario_id: String::new(),
                 world_id: String::new(),
