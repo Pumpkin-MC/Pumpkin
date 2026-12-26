@@ -78,10 +78,11 @@ fn handle_growing_plant(
     let world = player.world();
     world.set_block_state(location, new_state_id, BlockFlags::NOTIFY_ALL);
     world.emit_game_event(GameEvent::BlockChange.name(), location.to_f64());
-    world.play_sound(
+    world.play_block_sound_expect(
+        player,
         Sound::BlockGrowingPlantCrop,
         SoundCategory::Blocks,
-        &location.to_f64(),
+        *location,
     );
     if player.gamemode.load() != pumpkin_util::GameMode::Creative {
         let _ = item.damage_item(1);

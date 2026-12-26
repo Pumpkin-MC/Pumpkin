@@ -5708,12 +5708,20 @@ impl LivingEntity {
         let world = self.entity.world.load();
         let pos = self.entity.pos.load();
         let category = caller.sound_source();
-        match caller.get_mob().and_then(|mob| mob.mob_consume_sound(item)) {
-            Some(sound) => world.play_sound_fine(sound, category, &pos, volume, pitch),
-            None => {
-                if let Some(sound_event) = &consumable.sound_event {
-                    world.play_sound_event_fine(sound_event, category, &pos, volume, pitch);
-                }
+        if let Some(sound) = caller.get_mob().and_then(|mob| mob.mob_consume_sound(item)) {
+            world.play_sound_fine(sound, category, &pos, volume, pitch);
+        } else if let Some(sound_event) = &consumable.sound_event {
+            // `Player.playSound`: the eater's client plays its own chewing.
+            match caller.get_player() {
+                Some(player) => world.play_sound_event_fine_expect(
+                    player,
+                    sound_event,
+                    category,
+                    &pos,
+                    volume,
+                    pitch,
+                ),
+                None => world.play_sound_event_fine(sound_event, category, &pos, volume, pitch),
             }
         }
     }
