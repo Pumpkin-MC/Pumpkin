@@ -4643,10 +4643,11 @@ impl World {
         entity: Arc<dyn EntityBase>,
         before_spawn: impl FnOnce() -> bool,
     ) -> bool {
+        let base = entity.get_entity();
         let mut event = crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent::new(
-            entity.get_entity().entity_id,
-            entity.get_entity().entity_type.id.to_string(),
-            entity.get_entity().pos.load(),
+            base.entity_id,
+            format!("minecraft:{}", base.entity_type.resource_name),
+            base.pos.load(),
             self.clone(),
         );
         if let Some(server) = self.server.upgrade() {

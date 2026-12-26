@@ -381,7 +381,9 @@ impl EventRwHandler<EntitySpawnEvent> for SpawnOrder {
         event: &'a mut EntitySpawnEvent,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if event.entity_type == EntityType::WARDEN.id.to_string() {
+            if event.entity_type.strip_prefix("minecraft:")
+                == Some(EntityType::WARDEN.resource_name)
+            {
                 self.spawning
                     .store(self.emerging.load(Ordering::Relaxed), Ordering::Relaxed);
             }
