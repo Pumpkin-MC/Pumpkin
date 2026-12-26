@@ -2,6 +2,57 @@
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// The system's, zeroing what is given back once a module is loaded: its collector looks for its
+/// objects' addresses in all the process's memory, where an old one would keep an object for good.
+#[cfg(not(feature = "mimalloc"))]
+struct Zeroing;
+
+#[cfg(not(feature = "mimalloc"))]
+fn collects() -> bool {
+    pumpkin_hybrid_compat::aot::general_runtime::COLLECTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+// SAFETY: the system's allocator, which gets back what it gave.
+#[cfg(not(feature = "mimalloc"))]
+unsafe impl std::alloc::GlobalAlloc for Zeroing {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        unsafe { std::alloc::System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn dealloc(&self, given: *mut u8, layout: std::alloc::Layout) {
+        unsafe {
+            if collects() {
+                given.write_bytes(0, layout.size());
+            }
+            // Or the optimizer drops the writes, as nobody reads them before the block goes.
+            std::alloc::System.dealloc(std::hint::black_box(given), layout);
+        }
+    }
+
+    unsafe fn realloc(&self, given: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+        unsafe {
+            if !collects() {
+                return std::alloc::System.realloc(given, layout, size);
+            }
+            // The system's leaves the old copy as it was.
+            let new = self.alloc(std::alloc::Layout::from_size_align_unchecked(size, layout.align()));
+            if !new.is_null() {
+                new.copy_from_nonoverlapping(given, layout.size().min(size));
+                self.dealloc(given, layout);
+            }
+            new
+        }
+    }
+}
+
+#[cfg(not(feature = "mimalloc"))]
+#[global_allocator]
+static ALLOCATOR: Zeroing = Zeroing;
+
 mod advancements;
 #[path = "../../../../host/src/server/aot_plugins.rs"]
 mod aot_plugins;
@@ -560,6 +611,10 @@ fn smithing_transform(id: &str, definition: &serde_json::Value) -> Option<pumpki
 }
 
 fn main() -> Result<()> {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == pumpkin_hybrid_compat::aot::COMPILE_ARG) {
+        return pumpkin_hybrid_compat::aot::compile_from_args(std::env::args_os().skip(2));
+    }
+    pumpkin_hybrid_compat::aot::compile_apart();
     profile::start();
     let mut args = std::env::args_os().skip(1);
     if args

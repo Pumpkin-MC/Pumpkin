@@ -2431,6 +2431,10 @@ fn general_module_cache_follows_every_input() {
     let app = write_jar("app.jar", &[("java/lang/Enum.class", enum_class)]);
     let library = write_jar("lib.jar", &[("java/lang/Record.class", record_class)]);
     let cache = scratch.path().join("cache");
+    // As the server's own program compiles it apart: the server finds it made.
+    let apart = scratch.path().join("apart");
+    super::compile_from_args(["jar".into(), apart.clone().into(), app.clone().into()].into_iter()).unwrap();
+    assert!(super::general_cached(&app, &apart, &[]).unwrap().1);
     let (first, reused) = super::general_cached(&app, &cache, &[]).unwrap();
     assert!(!reused && first.join("module.so").is_file());
     assert_eq!(

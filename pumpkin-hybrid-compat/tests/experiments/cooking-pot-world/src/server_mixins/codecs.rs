@@ -281,13 +281,7 @@ fn compound_or_empty(tag: Option<NbtTag>) -> i64 {
 
 fn list_tag(name: &str, this: &Object, arguments: &[i64]) -> Option<i64> {
     let Object::ListTag(list) = this else {
-        // The tag arrays, as the lists of their numbers.
-        let elements: Vec<NbtTag> = match this {
-            Object::Nbt(NbtTag::IntArray(values)) => values.iter().map(|value| NbtTag::Int(*value)).collect(),
-            Object::Nbt(NbtTag::ByteArray(values)) => values.iter().map(|value| NbtTag::Byte(*value)).collect(),
-            Object::LongArray(values) => values.iter().map(|value| NbtTag::Long(*value)).collect(),
-            _ => return None,
-        };
+        let elements = super::engine_hooks::elements_of(this)?;
         return match name {
             "isEmpty" => Some(elements.is_empty().into()),
             "size" => Some(elements.len() as i64),

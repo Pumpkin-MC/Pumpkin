@@ -493,21 +493,21 @@ pub(super) fn server_stopped(server: &Arc<pumpkin_core::server::Server>) {
                 eprintln!("ARENA {line}");
             }
         }
-        let [reclaimed, whole, bytes, kept, lost] = pumpkin_hybrid_compat::aot::general_runtime::reclaim_stats();
-        eprintln!("RECLAIM {reclaimed} runs reclaimed but {kept} bytes, {whole} kept whole with {bytes} bytes, {lost} lost in small gaps");
+        let [reclaimed, whole, bytes, kept] = pumpkin_hybrid_compat::aot::general_runtime::reclaim_stats();
+        eprintln!("RECLAIM {reclaimed} runs reclaimed but {kept} bytes, {whole} kept whole with {bytes} bytes");
         if let Some((holes, free, largest)) = MODULE.get().map(|module| module.free_holes()) {
             eprintln!("HOLES {holes} with {free} bytes, the largest {largest}");
         }
         let (calls, waited, max_wait, held, max_held) = pumpkin_hybrid_compat::aot::general_runtime::lock_stats();
         let constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
         let mut kinds: HashMap<_, usize> = HashMap::new();
-        for Constant(object) in constants.iter() {
+        for Constant(object, _) in &constants.all {
             *kinds.entry(std::mem::discriminant(object)).or_default() += 1;
         }
         let mut kinds: Vec<_> = kinds.into_iter().collect();
         kinds.sort_unstable_by_key(|&(_, count)| std::cmp::Reverse(count));
         kinds.truncate(8);
-        eprintln!("CONSTANTS {} of {} bytes, most {kinds:?}", constants.len(), size_of::<Constant>());
+        eprintln!("CONSTANTS {} of {} bytes, most {kinds:?}; {} asked for by another thread", constants.all.len(), size_of::<Constant>(), SHARED.load(std::sync::atomic::Ordering::Relaxed));
         drop(constants);
         eprintln!("LOCK {calls} outer calls, waited {waited} ms (max {max_wait} ms), held {held} ms (max {max_held} ms)");
         let mut slots: Vec<_> = SLOTS.lock().unwrap_or_else(PoisonError::into_inner).take().into_iter().flatten().collect();
@@ -1091,7 +1091,7 @@ impl Spec {
 
 /// Takes a player that left, whom a creature may still remember, out of the objects the module may keep, so its data is freed.
 fn forget_player(player: &Arc<Player>) {
-    for known in CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner).iter_mut() {
+    for known in &mut CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner).all {
         if matches!(&known.0, Object::Player(other) | Object::Connection(other) if Arc::ptr_eq(other, player)) {
             known.0 = Object::Left(player.gameprofile.id, player.living_entity.entity.entity_id);
         }
@@ -1101,15 +1101,69 @@ fn forget_player(player: &Arc<Player>) {
 // SAFETY: only constants (blocks, states, directions, axes, keys) and the `lasting` objects
 // enter the process table, and none of them holds a pointer into a call; those with an `Rc`
 // (stacks, NBT, texts) are used only under the module's lock.
-struct Constant(Object);
+struct Constant(Object, u64);
 unsafe impl Send for Constant {}
 
 /// Handles from here are constants of the process; below, objects of the current call.
 const CONSTANT: u64 = 1 << 32;
 
-static CONSTANTS: Mutex<Vec<Constant>> = Mutex::new(Vec::new());
+static CONSTANTS: Mutex<Constants> = Mutex::new(Constants { all: Vec::new(), free: Vec::new() });
+/// The common constants another thread asked for while the run that added them went on.
+static SHARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The constants by their handle, each with the reclaimable run that added it (0 for one that
+/// stays), and the places given back, which the next ones take.
+struct Constants {
+    all: Vec<Constant>,
+    free: Vec<usize>,
+}
+
+impl Constants {
+    fn push(&mut self, object: Object) -> usize {
+        let run = RUN.get();
+        let at = if let Some(at) = self.free.pop() {
+            self.all[at] = Constant(object, run);
+            at
+        } else {
+            self.all.push(Constant(object, run));
+            self.all.len() - 1
+        };
+        if run != 0 {
+            ADDED.with(|added| added.borrow_mut().push(at));
+        }
+        at
+    }
+
+    /// The constant at `at`, if it is still what `same` tells. It stays when another run added
+    /// it: this thread's server objects are not that run's to look through.
+    fn found(&mut self, at: usize, same: impl Fn(&Object) -> bool) -> bool {
+        let Some(known) = self.all.get_mut(at).filter(|known| same(&known.0)) else { return false };
+        if known.1 != 0 && known.1 != RUN.get() {
+            known.1 = 0;
+            SHARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Gives back what this thread's run added and is not `kept`.
+    fn give_back(&mut self, kept: impl Fn(usize) -> bool) {
+        for at in ADDED.with(RefCell::take) {
+            if self.all[at].1 != RUN.get() {
+                continue;
+            }
+            self.all[at].1 = 0;
+            if !kept(at) {
+                self.all[at].0 = Object::Inert;
+                self.free.push(at);
+            }
+        }
+    }
+}
 
 thread_local! {
+    /// This thread's reclaimable run, 0 outside one, and the constants it added.
+    static RUN: Cell<u64> = const { Cell::new(0) };
+    static ADDED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     static SCOPE: RefCell<Vec<Object>> = const { RefCell::new(Vec::new()) };
     /// Nested calls of the module on this thread: the scope ends with the outer one.
     static DEPTH: Cell<u32> = const { Cell::new(0) };
@@ -1120,6 +1174,9 @@ thread_local! {
 }
 
 fn add(object: Object) -> i64 {
+    if let Some(handle) = coded(&object) {
+        return wrap(handle);
+    }
     if let Some(word) = values::of_server(&object) {
         return word;
     }
@@ -1180,6 +1237,11 @@ fn add(object: Object) -> i64 {
             &Object::ItemHolder(item) => {
                 return constant(object, |known| matches!(known, Object::ItemHolder(other) if *other == item));
             }
+            // Values, which species' data names by the hundred thousand.
+            Object::Identifier(id) => {
+                let id = id.clone();
+                return constant(object, |known| matches!(known, Object::Identifier(other) if *other == id));
+            }
             // A block's tags are asked for one by one, millions of times by a placement.
             Object::Tag(registry, id) => {
                 let (registry, id) = (*registry, id.clone());
@@ -1210,8 +1272,7 @@ fn add(object: Object) -> i64 {
         // One that holds the module's words needs no `retain`: a reclaimed run drops the
         // constants it added with the objects they hold.
         let mut constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
-        constants.push(Constant(object));
-        return wrap(CONSTANT + constants.len() as u64 - 1);
+        return wrap(CONSTANT + constants.push(object) as u64);
     }
     // A static that keeps one of these would later read another call's object: the trace names
     // each kind once.
@@ -1401,33 +1462,35 @@ fn lasting(object: &Object) -> bool {
 /// Runs `calls` in the module's permanent arena and gives back what they made and nothing keeps
 /// (`GeneralModule::in_reclaimable_arena`), with the server's constants they added. For the
 /// server's events and hooks, whose results it reads as primitives or its objects.
-// Both under the module's lock: another thread's call may add constants that stay.
 fn reclaimable<R>(module: &GeneralModule, calls: impl FnOnce() -> R) -> Result<R> {
-    let _ = pumpkin_hybrid_compat::aot::general_runtime::HOLDS.set(held_words);
-    let before = Cell::new(0);
-    module.in_reclaimable_arena(
-        || {
-            before.set(CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner).len());
-            calls()
-        },
-        |kept| {
-            let mut constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
-            let kept = |index: usize| kept.contains(&(CONSTANT + index as u64));
-            let length = (before.get()..constants.len()).rev().find(|&index| kept(index)).map_or(before.get(), |last| last + 1);
-            constants.truncate(length);
-            // shortcut: the place of one that went before a kept one stays, empty; reuse them
-            // when a server that runs for days shows the table grow.
-            for index in (before.get()..length).filter(|&index| !kept(index)) {
-                constants[index].0 = Object::Inert;
+    static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    /// Ends the outer run: what it did not give back stays.
+    struct End(bool);
+    impl Drop for End {
+        fn drop(&mut self) {
+            if self.0 {
+                RUN.set(0);
+                ADDED.with(|added| added.borrow_mut().clear());
             }
-        },
-    )
+        }
+    }
+    let _ = pumpkin_hybrid_compat::aot::general_runtime::HOLDS.set(held_words);
+    let _ = pumpkin_hybrid_compat::aot::general_runtime::DROPPABLE
+        .set(pumpkin_hybrid_compat::aot::general_runtime::Droppable { hide: hide_futures, restore: restore_futures });
+    let _end = End(RUN.get() == 0);
+    if RUN.get() == 0 {
+        RUN.set(RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    }
+    module.in_reclaimable_arena(calls, |kept| {
+        let mut constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
+        constants.give_back(|index| kept.contains(&(CONSTANT + index as u64)));
+    })
 }
 
 /// The module's words a server object that lasts holds, for the module's collector.
 fn held_words(handle: u64) -> Vec<i64> {
     let constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(Constant(object)) = handle.checked_sub(CONSTANT).and_then(|index| constants.get(index as usize)) else {
+    let Some(Constant(object, _)) = handle.checked_sub(CONSTANT).and_then(|index| constants.all.get(index as usize)) else {
         return Vec::new();
     };
     match object {
@@ -1448,6 +1511,44 @@ fn held_words(handle: u64) -> Vec<i64> {
         _ => Vec::new(),
     }
 }
+
+/// The futures that last and only the module may still use, each with the words it holds, which
+/// a full collection does not find in it meanwhile (`restore_futures`).
+fn hide_futures() -> Vec<(u64, Vec<i64>)> {
+    let constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut hidden = HIDDEN.lock().unwrap_or_else(PoisonError::into_inner);
+    hidden.clear();
+    let mut held = Vec::new();
+    for (at, known) in constants.all.iter().enumerate() {
+        if let Constant(Object::ModFuture(future), 0) = known
+            && Rc::strong_count(future) == 1
+            && let Some(words) = future.try_borrow_mut().ok().and_then(|mut future| future.hide())
+        {
+            hidden.push(at);
+            held.push((CONSTANT + at as u64, words));
+        }
+    }
+    held
+}
+
+/// Gives the hidden futures their words again, but those of `gone`, whose places are free.
+fn restore_futures(gone: &[u64]) {
+    let mut constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let gone: std::collections::HashSet<u64> = gone.iter().copied().collect();
+    for at in HIDDEN.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
+        let handle = CONSTANT + at as u64;
+        if gone.contains(&handle) {
+            constants.all[at].0 = Object::Inert;
+            constants.free.push(at);
+            pumpkin_hybrid_compat::aot::general_runtime::keep_hash(handle, None);
+        } else if let Object::ModFuture(future) = &constants.all[at].0 {
+            future.borrow_mut().show();
+        }
+    }
+}
+
+/// The places of the futures hidden during a collection, under the module's lock.
+static HIDDEN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 /// The module's string of `text`, for the stages that make one.
 pub(super) fn string_of(text: &str) -> i64 {
@@ -1474,7 +1575,37 @@ fn trace_on() -> bool {
 }
 
 /// The process's handle of a constant, the same object each time, as Java's.
+/// The handle that stands for `object` by itself: its kind and its number.
+fn coded(object: &Object) -> Option<u64> {
+    let (kind, id) = match object {
+        Object::State(id) => (0, u32::from(*id)),
+        Object::Block(block) => (1, u32::from(block.id.as_u16())),
+        Object::Fluid(fluid) => (2, u32::from(fluid.id)),
+        Object::FluidState(fluid) => (3, u32::from(fluid.id)),
+        Object::BiomeHolder(id) => (4, u32::from(*id)),
+        _ => return None,
+    };
+    // A state past them, with the wide ids, is a constant as any other.
+    (id < 1 << 16).then(|| pumpkin_hybrid_compat::aot::general_runtime::CODED + (kind << 16 | u64::from(id)))
+}
+
+fn decoded(code: u64) -> Option<Object> {
+    use pumpkin_data::fluid::Fluid;
+    let id = code as u16;
+    Some(match code >> 16 {
+        0 => Object::State(id.into()),
+        1 => Object::Block(Block::from_id(pumpkin_data::BlockId::new(id)?)),
+        2 => Object::Fluid(Fluid::from_id(id)?),
+        3 => Object::FluidState(Fluid::from_id(id)?),
+        4 => Object::BiomeHolder(id as u8),
+        _ => return None,
+    })
+}
+
 fn constant(object: Object, same: impl Fn(&Object) -> bool) -> i64 {
+    if let Some(handle) = coded(&object) {
+        return wrap(handle);
+    }
     if matches!(object, Object::Direction(_) | Object::Axis(_) | Object::Plane(_) | Object::AxisDirection(_))
         && let Some(word) = values::of_server(&object)
     {
@@ -1487,12 +1618,11 @@ fn constant(object: Object, same: impl Fn(&Object) -> bool) -> i64 {
         let mut index = CONSTANT_INDEX.lock().unwrap_or_else(PoisonError::into_inner);
         let index = index.get_or_insert_with(HashMap::new);
         if let Some(&at) = index.get(&key)
-            && constants.get(at).is_some_and(|known| same(&known.0))
+            && constants.found(at, &same)
         {
             return wrap(CONSTANT + at as u64);
         }
-        constants.push(Constant(object));
-        let at = constants.len() - 1;
+        let at = constants.push(object);
         index.insert(key, at);
         return wrap(CONSTANT + at as u64);
     }
@@ -1500,20 +1630,14 @@ fn constant(object: Object, same: impl Fn(&Object) -> bool) -> i64 {
     static FOUND: Mutex<Option<HashMap<std::mem::Discriminant<Object>, Vec<usize>>>> = Mutex::new(None);
     let mut found = FOUND.lock().unwrap_or_else(PoisonError::into_inner);
     let found = found.get_or_insert_default().entry(std::mem::discriminant(&object)).or_default();
-    let is = |at: usize| constants.get(at).is_some_and(|known| same(&known.0));
-    if let Some(&at) = found.iter().find(|&&at| is(at)) {
+    if let Some(&at) = found.iter().find(|&&at| constants.found(at, &same)) {
         return wrap(CONSTANT + at as u64);
     }
     // What a reclaimed run took away with its constants.
     let kind = std::mem::discriminant(&object);
-    found.retain(|&at| constants.get(at).is_some_and(|known| std::mem::discriminant(&known.0) == kind));
-    let index = constants
-        .iter()
-        .position(|known| same(&known.0))
-        .unwrap_or_else(|| {
-            constants.push(Constant(object));
-            constants.len() - 1
-        });
+    found.retain(|&at| constants.all.get(at).is_some_and(|known| std::mem::discriminant(&known.0) == kind));
+    let index = constants.all.iter().position(|known| same(&known.0)).filter(|&at| constants.found(at, &same));
+    let index = index.unwrap_or_else(|| constants.push(object));
     found.push(index);
     wrap(CONSTANT + index as u64)
 }
@@ -1541,6 +1665,7 @@ fn constant_key(object: &Object) -> Option<u64> {
         Object::Axis(axis) | Object::Plane(axis) => axis.hash(&mut hasher),
         Object::AxisDirection(positive) => positive.hash(&mut hasher),
         Object::Key(id) => id.hash(&mut hasher),
+        Object::Identifier(id) => id.hash(&mut hasher),
         Object::World(world) => (Arc::as_ptr(world) as usize).hash(&mut hasher),
         Object::Server(server) => (Arc::as_ptr(server) as usize).hash(&mut hasher),
         Object::Player(player) => (Arc::as_ptr(player) as usize).hash(&mut hasher),
@@ -1568,6 +1693,58 @@ fn constant_key(object: &Object) -> Option<u64> {
         _ => return None,
     }
     Some(hasher.finish())
+}
+
+/// `StateHolder.getValue`: the value a state has for a property, as the module's object.
+fn state_value(id: BlockStateId, property: Object) -> Option<i64> {
+    let redstone_power = || {
+        (Block::from_state_id(id) == &Block::REDSTONE_WIRE).then_some(())?;
+        Some(integer(i32::from(RedstoneWireLikeProperties::from_state_id(id).power)))
+    };
+    let facing_value = |value: &str| {
+        direction(match value {
+            "down" => BlockDirection::Down,
+            "up" => BlockDirection::Up,
+            "north" => BlockDirection::North,
+            "south" => BlockDirection::South,
+            "west" => BlockDirection::West,
+            _ => BlockDirection::East,
+        })
+    };
+    Some(match property {
+        Object::Power => redstone_power()?,
+        Object::ModProperty(key, ..) if key == "power" && Block::from_state_id(id) == &Block::REDSTONE_WIRE => {
+            redstone_power()?
+        }
+        Object::StateProperty(key) => {
+            // Vanilla throws for a property the state lacks: left unserved.
+            let value = state_property(id, key)?;
+            match key {
+                "facing" => facing_value(value),
+                _ => pumpkin_hybrid_compat::aot::general_runtime::boolean(value == "true")?,
+            }
+        }
+        Object::ModProperty(key, values, class) => {
+            // Vanilla throws for a property the state lacks: left unserved.
+            let value = state_property(id, &key)?;
+            if key == "facing" || values.iter().all(|v| matches!(v.as_str(), "down" | "up" | "north" | "south" | "west" | "east")) {
+                facing_value(value)
+            } else if values == ["true", "false"] {
+                pumpkin_hybrid_compat::aot::general_runtime::boolean(value == "true")?
+            } else if values.iter().all(|v| v.parse::<i32>().is_ok()) {
+                integer(value.parse::<i32>().ok()?)
+            } else if key == "axis" {
+                add(Object::Axis(match value {
+                    "x" => 0,
+                    "y" => 1,
+                    _ => 2,
+                }))
+            } else {
+                deferred::enum_constant(&class?, value)?
+            }
+        }
+        _ => return None,
+    })
 }
 
 fn state(id: pumpkin_data::RawBlockStateId) -> i64 {
@@ -1696,9 +1873,13 @@ fn key(id: &str) -> i64 {
 
 fn get(handle: Option<u64>) -> Option<Object> {
     let handle = handle?;
+    if let Some(code) = handle.checked_sub(pumpkin_hybrid_compat::aot::general_runtime::CODED) {
+        return decoded(code);
+    }
     if handle >= CONSTANT {
         let constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
         return constants
+            .all
             .get(usize::try_from(handle - CONSTANT).ok()?)
             .map(|known| known.0.clone());
     }
@@ -2414,10 +2595,13 @@ fn identity(name: &str, receiver: u64, this: &Object, arguments: &[i64]) -> Opti
             None => (receiver ^ (receiver >> 32)) as i32,
         },
     };
+    if !matches!(this, Object::Text(_) | Object::TextStyle(_) | Object::TextContents(_)) && lasts(receiver) {
+        pumpkin_hybrid_compat::aot::general_runtime::keep_hash(receiver, Some(hash));
+    }
     Some(i64::from(hash))
 }
 
-/// With `PUMPKIN_AOT_PROFILE`, each slot's calls and their time, with what they call in turn, by
+/// With `PUMPKIN_AOT_PROFILE_SLOTS`, each slot's calls and their time, with what they call in turn, by
 /// the slot's address: the module's live for the process.
 static SLOTS: Mutex<Option<HashMap<usize, (u64, std::time::Duration)>>> = Mutex::new(None);
 
@@ -2428,11 +2612,12 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
     // A generation worker gives the module to the server's waiting threads here, at a call of
     // its own code: never in `equals`, `hashCode`, `toString` or `compareTo`, which the
     // module's collections call halfway through a change.
-    if !(slot.class == "java/lang/Object" || matches!(slot.name.as_str(), "compareTo" | "equals" | "hashCode" | "toString")) {
+    if known(slot).is_some_and(|known| known.between) {
         pumpkin_hybrid_compat::aot::general_runtime::yield_to_others();
+        pumpkin_hybrid_compat::aot::general_runtime::collect_between_calls();
     }
     static MEASURED: OnceLock<bool> = OnceLock::new();
-    let measured = *MEASURED.get_or_init(|| std::env::var_os("PUMPKIN_AOT_PROFILE").is_some());
+    let measured = *MEASURED.get_or_init(|| std::env::var_os("PUMPKIN_AOT_PROFILE_SLOTS").is_some());
     let started = (measured || trace_on()).then(std::time::Instant::now);
     // With `PUMPKIN_AOT_TRACE_ENTER`, each slot as it starts: a call that never returns is named.
     static TRACE_ENTER: OnceLock<bool> = OnceLock::new();
@@ -2705,47 +2890,229 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
 }
 
 /// The slots a `NeighborNotifyEvent` listener calls on every notification, or a feature on every
-/// block it looks at, answered before the
-/// stages, which cost microseconds each: no stage answers them otherwise for these receivers.
+/// block it looks at, or a creature on every tick, answered before the stages, which cost
+/// microseconds each: no stage answers them otherwise for these receivers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hot {
+    /// Not one of them.
+    Cold,
+    DirectionInstance,
+    DirectionName,
+    DirectionOrdinal,
+    DirectionHorizontal,
+    LevelInstance,
+    LevelClient,
+    BlocksField,
+    GetBlockState,
+    BlockTagsField,
+    FluidTagsField,
+    StateIs,
+    StateInstance,
+    BlockInstance,
+    BlockClassInstance,
+    GameTime,
+    DimensionType,
+    FluidEmpty,
+    FluidType,
+    StateAir,
+    GetFluidState,
+    FluidIs,
+    HolderInstance,
+    HolderIs,
+    StateBlock,
+    StateSolid,
+    StackInstance,
+    IdentifierText,
+    UltraWarm,
+    CollisionRuleField,
+    LoaderInstance,
+    LoaderEnvironment,
+    EnvironmentOrdinal,
+    Random,
+    StackEmpty,
+    StacksMatch,
+    StateValue,
+}
+
+impl Hot {
+    fn of(full: &str, class: &str, name: &str) -> Self {
+        match (class, name) {
+            ("Direction", "instanceof") => Self::DirectionInstance,
+            ("Direction", "name") => Self::DirectionName,
+            ("Direction", "ordinal") => Self::DirectionOrdinal,
+            ("Direction", "get2DDataValue") => Self::DirectionHorizontal,
+            ("IServerLevel" | "ServerLevel" | "Level", "instanceof") => Self::LevelInstance,
+            ("ServerLevel" | "Level", "isClientSide" | "get.isClientSide") => Self::LevelClient,
+            ("Blocks", field) if field.starts_with("static.") => Self::BlocksField,
+            ("BlockTags", field) if field.starts_with("static.") => Self::BlockTagsField,
+            ("FluidTags", field) if field.starts_with("static.") => Self::FluidTagsField,
+            ("BlockState", "is") => Self::StateIs,
+            ("BlockState", "instanceof") => Self::StateInstance,
+            ("Block" | "BlockBehaviour", "instanceof") => Self::BlockInstance,
+            ("ServerLevel" | "Level", "getGameTime") => Self::GameTime,
+            ("ServerLevel" | "Level", "dimensionType") => Self::DimensionType,
+            ("FluidState", "isEmpty") => Self::FluidEmpty,
+            ("FluidState", "getType") => Self::FluidType,
+            ("BlockState", "isAir") => Self::StateAir,
+            ("FluidState", "is") => Self::FluidIs,
+            ("Holder", "instanceof") => Self::HolderInstance,
+            ("Holder" | "Holder$Reference", "is") => Self::HolderIs,
+            ("BlockState", "getBlock") => Self::StateBlock,
+            ("BlockState" | "BlockBehaviour$BlockStateBase", "isSolid") => Self::StateSolid,
+            ("ItemStack", "instanceof") => Self::StackInstance,
+            ("Identifier", "toString") => Self::IdentifierText,
+            ("DimensionType", "ultraWarm") => Self::UltraWarm,
+            ("Team$CollisionRule", field) if field.starts_with("static.") => Self::CollisionRuleField,
+            ("FabricLoader", "getInstance") => Self::LoaderInstance,
+            ("FabricLoader", "getEnvironmentType") => Self::LoaderEnvironment,
+            ("BlockState" | "BlockBehaviour$BlockStateBase" | "ServerLevel" | "Level", "getFluidState") => Self::GetFluidState,
+            (_, "getBlockState") => Self::GetBlockState,
+            ("EnvType", "ordinal") => Self::EnvironmentOrdinal,
+            ("RandomSource", "nextInt" | "nextFloat" | "nextDouble" | "nextBoolean" | "nextLong" | "nextGaussian") => Self::Random,
+            ("ItemStack", "isEmpty") => Self::StackEmpty,
+            ("ItemStack", "matches") => Self::StacksMatch,
+            ("BlockState" | "StateHolder", "getValue") => Self::StateValue,
+            (_, "instanceof") if full.starts_with("net/minecraft/world/level/block/") => Self::BlockClassInstance,
+            _ => Self::Cold,
+        }
+    }
+}
+
+/// What every call asks about its slot's names, found once.
+struct Known {
+    full: &'static str,
+    name: &'static str,
+    descriptor: &'static str,
+    /// Where the class's own name starts.
+    short: usize,
+    hot: Hot,
+    /// For a level as its receiver, when the class is an interface vanilla's `ServerLevel` implements.
+    hot_of_level: Option<Hot>,
+    /// `equals` and `hashCode` of a value or of any server object.
+    identity: bool,
+    /// Whether the module may be given to another thread, or collected, at this call.
+    between: bool,
+    /// A static field that holds an object.
+    constant: bool,
+    /// The answer to it when it lasts, 0 until it is known.
+    kept: std::sync::atomic::AtomicI64,
+}
+
+impl Known {
+    fn new(slot: &'static HostSlot) -> Self {
+        let (full, name) = (slot.class.as_str(), slot.name.as_str());
+        let short = full.rfind('/').map_or(0, |at| at + 1);
+        let class = &full[short..];
+        // A level answers through each interface vanilla's `ServerLevel` implements.
+        let of_level = matches!(
+            class,
+            "WorldGenLevel"
+                | "ServerLevelAccessor"
+                | "LevelAccessor"
+                | "LevelReader"
+                | "BlockGetter"
+                | "LevelWriter"
+                | "LevelHeightAccessor"
+                | "CommonLevelAccessor"
+                | "LevelTimeAccess"
+                | "BlockAndTintGetter"
+                | "CollisionGetter"
+                | "PathNavigationRegion"
+                | "EntityGetter"
+                | "LevelSimulatedReader"
+                | "SignalGetter"
+        );
+        Self {
+            full,
+            name,
+            descriptor: &slot.descriptor,
+            short,
+            hot: Hot::of(full, class, name),
+            hot_of_level: of_level.then(|| Hot::of(full, "ServerLevel", name)),
+            identity: (full == "java/lang/Object" || matches!(class, "Identifier" | "Block" | "BlockState" | "Item"))
+                && matches!(name, "equals" | "hashCode"),
+            between: !(full == "java/lang/Object" || matches!(name, "compareTo" | "equals" | "hashCode" | "toString")),
+            constant: name.starts_with("static.") && slot.descriptor.ends_with(';'),
+            kept: std::sync::atomic::AtomicI64::new(0),
+        }
+    }
+
+    fn class(&self) -> &'static str {
+        &self.full[self.short..]
+    }
+
+    /// Keeps the answer to a static field whose object lasts: the field is final, and Java gives
+    /// the same object each time.
+    fn keep(&self, answer: i64) {
+        if self.constant && answer != 0 && handle_of(answer).is_some_and(stays) {
+            self.kept.store(answer, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+/// Whether the object of `handle` lasts as long as the process already.
+fn lasts(handle: u64) -> bool {
+    handle >= pumpkin_hybrid_compat::aot::general_runtime::CODED
+        || handle.checked_sub(CONSTANT).is_some_and(|at| {
+            let constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
+            constants.all.get(at as usize).is_some_and(|known| known.1 == 0 && !matches!(known.0, Object::Inert))
+        })
+}
+
+/// Whether the object of `handle` lasts as long as the process, made to when a run added it.
+fn stays(handle: u64) -> bool {
+    use pumpkin_hybrid_compat::aot::general_runtime::CODED;
+    if handle >= CODED {
+        return true;
+    }
+    let Some(at) = handle.checked_sub(CONSTANT) else { return false };
+    let mut constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
+    constants.found(at as usize, |known| !matches!(known, Object::Inert)) && {
+        constants.all[at as usize].1 = 0;
+        true
+    }
+}
+
 /// `None` goes on through the stages.
-fn hot(slot: &HostSlot, class: &str, this: Option<&Object>, arguments: &[i64]) -> Option<i64> {
-    let name = slot.name.as_str();
-    Some(match (class, name, this) {
-        ("Direction", "instanceof", Some(this)) => matches!(this, Object::Direction(_)).into(),
-        ("Direction", "name", Some(Object::Direction(side))) => direction_name(*side),
-        ("Direction", "ordinal", Some(Object::Direction(side))) => i64::from(*side as u8),
+fn hot(known: &Known, hot: Hot, this: Option<&Object>, arguments: &[i64]) -> Option<i64> {
+    Some(match (hot, this) {
+        (Hot::DirectionInstance, Some(this)) => matches!(this, Object::Direction(_)).into(),
+        (Hot::DirectionName, Some(Object::Direction(side))) => direction_name(*side),
+        (Hot::DirectionOrdinal, Some(Object::Direction(side))) => i64::from(*side as u8),
         // Vanilla's horizontal index: south, west, north, east; -1 up or down.
-        ("Direction", "get2DDataValue", Some(Object::Direction(side))) => match side {
+        (Hot::DirectionHorizontal, Some(Object::Direction(side))) => match side {
             BlockDirection::South => 0,
             BlockDirection::West => 1,
             BlockDirection::North => 2,
             BlockDirection::East => 3,
             BlockDirection::Up | BlockDirection::Down => -1,
         },
-        ("IServerLevel" | "ServerLevel" | "Level", "instanceof", Some(this)) => {
+        (Hot::LevelInstance, Some(this)) => {
             matches!(this, Object::World(_)).into()
         }
-        ("ServerLevel" | "Level", "isClientSide", Some(Object::World(_))) => 0,
+        (Hot::LevelClient, Some(Object::World(_))) => 0,
         // `Blocks.STONE` and the like: the block of that name.
-        ("Blocks", field, _) if field.starts_with("static.") => {
-            block(Block::from_name(&format!("minecraft:{}", field[7..].to_lowercase()))?)
+        (Hot::BlocksField, _) => {
+            block(Block::from_name(&format!("minecraft:{}", known.name[7..].to_lowercase()))?)
         }
-        (_, "getBlockState", Some(Object::GenLevel(region))) => {
+        (Hot::GetBlockState, Some(Object::GenLevel(region))) => {
             let at = position(argument(arguments[0]))?;
             // SAFETY: the region is lent for the placement that made the object.
             state(unsafe { &**region }.block_state(&at.0).as_raw())
         }
-        ("BlockTags", field, _) if field.starts_with("static.") => {
-            add(Object::Tag("minecraft:block", format!("minecraft:{}", field[7..].to_lowercase())))
+        (Hot::BlockTagsField, _) => {
+            add(Object::Tag("minecraft:block", format!("minecraft:{}", known.name[7..].to_lowercase())))
         }
-        ("FluidTags", field, _) if field.starts_with("static.") => {
-            add(Object::Tag("minecraft:fluid", format!("minecraft:{}", field[7..].to_lowercase())))
+        (Hot::FluidTagsField, _) => {
+            add(Object::Tag("minecraft:fluid", format!("minecraft:{}", known.name[7..].to_lowercase())))
         }
-        ("ServerLevel" | "Level", "getBlockState" | "getFluidState", Some(Object::World(world))) => {
-            let at = world.get_block_state_id(&position(argument(arguments[0]))?);
-            if name == "getBlockState" { state(at.as_raw()) } else { add(Object::FluidState(fluid_of(at))) }
+        (Hot::GetBlockState, Some(Object::World(world))) => {
+            state(world.get_block_state_id(&position(argument(arguments[0]))?).as_raw())
         }
-        ("BlockState", "is", Some(Object::State(id))) => {
+        (Hot::GetFluidState, Some(Object::World(world))) => {
+            add(Object::FluidState(fluid_of(world.get_block_state_id(&position(argument(arguments[0]))?))))
+        }
+        (Hot::StateIs, Some(Object::State(id))) => {
             let of = Block::from_state_id(BlockStateId::from_raw(*id)?).id;
             match argument(arguments[0])? {
                 Object::Tag("minecraft:block", tag) => {
@@ -2755,30 +3122,30 @@ fn hot(slot: &HostSlot, class: &str, this: Option<&Object>, arguments: &[i64]) -
                 _ => return None,
             }
         }
-        ("BlockState", "instanceof", Some(Object::State(_))) => 1,
-        ("Block" | "BlockBehaviour", "instanceof", Some(Object::Block(_))) => 1,
+        (Hot::StateInstance, Some(Object::State(_))) => 1,
+        (Hot::BlockInstance, Some(Object::Block(_))) => 1,
         // A vanilla block's class and interfaces below `Block`, as 26.3 makes it.
-        (_, "instanceof", Some(Object::Block(block))) if slot.class.starts_with("net/minecraft/world/level/block/") => {
-            block_classes(block.name).contains(&class).into()
+        (Hot::BlockClassInstance, Some(Object::Block(block))) => {
+            block_classes(block.name).contains(&known.class()).into()
         }
-        ("ServerLevel" | "Level", "getGameTime", Some(Object::World(world))) => world.get_world_age(),
-        ("ServerLevel" | "Level", "dimensionType", Some(Object::World(world))) => add(Object::LevelDimension(world.clone())),
-        ("FluidState", "isEmpty", Some(Object::FluidState(fluid))) => {
+        (Hot::GameTime, Some(Object::World(world))) => world.get_world_age(),
+        (Hot::DimensionType, Some(Object::World(world))) => add(Object::LevelDimension(world.clone())),
+        (Hot::FluidEmpty, Some(Object::FluidState(fluid))) => {
             (fluid.id == pumpkin_data::fluid::Fluid::EMPTY.id).into()
         }
-        ("FluidState", "getType", Some(Object::FluidState(fluid))) => {
+        (Hot::FluidType, Some(Object::FluidState(fluid))) => {
             constant(Object::Fluid(fluid), |known| matches!(known, Object::Fluid(other) if other.id == fluid.id))
         }
-        ("BlockState", "isAir", Some(Object::State(id))) => BlockStateId::from_raw(*id)?.to_state().is_air().into(),
-        ("BlockState" | "BlockBehaviour$BlockStateBase", "getFluidState", Some(Object::State(id))) => {
+        (Hot::StateAir, Some(Object::State(id))) => BlockStateId::from_raw(*id)?.to_state().is_air().into(),
+        (Hot::GetFluidState, Some(Object::State(id))) => {
             add(Object::FluidState(fluid_of(BlockStateId::from_raw(*id)?)))
         }
-        ("FluidState", "is", Some(Object::FluidState(fluid))) => {
+        (Hot::FluidIs, Some(Object::FluidState(fluid))) => {
             let Some(Object::Tag("minecraft:fluid", tag)) = argument(arguments[0]) else { return None };
             items::tagged(pumpkin_data::tag::RegistryKey::Fluid, fluid.id, &tag).into()
         }
-        ("Holder", "instanceof", Some(Object::BiomeHolder(_) | Object::BlockHolder(_) | Object::ItemHolder(_))) => 1,
-        ("Holder" | "Holder$Reference", "is", Some(Object::BiomeHolder(id))) => {
+        (Hot::HolderInstance, Some(Object::BiomeHolder(_) | Object::BlockHolder(_) | Object::ItemHolder(_))) => 1,
+        (Hot::HolderIs, Some(Object::BiomeHolder(id))) => {
             let biome = pumpkin_data::biome_registry::by_id(*id)?.registry_id;
             match argument(arguments[0])? {
                 Object::Tag(_, tag) => {
@@ -2791,9 +3158,38 @@ fn hot(slot: &HostSlot, class: &str, this: Option<&Object>, arguments: &[i64]) -
                 _ => return None,
             }
         }
-        ("BlockState", "getBlock", Some(Object::State(id))) => {
+        (Hot::StateBlock, Some(Object::State(id))) => {
             block(Block::from_state_id(BlockStateId::from_raw(*id)?))
         }
+        (Hot::StateSolid, Some(Object::State(id))) => {
+            BlockStateId::from_raw(*id)?.to_state().is_solid().into()
+        }
+        (Hot::StackInstance, Some(Object::Stack(_) | Object::HandStack(..))) => 1,
+        (Hot::IdentifierText, Some(Object::Identifier(id))) => string(id),
+        (Hot::UltraWarm, Some(Object::LevelDimension(world))) => {
+            world.dimension.minecraft_name.ends_with("nether").into()
+        }
+        (Hot::CollisionRuleField, None) => level::named(known.full, &known.name[7..]),
+        (Hot::LoaderInstance, _) => constant(Object::Loader, |known| matches!(known, Object::Loader)),
+        (Hot::LoaderEnvironment, _) => constant(Object::EnvType(false), |known| matches!(known, Object::EnvType(false))),
+        (Hot::EnvironmentOrdinal, Some(Object::EnvType(client))) => i64::from(!client),
+        (Hot::Random, Some(Object::LevelRandom)) => return items::serve((known.full, "RandomSource", known.name, known.descriptor), this.cloned(), arguments).flatten(),
+        (Hot::Random, Some(Object::Random(_) | Object::OwnedRandom(_))) => {
+            return end_city::serve("RandomSource", known.name, this.cloned(), arguments).flatten();
+        }
+        (Hot::StackEmpty, Some(stack @ (Object::Stack(_) | Object::HandStack(..)))) => {
+            items::with_stack(stack, |stack| i64::from(stack.is_empty()))?
+        }
+        (Hot::StacksMatch, None) => {
+            let (one, other) = (argument(arguments[0])?, argument(arguments[1])?);
+            items::with_stack(&one, |one| {
+                items::with_stack(&other, |other| {
+                    let empty = one.is_empty() && other.is_empty();
+                    i64::from(empty || one.item_count == other.item_count && one.are_items_and_components_equal(other))
+                })
+            })??
+        }
+        (Hot::StateValue, Some(Object::State(id))) => state_value(BlockStateId::from_raw(*id)?, argument(arguments[0])?)?,
         _ => return None,
     })
 }
@@ -2845,38 +3241,45 @@ fn mth_random(name: &str, descriptor: &str, arguments: &[i64]) -> Option<Option<
 
 #[allow(clippy::too_many_lines)]
 fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i64> {
-    let this = get(receiver);
-    let class = slot.class.rsplit('/').next().unwrap_or_default();
-    // A level answers through each interface vanilla's `ServerLevel` implements.
-    let class = if matches!(this, Some(Object::World(_)))
-        && matches!(
-            class,
-            "WorldGenLevel"
-                | "ServerLevelAccessor"
-                | "LevelAccessor"
-                | "LevelReader"
-                | "BlockGetter"
-                | "LevelWriter"
-                | "LevelHeightAccessor"
-                | "CommonLevelAccessor"
-                | "LevelTimeAccess"
-                | "BlockAndTintGetter"
-                | "CollisionGetter"
-                | "PathNavigationRegion"
-                | "EntityGetter"
-                | "LevelSimulatedReader"
-                | "SignalGetter"
-        ) {
-        "ServerLevel"
+    let made;
+    let known = if let Some(known) = known(slot) {
+        known
     } else {
-        class
+        // SAFETY: only this call reads it, and `slot` outlives the call.
+        made = Known::new(unsafe { &*std::ptr::from_ref(slot) });
+        &made
     };
-    let name = slot.name.as_str();
-    if (slot.class == "java/lang/Object" || matches!(class, "Identifier" | "Block" | "BlockState" | "Item"))
-        && matches!(name, "equals" | "hashCode")
-    {
+    let kept = known.kept.load(std::sync::atomic::Ordering::Acquire);
+    if kept != 0 {
+        return Some(kept);
+    }
+    let this = get(receiver);
+    let of_level = known.hot_of_level.filter(|_| matches!(this, Some(Object::World(_))));
+    let (class, fast) = of_level.map_or((known.class(), known.hot), |hot| ("ServerLevel", hot));
+    let name = known.name;
+    if known.identity {
         return identity(name, receiver?, &this?, arguments);
     }
+    if fast != Hot::Cold
+        && let Some(answer) = hot(known, fast, this.as_ref(), arguments)
+    {
+        known.keep(answer);
+        return Some(answer);
+    }
+    let answer = serve_stages(slot, class, receiver, this, arguments)?;
+    known.keep(answer);
+    Some(answer)
+}
+
+/// What is known about one of the module's slots; `None` for one the server made for a call.
+fn known(slot: &HostSlot) -> Option<&'static Known> {
+    // SAFETY: `slot_note` gives a note only to the module's own slots, which live for the process.
+    pumpkin_hybrid_compat::aot::general_runtime::slot_note(slot, || Known::new(unsafe { &*std::ptr::from_ref(slot) }))
+}
+
+#[allow(clippy::too_many_lines)]
+fn serve_stages(slot: &HostSlot, class: &str, receiver: Option<u64>, this: Option<Object>, arguments: &[i64]) -> Option<i64> {
+    let name = slot.name.as_str();
     // A JDK interface (`Comparable`) is no hosted class: the server's own objects answer it.
     if name == "instanceof.hosted" && !slot.class.starts_with("java/") {
         return items::hosted_instance(&slot.class, &this?);
@@ -2910,9 +3313,6 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     }
     if slot.class.starts_with("org/graalvm/polyglot/") {
         return polyglot::serve(class, name, this.as_ref(), arguments);
-    }
-    if let Some(answer) = hot(slot, class, this.as_ref(), arguments) {
-        return Some(answer);
     }
     if let Some(answer) = blocks::serve((class, name, &slot.descriptor), this.as_ref(), arguments) {
         return answer;
@@ -3721,9 +4121,6 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 _ => return None,
             }
         }
-        ("FabricLoader", "getEnvironmentType") => {
-            constant(Object::EnvType(false), |known| matches!(known, Object::EnvType(false)))
-        }
         ("EnvType", "static.CLIENT") => {
             constant(Object::EnvType(true), |known| matches!(known, Object::EnvType(true)))
         }
@@ -3977,10 +4374,6 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }
             _ => return None,
         },
-        // Fabric Loader's config folder, which it makes at startup: `config/` of the instance.
-        ("FabricLoader", "getInstance") => {
-            constant(Object::Loader, |known| matches!(known, Object::Loader))
-        }
         ("FabricLoader", "isModLoaded") => {
             i64::from(loaded_mods().contains(read_string(arguments[0])?.as_str()))
         }
@@ -4704,57 +5097,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }
             list
         }
-        ("BlockState" | "StateHolder", "getValue") => {
-            let id = state_id(this)?;
-            let redstone_power = || {
-                (Block::from_state_id(id) == &Block::REDSTONE_WIRE).then_some(())?;
-                Some(integer(i32::from(RedstoneWireLikeProperties::from_state_id(id).power)))
-            };
-            let facing_value = |value: &str| {
-                direction(match value {
-                    "down" => BlockDirection::Down,
-                    "up" => BlockDirection::Up,
-                    "north" => BlockDirection::North,
-                    "south" => BlockDirection::South,
-                    "west" => BlockDirection::West,
-                    _ => BlockDirection::East,
-                })
-            };
-            match argument(arguments[0])? {
-                Object::Power => redstone_power()?,
-                Object::ModProperty(key, ..) if key == "power" && Block::from_state_id(id) == &Block::REDSTONE_WIRE => {
-                    redstone_power()?
-                }
-                Object::StateProperty(key) => {
-                    // Vanilla throws for a property the state lacks: left unserved.
-                    let value = state_property(id, key)?;
-                    match key {
-                        "facing" => facing_value(value),
-                        _ => pumpkin_hybrid_compat::aot::general_runtime::boolean(value == "true")?,
-                    }
-                }
-                Object::ModProperty(key, values, class) => {
-                    // Vanilla throws for a property the state lacks: left unserved.
-                    let value = state_property(id, &key)?;
-                    if key == "facing" || values.iter().all(|v| matches!(v.as_str(), "down" | "up" | "north" | "south" | "west" | "east")) {
-                        facing_value(value)
-                    } else if values == ["true", "false"] {
-                        pumpkin_hybrid_compat::aot::general_runtime::boolean(value == "true")?
-                    } else if values.iter().all(|v| v.parse::<i32>().is_ok()) {
-                        integer(value.parse::<i32>().ok()?)
-                    } else if key == "axis" {
-                        add(Object::Axis(match value {
-                            "x" => 0,
-                            "y" => 1,
-                            _ => 2,
-                        }))
-                    } else {
-                        deferred::enum_constant(&class?, value)?
-                    }
-                }
-                _ => return None,
-            }
-        }
+        ("BlockState" | "StateHolder", "getValue") => state_value(state_id(this)?, argument(arguments[0])?)?,
         ("BlockState" | "StateHolder", "setValue") => {
             let id = state_id(this)?;
             let set_redstone_power = || {
@@ -6503,6 +6846,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_a_run_gives_back_is_used_again() {
+        let mut constants = Constants { all: Vec::new(), free: Vec::new() };
+        let from_before = constants.push(Object::LevelRandom);
+        RUN.set(7);
+        let [first, kept, shared, third] = [(); 4].map(|()| constants.push(Object::RegistryAccess));
+        // Another thread, in no run, asks for one meanwhile.
+        RUN.set(0);
+        assert!(constants.found(shared, |known| matches!(known, Object::RegistryAccess)));
+        RUN.set(7);
+        constants.give_back(|at| at == kept);
+        for (at, stays) in [(from_before, true), (first, false), (kept, true), (shared, true), (third, false)] {
+            assert_eq!(!matches!(constants.all[at].0, Object::Inert), stays, "{at}");
+        }
+        // The next run takes those two places and gives back only its own.
+        RUN.set(8);
+        let mut again = [constants.push(Object::Loader), constants.push(Object::Loader)];
+        again.sort_unstable();
+        assert_eq!(again, [first, third]);
+        constants.give_back(|_| false);
+        assert!(matches!(constants.all[kept].0, Object::RegistryAccess));
+        assert_eq!((constants.all.len(), constants.free.len()), (5, 2));
+        RUN.set(0);
+    }
+
+    #[test]
+    fn a_coded_handle_reads_back_as_its_object() {
+        use pumpkin_data::fluid::Fluid;
+        let back = |object: Object| get(coded(&object)).expect("codificado");
+        assert!(matches!(back(Object::State(1)), Object::State(1)));
+        assert!(matches!(back(Object::Block(&Block::OAK_FENCE_GATE)), Object::Block(block) if block.id == Block::OAK_FENCE_GATE.id));
+        assert!(matches!(back(Object::Fluid(&Fluid::LAVA)), Object::Fluid(fluid) if fluid.id == Fluid::LAVA.id));
+        assert!(matches!(back(Object::FluidState(&Fluid::EMPTY)), Object::FluidState(fluid) if fluid.id == Fluid::EMPTY.id));
+        assert!(matches!(back(Object::BiomeHolder(3)), Object::BiomeHolder(3)));
+        assert_eq!(coded(&Object::Loader), None);
+        assert!(coded(&Object::BiomeHolder(u8::MAX)).unwrap() < pumpkin_hybrid_compat::aot::general_runtime::CODED + pumpkin_hybrid_compat::aot::general_runtime::CODED_COUNT as u64);
+    }
+
+    #[test]
     fn a_vanilla_block_is_of_its_classes() {
         let is = |class: &str| {
             let slot = HostSlot {
@@ -6510,8 +6891,8 @@ mod tests {
                 name: "instanceof".to_owned(),
                 descriptor: "()Z".to_owned(),
             };
-            let simple = class.rsplit('/').next().unwrap_or_default();
-            hot(&slot, simple, Some(&Object::Block(&Block::OAK_FENCE_GATE)), &[])
+            let known = Known::new(Box::leak(Box::new(slot)));
+            hot(&known, known.hot, Some(&Object::Block(&Block::OAK_FENCE_GATE)), &[])
         };
         assert_eq!(is("block/FenceGateBlock"), Some(1));
         assert_eq!(is("block/state/BlockBehaviour"), Some(1));

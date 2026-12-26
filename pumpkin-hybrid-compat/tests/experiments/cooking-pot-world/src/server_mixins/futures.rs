@@ -59,6 +59,25 @@ impl Future {
         };
         self.dependants.iter().map(|dependant| dependant.function).chain([outcome]).collect()
     }
+
+    /// Inverts the word it holds, so it is not found in memory, until `show`: that inverted
+    /// word; `None` when others wait for this future.
+    pub(super) fn hide(&mut self) -> Option<Vec<i64>> {
+        if !self.dependants.is_empty() {
+            return None;
+        }
+        self.show();
+        Some(match self.outcome {
+            Outcome::Value(word) | Outcome::Failed(word) => vec![word],
+            Outcome::Pending => Vec::new(),
+        })
+    }
+
+    pub(super) fn show(&mut self) {
+        if let Outcome::Value(word) | Outcome::Failed(word) = &mut self.outcome {
+            *word = !*word;
+        }
+    }
 }
 
 fn new_future(outcome: Outcome) -> Rc<RefCell<Future>> {
@@ -260,6 +279,19 @@ mod tests {
         assert!(!complete(&parts[0], Outcome::Value(9)), "a future completes once");
         assert!(complete(&parts[1], Outcome::Value(2)));
         assert_eq!(all.borrow().outcome, Outcome::Value(0));
+    }
+
+    #[test]
+    fn a_hidden_future_shows_the_same_again() {
+        let mut future = Future { outcome: Outcome::Value(40), dependants: Vec::new() };
+        assert_eq!(future.hide(), Some(vec![!40]));
+        assert_eq!(future.outcome, Outcome::Value(!40));
+        future.show();
+        assert_eq!(future.outcome, Outcome::Value(40));
+        let next = new_future(Outcome::Pending);
+        future.dependants.push(Dependant { kind: Kind::Run, function: 0, next, remaining: None });
+        assert_eq!(future.hide(), None);
+        assert_eq!(future.outcome, Outcome::Value(40));
     }
 
     #[test]

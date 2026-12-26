@@ -737,28 +737,34 @@ double pumpkin_fdlibm_log(double x) {
  * another block (0 for a call's arena, which has one). The permanent arena's goes on with the
  * run being tracked (`general_heap.rs`): where its current block starts (0 when none), whether
  * all it made stays, the older objects it stored into (`roots`; a value with its low bit set
- * went to a static) and the blocks it filled; then the free holes, which `general_heap.rs`
- * finds, the part no object used yet and `stored`. */
+ * went to a static) and the blocks it filled; then the free holes, `hole`, the part no object
+ * used yet, `stored` and the bytes taken since the last collection. The holes are in `BINS` buffers [words, count, room], by the power of
+ * two in their size. */
 enum {
     NEXT, END, THROWN, REFILL, MARK, ESCAPED, STORED, ROOTS, ROOT_COUNT, ROOT_ROOM, RANGES,
-    RANGE_COUNT, RANGE_ROOM, HOLES, HOLE_COUNT, FRONT, FRONT_END, SEEN
+    RANGE_COUNT, RANGE_ROOM, HOLES, HOLE, FRONT, FRONT_END, SEEN, TAKEN
 };
 enum { BLOCK = 1 << 20, LARGE = 4096, SEEN_WORDS = 1024, MOST_ROOTS = 1 << 20 };
-/* The words of the holes a search looks at, and the smallest hole (`LEAST_HOLE`). */
-enum { SEARCHED = 512, LEAST_HOLE = 512 };
+/* The words a search looks at in each bin, the smallest hole (`LEAST_HOLE`) and the first bin a
+ * small object's block comes from while it has any: the smallest that serves a few of them, so the
+ * larger ones stay whole for the large objects. */
+enum { SEARCHED = 32, LEAST_HOLE = 128, BINS = 40, ROOMY = 9 };
 
-/* Room for `add` more words in a buffer of the header, or null: then all the run made stays. */
-static int64_t *room(int64_t *a, int buffer, int64_t add) {
-    int64_t *words = (int64_t *)(intptr_t)a[buffer];
-    if (a[buffer + 1] + add > a[buffer + 2]) {
-        int64_t size = a[buffer + 2] ? a[buffer + 2] * 2 : 1024;
-        words = realloc(words, (size_t)size * 8);
-        if (!words) {
-            a[ESCAPED] = 1;
-            return 0;
+/* Room for `add` more words in the buffer [words, count, room], or null. What it leaves is
+ * zeroed: a collection would take an old address there for one in use. */
+static int64_t *room(int64_t *buffer, int64_t add) {
+    int64_t *words = (int64_t *)(intptr_t)buffer[0];
+    if (buffer[1] + add > buffer[2]) {
+        int64_t size = buffer[2] ? buffer[2] * 2 : 1024;
+        int64_t *more = calloc((size_t)size, 8);
+        if (!more) return 0;
+        for (int64_t i = 0; i < buffer[1]; i++) {
+            more[i] = words[i];
+            ((volatile int64_t *)words)[i] = 0;
         }
-        a[buffer] = (int64_t)(intptr_t)words;
-        a[buffer + 2] = size;
+        free(words);
+        buffer[0] = (int64_t)(intptr_t)(words = more);
+        buffer[2] = size;
     }
     return words;
 }
@@ -766,8 +772,11 @@ static int64_t *room(int64_t *a, int buffer, int64_t add) {
 /* The tracked run filled [from, to). */
 static void filled(int64_t *a, int64_t from, int64_t to) {
     if (from == to) return;
-    int64_t *ranges = room(a, RANGES, 2);
-    if (!ranges) return;
+    int64_t *ranges = room(a + RANGES, 2);
+    if (!ranges) {
+        a[ESCAPED] = 1;
+        return;
+    }
     int64_t *last = ranges + a[RANGE_COUNT];
     if (a[RANGE_COUNT] && last[-1] == from) {
         last[-1] = to;
@@ -778,53 +787,80 @@ static void filled(int64_t *a, int64_t from, int64_t to) {
     a[RANGE_COUNT] += 2;
 }
 
+static int bin_of(int64_t size) { return 63 - __builtin_clzll((unsigned long long)size); }
+
+/* Keeps the free, zeroed [from, to) for later objects, unless it is too small. */
+static void hole(int64_t *a, int64_t from, int64_t to) {
+    if (to - from < LEAST_HOLE) return;
+    int64_t *bin = (int64_t *)(intptr_t)a[HOLES] + 3 * bin_of(to - from);
+    int64_t *holes = room(bin, 2);
+    if (!holes) return;
+    holes[bin[1]++] = from;
+    holes[bin[1]++] = to;
+    a[TAKEN] -= to - from;
+}
+
+/* Takes a hole of at least `size` bytes from the bins from `first` on; whether there was one. */
+static int take_hole(int64_t *a, int64_t size, int first, int64_t *start, int64_t *end) {
+    for (int at = first; at < BINS; at++) {
+        int64_t *bin = (int64_t *)(intptr_t)a[HOLES] + 3 * at;
+        int64_t *holes = (int64_t *)(intptr_t)bin[0], last = bin[1] - 2;
+        /* Only in the first bin may one not fit. */
+        for (int64_t i = last; i >= 0 && i > last - SEARCHED; i -= 2) {
+            if (holes[i + 1] - holes[i] < size) continue;
+            *start = holes[i];
+            *end = holes[i + 1];
+            holes[i] = holes[last];
+            holes[i + 1] = holes[last + 1];
+            holes[last] = holes[last + 1] = 0;
+            bin[1] = last;
+            a[TAKEN] += *end - *start;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* `size` bytes for an object the current block has no room for, or 0. They come from a hole
- * that has them: a large object takes its part, a small one makes it the current block, whose
- * rest takes the hole's place. With none the block grows while nothing was taken after it; else
- * a large object goes after all others and a small one starts a new block. */
+ * that has them: a large object takes its part, a small one makes it the current block, a block
+ * at most, and what is left of the one before is a hole. With none the block grows while nothing
+ * was taken after it; else a large object goes after all others and a small one starts a new
+ * block. */
 static int64_t refill(int64_t *a, int64_t size) {
     int64_t left = a[FRONT_END] - a[FRONT], at, start = 0, end = 0;
-    int64_t *holes = (int64_t *)(intptr_t)a[HOLES], count = a[HOLE_COUNT];
-    /* shortcut: only the last holes; sort them by size when a long run shows the front grow. */
-    for (int64_t i = count - 2; i >= 0 && i >= count - SEARCHED; i -= 2) {
-        if (holes[i + 1] - holes[i] < size) continue;
-        start = holes[i];
-        end = holes[i + 1];
-        if (size > LARGE) {
-            holes[i] = start + size;
-        } else {
-            holes[i] = a[NEXT];
-            holes[i + 1] = a[END];
-        }
-        if (holes[i + 1] - holes[i] < LEAST_HOLE) {
-            holes[i] = holes[count - 2];
-            holes[i + 1] = holes[count - 1];
-            a[HOLE_COUNT] -= 2;
-        }
-        break;
-    }
-    if (!start && a[END] == a[FRONT]) {
+    int found = (size <= LARGE && take_hole(a, size, ROOMY, &start, &end)) ||
+                take_hole(a, size, bin_of(size), &start, &end);
+    if (!found && a[END] == a[FRONT]) {
         int64_t more = (a[NEXT] + size - a[END] + BLOCK - 1) & -(int64_t)BLOCK;
         if (more > left) return 0;
         a[END] = a[FRONT] += more;
+        a[TAKEN] += more;
         at = a[NEXT];
         a[NEXT] += size;
         return at;
     }
     if (size > LARGE) {
-        if (!start) {
+        if (found) {
+            hole(a, start + size, end);
+        } else {
             if (size > left) return 0;
             start = a[FRONT];
             a[FRONT] += size;
+            a[TAKEN] += size;
         }
         if (a[MARK]) filled(a, start, start + size);
         return start;
     }
-    if (!start) {
+    if (!found) {
         if (size > left) return 0;
         start = a[FRONT];
         end = a[FRONT] += left < BLOCK ? left : BLOCK;
+        a[TAKEN] += end - start;
+    } else if (end - start > BLOCK) {
+        hole(a, start + BLOCK, end);
+        end = start + BLOCK;
     }
+    hole(a, a[NEXT], a[END]);
     if (a[MARK]) {
         filled(a, a[MARK], a[NEXT]);
         a[MARK] = start;
@@ -840,8 +876,11 @@ static void stored(int64_t *a, int64_t word) {
     int64_t *seen = (int64_t *)(intptr_t)a[SEEN] + ((word >> 3 ^ word >> 13) & (SEEN_WORDS - 1));
     if (*seen == word) return;
     *seen = word;
-    int64_t *roots = room(a, ROOTS, 1);
-    if (!roots) return;
+    int64_t *roots = room(a + ROOTS, 1);
+    if (!roots) {
+        a[ESCAPED] = 1;
+        return;
+    }
     roots[a[ROOT_COUNT]++] = word;
     if (a[ROOT_COUNT] >= MOST_ROOTS) a[ESCAPED] = 1;
 }
@@ -850,12 +889,14 @@ static void stored(int64_t *a, int64_t word) {
 void pumpkin_arena_reserve(int64_t *a, int64_t bytes) {
     int64_t base = (int64_t)(intptr_t)calloc(1, (size_t)bytes);
     a[SEEN] = (int64_t)(intptr_t)calloc(SEEN_WORDS, 8);
-    if (!base || !a[SEEN]) return;
+    a[HOLES] = (int64_t)(intptr_t)calloc(BINS * 3, 8);
+    if (!base || !a[SEEN] || !a[HOLES]) return;
     a[NEXT] = a[FRONT] = base;
     a[FRONT_END] = base + bytes;
     a[END] = a[FRONT] += BLOCK;
     a[REFILL] = (int64_t)(intptr_t)refill;
     a[STORED] = (int64_t)(intptr_t)stored;
+    a[HOLE] = (int64_t)(intptr_t)hole;
 }
 
 /* `bytes`, a multiple of 8, of the arena, or 0. */

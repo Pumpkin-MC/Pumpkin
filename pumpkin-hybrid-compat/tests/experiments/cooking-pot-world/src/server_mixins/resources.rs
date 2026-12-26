@@ -259,7 +259,7 @@ pub(super) fn serve(
 }
 
 /// Runs all registered `PackType.SERVER_DATA` reload listeners in registration order, each one's
-/// garbage given back after it: what their registries keep stays.
+/// garbage left to the full collections that come meanwhile: what their registries keep stays.
 pub(super) fn run_server_reloaders() {
     let Some(module) = MODULE.get() else {
         return;
@@ -273,7 +273,8 @@ pub(super) fn run_server_reloaders() {
     }
     let count = reloaders.len();
     for reloader in reloaders {
-        let _ = super::reclaimable(module, || together(|| reload(module, reloader)));
+        // Not in a run, whose garbage goes only at its end: gigabytes, for a mod's species.
+        let _ = module.in_permanent_arena(|| together(|| reload(module, reloader)));
     }
     println!("Recarga SERVER_DATA: {count} oyentes procesados");
 }

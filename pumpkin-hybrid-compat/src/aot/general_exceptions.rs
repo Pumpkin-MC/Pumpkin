@@ -355,6 +355,7 @@ fn exception_id(
 /// the exception, which it receives as an object; otherwise the method returns with it.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn lower_unwind(
+    emitter: &mut super::Emitter<'_>,
     b: &mut FunctionBuilder<'_>,
     unwind_block: Block,
     handlers: &[Handler],
@@ -364,7 +365,7 @@ pub(super) fn lower_unwind(
     status: Value,
     arena: Value,
     result: Kind,
-) {
+) -> super::Result<()> {
     b.switch_to_block(unwind_block);
     let code = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
     let code = b.ins().sextend(types::I64, code);
@@ -381,12 +382,7 @@ pub(super) fn lower_unwind(
         let caught = match &handler.catch {
             None => b.ins().icmp_imm_s(IntCC::NotEqual, id, 0),
             Some(class) => {
-                let mut caught = b.ins().iconst(types::I8, 0);
-                for member in plain.family(class) {
-                    let same = b.ins().icmp_imm_s(IntCC::Equal, id, member);
-                    caught = b.ins().bor(caught, same);
-                }
-                caught
+                emitter.member(b, id, &plain.family(class))?
             }
         };
         let taken = b.ins().band(covered, caught);
@@ -419,4 +415,5 @@ pub(super) fn lower_unwind(
         b.switch_to_block(next);
     }
     return_zero(b, result);
+    Ok(())
 }

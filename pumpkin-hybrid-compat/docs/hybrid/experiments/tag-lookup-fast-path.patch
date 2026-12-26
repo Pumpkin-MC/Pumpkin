@@ -1,0 +1,120 @@
+diff --git a/crates/pumpkin-data/src/dynamic_tag.rs b/crates/pumpkin-data/src/dynamic_tag.rs
+index b96a4c4..7ed85be 100644
+--- a/crates/pumpkin-data/src/dynamic_tag.rs
++++ b/crates/pumpkin-data/src/dynamic_tag.rs
+@@ -5,7 +5,7 @@
+ //! sync. Entries are resolved to ids when published, so a tag may name entries registered later.
+ 
+ use std::collections::HashMap;
+-use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+ use std::sync::{Arc, PoisonError, RwLock};
+ 
+ use arc_swap::ArcSwapOption;
+@@ -42,6 +42,8 @@ static OVERLAY: RwLock<Option<Overlay>> = RwLock::new(None);
+ static SNAPSHOT: ArcSwapOption<Snapshot> = ArcSwapOption::const_empty();
+ /// Lets the common case, no runtime tags, skip everything.
+ static HAS_TAGS: AtomicBool = AtomicBool::new(false);
++/// The registries with tags in the snapshot, by their `index_bit`: the game checks tags all the time.
++static INDEXED: AtomicU8 = AtomicU8::new(0);
+ 
+ /// The resolved runtime tags of items and blocks, by registry and normalized tag name.
+ #[derive(Default)]
+@@ -114,8 +116,20 @@ const INDEXED_REGISTRIES: [RegistryKey; 4] = [
+     RegistryKey::Enchantment,
+ ];
+ 
++/// The bit of an indexed registry, none for the others.
++const fn index_bit(registry: RegistryKey) -> u8 {
++    match registry {
++        RegistryKey::Item => 1,
++        RegistryKey::Block => 2,
++        RegistryKey::EntityType => 4,
++        RegistryKey::Enchantment => 8,
++        _ => 0,
++    }
++}
++
+ fn publish(overlay: &Overlay) {
+     let mut snapshot = Snapshot::default();
++    let mut indexed = 0;
+     for registry in INDEXED_REGISTRIES {
+         let names: Vec<&String> = [&overlay.plugin, &overlay.datapack]
+             .into_iter()
+@@ -126,6 +140,7 @@ fn publish(overlay: &Overlay) {
+         if names.is_empty() {
+             continue;
+         }
++        indexed |= index_bit(registry);
+         let tags = snapshot.tags.entry(registry).or_default();
+         for name in names {
+             let mut ids = Vec::new();
+@@ -144,7 +159,11 @@ fn publish(overlay: &Overlay) {
+         }
+     }
+     SNAPSHOT.store(Some(Arc::new(snapshot)));
+-    HAS_TAGS.store(true, Ordering::Release);
++    INDEXED.store(indexed, Ordering::Release);
++    HAS_TAGS.store(
++        !overlay.plugin.is_empty() || !overlay.datapack.is_empty(),
++        Ordering::Release,
++    );
+ }
+ 
+ /// Adds entries to a tag, creating it if needed. An entry is a resource location, or `#location`
+@@ -211,10 +230,19 @@ pub fn with_ids<T>(registry: RegistryKey, tag: &str, read: impl FnOnce(&[u16]) -
+     lookup(registry, tag, |ids| read(&ids.ordered))
+ }
+ 
++#[inline]
+ fn lookup<T>(registry: RegistryKey, tag: &str, read: impl FnOnce(&TagIds) -> T) -> Option<T> {
+-    if !HAS_TAGS.load(Ordering::Acquire) {
++    if INDEXED.load(Ordering::Acquire) & index_bit(registry) == 0 {
+         return None;
+     }
++    lookup_published(registry, tag, read)
++}
++
++fn lookup_published<T>(
++    registry: RegistryKey,
++    tag: &str,
++    read: impl FnOnce(&TagIds) -> T,
++) -> Option<T> {
+     let snapshot = SNAPSHOT.load();
+     let tags = snapshot.as_ref()?.tags.get(&registry)?;
+     let tag = tag.strip_prefix('#').unwrap_or(tag);
+@@ -405,6 +433,22 @@ mod tests {
+         .id
+     }
+ 
++    #[test]
++    fn only_registries_with_tags_are_looked_up() {
++        assert!(INDEXED_REGISTRIES.iter().all(|key| index_bit(*key) != 0));
++        // No other test tags enchantments.
++        let bit = index_bit(RegistryKey::Enchantment);
++        replace_datapack_tags(RegistryKey::Enchantment, []);
++        assert_eq!(INDEXED.load(Ordering::Acquire) & bit, 0);
++        let tag = || ("test_tags:edges".to_string(), vec!["minecraft:sharpness".to_string()]);
++        replace_datapack_tags(RegistryKey::Enchantment, [tag()]);
++        assert_eq!(INDEXED.load(Ordering::Acquire) & bit, bit);
++        let read = |ids: &[u16]| ids.len();
++        assert_eq!(with_ids(RegistryKey::Enchantment, "test_tags:edges", read), Some(1));
++        replace_datapack_tags(RegistryKey::Enchantment, []);
++        assert_eq!(with_ids(RegistryKey::Enchantment, "test_tags:edges", read), None);
++    }
++
+     #[test]
+     fn runtime_tags_extend_and_define_tags() {
+         // Tag names are unique to this test, the overlay is global.
+diff --git a/crates/pumpkin-util/src/y_offset.rs b/crates/pumpkin-util/src/y_offset.rs
+index 87294d7..ed5ad71 100644
+--- a/crates/pumpkin-util/src/y_offset.rs
++++ b/crates/pumpkin-util/src/y_offset.rs
+@@ -32,6 +32,7 @@ impl YOffset {
+     ///
+     /// # Returns
+     /// The computed absolute Y coordinate as `i32`.
++    #[inline]
+     #[must_use]
+     pub const fn resolve_y(&self, min_y: i16, height: u16, sea_level: i32) -> i32 {
+         match self {

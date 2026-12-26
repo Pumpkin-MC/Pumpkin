@@ -470,3 +470,45 @@ Antes de elegir sus opciones se midió qué protege el tick de otra carga en la 
 | Cliente con prioridad normal y 2 hilos de render (`LP_NUM_THREADS=2`) | 2,66 a 2,68 | 4,2 a 4,3 |
 
 La prioridad no protege el tick, ni siquiera con la máxima diferencia. La carga lo frena porque ocupa todos los núcleos, incluido el hermano SMT de cada uno, y la caché y la memoria. No es una cuestión de reparto de tiempo de CPU. Lo que protege el tick es que la otra carga deje núcleos libres. La unidad mantiene `CPUWeight=1000`, que bajó los peores ticks de 36–58 ms a 22–24 ms y da prioridad al servidor cuando la máquina se satura. No incluye `Nice`, porque no cambió nada.
+
+## Pumpkin oficial frente al host sin mods (26-12-2026)
+
+Se compiló el `pumpkin` oficial de `554e72167`, sin parches, y se jugó en él la misma partida que en nuestro host sin mods. La semilla es `20261119`, la distancia de visión 16, y el límite de CPU 1,7 núcleos. Un cliente 26.3 de protocolo espera quieto unos 100 segundos y se teletransporta nueve veces, 300 bloques cada 52 segundos. Los dos binarios usan `opt-level=3`, 256 unidades y ningún LTO.
+
+| Servidor | Jugador quieto (MiB) | Tras nueve viajes (MiB) | CPU (s) |
+| --- | ---: | ---: | ---: |
+| Oficial, mundo `.pump` | 336 | 496 | 182 |
+| Oficial, mundo Anvil | 337 | 552 | 183 |
+| Host, antes | 417 | 765 | 200 |
+| Host, el asignador solo borra con un módulo cargado | 416 | 648 | 198 |
+| Host, además con estados de 16 bits | 356 | 585 | 199 |
+| Host, además sin consultar etiquetas inexistentes | 356 | 611 | 196 |
+
+Cada fila es una sola partida. La CPU se repite con un margen de alrededor de un segundo. La memoria final varía unos 25 MiB entre partidas.
+
+- **Borrado al liberar.** El recolector de los módulos lee toda la memoria del proceso, así que el asignador pone a cero lo que libera. Hacerlo sin módulos convertía en residentes páginas que nadie había usado y sustituía `realloc` por una copia. Ahora empieza al cargar el primer módulo (`general_runtime::COLLECTS`).
+- **`wide-block-state-ids`.** Los estados de 32 bits cuestan unos 60 MiB en esta partida. Sigue desactivada por defecto. El host no compilaba sin ella por una conversión en `server_mixins/dispensers.rs`.
+- **Etiquetas en ejecución.** El motor publicaba una lista vacía al leer los paquetes de datos, y cada consulta de etiqueta la recorría. `tag-lookup-fast-path.patch` solo mira los registros que tienen etiquetas.
+- **Formato del mundo.** El host siempre guarda en Anvil. `.pump` guarda números de estado, que cambian con el conjunto de mods, y Anvil guarda nombres. Cuesta unos 56 MiB en el oficial.
+
+Los 13 segundos de CPU que quedan no están explicados del todo. Una parte es deliberada: los acuíferos y las reglas de superficie siguen a vanilla donde el oficial se aparta. Otra es la integración de funciones pequeñas entre crates, que cambia sin LTO. Falta repetir la comparación con el perfil de publicación.
+
+## Memoria con Cobblemon (26-12-2026)
+
+Cobblemon crea objetos en cada tick que nada libera. El área permanente de su módulo se llenaba a los pocos minutos con un jugador conectado. Ahora se recorre cuando ha crecido 192 MiB, y lo que nada alcanza vuelve a usarse:
+
+- Las raíces son toda la memoria escribible del proceso, los registros y las pilas, sin declararlas. Una palabra que parece un objeto lo retiene. Por eso las tablas del host que no deben retener guardan sus palabras invertidas.
+- Los objetos no se mueven. Los huecos se reparten por tamaños y se prefieren los que tienen sitio de sobra.
+- Un objeto del servidor vive mientras el módulo conserve su envoltorio, y con él lo que ese objeto guarde del módulo.
+- `PUMPKIN_AOT_POISON=1` escribe basura en lo liberado. `PUMPKIN_AOT_TRACE_PATHS` dice qué camino retiene un tipo.
+
+En una partida de 20 minutos con un jugador que viaja, entre 153 y 195 MiB del área siguen vivos después de cada limpieza, sin crecer. El proceso ocupa entre 1,34 y 1,55 GB en reposo y 1,87 GB al final.
+
+Eso todavía es demasiado:
+
+- El área llega a 816 MiB, con unos 455 MB en huecos, porque un objeto grande necesita un hueco entero.
+- Cada limpieza detiene el módulo entre 0,7 y 0,87 segundos. Leer las raíces es la mayor parte.
+- Las reservas de los hilos de glibc suman 423 MB.
+- La primera compilación de Cobblemon necesita unos 4 GB. Va en un proceso aparte, que termina antes de abrir el mundo.
+
+La recolección solo existe en Linux x86-64.

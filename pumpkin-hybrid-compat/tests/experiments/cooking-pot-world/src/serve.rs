@@ -517,6 +517,7 @@ pub async fn run(
         }
     }
     crate::world_portals::open(&app.server)?;
+    pumpkin_hybrid_compat::aot::trim_memory();
     println!("FABRIC_EXPERIMENT_READY");
     let server = app.server.clone();
     app.start().await;

@@ -958,6 +958,21 @@ impl Emitter<'_> {
         };
         if let Some(slot) = foreign_slot {
             b.switch_to_block(foreign_block);
+            // Itself, or the hash the server left in the wrapper (`general_runtime::keep_hash`).
+            let known = b.create_block();
+            let ask = b.create_block();
+            let answer = b.append_block_param(known, types::I32);
+            let (found, value) = if let Some(other) = other {
+                let same = b.ins().icmp(IntCC::Equal, this, other);
+                (same, b.ins().uextend(types::I32, same))
+            } else {
+                let kept = b.ins().load(types::I64, MemFlagsData::new(), this, super::host::KEPT_HASH);
+                (kept, b.ins().ireduce(types::I32, kept))
+            };
+            b.ins().brif(found, known, &[value.into()], ask, &[]);
+            b.switch_to_block(known);
+            b.ins().return_(&[answer]);
+            b.switch_to_block(ask);
             let values: Vec<Value> = other.into_iter().collect();
             let wires = vec![super::host::Wire::Foreign; values.len()];
             let answer = self.host_word(&mut b, slot, this, &wires, &values, status, arena)?;

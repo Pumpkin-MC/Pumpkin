@@ -13,9 +13,12 @@ pub(super) const ESCAPED: usize = 5;
 pub(super) const ROOTS: usize = 7;
 pub(super) const RANGES: usize = 10;
 pub(super) const HOLES: usize = 13;
+pub(super) const HOLE: usize = 14;
+pub(super) const BINS: usize = 40;
 pub(super) const FRONT: usize = 15;
 pub(super) const FRONT_END: usize = 16;
 pub(super) const SEEN: usize = 17;
+pub(super) const TAKEN: usize = 18;
 pub(super) const SEEN_WORDS: usize = 1024;
 
 /// Zeroes free space of the arena; the whole pages of one of `large` bytes go back to the
@@ -45,6 +48,19 @@ pub(super) unsafe fn clear(from: usize, to: usize, large: usize) {
     zero(from, to);
 }
 
+/// Gives the system back what the process freed and its allocator keeps: hundreds of megabytes
+/// after a server's start, which a collection would read too.
+pub fn trim() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: may be called at any time, on any thread; nothing for another allocator.
+        unsafe { malloc_trim(0) };
+    }
+}
+
 /// The smallest free space whose pages go back to the system: at a run's end, which comes
 /// often, and at a full collection.
 pub(super) const LARGE_OF_RUN: usize = 1 << 20;
@@ -52,9 +68,6 @@ pub(super) const LARGE_OF_ALL: usize = 1 << 16;
 
 #[cfg(target_os = "linux")]
 const PAGE: usize = 4096;
-
-/// The smallest free space worth another object's search, as `general_runtime.c` has it.
-const LEAST_HOLE: usize = 512;
 
 /// By class id, an object's bytes (0 for no class) and its shape.
 #[derive(Default)]
@@ -232,11 +245,6 @@ pub(super) fn gaps(ranges: &[(usize, usize)], objects: &[(usize, usize)]) -> Vec
     gaps
 }
 
-/// Whether a gap is worth keeping as a hole.
-pub(super) fn worth(gap: (usize, usize)) -> bool {
-    gap.1 - gap.0 >= LEAST_HOLE
-}
-
 /// Whether an ended run's noted store still means something to the runs that go on: not one into
 /// an object of its own (`ranges`) that went, whose space another may have.
 pub(super) fn lasts(root: i64, ranges: &[(usize, usize)], kept: &[(usize, usize)]) -> bool {
@@ -249,7 +257,44 @@ pub(super) fn lasts(root: i64, ranges: &[(usize, usize)], kept: &[(usize, usize)
 
 /// The objects of the whole arena that something still reaches, one bit for each of its words.
 /// For a full collection: what a run keeps (`mark`) may go later, and only this finds out.
+/// Server objects that stay only while something holds their wrapper, by its address. All words
+/// are kept inverted, or looking at the process's memory would find them here.
+#[derive(Default)]
+pub(super) struct Weak {
+    /// The lowest and the highest wrapper's address, and a bit for some of each one's: most
+    /// words are told apart by these.
+    range: (usize, usize),
+    filter: Vec<u64>,
+    /// By inverted address, the module's words the object holds, inverted; taken once met.
+    held: HashMap<usize, Vec<i64>>,
+}
+
+impl Weak {
+    const BITS: usize = 1 << 16;
+
+    pub fn insert(&mut self, inverted: usize, held: Vec<i64>) {
+        if self.filter.is_empty() {
+            (self.range, self.filter) = ((usize::MAX, 0), vec![0; Self::BITS / 64]);
+        }
+        self.range = (self.range.0.min(!inverted), self.range.1.max(!inverted));
+        let bit = !inverted / 16 % Self::BITS;
+        self.filter[bit / 64] |= 1 << (bit % 64);
+        self.held.insert(inverted, held);
+    }
+
+    fn may_have(&self, at: usize) -> bool {
+        let bit = at / 16 % Self::BITS;
+        at >= self.range.0 && at <= self.range.1 && self.filter.get(bit / 64).is_some_and(|bits| bits >> (bit % 64) & 1 != 0)
+    }
+
+    /// Whether nothing led to the wrapper of this inverted address.
+    pub fn unmet(&self, inverted: usize) -> bool {
+        self.held.contains_key(&inverted)
+    }
+}
+
 pub(super) struct Live<'a> {
+    pub weak: Weak,
     shapes: &'a Shapes,
     arena: (usize, usize),
     bits: Vec<u64>,
@@ -262,6 +307,12 @@ pub(super) struct Live<'a> {
     pub looked: (usize, usize),
     /// What led to each object, an address of the process for the first, when asked for.
     pub parents: Option<HashMap<usize, usize>>,
+    /// Where this thread's stack is in use, for a collection inside a call: the module's code
+    /// may hold there only an address inside an object, whose start `starts` tells.
+    inside: Option<(usize, usize)>,
+    starts: Vec<u64>,
+    /// The words of the arena that start nothing known.
+    pub strange: usize,
 }
 
 const COMING: usize = 64;
@@ -270,7 +321,42 @@ impl<'a> Live<'a> {
     /// # Safety
     /// `arena` must be the module's live memory, aligned, and no other thread may write it.
     pub unsafe fn new(shapes: &'a Shapes, arena: (usize, usize)) -> Self {
-        Self { shapes, arena, bits: vec![0; (arena.1 - arena.0) / 512 + 1], left: Vec::new(), coming: [(0, 0); COMING], next: 0, looked: (0, 0), parents: None }
+        Self { weak: Weak::default(), shapes, arena, bits: vec![0; (arena.1 - arena.0) / 512 + 1], left: Vec::new(), coming: [(0, 0); COMING], next: 0, looked: (0, 0), parents: None, inside: None, starts: Vec::new(), strange: 0 }
+    }
+
+    /// Takes the words of the stack from the address `from` up as ones into the middle of an
+    /// object too. Finds where each object starts: they follow each other from the arena's
+    /// start, with free space, which is zero, between.
+    pub fn look_inside(&mut self, from: usize) {
+        // No thread's stack is larger; what comes after it only keeps more.
+        self.inside = Some((from, from + (256 << 20)));
+        self.starts = vec![0; self.bits.len()];
+        let mut at = self.arena.0;
+        while at < self.arena.1 {
+            let header = self.read(at);
+            let extent = self.shapes.extent(header).filter(|&(bytes, _)| self.shapes.names_a_class(header) && bytes <= self.arena.1 - at);
+            if let Some((bytes, _)) = extent.filter(|_| header != 0) {
+                let index = (at - self.arena.0) / 8;
+                self.starts[index / 64] |= 1 << (index % 64);
+                at += bytes.next_multiple_of(8);
+            } else {
+                self.strange += usize::from(header != 0);
+                at += 8;
+            }
+        }
+    }
+
+    /// The start of the object the address `at` is in, as `look_inside` found it.
+    fn start_of(&self, at: usize) -> Option<usize> {
+        let index = (at.checked_sub(self.arena.0).filter(|_| at < self.arena.1)?) / 8;
+        let mut word = index / 64;
+        let mut bits = self.starts[word] & (u64::MAX >> (63 - index % 64));
+        while bits == 0 {
+            word = word.checked_sub(1)?;
+            bits = self.starts[word];
+        }
+        let start = self.arena.0 + (word * 64 + 63 - bits.leading_zeros() as usize) * 8;
+        (at < start + self.shapes.extent(self.read(start))?.0).then_some(start)
     }
 
     fn read(&self, at: usize) -> i64 {
@@ -284,6 +370,11 @@ impl<'a> Live<'a> {
     fn reach(&mut self, word: i64, from: usize) -> Result<(), (usize, usize)> {
         let at = word as usize;
         if at < self.arena.0 || at >= self.arena.1 || at % 8 != 0 {
+            if self.weak.may_have(at) {
+                for word in self.weak.held.remove(&!at).unwrap_or_default() {
+                    self.reach(!word, at)?;
+                }
+            }
             return Ok(());
         }
         #[cfg(target_arch = "x86_64")]
@@ -337,19 +428,40 @@ impl<'a> Live<'a> {
     /// Reaches from words outside the arena, from the address `start` on.
     pub fn roots(&mut self, start: usize, words: &[i64]) {
         for (index, &word) in words.iter().enumerate() {
-            let _ = self.reach(word, start + index * 8);
+            let from = start + index * 8;
+            let _ = self.reach(word, from);
+            if self.inside.is_some_and(|(low, high)| (low..high).contains(&from)) {
+                // Also one right after its end, where a loop over it stops.
+                for at in [word as usize, (word as usize).wrapping_sub(1)] {
+                    if let Some(object) = self.start_of(at) {
+                        let _ = self.reach(object as i64, from);
+                    }
+                }
+            }
         }
+    }
+
+    /// Reaches what the object at `at` leads to.
+    fn scan(&mut self, at: usize) -> Result<(), (usize, usize)> {
+        let Some((bytes, true)) = self.shapes.extent(self.read(at)) else { return Ok(()) };
+        self.looked.1 += bytes / 8;
+        for word in (at + 8..at + bytes).step_by(8) {
+            self.reach(self.read(word), at)?;
+        }
+        Ok(())
     }
 
     /// Reaches all that the reached objects lead to.
     pub fn follow(&mut self) -> Result<(), (usize, usize)> {
         loop {
-            while let Some(at) = self.left.pop() {
-                let header = self.read(at);
-                let Some((bytes, true)) = self.shapes.extent(header) else { continue };
-                self.looked.1 += bytes / 8;
-                for word in (at + 8..at + bytes).step_by(8) {
-                    self.reach(self.read(word), at)?;
+            if self.parents.is_some() {
+                // Level by level, so each way noted is a shortest one.
+                for at in std::mem::take(&mut self.left) {
+                    self.scan(at)?;
+                }
+            } else {
+                while let Some(at) = self.left.pop() {
+                    self.scan(at)?;
                 }
             }
             for slot in 0..COMING {
@@ -561,6 +673,70 @@ mod tests {
         assert_eq!(collect(&[at(20)]), Ok((24, vec![(0, 20), (23, 32)])));
     }
 
+    /// What a server object holds stays while something leads to its wrapper, a server object that
+    /// stays for the same reason too.
+    #[test]
+    fn a_collection_drops_what_only_an_unused_server_object_holds() {
+        let shapes = Shapes(vec![(0, Shape::Plain), (24, Shape::Plain)]);
+        let mut memory = vec![0_i64; 16];
+        let base = memory.as_ptr() as i64;
+        let at = |word: usize| base + word as i64 * 8;
+        let wrappers = [[0_i64; 3]; 3];
+        let wrapper = |which: usize| wrappers[which].as_ptr() as usize;
+        // 0 holds the first wrapper, whose object holds 3 and the second, whose object holds 6;
+        // the third's holds 9.
+        for (from, held) in [(0, wrapper(0) as i64), (3, 0), (6, 0), (9, 0)] {
+            memory[from..from + 2].copy_from_slice(&[1, held]);
+        }
+        let collect = |roots: &[i64]| {
+            // SAFETY: `memory`, which nothing writes meanwhile.
+            let mut live = unsafe { Live::new(&shapes, (at(0) as usize, at(16) as usize)) };
+            for (which, held) in [vec![!at(3), !(wrapper(1) as i64)], vec![!at(6)], vec![!at(9)]].into_iter().enumerate() {
+                live.weak.insert(!wrapper(which), held);
+            }
+            live.roots(8, roots);
+            live.follow().unwrap();
+            let mut free = Vec::new();
+            live.sweep(|from, to| free.push(((from as i64 - base) / 8, (to as i64 - base) / 8)));
+            (free, [0, 1, 2].map(|which| live.weak.unmet(!wrapper(which))))
+        };
+        assert_eq!(collect(&[at(0)]), (vec![(9, 16)], [false, false, true]));
+        assert_eq!(collect(&[wrapper(2) as i64, wrapper(1) as i64 + 8]), (vec![(0, 9), (12, 16)], [true, true, false]));
+        assert_eq!(collect(&[]), (vec![(0, 16)], [true; 3]));
+    }
+
+    /// Inside a call the stack may hold only an address in the middle of an object, or right
+    /// after it.
+    #[test]
+    fn a_collection_inside_a_call_keeps_what_the_stack_points_into() {
+        let shapes = Shapes(vec![(0, Shape::Plain), (24, Shape::Plain)]);
+        let array = 3 | i64::from(super::super::general::reference_tag()) << 32;
+        let mut memory = vec![0_i64; 32];
+        let base = memory.as_ptr() as i64;
+        let at = |word: usize| base + word as i64 * 8;
+        // Free space between 0 and 5; the array at 8 leads to 0; 12 is alone.
+        for (from, words) in [(0, &[1, 0, 0][..]), (5, &[1, 0, 0]), (8, &[array, at(0), 0, 0]), (12, &[1, 0, 0])] {
+            memory[from..from + words.len()].copy_from_slice(words);
+        }
+        let free = |stack: &[i64]| {
+            // SAFETY: `memory`, which nothing writes meanwhile.
+            let mut live = unsafe { Live::new(&shapes, (at(0) as usize, at(32) as usize)) };
+            live.look_inside(4096);
+            assert_eq!(live.strange, 0);
+            // The same words elsewhere are no objects.
+            live.roots(8, stack);
+            live.roots(4096, stack);
+            live.follow().unwrap();
+            let mut free = Vec::new();
+            live.sweep(|from, to| free.push(((from as i64 - base) / 8, (to as i64 - base) / 8)));
+            free
+        };
+        assert_eq!(free(&[at(10)]), [(3, 8), (12, 32)]);
+        assert_eq!(free(&[at(6) + 3]), [(0, 5), (8, 32)]);
+        // The end of 12, and free space, which is in none.
+        assert_eq!(free(&[at(15), at(4) + 1]), [(0, 12), (15, 32)]);
+    }
+
     /// The heap, the statics and another thread's stack and registers are looked at, and what is
     /// to be skipped is not.
     #[test]
@@ -646,29 +822,44 @@ mod tests {
             .status()
             .unwrap();
         assert!(built.success());
-        // SAFETY: the library is the module's runtime, whose routines take a header of 18 words.
+        // SAFETY: the library is the module's runtime, whose routines take a header of 19 words.
         unsafe {
             let library = libloading::Library::new(&library).unwrap();
             let reserve: libloading::Symbol<'_, unsafe extern "C" fn(*mut i64, i64)> =
                 library.get(b"pumpkin_arena_reserve").unwrap();
-            let mut header = [0_i64; SEEN + 1];
+            let mut header = [0_i64; TAKEN + 1];
             let a = header.as_mut_ptr();
             reserve(a, 64 << 20);
             let refill: extern "C" fn(*mut i64, i64) -> i64 = std::mem::transmute(*a.add(3));
             let base = *a;
             let at = |offset: i64| base + offset;
-            // The current block has 1000 bytes left; two holes, the last one small.
+            let hole: extern "C" fn(*mut i64, i64, i64) = std::mem::transmute(*a.add(HOLE));
+            let bins = *a.add(HOLES) as *const [i64; 3];
+            let holes = || {
+                let bins = std::slice::from_raw_parts(bins, BINS);
+                let words = |bin: &[i64; 3]| match bin[1] {
+                    0 => Vec::new(),
+                    count => std::slice::from_raw_parts(bin[0] as *const i64, count as usize).to_vec(),
+                };
+                bins.iter().flat_map(words).map(|word| word - base).collect::<Vec<_>>()
+            };
+            // The current block has 1000 bytes left; two holes and one too small to keep.
             *a.add(1) = at(1000);
-            let mut holes = [(at(10_000), at(30_000)), (at(40_000), at(40_600))];
-            *a.add(HOLES) = holes.as_mut_ptr() as i64;
-            *a.add(HOLES + 1) = 4;
+            hole(a, at(10_000), at(30_000));
+            hole(a, at(40_000), at(40_600));
+            hole(a, at(50_000), at(50_120));
             let front = *a.add(FRONT);
             assert_eq!(refill(a, 5000), at(10_000));
-            assert_eq!(refill(a, 1008), at(15_000));
-            assert_eq!((*a, *a.add(1)), (at(16_008), at(30_000)));
+            // The small one, though the last of its bin has no room: the roomy one stays whole.
+            hole(a, at(60_000), at(60_520));
+            assert_eq!(refill(a, 592), at(40_000));
+            assert_eq!((*a, *a.add(1)), (at(40_592), at(40_600)));
+            assert_eq!(holes(), [60_000, 60_520, 0, 1000, 15_000, 30_000]);
+            // Then the next that has room.
+            *a = at(40_600);
+            assert_eq!(refill(a, 700), at(0));
             assert_eq!(*a.add(FRONT), front);
-            assert_eq!(*a.add(HOLES + 1), 4);
-            assert_eq!(holes, [(at(0), at(1000)), (at(40_000), at(40_600))]);
+            assert_eq!(holes(), [60_000, 60_520, 15_000, 30_000]);
             // Nothing has room for it: it goes after all others.
             assert_eq!(refill(a, 50_000), front);
         }

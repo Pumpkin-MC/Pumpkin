@@ -15,6 +15,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+/// Whether a module was loaded in this process, whose collector reads all the process's memory:
+/// from then on the server's allocator zeroes what it frees.
+pub static COLLECTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// A slot of the module's host table: the class, name and descriptor the module calls.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HostSlot {
@@ -31,9 +35,15 @@ pub type Dispatch = dyn Fn(&HostSlot, Option<u64>, &[i64]) -> Option<i64> + Send
 /// The module's status for an operation the server does not model.
 const UNSUPPORTED: i32 = 11;
 
-/// The wrapper of each server handle, and the handle of each wrapper's address.
+/// The handles from here on, `CODED_COUNT` of them, stand for a value by themselves: the server
+/// needs no table to read them, nor `wrap` a lock to find their wrapper.
+pub const CODED: u64 = 1 << 48;
+pub const CODED_COUNT: usize = 5 << 16;
+
+/// The wrapper of each server handle, and the handle of each wrapper's address, inverted: a
+/// collection finds in memory only the addresses something else holds (`heap::Weak`).
 #[derive(Default)]
-struct Wrappers(HashMap<u64, Box<[i64; 2]>>, HashMap<usize, u64>);
+struct Wrappers(HashMap<u64, usize>, HashMap<usize, u64>);
 
 struct Runtime {
     slots: Vec<HostSlot>,
@@ -41,6 +51,10 @@ struct Runtime {
     foreign_id: i64,
     dispatch: Box<Dispatch>,
     wrappers: Mutex<Wrappers>,
+    /// The wrappers of the handles from `CODED` on, found without a lock; 0 for one not made yet.
+    coded: Box<[std::sync::atomic::AtomicI64]>,
+    /// What the server keeps about each slot (`slot_note`).
+    notes: Vec<OnceLock<Box<dyn std::any::Any + Send + Sync>>>,
     /// `java.lang.Integer`'s class id and the module's cached boxes, from -128.
     integer_id: i64,
     integer_cache: usize,
@@ -105,12 +119,12 @@ fn untracked_calls() -> u64 {
 }
 
 /// Reclaimable runs looked through at their end, runs kept whole, the bytes of those, and the
-/// bytes the first kept and lost in gaps too small to use.
-static RECLAIM_STATS: [std::sync::atomic::AtomicU64; 5] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+/// bytes the first kept.
+static RECLAIM_STATS: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// `RECLAIM_STATS` so far.
-pub fn reclaim_stats() -> [u64; 5] {
+pub fn reclaim_stats() -> [u64; 4] {
     RECLAIM_STATS.each_ref().map(|count| count.load(std::sync::atomic::Ordering::Relaxed))
 }
 
@@ -154,16 +168,29 @@ pub fn retain_word(word: i64) {
 /// the server's keeps them too. The server sets it once.
 pub static HOLDS: OnceLock<fn(u64) -> Vec<i64>> = OnceLock::new();
 
+/// The server's objects that go once the module drops them, for a full collection. The server
+/// sets it once.
+pub struct Droppable {
+    /// Hides the module's words these objects hold and tells their handles, with the words
+    /// inverted.
+    pub hide: fn() -> Vec<(u64, Vec<i64>)>,
+    /// Restores all of them but these, which go.
+    pub restore: fn(&[u64]),
+}
+
+pub static DROPPABLE: OnceLock<Droppable> = OnceLock::new();
+
+/// Whether a second module was loaded, whose wrappers a collection of the first does not know.
+static SEVERAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// An arena's header: `[next, end, thrown, refill]`, the last 0 for a call's.
 type Header = [i64; 4];
 
 /// The arena the frontend's barriers expect: `ARENA_BYTES` before its end.
 const ARENA_WORDS: usize = (super::general::ARENA_BYTES / 8) as usize;
 
-/// How much of the permanent arena is used when the first full collection comes, and how much
-/// more before each other.
-const FIRST_COLLECTION: usize = 512 << 20;
-const NEXT_COLLECTION: usize = 256 << 20;
+/// How many bytes of the permanent arena are taken and not given back before a full collection.
+const COLLECT_AFTER: usize = 192 << 20;
 
 /// The first module with host slots the server loads; each later one (a Bukkit plugin module
 /// beside the mods') gets its own, leaked for the process's life.
@@ -223,12 +250,9 @@ pub struct GeneralModule {
     layouts: HashMap<String, Layout>,
     /// Its runtime, when it has host slots.
     runtime: Option<&'static Runtime>,
-    /// Its objects' sizes (`sizes.tsv`), and the free holes of its permanent arena.
+    /// Its objects' sizes (`sizes.tsv`).
     shapes: heap::Shapes,
-    holes: Mutex<Vec<(usize, usize)>>,
     runs: Mutex<Runs>,
-    /// How far the permanent arena may be used before the next full collection.
-    collect_at: std::sync::atomic::AtomicUsize,
 }
 
 fn tsv(path: &Path) -> Result<Vec<Vec<String>>> {
@@ -242,6 +266,7 @@ fn tsv(path: &Path) -> Result<Vec<Vec<String>>> {
 impl GeneralModule {
     /// Loads the module of `general_cached` and serves its host slots with `dispatch`.
     pub fn load(directory: &Path, dispatch: Box<Dispatch>) -> Result<Self> {
+        COLLECTS.store(true, std::sync::atomic::Ordering::Relaxed);
         let library = super::native::load_library(&directory.join("module.so"))?;
         let mut exports = HashMap::new();
         for row in tsv(&directory.join("manifest.tsv"))? {
@@ -341,11 +366,15 @@ impl GeneralModule {
                     .map_or(0, |symbol| *symbol as usize)
             };
             let made = Runtime {
+                    notes: slots.iter().map(|_| OnceLock::new()).collect(),
                     slots,
                     string_id,
                     foreign_id,
                     dispatch,
                     wrappers: Mutex::default(),
+                    // SAFETY: an atomic is laid out as its integer; zeroed memory stays
+                    // untouched until a wrapper is made.
+                    coded: unsafe { Box::from_raw(Box::into_raw(vec![0_i64; CODED_COUNT].into_boxed_slice()) as *mut [std::sync::atomic::AtomicI64]) },
                     integer_id,
                     integer_cache,
                     boolean_cache,
@@ -367,7 +396,10 @@ impl GeneralModule {
             // The first module's runtime is the process's; a later one's is leaked, as it lives as long.
             runtime = Some(match RUNTIME.set(made) {
                 Ok(()) => RUNTIME.get().ok_or("sin runtime")?,
-                Err(made) => Box::leak(Box::new(made)),
+                Err(made) => {
+                    SEVERAL.store(true, std::sync::atomic::Ordering::Relaxed);
+                    Box::leak(Box::new(made))
+                }
             });
         }
         let mut lambdas = HashMap::new();
@@ -414,8 +446,6 @@ impl GeneralModule {
         }
         Ok(Self {
             shapes,
-            holes: Mutex::default(),
-            collect_at: std::sync::atomic::AtomicUsize::new(FIRST_COLLECTION),
             runs: Mutex::default(),
             library,
             exports,
@@ -832,6 +862,24 @@ pub fn low_priority<R>(calls: impl FnOnce() -> R) -> R {
     }
     let _restore = Restore(LOW.with(|low| low.replace(true)));
     calls()
+}
+
+thread_local! {
+    /// The module whose permanent arena this thread's calls fill and that arena's header, null
+    /// outside them.
+    static COLLECTED: Cell<(*const GeneralModule, *mut Header)> = const { Cell::new((std::ptr::null(), std::ptr::null_mut())) };
+}
+
+/// At a call to the server where `yield_to_others` may be called too: a full collection when one
+/// is due, so a call that makes gigabytes to keep little, a reload, does not fill the arena.
+pub fn collect_between_calls() {
+    let (module, header) = COLLECTED.with(Cell::get);
+    // SAFETY: `permanent_arena`, which set both, is still running on this thread.
+    if module.is_null() || unsafe { word(header, heap::TAKEN) } < COLLECT_AFTER as i64 || HELD.with(|held| held.borrow().is_none()) {
+        return;
+    }
+    // SAFETY: as above.
+    unsafe { &*module }.collect_between(header);
 }
 
 /// At a call to the server from a low-priority thread's module code: when a high-priority
@@ -1260,6 +1308,16 @@ unsafe fn word(header: *mut Header, index: usize) -> i64 {
     unsafe { header.cast::<i64>().add(index).read_unaligned() }
 }
 
+/// The routine that keeps a free part of the arena for later objects (`hole` in
+/// `general_runtime.c`).
+///
+/// # Safety
+/// `header` is the permanent arena's, reserved.
+unsafe fn hole_of(header: *mut Header) -> extern "C" fn(*mut Header, i64, i64) {
+    // SAFETY: `pumpkin_arena_reserve` wrote its address there.
+    unsafe { std::mem::transmute::<i64, extern "C" fn(*mut Header, i64, i64)>(word(header, heap::HOLE)) }
+}
+
 /// The blocks the runs since the last reset filled, the current one's part last.
 ///
 /// # Safety
@@ -1304,11 +1362,17 @@ impl GeneralModule {
 
     /// The free holes of the permanent arena: how many, their bytes and the largest's.
     pub fn free_holes(&self) -> (usize, usize, usize) {
-        let holes = self.holes.lock().unwrap_or_else(PoisonError::into_inner);
-        // SAFETY: the permanent arena's header; the C routine takes holes from the vector's end.
-        let left = self.permanent_header().map_or(0, |header| unsafe { word(header, heap::HOLES + 1) } as usize / 2);
-        let sizes = || holes.iter().take(left).map(|(from, to)| to - from);
-        (left.min(holes.len()), sizes().sum(), sizes().max().unwrap_or(0))
+        let mut found = (0, 0, 0);
+        let Ok(header) = self.permanent_header() else { return found };
+        // SAFETY: the permanent arena's header, whose bins hold as many words as they count.
+        for [words, count, _] in unsafe { std::slice::from_raw_parts(word(header, heap::HOLES) as *const [i64; 3], heap::BINS) } {
+            for index in (0..*count as usize).step_by(2) {
+                let (from, to) = unsafe { (*(*words as *const i64).add(index), *(*words as *const i64).add(index + 1)) };
+                let size = (to - from) as usize;
+                found = (found.0 + 1, found.1 + size, found.2.max(size));
+            }
+        }
+        found
     }
 
     /// What fills the permanent arena, for each quarter GiB: the classes with the most bytes. An
@@ -1360,10 +1424,26 @@ impl GeneralModule {
     /// Runs `calls` in the module's permanent arena, where `<clinit>` builds the statics: what
     /// they make stays for the module's life, so a static map may keep it, as an initializer's
     /// or a command's change to a mod's state does.
-    // shortcut: nothing is ever freed there; for initializers and commands, which run rarely.
+    // shortcut: only a full collection frees what it leaves; for initializers and commands,
+    // which run rarely.
+    #[track_caller]
     pub fn in_permanent_arena<R>(&self, calls: impl FnOnce() -> R) -> Result<R> {
+        let place = std::panic::Location::caller();
         let _enter = Enter::new(self.runtime);
-        one_thread(|| self.permanent_arena(calls))
+        let outer = DEPTH.with(Cell::get) == 0;
+        one_thread(|| {
+            let before = self.permanent_used();
+            let result = self.permanent_arena(calls)?;
+            if outer && let Some(grew) = self.permanent_used().map(|used| (used - before.unwrap_or(0)) >> 20).filter(|&grew| grew >= 32)
+                && std::env::var_os("PUMPKIN_AOT_TRACE_ARENA").is_some()
+            {
+                eprintln!("GREW {grew} MiB in {place}");
+            }
+            if outer {
+                self.collect_between(self.permanent_header()?);
+            }
+            Ok(result)
+        })
     }
 
     /// Runs `calls` as `in_permanent_arena`, then gives the arena back what they made that
@@ -1414,7 +1494,7 @@ impl GeneralModule {
                         reclaimed(&kept);
                     }
                     if last && self.4 && !std::thread::panicking() {
-                        self.0.collect(self.1);
+                        self.0.collect(self.1, false);
                     }
                 }
             }
@@ -1507,7 +1587,7 @@ impl GeneralModule {
         };
         // Locked for each: `held` reads the server's objects, which lock theirs before these.
         let handle = |at: usize| {
-            self.runtime?.wrappers.lock().unwrap_or_else(PoisonError::into_inner).1.get(&at).copied()
+            self.runtime?.wrappers.lock().unwrap_or_else(PoisonError::into_inner).1.get(&!at).copied()
         };
         let kept = if escaped {
             Err((-1, 0))
@@ -1561,9 +1641,8 @@ impl GeneralModule {
                 words.add(heap::ROOTS + 1).write_unaligned(left as i64);
             }
         }
-        let mut holes = self.holes.lock().unwrap_or_else(PoisonError::into_inner);
-        // SAFETY: as above; `HOLES` is this vector, from whose end the C routine takes holes.
-        holes.truncate(unsafe { word(header, heap::HOLES + 1) } as usize / 2);
+        // SAFETY: as above; the C routine that keeps a hole, or not when it is too small.
+        let hole = unsafe { hole_of(header) };
         // `PUMPKIN_AOT_POISON` spoils what goes and never uses it again, to find who still does.
         let poison = std::env::var_os("PUMPKIN_AOT_POISON").is_some();
         for (from, to) in heap::gaps(&made.ranges, &kept.objects) {
@@ -1577,18 +1656,12 @@ impl GeneralModule {
             if to == next {
                 // SAFETY: the end of the block being filled is free again.
                 unsafe { words.write_unaligned(from as i64) };
-            } else if heap::worth((from, to)) {
-                holes.push((from, to));
             } else {
-                count(4, to - from);
+                hole(header, from as i64, to as i64);
             }
         }
-        // SAFETY: as above; the vector stays as it is until the next run's end.
-        unsafe {
-            words.add(heap::HOLES).write_unaligned(holes.as_mut_ptr() as i64);
-            words.add(heap::HOLES + 1).write_unaligned(holes.len() as i64 * 2);
-            unmark(words.read_unaligned());
-        }
+        // SAFETY: as above.
+        unmark(unsafe { words.read_unaligned() });
         count(0, 1);
         count(3, kept.objects.iter().map(|(from, to)| to - from).sum());
         for (index, built) in built.into_iter().enumerate() {
@@ -1609,9 +1682,18 @@ impl GeneralModule {
         Some(kept.handles)
     }
 
-    /// Frees all of the permanent arena that nothing reaches any more, once it has grown by
-    /// `NEXT_COLLECTION`: what a run kept for an older object that dropped it since, and the
-    /// space between, in pieces too small to use. Between calls, under the module's lock.
+    /// `collect` where the module's code may be in the middle of a call that made none of its
+    /// objects in a run, when no run goes on.
+    fn collect_between(&self, header: *mut Header) {
+        if TRACKED.with(Cell::get).is_null() && self.runs.lock().unwrap_or_else(PoisonError::into_inner).open == 0 {
+            self.collect(header, DEPTH.with(Cell::get) > 0);
+        }
+    }
+
+    /// Frees all of the permanent arena that nothing reaches any more, once `COLLECT_AFTER` bytes
+    /// were taken: what a run kept for an older object that dropped it since, and the
+    /// space between, in pieces too small to use. Between calls, or `inside` one at a call to the
+    /// server, under the module's lock.
     ///
     /// The server's words are found by looking at all its memory, so whatever it holds stays,
     /// announced (`retain_word`) or not.
@@ -1619,30 +1701,57 @@ impl GeneralModule {
     // from memory not yet looked at to some already seen, without the module's lock, is missed;
     // stop the other threads meanwhile if that is ever seen.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    fn collect(&self, header: *mut Header) {
-        use std::sync::atomic::Ordering::Relaxed;
+    fn collect(&self, header: *mut Header, inside: bool) {
         // SAFETY: the permanent arena's header; this thread holds the module's lock.
         let read = |at| unsafe { word(header, at) } as usize;
         let (base, front) = (read(heap::FRONT_END) - super::general::PERMANENT_BYTES as usize, read(heap::FRONT));
-        if front - base < self.collect_at.load(Relaxed) {
+        // SAFETY: as above.
+        if unsafe { word(header, heap::TAKEN) } < COLLECT_AFTER as i64 {
             return;
         }
+        // SAFETY: as above.
+        let taken = |bytes: i64| unsafe { header.cast::<i64>().add(heap::TAKEN).write_unaligned(bytes) };
         let started = std::time::Instant::now();
-        // The arena itself and the noted stores and ranges, which name what went.
-        let skip = [
-            (base, read(heap::FRONT_END)),
-            (read(heap::SEEN), read(heap::SEEN) + heap::SEEN_WORDS * 8),
-            (read(heap::ROOTS), read(heap::ROOTS) + read(heap::ROOTS + 2) * 8),
-            (read(heap::RANGES), read(heap::RANGES) + read(heap::RANGES + 2) * 8),
-        ];
+        heap::trim();
+        let skip = [(base, read(heap::FRONT_END))];
+        // The holes too, which the sweep finds again: the end of one is where the next object
+        // starts, which would keep it and all it reaches. Without a sweep, their space is lost.
+        // SAFETY: the header's bins, of as many words.
+        for bin in unsafe { std::slice::from_raw_parts_mut(read(heap::HOLES) as *mut [i64; 3], heap::BINS) } {
+            if bin[2] != 0 {
+                unsafe { std::ptr::write_bytes(bin[0] as *mut i64, 0, bin[2] as usize) };
+                bin[1] = 0;
+            }
+        }
+        // The noted stores and ranges name what went: no run goes on, so nothing needs them.
+        for (words, count) in [
+            (read(heap::SEEN), heap::SEEN_WORDS),
+            (read(heap::ROOTS), read(heap::ROOTS + 2)),
+            (read(heap::RANGES), read(heap::RANGES + 2)),
+        ] {
+            if words != 0 {
+                // SAFETY: the C routines' buffers, of as many words.
+                unsafe { std::ptr::write_bytes(words as *mut i64, 0, count) };
+            }
+        }
         // SAFETY: the used part of the arena; the lock keeps other threads out.
         let mut live = unsafe { heap::Live::new(&self.shapes, (base, front)) };
-        let looked = heap::with_registers_stored(|| heap::process_words(&skip, header as usize, |start, words| live.roots(start, words)));
+        // The server's objects only the module may still use; restored however this ends.
+        let mut droppable = Hidden::new(self.runtime, &mut live.weak);
+        let traced = std::env::var("PUMPKIN_AOT_TRACE_PATHS").ok();
+        live.parents = traced.as_ref().map(|_| std::collections::HashMap::new());
+        let looked = heap::with_registers_stored(|| {
+            if inside {
+                // From below this frame, which holds the registers.
+                live.look_inside((&raw const started as usize).saturating_sub(4096));
+            }
+            heap::process_words(&skip, header as usize, |start, words| live.roots(start, words))
+        });
         let looked = match looked {
             Ok(looked) => looked,
             Err(error) => {
                 eprintln!("COLLECT: no se pudo leer la memoria del proceso ({error})");
-                self.collect_at.store(front - base + NEXT_COLLECTION, Relaxed);
+                taken(0);
                 return;
             }
         };
@@ -1654,7 +1763,7 @@ impl GeneralModule {
                 format!("{header:#x} {}", self.classes.get(&header).map_or("?", String::as_str))
             };
             eprintln!("COLLECT: un objeto ({}) lleva a uno sin clase ({}); no se libera nada", named(from), named(to));
-            self.collect_at.store(front - base + NEXT_COLLECTION, Relaxed);
+            taken(0);
             if std::env::var_os("PUMPKIN_AOT_TRACE_ARENA").is_some() {
                 // Again, noting what led to each: the way from the process's memory to it.
                 let mut live = unsafe { heap::Live::new(&self.shapes, (base, front)) };
@@ -1685,10 +1794,14 @@ impl GeneralModule {
             }
             return;
         }
+        droppable.drop_unmet(&live.weak);
         let followed = started.elapsed();
+        if let Some((traced, parents)) = traced.as_deref().zip(live.parents.take()) {
+            self.trace_paths(traced, &parents);
+        }
         let poison = std::env::var_os("PUMPKIN_AOT_POISON").is_some();
-        let mut holes = self.holes.lock().unwrap_or_else(PoisonError::into_inner);
-        holes.clear();
+        // SAFETY: the header's routine.
+        let hole = unsafe { hole_of(header) };
         let mut end = front;
         let bytes = live.sweep(|from, to| {
             if poison {
@@ -1700,35 +1813,32 @@ impl GeneralModule {
             unsafe { heap::clear(from, to, heap::LARGE_OF_ALL) };
             if to == front {
                 end = from;
-            } else if heap::worth((from, to)) {
-                holes.push((from, to));
+            } else {
+                hole(header, from as i64, to as i64);
             }
         });
-        // The routine takes them from the end: the largest first.
-        holes.sort_unstable_by_key(|(from, to)| to - from);
         // SAFETY: the header's words; no run goes on, so nothing is noted.
         unsafe {
             let words = header.cast::<i64>();
             for at in [heap::NEXT, 1, heap::FRONT] {
                 words.add(at).write_unaligned(end as i64);
             }
-            words.add(heap::HOLES).write_unaligned(holes.as_mut_ptr() as i64);
-            words.add(heap::HOLES + 1).write_unaligned(holes.len() as i64 * 2);
         }
-        self.collect_at.store((end - base + NEXT_COLLECTION).max(FIRST_COLLECTION), Relaxed);
+        taken(0);
         if std::env::var_os("PUMPKIN_AOT_TRACE_ARENA").is_some() {
             eprintln!(
-                "COLLECT {} ms ({} the roots, {} what they reach): {} MiB live of {}, used to {}, {} holes; {} MiB of the process, {} objects and {} words looked at",
+                "COLLECT {} ms ({} the roots, {} what they reach): {} MiB live of {}, used to {}, {} holes; {} MiB of the process, {} objects and {} words looked at, inside {inside}, {} strange",
                 started.elapsed().as_millis(),
                 rooted.as_millis(),
                 (followed - rooted).as_millis(),
                 bytes >> 20,
                 (front - base) >> 20,
                 (end - base) >> 20,
-                holes.len(),
+                self.free_holes().0,
                 looked >> 20,
                 live.looked.0,
-                live.looked.1
+                live.looked.1,
+                live.strange
             );
             let mut kinds: Vec<_> = live.kinds().into_iter().collect();
             kinds.sort_unstable_by_key(|(_, (_, bytes))| std::cmp::Reverse(*bytes));
@@ -1740,9 +1850,51 @@ impl GeneralModule {
         }
     }
 
+    /// Prints how the objects of each class of `traced` (names split by `|`) are reached: the
+    /// commonest ways from one to the process's memory, by class.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn trace_paths(&self, traced: &str, parents: &std::collections::HashMap<usize, usize>) {
+        // SAFETY: the keys are marked objects of the arena.
+        let header = |at: usize| unsafe { *(at as *const i64) };
+        let named = |at: usize| {
+            let header = header(at);
+            let array = header >> 32;
+            let class = if array > super::general::TYPED_BASE { array - super::general::TYPED_BASE } else { header };
+            let name = self.classes.get(&class).map_or("?", |name| name.rsplit('/').next().unwrap_or(name));
+            if array == 0 { name.to_owned() } else { format!("{name}[]") }
+        };
+        for class in traced.split('|') {
+            let mut ways = std::collections::HashMap::<String, (usize, usize)>::new();
+            let mut count = 0;
+            for &object in parents.keys().filter(|&&at| self.classes.get(&header(at)).is_some_and(|name| name.contains(class))) {
+                count += 1;
+                let (mut at, mut way) = (object, Vec::<String>::new());
+                while let Some(&parent) = parents.get(&at) {
+                    if !parents.contains_key(&parent) {
+                        break;
+                    }
+                    at = parent;
+                    let name = named(at);
+                    if way.last() != Some(&name) {
+                        way.push(name);
+                    }
+                }
+                let root = parents.get(&at).copied().unwrap_or_default();
+                let way = ways.entry(way.join(" < ")).or_insert((0, root));
+                way.0 += 1;
+            }
+            eprintln!("PATHS {count} of {class}");
+            let mut ways: Vec<_> = ways.into_iter().collect();
+            ways.sort_unstable_by_key(|(_, (count, _))| std::cmp::Reverse(*count));
+            for (way, (count, root)) in ways.into_iter().take(12) {
+                eprintln!("PATHS   {count} raíz {root:#x}: {}", way.chars().take(700).collect::<String>());
+            }
+        }
+    }
+
     /// Elsewhere nothing goes once it was kept.
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-    fn collect(&self, _header: *mut Header) {}
+    fn collect(&self, _header: *mut Header, _inside: bool) {}
 
     /// The permanent arena's header, its block reserved.
     fn permanent_header(&self) -> Result<*mut Header> {
@@ -1766,14 +1918,15 @@ impl GeneralModule {
 
     fn permanent_arena<R>(&self, calls: impl FnOnce() -> R) -> Result<R> {
         let header = self.permanent_header()?;
-        struct Restore(*mut Header, bool);
+        struct Restore(*mut Header, bool, (*const GeneralModule, *mut Header));
         impl Drop for Restore {
             fn drop(&mut self) {
                 ARENA.with(|arena| arena.set(self.0));
                 PERMANENT.with(|permanent| permanent.set(self.1));
+                COLLECTED.with(|collected| collected.set(self.2));
             }
         }
-        let _restore = Restore(ARENA.with(Cell::get), PERMANENT.with(Cell::get));
+        let _restore = Restore(ARENA.with(Cell::get), PERMANENT.with(Cell::get), COLLECTED.with(|collected| collected.replace((self, header))));
         ARENA.with(|arena| arena.set(header));
         PERMANENT.with(|permanent| permanent.set(true));
         Ok(calls())
@@ -1804,17 +1957,86 @@ pub fn wrap(handle: u64) -> i64 {
     let Some(runtime) = runtime() else {
         return 0;
     };
+    let coded = handle.checked_sub(CODED).and_then(|index| runtime.coded.get(index as usize));
+    if let Some(known) = coded.map(|word| word.load(std::sync::atomic::Ordering::Acquire)).filter(|&word| word != 0) {
+        return known;
+    }
     let mut wrappers = runtime
         .wrappers
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     let Wrappers(wrappers, handles) = &mut *wrappers;
-    let wrapper = wrappers.entry(handle).or_insert_with(|| {
-        let made = Box::new([runtime.foreign_id, handle as i64]);
-        handles.insert(made.as_ptr() as usize, handle);
-        made
-    });
-    wrapper.as_ptr() as i64
+    let word = !*wrappers.entry(handle).or_insert_with(|| {
+        let made: &'static mut [i64; 3] = Box::leak(Box::new([runtime.foreign_id, handle as i64, 0]));
+        let inverted = !(made.as_ptr() as usize);
+        handles.insert(inverted, handle);
+        inverted
+    }) as i64;
+    if let Some(coded) = coded {
+        coded.store(word, std::sync::atomic::Ordering::Release);
+    }
+    word
+}
+
+/// Leaves in the wrapper of `handle` its object's `hashCode`, which the module then reads there;
+/// `None` for a handle that will stand for another object. Only for one that lasts.
+pub fn keep_hash(handle: u64, hash: Option<i32>) {
+    let word = wrap(handle);
+    if word != 0 {
+        // SAFETY: a wrapper lives for the process and its third word is only this; the module
+        // reads it as one aligned word, under its lock as this call.
+        unsafe { ((word + i64::from(super::general::host::KEPT_HASH)) as *mut i64).write(hash.map_or(0, |hash| i64::from(hash as u32) | 1 << 32)) };
+    }
+}
+
+/// The server's `Droppable` objects during a collection: each one's handle and its wrapper's
+/// inverted address. Dropping this restores those not in `gone`.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+struct Hidden {
+    all: Vec<(u64, usize)>,
+    gone: Vec<u64>,
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+impl Hidden {
+    fn new(runtime: Option<&'static Runtime>, weak: &mut heap::Weak) -> Self {
+        let mut all = Vec::new();
+        if let Some((runtime, droppable)) = runtime.zip(DROPPABLE.get())
+            && !SEVERAL.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            // Before the wrappers' lock, as elsewhere.
+            let hidden = (droppable.hide)();
+            let wrappers = runtime.wrappers.lock().unwrap_or_else(PoisonError::into_inner);
+            for (handle, words) in hidden {
+                // Every handle the server gave out has its wrapper.
+                let inverted = wrappers.0.get(&handle).copied().unwrap_or_default();
+                weak.insert(inverted, words);
+                all.push((handle, inverted));
+            }
+        }
+        Self { all, gone: Vec::new() }
+    }
+
+    fn drop_unmet(&mut self, weak: &heap::Weak) {
+        self.gone = self.all.iter().filter(|(_, inverted)| weak.unmet(*inverted)).map(|&(handle, _)| handle).collect();
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+impl Drop for Hidden {
+    fn drop(&mut self) {
+        if let Some(droppable) = DROPPABLE.get().filter(|_| !self.all.is_empty()) {
+            (droppable.restore)(&self.gone);
+        }
+    }
+}
+
+/// What the server keeps about one of the module's slots, made by `make` the first time; `None`
+/// for a slot made elsewhere.
+pub fn slot_note<T: std::any::Any + Send + Sync>(slot: &HostSlot, make: impl FnOnce() -> T) -> Option<&'static T> {
+    let runtime = runtime()?;
+    let offset = (std::ptr::from_ref(slot) as usize).checked_sub(runtime.slots.as_ptr() as usize)?;
+    runtime.notes.get(offset / size_of::<HostSlot>())?.get_or_init(|| Box::new(make())).downcast_ref()
 }
 
 /// The handle of a wrapper word, `None` for `null` and for a module object, which an
@@ -1933,10 +2155,14 @@ fn parameter_count(descriptor: &str) -> usize {
 }
 
 fn dispatch(slot: i64, receiver: i64, arguments: &[i64], status: i64) -> i64 {
+    // In this frame until the answer, for a collection meanwhile: the module may be done with it
+    // and the server only gets its handle.
+    let receiver = std::hint::black_box(&receiver);
     let answer = runtime().and_then(|runtime| {
         let slot = runtime.slots.get(slot as usize)?;
-        (runtime.dispatch)(slot, handle_of(receiver), arguments)
+        (runtime.dispatch)(slot, handle_of(*receiver), arguments)
     });
+    std::hint::black_box(receiver);
     answer.unwrap_or_else(|| {
         if std::env::var_os("PUMPKIN_AOT_TRACE").is_some()
             && let Some(slot) = runtime().and_then(|runtime| runtime.slots.get(slot as usize))

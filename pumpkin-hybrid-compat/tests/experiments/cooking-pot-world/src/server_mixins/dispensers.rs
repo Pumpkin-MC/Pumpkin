@@ -32,7 +32,7 @@ pub(super) fn serve((class, name): (&str, &str), this: Option<&Object>, argument
             "instanceof" => Some(1),
             "level" => Some(add(Object::World(world.clone()))),
             "pos" => Some(add(Object::Pos(at.0.x, at.0.y, at.0.z))),
-            "state" => Some(add(Object::State(world.get_block_state_id(at).as_u32()))),
+            "state" => Some(add(Object::State(world.get_block_state_id(at).as_raw()))),
             // shortcut: no block entity, so what a behaviour would put back in the dispenser
             // drops beside it; give it when the engine's containers can be a mod's.
             "blockEntity" => Some(0),

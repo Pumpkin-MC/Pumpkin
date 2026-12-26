@@ -528,6 +528,18 @@ pub(super) fn object_of(tag: &NbtTag) -> Option<i64> {
     })
 }
 
+/// The elements of a list or, as Java's `CollectionTag` has them, of an array: codecs write a list
+/// of whole numbers as one.
+pub(super) fn elements_of(tag: &Object) -> Option<Vec<NbtTag>> {
+    Some(match tag {
+        Object::ListTag(list) => list.borrow().clone(),
+        Object::Nbt(NbtTag::IntArray(values)) => values.iter().map(|value| NbtTag::Int(*value)).collect(),
+        Object::Nbt(NbtTag::ByteArray(values)) => values.iter().map(|value| NbtTag::Byte(*value)).collect(),
+        Object::LongArray(values) => values.iter().map(|value| NbtTag::Long(*value)).collect(),
+        _ => return None,
+    })
+}
+
 /// The calls on the objects of these hooks.
 pub(super) fn serve(
     class: &str,
@@ -687,10 +699,8 @@ pub(super) fn serve(
             list.borrow_mut().extend(other);
             changed.into()
         }
-        (_, "iterator") if matches!(this, Some(Object::ListTag(_))) => {
-            let Some(Object::ListTag(list)) = this else { return None };
-            let elements = list.borrow().clone();
-            add(Object::TagIterator(Rc::new(RefCell::new((elements, 0)))))
+        (_, "iterator") if this.as_ref().is_some_and(|this| elements_of(this).is_some()) => {
+            add(Object::TagIterator(Rc::new(RefCell::new((elements_of(&this?)?, 0)))))
         }
         ("Iterator", "hasNext") if matches!(this, Some(Object::TagIterator(_))) => {
             let Some(Object::TagIterator(at)) = this else { return None };
@@ -730,4 +740,17 @@ pub(super) fn serve(
         _ => return None,
     };
     Some(Some(answer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arrays_have_elements_as_lists_do() {
+        let list = Object::ListTag(Rc::new(RefCell::new(vec![NbtTag::Int(1), NbtTag::Int(2)])));
+        assert_eq!(elements_of(&list), elements_of(&Object::Nbt(NbtTag::IntArray(vec![1, 2]))));
+        assert_eq!(elements_of(&Object::LongArray([3].as_slice().into())), Some(vec![NbtTag::Long(3)]));
+        assert_eq!(elements_of(&Object::Nbt(NbtTag::Int(1))), None);
+    }
 }

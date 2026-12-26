@@ -545,8 +545,12 @@ impl Emitter<'_> {
             .module
             .declare_function(name, Linkage::Import, &signature)?;
         let routine = self.module.declare_func_in_func(routine, b.func);
-        let bytes = b.ins().iconst(types::I64, DECIMAL_UNITS * 2);
-        let scratch = super::allocate(b, arena, status, result, bytes);
+        let bytes = b.ins().iconst(types::I64, i64::from(ARRAY_HEADER) + DECIMAL_UNITS * 2);
+        // A `char[]` like any other: the collector reads each object's size in its header.
+        let array = super::allocate(b, arena, status, result, bytes);
+        let header = b.ins().iconst(types::I64, (Element::Char as i64 + 1) << 32 | DECIMAL_UNITS);
+        b.ins().store(MemFlagsData::new(), header, array, 0);
+        let scratch = b.ins().iadd_imm_s(array, i64::from(ARRAY_HEADER));
         let call = b.ins().call(routine, &[value, scratch]);
         let length = b.inst_results(call)[0];
         Ok((scratch, b.ins().uextend(types::I64, length)))

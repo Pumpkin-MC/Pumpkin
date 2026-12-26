@@ -35,7 +35,7 @@ mod exceptions;
 #[path = "general_fold.rs"]
 mod fold;
 #[path = "general_host.rs"]
-mod host;
+pub(super) mod host;
 pub use host::BUKKIT_PLATFORM;
 #[path = "general_library.rs"]
 mod library;
@@ -2657,11 +2657,6 @@ fn step(
             pop(stack, Ref)?;
             stack.push(Int);
         }
-        Opcode::Invokestatic(member) if is_copy_of(member) => {
-            pop(stack, Int)?;
-            pop(stack, Ref)?;
-            stack.push(Ref);
-        }
         Opcode::Invokevirtual(member) if array_clone(member).is_some() => {
             pop(stack, Ref)?;
             stack.push(Ref);
@@ -3798,6 +3793,13 @@ fn select<'a, 'bytes>(
 
 /// Functions generated before a batch of them compiles, which bounds the memory they take.
 const PENDING_FUNCTIONS: usize = 2048;
+/// From this many bodies on, the calls of a method share the choice of one (`dispatcher`).
+const SHARED_DISPATCH: usize = 3;
+
+/// Whether to name the functions a profile will show.
+fn profiled() -> bool {
+    ["PUMPKIN_AOT_TRACE", "PUMPKIN_AOT_PROFILE"].iter().any(|name| std::env::var_os(name).is_some())
+}
 
 struct Emitter<'m> {
     module: &'m mut ObjectModule,
@@ -3831,6 +3833,10 @@ struct Emitter<'m> {
     /// The JDK's cached boxes, by box, and each box's class id.
     box_caches: HashMap<boxes::BoxType, cranelift_module::DataId>,
     box_ids: HashMap<boxes::BoxType, i64>,
+    /// The class ids of each type tested, a bit each from the first (`member`).
+    type_sets: HashMap<Vec<i64>, cranelift_module::DataId>,
+    /// The function that calls each method of many bodies by its receiver's class.
+    dispatchers: HashMap<Key, FuncId>,
     collection_helpers: Option<collections::CollectionHelpers>,
     iterator_id: i64,
     /// `List12`, `ListN`, `Arrays$ArrayList` and `EmptyList`, as `collections::OTHER_LISTS`.
@@ -3886,7 +3892,7 @@ const PERMANENT_ARENA: &str = "pumpkin_aot_permanent_arena";
 const ARENA_REFILL: i32 = 24;
 const PERMANENT_MARK: i32 = exceptions::ARENA_HEADER;
 const PERMANENT_STORED: i32 = exceptions::ARENA_HEADER + 16;
-const PERMANENT_HEADER: usize = 18 * 8;
+const PERMANENT_HEADER: usize = 19 * 8;
 /// The last refusal site a traced module reached.
 pub(super) const REFUSAL_SITE: &str = "pumpkin_aot_refusal_site";
 /// With `PUMPKIN_AOT_TRACE`, the first `<clinit>` that threw in a call: `SITE n * 256 +` the
@@ -3979,6 +3985,7 @@ fn field_kind(descriptor: &str) -> Option<Kind> {
 /// tested exactly; another array of references does not record its element class, so it
 /// reports `UNSUPPORTED`.
 fn array_test(
+    emitter: &mut Emitter<'_>,
     b: &mut FunctionBuilder<'_>,
     object: Value,
     target: &cafebabe::descriptors::FieldDescriptor<'_>,
@@ -3986,7 +3993,7 @@ fn array_test(
     status: Value,
     result: Kind,
     plain: &Plain,
-) -> Value {
+) -> Result<Value> {
     use cafebabe::descriptors::FieldType;
     let reference_tag = Element::Ref as i64 + 1;
     let exact = match (target.dimensions, &target.field_type) {
@@ -4065,11 +4072,7 @@ fn array_test(
         }
         b.switch_to_block(typed_block);
         let class = b.ins().iadd_imm_s(tag, -TYPED_BASE);
-        let mut member = b.ins().iconst(types::I8, 0);
-        for id in family {
-            let same = b.ins().icmp_imm_s(IntCC::Equal, class, id);
-            member = b.ins().bor(member, same);
-        }
+        let member = emitter.member(b, class, &family)?;
         let fitting = b.create_block();
         let wrong = b.create_block();
         b.ins().brif(member, fitting, &[], wrong, &[]);
@@ -4084,7 +4087,7 @@ fn array_test(
         let fit_result = if is_cast { object } else { b.ins().iconst(types::I32, 1) };
         b.ins().jump(done, &[fit_result.into()]);
         b.switch_to_block(done);
-        return b.block_params(done)[0];
+        return Ok(b.block_params(done)[0]);
     }
     let expected = exact.unwrap_or(reference_tag);
     let mut fits = b.ins().icmp_imm_s(IntCC::Equal, tag, expected);
@@ -4117,7 +4120,7 @@ fn array_test(
     };
     b.ins().jump(done, &[fit_result.into()]);
     b.switch_to_block(done);
-    b.block_params(done)[0]
+    Ok(b.block_params(done)[0])
 }
 
 /// The kind of a constant the module cannot make, which reports `UNSUPPORTED`.
@@ -4277,7 +4280,10 @@ impl Emitter<'_> {
                                 .1
                                 .compile(isa, &mut Default::default())
                                 .err()
-                                .map(|error| error.inner.to_string());
+                                .map(|error| match error.inner {
+                                    cranelift_codegen::CodegenError::Verifier(errors) => errors.to_string(),
+                                    other => other.to_string(),
+                                });
                             function.2 = failure;
                         }
                     })?;
@@ -4887,13 +4893,8 @@ impl Emitter<'_> {
         let receiver = stack[receiver_at];
         null_check(b, status, result, receiver);
         let class = b.ins().load(types::I64, MemFlagsData::new(), receiver, 0);
-        let mut modelled = b.ins().iconst(types::I8, 0);
-        for (name, &id) in &plain.ids {
-            if collections::modelled(name) {
-                let same = b.ins().icmp_imm_s(IntCC::Equal, class, id);
-                modelled = b.ins().bor(modelled, same);
-            }
-        }
+        let family: Vec<i64> = plain.ids.iter().filter(|(name, _)| collections::modelled(name)).map(|(_, &id)| id).collect();
+        let modelled = self.member(b, class, &family)?;
         let model_block = b.create_block();
         let foreign_block = b.create_block();
         let joined = b.create_block();
@@ -5888,13 +5889,11 @@ impl Emitter<'_> {
                     b.switch_to_block(present);
                     let id = b.ins().load(types::I64, MemFlagsData::new(), object, 0);
                     // Every object is an `Object`; arrays have no class id, so they match no class.
-                    let mut member = b
-                        .ins()
-                        .iconst(types::I8, i64::from(name == "java/lang/Object"));
-                    for class in plain.family(name) {
-                        let same = b.ins().icmp_imm_s(IntCC::Equal, id, class);
-                        member = b.ins().bor(member, same);
-                    }
+                    let member = if name == "java/lang/Object" {
+                        b.ins().iconst(types::I8, 1)
+                    } else {
+                        self.member(&mut b, id, &plain.family(name))?
+                    };
                     // When the JAR is Minecraft itself, a server object may implement one of its
                     // interfaces, which the module cannot tell: the test is refused. A mod's own
                     // interfaces are not the server's.
@@ -6078,6 +6077,7 @@ impl Emitter<'_> {
                 | Opcode::Instanceof(ObjectArrayType::ArrayType(target)) => {
                     let object = pop(&mut stack)?;
                     let value = array_test(
+                        self,
                         &mut b,
                         object,
                         target,
@@ -6085,7 +6085,7 @@ impl Emitter<'_> {
                         status,
                         candidate.result,
                         plain,
-                    );
+                    )?;
                     stack.push(value);
                 }
                 Opcode::Iaload
@@ -6490,6 +6490,11 @@ impl Emitter<'_> {
                     {
                         let call = b.ins().call(references[callee], &arguments);
                         b.inst_results(call).first().copied()
+                    } else if targets.len() >= SHARED_DISPATCH {
+                        let id = self.dispatcher(&candidate, opcode, member_key(member), &targets, (&parameters, returned), ids)?;
+                        let dispatcher = self.module.declare_func_in_func(id, b.func);
+                        let call = b.ins().call(dispatcher, &arguments);
+                        b.inst_results(call).first().copied()
                     } else {
                         // Virtual dispatch on the receiver's class id.
                         let joined = b.create_block();
@@ -6744,6 +6749,7 @@ impl Emitter<'_> {
         }
         if let (Some(at), Some(unwind_block)) = (at, unwind_block) {
             exceptions::lower_unwind(
+                self,
                 &mut b,
                 unwind_block,
                 &candidate.handlers,
@@ -6753,7 +6759,7 @@ impl Emitter<'_> {
                 status,
                 arena,
                 candidate.result,
-            );
+            )?;
         }
         b.seal_all_blocks();
         b.finalize(config);
@@ -6858,6 +6864,127 @@ impl Emitter<'_> {
         let site = b.ins().iconst(types::I64, self.refusal_sites);
         b.ins().store(MemFlagsData::new(), site, address, 0);
         Ok(())
+    }
+
+    /// Whether the class `id` is one of `family`, as an `I8`: of a few by comparing, of more by
+    /// looking its bit up, so a test costs the same for a class as for an interface thousands
+    /// implement.
+    fn member(&mut self, b: &mut FunctionBuilder<'_>, id: Value, family: &[i64]) -> Result<Value> {
+        let mut family = family.to_vec();
+        family.sort_unstable();
+        family.dedup();
+        let id = if b.func.dfg.value_type(id) == types::I64 { id } else { b.ins().sextend(types::I64, id) };
+        let mut runs: Vec<(i64, i64)> = Vec::new();
+        for &class in &family {
+            match runs.last_mut() {
+                Some((_, last)) if *last + 1 == class => *last = class,
+                _ => runs.push((class, class)),
+            }
+        }
+        if runs.len() <= 3 {
+            let mut member = None;
+            for (first, last) in runs {
+                let offset = b.ins().iadd_imm_s(id, -first);
+                let span = b.ins().iconst(types::I64, last - first);
+                let inside = b.ins().icmp(IntCC::UnsignedLessThanOrEqual, offset, span);
+                member = Some(member.map_or(inside, |member| b.ins().bor(member, inside)));
+            }
+            return Ok(member.unwrap_or_else(|| b.ins().iconst(types::I8, 0)));
+        }
+        let (first, last) = (family[0], family[family.len() - 1]);
+        let data = if let Some(&data) = self.type_sets.get(&family) {
+            data
+        } else {
+            let mut bits = vec![0_u8; ((last - first) / 8 + 1) as usize];
+            for class in &family {
+                bits[((class - first) / 8) as usize] |= 1 << ((class - first) % 8);
+            }
+            let data = self.module.declare_anonymous_data(false, false)?;
+            let mut description = cranelift_module::DataDescription::new();
+            description.define(bits.into_boxed_slice());
+            self.module.define_data(data, &description)?;
+            self.type_sets.insert(family, data);
+            data
+        };
+        let data = self.module.declare_data_in_func(data, b.func);
+        let offset = b.ins().iadd_imm_s(id, -first);
+        let span = b.ins().iconst(types::I64, last - first);
+        let inside = b.ins().icmp(IntCC::UnsignedLessThanOrEqual, offset, span);
+        let zero = b.ins().iconst(types::I64, 0);
+        // An id outside reads the first byte, and `inside` answers for it.
+        let offset = b.ins().select(inside, offset, zero);
+        let byte = b.ins().ushr_imm_u(offset, 3);
+        let table = b.ins().symbol_value(types::I64, data);
+        let at = b.ins().iadd(table, byte);
+        let bits = b.ins().uload8(types::I64, MemFlagsData::new(), at, 0);
+        let shift = b.ins().band_imm_u(offset, 7);
+        let bits = b.ins().ushr(bits, shift);
+        let bit = b.ins().ireduce(types::I8, bits);
+        Ok(b.ins().band(inside, bit))
+    }
+
+    /// The function that calls the body of `method` its receiver's class has, one for all the
+    /// calls of it: each would have its own table and thousands of calls else.
+    fn dispatcher(
+        &mut self,
+        candidate: &Candidate<'_, '_>,
+        opcode: &Opcode<'_>,
+        method: Key,
+        targets: &[(Vec<i64>, Key)],
+        (parameters, returned): (&[Kind], Kind),
+        ids: &HashMap<Key, (FuncId, Vec<Kind>, Kind)>,
+    ) -> Result<FuncId> {
+        if let Some(&id) = self.dispatchers.get(&method) {
+            return Ok(id);
+        }
+        let mut context = self.module.make_context();
+        context.func.signature = java_signature(self.module, parameters, returned);
+        let id = self.module.declare_anonymous_function(&context.func.signature)?;
+        if profiled() {
+            eprintln!("FN {:x} REPARTO {}.{}{}", id.as_u32(), method.0, method.1, method.2);
+        }
+        self.dispatchers.insert(method, id);
+        context.func.name = UserFuncName::user(0, id.as_u32());
+        let config = self.module.target_config();
+        let mut frontend = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let arguments = b.block_params(entry).to_vec();
+        let status = arguments[arguments.len() - 2];
+        let class = b.ins().load(types::I64, MemFlagsData::new(), arguments[0], 0);
+        let mut switch = cranelift_frontend::Switch::new();
+        let mut blocks = Vec::new();
+        for (classes, callee) in targets {
+            let block = b.create_block();
+            for &class in classes {
+                switch.set_entry(class as u128, block);
+            }
+            blocks.push((block, callee));
+        }
+        // Every receiver's id has an entry; the default is never taken.
+        switch.emit(&mut b, class, blocks[0].0);
+        for (block, callee) in blocks {
+            b.switch_to_block(block);
+            if let Some(&(callee, ..)) = ids.get(callee) {
+                let callee = self.module.declare_func_in_func(callee, b.func);
+                let call = b.ins().call(callee, &arguments);
+                let results = b.inst_results(call).to_vec();
+                b.ins().return_(&results);
+            } else {
+                self.mark_refusal(&mut b, candidate, opcode)?;
+                // Not `refuse`, which would go to the handlers of the method being compiled.
+                let code = b.ins().iconst(types::I32, unsupported_code());
+                b.ins().store(MemFlagsData::new(), code, status, 0);
+                let results: Vec<Value> = (returned != Kind::Void).then(|| zero(&mut b, returned)).into_iter().collect();
+                b.ins().return_(&results);
+            }
+        }
+        b.seal_all_blocks();
+        b.finalize(config);
+        self.define(id, context)?;
+        Ok(id)
     }
 
     /// Adds `delta` to the count of monitors held (`INITIALIZING`'s second word).
@@ -8544,6 +8671,8 @@ fn compile_woven(
         strings: HashMap::new(),
         box_caches: HashMap::new(),
         box_ids: HashMap::new(),
+        type_sets: HashMap::new(),
+        dispatchers: HashMap::new(),
         collection_helpers: None,
         iterator_id: 0,
         other_list_ids: [0; 4],
@@ -9140,7 +9269,7 @@ fn compile_woven(
         ids.insert(method, (id, parameters, result));
     }
     // What a profile's symbols (`.Lfn<hex id>`) are.
-    if std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
+    if profiled() {
         for ((class, name, descriptor), (id, ..)) in &ids {
             eprintln!("FN {:x} {class}.{name}{descriptor}", id.as_u32());
         }
@@ -10532,7 +10661,38 @@ public class ExceptionFlowTest {
                 return 13;
             }
         }
-        return 1;
+        return shapes();
+    }
+
+    // Every other class is `Marked`: too many separate ids to compare one by one.
+    interface Marked {}
+    static abstract class Shape { abstract int value(); }
+    static class S0 extends Shape { int value() { return 1; } }
+    static class S1 extends Shape implements Marked { int value() { return 2; } }
+    static class S2 extends Shape { int value() { return 4; } }
+    static class S3 extends Shape implements Marked { int value() { return 8; } }
+    static class S4 extends Shape { int value() { return 16; } }
+    static class S5 extends Shape implements Marked { int value() { return 32; } }
+    static class S6 extends Shape { int value() { return 64; } }
+    static class S7 extends Shape implements Marked { int value() { return 128; } }
+    static class S8 extends Shape { int value() { return 256; } }
+    static class S9 extends Shape implements Marked { int value() { return 512; } }
+
+    static int shapes() {
+        Object[] all = {new S0(), new S1(), new S2(), new S3(), new S4(), new S5(), new S6(), new S7(), new S8(), new S9(), "text", new Shape[0], null};
+        int marked = 0, values = 0, refused = 0;
+        for (Object one : all) {
+            if (one instanceof Marked) marked += ((Shape) one).value();
+            if (one instanceof Shape shape) values += shape.value();
+            try {
+                Marked cast = (Marked) one;
+            } catch (ClassCastException e) {
+                refused++;
+            }
+        }
+        if (marked != 0b1010101010) return 14;
+        if (values != 0b1111111111) return 15;
+        return refused == 7 ? 1 : 16;
     }
 }
 "#;
@@ -10553,7 +10713,9 @@ public class ExceptionFlowTest {
             "javac failed: {}",
             String::from_utf8_lossy(&compile.stderr)
         );
-        let class_bytes = vec![std::fs::read(cls_dir.join("ExceptionFlowTest.class")).unwrap()];
+        let mut classes: Vec<_> = std::fs::read_dir(&cls_dir).unwrap().map(|entry| entry.unwrap().path()).collect();
+        classes.sort();
+        let class_bytes: Vec<_> = classes.iter().map(|path| std::fs::read(path).unwrap()).collect();
         let exported: std::collections::BTreeSet<String> = ["ExceptionFlowTest".to_owned()].into_iter().collect();
         let compiled = super::compile_classes(&class_bytes, Some(&exported)).unwrap();
         let object_path = dir.path().join("exc.o");

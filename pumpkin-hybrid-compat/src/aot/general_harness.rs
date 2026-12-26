@@ -15,7 +15,7 @@ struct Host {
     string_id: i64,
     foreign_id: i64,
     /// One wrapper per handle, so the module sees Java's identity.
-    wrappers: HashMap<i64, Box<[i64; 2]>>,
+    wrappers: HashMap<i64, Box<[i64; 3]>>,
     /// Strings of the current case, alive until it ends.
     strings: Vec<Box<[u64]>>,
     transcript: Vec<String>,
@@ -35,7 +35,7 @@ impl Host {
         let wrapper = self
             .wrappers
             .entry(handle)
-            .or_insert_with(|| Box::new([foreign_id, handle]));
+            .or_insert_with(|| Box::new([foreign_id, handle, 0]));
         wrapper.as_ptr() as i64
     }
 

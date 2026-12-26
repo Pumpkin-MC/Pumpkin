@@ -266,6 +266,8 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-effects.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-compostables.patch"
 # The dispenser behaviours mods register.
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-dispensers.patch"
+# Tag checks look at the runtime tags only of registries that have some.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/tag-lookup-fast-path.patch"
 # Upstream's WASM plugin host, over the types the series changed (the recipe book packet's
 # constructor, a team's optional colour).
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/pumpkin-wasm-host-compat.patch"

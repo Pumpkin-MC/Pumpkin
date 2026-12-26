@@ -16,10 +16,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The class of the server's wrappers.
 pub(super) const FOREIGN: &str = "pumpkin/Foreign";
-pub(super) const FOREIGN_BYTES: i32 = 16;
+pub(super) const FOREIGN_BYTES: i32 = 24;
 pub(super) const HOST_TABLE: &str = "pumpkin_aot_host";
 pub(super) const STRING_ID: &str = "pumpkin_aot_string_id";
 pub(super) const FOREIGN_ID: &str = "pumpkin_aot_foreign_id";
+/// Where a wrapper has its object's `hashCode`, with a bit above it once the server left it.
+pub(in crate::aot) const KEPT_HASH: i32 = 16;
 /// Arguments a host method may take, besides its receiver.
 pub(super) const MAX_ARGUMENTS: usize = 8;
 /// A class whose objects belong to the server, in the fixtures: it and its subclasses are
@@ -833,11 +835,7 @@ impl Emitter<'_> {
         let own = b.create_block();
         b.ins().brif(is_foreign, ask, &[], own, &[]);
         b.switch_to_block(own);
-        let mut member = b.ins().iconst(types::I8, 0);
-        for &id in local {
-            let same = b.ins().icmp_imm_s(IntCC::Equal, class, id);
-            member = b.ins().bor(member, same);
-        }
+        let member = self.member(b, class, local)?;
         let member = b.ins().uextend(types::I32, member);
         b.ins().jump(done, &[member.into()]);
         b.switch_to_block(ask);

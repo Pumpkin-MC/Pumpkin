@@ -307,6 +307,56 @@ pub fn general_identity(jars: &[&Path], options: &[&str]) -> Result<String> {
         .collect())
 }
 
+/// Gives the system back what the process freed and its allocator keeps, as after a start.
+#[cfg(target_os = "linux")]
+pub fn trim_memory() {
+    general_heap::trim();
+}
+
+/// The first argument with which a server's own program compiles a module and ends.
+pub const COMPILE_ARG: &str = "--compile-general";
+static APART: OnceLock<()> = OnceLock::new();
+
+/// From now on this process, a server whose `main` hands `COMPILE_ARG` to `compile_from_args`,
+/// compiles in another: a large mod takes gigabytes, which an allocator would keep.
+#[cfg(target_os = "linux")]
+pub fn compile_apart() {
+    let _ = APART.set(());
+}
+
+/// Compiles `jars` (as `general_cached` for no `kind`) in another process when this one is to;
+/// false when it is not.
+#[cfg(target_os = "linux")]
+fn compiled_apart(kind: &str, cache: &Path, jars: &[&Path]) -> Result<bool> {
+    if APART.get().is_none() {
+        return Ok(false);
+    }
+    let status = Command::new(std::env::current_exe()?).args([COMPILE_ARG, kind]).arg(cache).args(jars).status()?;
+    if status.success() { Ok(true) } else { Err(format!("falló la compilación de los mods ({status})").into()) }
+}
+
+/// What follows `COMPILE_ARG`: the kind, the cache and the JARs.
+#[cfg(target_os = "linux")]
+pub fn compile_from_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
+    let args: Vec<PathBuf> = args.map(PathBuf::from).collect();
+    let [kind, cache, jars @ ..] = args.as_slice() else {
+        return Err("faltan el tipo, la caché y los JAR".into());
+    };
+    let jars: Vec<&Path> = jars.iter().map(PathBuf::as_path).collect();
+    let fml = match kind.to_str() {
+        Some("jar") => {
+            let (jar, libraries) = jars.split_first().ok_or("falta el JAR")?;
+            return general_cached(jar, cache, libraries).map(drop);
+        }
+        Some("fabric") => None,
+        Some("neoforge") => Some(general::Fml::NeoForge),
+        Some("forge") => Some(general::Fml::Forge),
+        Some("bukkit") => Some(general::Fml::Bukkit),
+        _ => return Err("tipo de mod desconocido".into()),
+    };
+    general_cached_group(&jars, cache, fml).map(drop)
+}
+
 /// The general module of a JAR in `<cache>/<identity>`, compiled only when that directory
 /// is missing. It is written beside and renamed into place, so a reader never sees half of it.
 /// Returns the directory and whether it was reused.
@@ -319,6 +369,9 @@ pub fn general_cached(jar: &Path, cache: &Path, libraries: &[&Path]) -> Result<(
     let out = cache.join(&identity);
     if out.join("manifest.tsv").is_file() && out.join("module.so").is_file() {
         return Ok((out, true));
+    }
+    if compiled_apart("jar", cache, &jars)? {
+        return Ok((out, false));
     }
     fs::create_dir_all(cache)?;
     let partial = cache.join(format!("{identity}.partial-{}", std::process::id()));
@@ -351,6 +404,7 @@ pub fn general_cached_group(
 ) -> Result<(PathBuf, bool)> {
     // An older version's own codecs and buffers join its Fabric mods (`remap::official`).
     let library = std::env::var_os("PUMPKIN_HYBRID_LIBRARY").map(PathBuf::from);
+    let own = jars;
     let mut jars = jars.to_vec();
     if fml.is_none() {
         jars.extend(library.as_deref());
@@ -358,11 +412,14 @@ pub fn general_cached_group(
     let jars = jars.as_slice();
     let mut options = general::LINK_OPTIONS.to_vec();
     options.push("group");
-    match fml {
-        Some(general::Fml::NeoForge) => options.push("neoforge"),
-        Some(general::Fml::Forge) => options.push("forge"),
-        Some(general::Fml::Bukkit) => options.push("bukkit"),
-        None => {}
+    let kind = match fml {
+        Some(general::Fml::NeoForge) => "neoforge",
+        Some(general::Fml::Forge) => "forge",
+        Some(general::Fml::Bukkit) => "bukkit",
+        None => "fabric",
+    };
+    if fml.is_some() {
+        options.push(kind);
     }
     // The server's type hierarchy the module was compiled with (`general::server_hierarchy`).
     let hierarchy = std::env::var("PUMPKIN_HYBRID_HIERARCHY").unwrap_or_default();
@@ -373,6 +430,9 @@ pub fn general_cached_group(
     let out = cache.join(&identity);
     if out.join("manifest.tsv").is_file() && out.join("module.so").is_file() {
         return Ok((out, true));
+    }
+    if compiled_apart(kind, cache, own)? {
+        return Ok((out, false));
     }
     fs::create_dir_all(cache)?;
     let partial = cache.join(format!("{identity}.partial-{}", std::process::id()));

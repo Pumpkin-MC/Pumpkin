@@ -21,7 +21,8 @@ const PACKETS: &str = "pumpkin/codecs/Packets";
 const RIDERS: &str = "net/minecraft/world/entity/Riders";
 const OBJECT_TO_VOID: &str = "(Ljava/lang/Object;)V";
 
-/// The module's object of each entity in a world.
+/// The entity in a world of each module's object, by its address inverted: the place an entry
+/// leaves keeps its key, which the module's collector must not take for the object in use.
 static LIVE: LazyLock<Mutex<HashMap<i64, Weak<ModEntity>>>> = LazyLock::new(Mutex::default);
 /// Their ids, whose packets are the module's and not the engine's (`multiversion`).
 static IDS: LazyLock<RwLock<HashSet<i32>>> = LazyLock::new(RwLock::default);
@@ -42,7 +43,7 @@ pub(super) struct ModEntity {
 
 impl Drop for ModEntity {
     fn drop(&mut self) {
-        LIVE.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.word);
+        LIVE.lock().unwrap_or_else(PoisonError::into_inner).remove(&!self.word);
         IDS.write().unwrap_or_else(PoisonError::into_inner).remove(&self.entity.entity_id);
     }
 }
@@ -55,7 +56,7 @@ pub(crate) fn is_module_entity(id: i32) -> bool {
 /// The engine's entity of the module's object, when it is in a world.
 pub(super) fn of_word(word: i64) -> Option<Arc<dyn EntityBase>> {
     let live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
-    live.get(&word)?.upgrade().map(|entity| entity as Arc<dyn EntityBase>)
+    live.get(&!word)?.upgrade().map(|entity| entity as Arc<dyn EntityBase>)
 }
 
 /// The module's object of the engine's entity.
@@ -124,7 +125,7 @@ impl ModEntity {
         [word, tracker].into_iter().for_each(retain_word);
         IDS.write().unwrap_or_else(PoisonError::into_inner).insert(entity.entity_id);
         let made = Arc::new(Self { entity, word, tracker, seen: Mutex::default(), failed: AtomicBool::new(false), unread: Mutex::default(), followed: Mutex::default() });
-        LIVE.lock().unwrap_or_else(PoisonError::into_inner).insert(word, Arc::downgrade(&made));
+        LIVE.lock().unwrap_or_else(PoisonError::into_inner).insert(!word, Arc::downgrade(&made));
         Some(made)
     }
 
