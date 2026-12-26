@@ -76,7 +76,17 @@ impl BlockBehaviour for FarmlandBlock {
                     |player| !args.world.is_in_spawn_protection(player, &pos),
                 );
                 let dim = entity.entity_dimension.load();
-                if can_trample && dim.width * dim.width * dim.height > 0.512 {
+                if can_trample
+                    && dim.width * dim.width * dim.height > 0.512
+                    && args
+                        .world
+                        .fire_block_event(
+                            &pos,
+                            &Block::FARMLAND,
+                            FarmlandTrampleEvent::new(args.world.clone(), pos, entity.entity_id),
+                        )
+                        .is_some()
+                {
                     args.world.set_block_state(
                         &pos,
                         Block::DIRT.default_state.id,
