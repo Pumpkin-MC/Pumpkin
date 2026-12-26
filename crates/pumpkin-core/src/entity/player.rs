@@ -4684,7 +4684,8 @@ impl Player {
                 }
             }
             ClientPlatform::Bedrock(bedrock) => {
-                let is_op = self.permission_lvl.load() == PermissionLvl::Four;
+                let level = self.permission_lvl.load();
+                let is_op = level == PermissionLvl::Four;
                 let is_spectator = self.gamemode.load() == GameMode::Spectator;
 
                 // 1. Permission Mapping
@@ -4765,13 +4766,40 @@ impl Player {
                     },
                 };
 
-                if let Ok(data) = bedrock.serialize_packet(&packet) {
-                    bedrock.try_enqueue_packet(data);
-                }
+                self.send_bedrock_abilities(bedrock, &packet, level);
             }
 
             ClientPlatform::SimulatedPlayer(_) => {}
         }
+    }
+
+    fn send_bedrock_abilities(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        packet: &CUpdateAbilities,
+        level: PermissionLvl,
+    ) {
+        use pumpkin_protocol::packet::Packet;
+
+        let Ok(data) = client.serialize_packet(packet) else {
+            return;
+        };
+        // A packet observer can change operator status and enqueue another update first.
+        client.try_enqueue_packet_data_filtering(
+            data,
+            |_| {
+                let guard = self.command_list_revision();
+                (self.permission_lvl.load() == level).then_some(guard)
+            },
+            |extra| {
+                let stale =
+                    crate::net::bedrock::split_raw_packet(&extra).is_some_and(|(id, payload)| {
+                        i32::from(id) == CUpdateAbilities::PACKET_ID
+                            && payload.starts_with(&packet.data.target_player_raw_id.to_le_bytes())
+                    });
+                (!stale).then_some(extra)
+            },
+        );
     }
 
     pub fn send_stats(&self) {

@@ -733,6 +733,60 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn bedrock_demotion_during_ability_send_supersedes_promotion()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_protocol::bedrock::client::{
+            PlayerPermissionLevel, update_abilities::CUpdateAbilities,
+        };
+        use pumpkin_util::PermissionLvl;
+
+        struct DemoteOnAbilities;
+
+        impl EventRwHandler<PacketSentEvent> for DemoteOnAbilities {
+            fn handle<'a>(
+                &'a self,
+                server: &'a Arc<Server>,
+                event: &'a mut PacketSentEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.packet_id == CUpdateAbilities::PACKET_ID
+                        && event.player.permission_lvl.load() == PermissionLvl::Four
+                    {
+                        event.player.set_permission_lvl(server, PermissionLvl::Zero);
+                        event
+                            .extra_packets
+                            .push((event.packet_id, event.payload.clone()));
+                    }
+                })
+            }
+        }
+
+        let server = TestServer::with_plugin_loaders(vec![]);
+        server.runtime.block_on(async {
+            let client = test_client(&server).await?;
+            let player = test_player(&server, ClientPlatform::Bedrock(client.clone()));
+            player.client.set_player(player.clone());
+            server.plugin_manager.register_blocking(
+                Arc::new(DemoteOnAbilities),
+                EventPriority::Normal,
+                None,
+            );
+            player.set_permission_lvl(&server, PermissionLvl::Four);
+            client.clear_player();
+
+            let permissions: Vec<_> = test_packets(&client)
+                .await
+                .iter()
+                .filter_map(split_raw_packet)
+                .filter(|(id, _)| i32::from(*id) == CUpdateAbilities::PACKET_ID)
+                .map(|(_, payload)| payload[size_of::<i64>()])
+                .collect();
+            assert_eq!(permissions, [PlayerPermissionLevel::Member as u8]);
+            Ok(())
+        })
+    }
+
     fn send_with_packet_refresh(player: &Arc<Player>, server: &Arc<Server>) {
         let scope = server.register_test_command(command("obsolete", "").executes(NoopExecutor));
         server.plugin_manager.register_blocking(
