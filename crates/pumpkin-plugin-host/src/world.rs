@@ -1781,6 +1781,18 @@ impl WorldHandle {
             .map(|(p, _)| (f64::from(p.0.x), f64::from(p.0.y), f64::from(p.0.z)))
     }
 
+    /// Whether a full opaque block (one that hides what is behind it) lies on the line
+    /// from `start` to `end`.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn is_line_occluded(&self, start: Position, end: Position) -> bool {
+        self.0
+            .raycast(start.into(), end.into(), |pos, w| {
+                w.get_block_state(pos).is_solid_render()
+            })
+            .is_some()
+    }
+
     /// Performs a raycast from start position to end position to hit blocks, with optional fluid handling.
     #[must_use]
     pub fn ray_trace_block(
