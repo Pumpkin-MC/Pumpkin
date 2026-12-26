@@ -182,6 +182,9 @@ pub struct LivingEntity {
     /// Modifier ids applied from the current item in each equipment slot.
     /// Used to remove them on unequip without the previous stack.
     pub(crate) equipment_attribute_modifier_ids: std::sync::Mutex<EquipmentModifierIds>,
+    /// Toggled modifiers plugins are being asked about.
+    pub(crate) pending_toggles:
+        std::sync::Mutex<Vec<crate::entity::attributes::living::PendingToggle>>,
 }
 
 #[derive(Clone)]
@@ -590,6 +593,7 @@ impl LivingEntity {
             auto_spin_attack_dmg: AtomicCell::new(0.0),
             auto_spin_attack_item_stack: std::sync::Mutex::new(None),
             equipment_attribute_modifier_ids: std::sync::Mutex::new(FxHashMap::default()),
+            pending_toggles: std::sync::Mutex::new(Vec::new()),
         }
     }
 

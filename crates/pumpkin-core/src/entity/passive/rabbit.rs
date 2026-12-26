@@ -208,11 +208,6 @@ impl RabbitEntity {
             let target_selector = &self.mob_entity.target_selector;
             target_selector.add_goal(1, Box::new(RevengeGoal::new(true).alerting_others()));
             hunting::apply(target_selector, &self.mob_entity, KILLER_BUNNY_HUNTS);
-            living.toggle_modifier(
-                &EVIL_ATTACK_POWER,
-                true,
-                AttributeCause::Mob(AttributeMobCause::Behavior),
-            );
             let entity = self.get_entity();
             if entity.custom_name.load().is_none() {
                 entity.set_custom_name(TextComponent::translate(
@@ -220,18 +215,17 @@ impl RabbitEntity {
                     [],
                 ));
             }
-        } else {
-            living.toggle_modifier(
-                &EVIL_ATTACK_POWER,
-                false,
-                AttributeCause::Mob(AttributeMobCause::Behavior),
-            );
         }
 
         self.variant.store(variant.id(), Ordering::Relaxed);
         self.get_entity().set_synced_data(
             pumpkin_data::tracked_data::rabbit::DATA_TYPE_ID,
             VarInt(variant.id()),
+        );
+        living.toggle_modifier(
+            &EVIL_ATTACK_POWER,
+            variant == RabbitVariant::Evil,
+            AttributeCause::Mob(AttributeMobCause::Behavior),
         );
     }
 

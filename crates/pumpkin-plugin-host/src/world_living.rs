@@ -206,14 +206,7 @@ impl LivingEntityHandle {
     pub fn add_attribute_modifier(&self, attr: Attribute, modifier: AttributeModifier) {
         if let Some(living) = self.0.get_living_entity() {
             // Like before, an attribute the type lacks is created for it.
-            if !living.has_attribute(attr) {
-                living.set_attribute_base(
-                    attr,
-                    living.default_attribute_base(attr),
-                    AttributeCause::Plugin,
-                );
-            }
-            living.add_attribute_modifier(attr, modifier.into(), AttributeCause::Plugin);
+            living.add_or_create_attribute_modifier(attr, modifier.into(), AttributeCause::Plugin);
         }
     }
 

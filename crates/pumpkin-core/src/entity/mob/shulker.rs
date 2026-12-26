@@ -233,6 +233,7 @@ impl ShulkerEntity {
     }
 
     pub fn set_raw_peek(&self, amount: u8) {
+        self.store_peek(amount);
         let living = &self.mob_entity.living_entity;
         living.toggle_modifier(
             &COVERED_ARMOR,
@@ -259,7 +260,6 @@ impl ShulkerEntity {
             entity.pos.load(),
             &GameEventContext::new(Some(self), None),
         );
-        self.store_peek(amount);
     }
 
     // Vanilla's direct DATA_PEEK_ID writes leave the covered modifier unchanged.

@@ -48,6 +48,17 @@ pub(crate) struct EquipmentSlotModifiers {
 /// Ids equipment updates, so an older one cannot commit over a newer one.
 static NEXT_EQUIPMENT_REQUEST: AtomicU64 = AtomicU64::new(0);
 
+/// A toggled modifier plugins are being asked about; a newer toggle of it takes its place.
+#[derive(Debug)]
+pub(crate) struct PendingToggle {
+    attribute: u8,
+    id: &'static str,
+    request: u64,
+}
+
+/// Ids toggles, so one a listener superseded does not commit.
+static NEXT_TOGGLE: AtomicU64 = AtomicU64::new(0);
+
 /// Marks a [`LivingEntity`] as reading its saved NBT until dropped.
 pub struct NbtLoad<'a>(&'a LivingEntity);
 
@@ -294,13 +305,18 @@ impl LivingEntity {
             }
         }
         for (attribute, id, requested, cause, approved) in additions {
+            let owned = approved.is_some()
+                || previous.iter().any(|previous| {
+                    previous.installed && previous.attribute == attribute.id && previous.id == id
+                });
             if let Some(modifier) = approved {
                 self.add_approved_modifier(attribute, modifier, false);
             }
-            // A cancelled change may leave the previous amount in place; it stays tracked.
+            // A cancelled change may leave the slot's previous amount in place; it stays
+            // tracked. One the slot never set is not its own to remove.
             applied.push(EquipmentModifier {
                 attribute: attribute.id,
-                installed: self.get_attribute_modifier(attribute, &id).is_some(),
+                installed: owned && self.get_attribute_modifier(attribute, &id).is_some(),
                 id,
                 requested,
                 cause,
@@ -653,6 +669,27 @@ impl LivingEntity {
         self.add_modifier_as(attribute, modifier, false, cause)
     }
 
+    /// Like [`Self::add_attribute_modifier`], but creates an attribute the type lacks once
+    /// plugins approve.
+    pub fn add_or_create_attribute_modifier(
+        &self,
+        attribute: &Attributes,
+        modifier: Modifier,
+        cause: AttributeCause,
+    ) -> bool {
+        let Some(modifier) = self.approve_modifier_add(attribute, modifier, cause) else {
+            return false;
+        };
+        let base = self.default_attribute_base(attribute);
+        self.attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(attribute.id)
+            .or_insert_with(|| AttributeInstance::new(base))
+            .add_or_replace_modifier(modifier);
+        true
+    }
+
     /// Like [`Self::add_attribute_modifier`], and saved with the entity.
     pub fn add_permanent_attribute_modifier(
         &self,
@@ -789,8 +826,9 @@ impl LivingEntity {
 
     /// Adds `spec` when `enabled`, replacing one with the same id like vanilla's remove and
     /// add, else removes it. `false` when a plugin cancels.
-    // TODO: a listener that toggles the same modifier meanwhile (sprinting, a mob's target)
-    // loses to the outer call, so the modifier no longer matches the state behind it.
+    ///
+    /// A listener toggling the same modifier meanwhile wins over this call, so callers store
+    /// the state behind the modifier first.
     pub fn toggle_modifier(
         &self,
         spec: &ModifierSpec,
@@ -813,6 +851,7 @@ impl LivingEntity {
                 .get_attribute_modifier(spec.attribute, spec.id)
                 .is_some()
         {
+            self.supersede_toggle(spec);
             return true;
         }
         self.toggle_modifier(spec, enabled, cause)
@@ -825,28 +864,69 @@ impl LivingEntity {
         amount: Option<f64>,
         cause: AttributeCause,
     ) -> bool {
+        self.supersede_toggle(spec);
         // Already as asked: no modifier to build, no plugin event.
         let current = self.get_attribute_modifier(spec.attribute, spec.id);
-        // An equal temporary modifier still becomes permanent, through `add_modifier_as`
-        // without an event or resync.
+        // An equal temporary modifier still becomes permanent, without an event or resync.
         if current.map(|(amount, operation)| modifier_value(amount, operation))
             == amount.map(|amount| modifier_value(amount, spec.operation))
             && !(spec.permanent && amount.is_some() && !self.is_permanent_modifier(spec))
         {
             return true;
         }
-        amount.map_or_else(
-            // Removing a modifier the attribute does not have is no failure.
-            || {
-                self.remove_attribute_modifier(spec.attribute, spec.id, cause)
-                    || self
-                        .get_attribute_modifier(spec.attribute, spec.id)
-                        .is_none()
-            },
-            |amount| {
-                self.add_modifier_as(spec.attribute, spec.modifier(amount), spec.permanent, cause)
-            },
-        )
+        let request = NEXT_TOGGLE.fetch_add(1, Ordering::Relaxed);
+        self.pending_toggles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(PendingToggle {
+                attribute: spec.attribute.id,
+                id: spec.id,
+                request,
+            });
+        let Some(amount) = amount else {
+            let approval = self.approve_modifier_removal(spec.attribute, spec.id, cause);
+            return self.commit_toggle(request, || {
+                approval.is_some_and(|approval| {
+                    self.remove_approved_modifier(spec.attribute, spec.id, &approval)
+                        || self
+                            .get_attribute_modifier(spec.attribute, spec.id)
+                            .is_none()
+                })
+            });
+        };
+        // Vanilla `AttributeMap.getInstance` is null for attributes the type lacks.
+        let approved = self
+            .has_attribute(spec.attribute)
+            .then(|| self.approve_modifier_add(spec.attribute, spec.modifier(amount), cause))
+            .flatten();
+        self.commit_toggle(request, || {
+            approved.is_some_and(|modifier| {
+                self.add_approved_modifier(spec.attribute, modifier, spec.permanent);
+                true
+            })
+        })
+    }
+
+    /// Takes over from a toggle of `spec` still asking plugins, also when nothing changes.
+    fn supersede_toggle(&self, spec: &ModifierSpec) {
+        self.pending_toggles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|toggle| toggle.attribute != spec.attribute.id || toggle.id != spec.id);
+    }
+
+    /// Ends the toggle `request` with `commit`, or with nothing when a newer one took over.
+    fn commit_toggle(&self, request: u64, commit: impl FnOnce() -> bool) -> bool {
+        // Held for the commit, so a newer toggle starts after it.
+        let mut toggles = self
+            .pending_toggles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(index) = toggles.iter().position(|toggle| toggle.request == request) else {
+            return true;
+        };
+        toggles.swap_remove(index);
+        commit()
     }
 
     fn is_permanent_modifier(&self, spec: &ModifierSpec) -> bool {
@@ -1564,6 +1644,202 @@ mod tests {
         )]);
         assert_eq!(asked.load(Ordering::Relaxed), 2 * equipped);
         assert!(living.get_attribute_value(damage) < value);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_vetoed_equipment_modifier_leaves_one_the_slot_never_set() -> TestResult {
+        use pumpkin_data::item::Item;
+        use std::sync::atomic::AtomicBool;
+
+        const ID: &str = "minecraft:base_attack_damage";
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let veto = Arc::new(AtomicBool::new(true));
+        let vetoing = veto.clone();
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                event.cancelled = vetoing.load(Ordering::Relaxed)
+                    && event.cause == AttributeCause::Item(AttributeItemCause::Equipment)
+                    && matches!(event.action, AttributeAction::AddModifier);
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        let damage = &Attributes::ATTACK_DAMAGE;
+        let hold = |living: &LivingEntity, stack: ItemStack| {
+            living.apply_equipment_attribute_modifiers(&[(EquipmentSlot::MAIN_HAND, stack)]);
+        };
+        let modifier = |living: &LivingEntity| {
+            living
+                .get_attribute_modifier(damage, ID)
+                .map(|(amount, _)| amount)
+        };
+
+        let living = test_support::living(&world, &EntityType::PLAYER);
+        let foreign = Modifier {
+            id: ID.into(),
+            amount: 2.0,
+            operation: ModifierOperation::AddValue,
+        };
+        living.add_permanent_attribute_modifier(damage, foreign, AttributeCause::Command);
+        hold(&living, ItemStack::new(1, &Item::DIAMOND_SWORD));
+        hold(&living, ItemStack::EMPTY.clone());
+        assert_eq!(modifier(&living), Some(2.0));
+
+        // One the slot did set goes with the item, also after a veto kept it for the next one.
+        let living = test_support::living(&world, &EntityType::PLAYER);
+        veto.store(false, Ordering::Relaxed);
+        hold(&living, ItemStack::new(1, &Item::DIAMOND_SWORD));
+        let sword = modifier(&living);
+        assert!(sword.is_some());
+        veto.store(true, Ordering::Relaxed);
+        hold(&living, ItemStack::new(1, &Item::IRON_AXE));
+        assert_eq!(modifier(&living), sword);
+        hold(&living, ItemStack::EMPTY.clone());
+        assert_eq!(modifier(&living), None);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_listener_changing_the_sprint_wins_over_the_change_it_is_asked_about() -> TestResult {
+        use std::sync::atomic::AtomicBool;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = Arc::new(test_support::living(&world, &EntityType::PLAYER));
+        let armed = Arc::new(AtomicBool::new(false));
+        let (inner, nested) = (living.clone(), armed.clone());
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                if nested.swap(false, Ordering::Relaxed) {
+                    inner.set_sprinting(!matches!(event.action, AttributeAction::AddModifier));
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        let boosted = || {
+            living
+                .get_attribute_modifier(&Attributes::MOVEMENT_SPEED, "minecraft:sprinting")
+                .is_some()
+        };
+
+        armed.store(true, Ordering::Relaxed);
+        living.set_sprinting(true);
+        assert!(!living.entity.is_sprinting());
+        assert!(!boosted());
+
+        living.set_sprinting(true);
+        assert!(boosted());
+        armed.store(true, Ordering::Relaxed);
+        living.set_sprinting(false);
+        assert!(living.entity.is_sprinting());
+        assert!(boosted());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancelled_modifier_creates_no_attribute() -> TestResult {
+        use std::sync::atomic::AtomicBool;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let veto = Arc::new(AtomicBool::new(true));
+        let vetoing = veto.clone();
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                event.cancelled = vetoing.load(Ordering::Relaxed);
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        let living = test_support::living(&world, &EntityType::PIG);
+        let damage = &Attributes::ATTACK_DAMAGE;
+        assert!(!living.has_attribute(damage));
+        let add = || {
+            let modifier = Modifier {
+                id: "test:boost".into(),
+                amount: 3.0,
+                operation: ModifierOperation::AddValue,
+            };
+            living.add_or_create_attribute_modifier(damage, modifier, AttributeCause::Plugin)
+        };
+
+        assert!(!add());
+        assert!(!living.has_attribute(damage));
+        veto.store(false, Ordering::Relaxed);
+        assert!(add());
+        assert_eq!(
+            living.get_attribute_value(damage).to_bits(),
+            (damage.default_value + 3.0).to_bits()
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mob_state_a_listener_changes_keeps_its_modifier_in_step() -> TestResult {
+        use crate::entity::Entity;
+        use crate::entity::mob::{Mob, shulker::ShulkerEntity};
+        use crate::entity::passive::rabbit::RabbitEntity;
+        use pumpkin_data::entity_variant::RabbitVariant;
+        use pumpkin_util::math::vector3::Vector3;
+        use std::sync::atomic::AtomicBool;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let entity = |kind| Entity::new(world.clone(), Vector3::new(0.5, 64.0, 0.5), kind);
+        let shulker = ShulkerEntity::new(entity(&EntityType::SHULKER));
+        let rabbit = RabbitEntity::new(entity(&EntityType::RABBIT));
+        shulker.set_raw_peek(100);
+        let (peeking, bunny) = (shulker.clone(), rabbit.clone());
+        let (peeked, tamed) = (AtomicBool::new(false), AtomicBool::new(false));
+        // Closing or turning evil is undone while its modifier is asked about.
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                if event.attribute.id == Attributes::ARMOR.id
+                    && matches!(event.action, AttributeAction::AddModifier)
+                    && !peeked.swap(true, Ordering::Relaxed)
+                {
+                    peeking.set_raw_peek(30);
+                }
+                if event.attribute.id == Attributes::ATTACK_DAMAGE.id
+                    && !tamed.swap(true, Ordering::Relaxed)
+                {
+                    bunny.set_variant(RabbitVariant::Brown);
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+
+        shulker.set_raw_peek(0);
+        assert_eq!(shulker.get_raw_peek(), 30);
+        let armor = &shulker.get_mob_entity().living_entity;
+        assert_eq!(
+            armor.get_attribute_value(&Attributes::ARMOR).to_bits(),
+            armor.get_attribute_base(&Attributes::ARMOR).to_bits()
+        );
+
+        rabbit.set_variant(RabbitVariant::Evil);
+        assert_eq!(rabbit.get_variant(), RabbitVariant::Brown);
+        let damage = &rabbit.get_mob_entity().living_entity;
+        assert_eq!(
+            damage
+                .get_attribute_value(&Attributes::ATTACK_DAMAGE)
+                .to_bits(),
+            damage
+                .get_attribute_base(&Attributes::ATTACK_DAMAGE)
+                .to_bits()
+        );
         server.shutdown().await;
         Ok(())
     }

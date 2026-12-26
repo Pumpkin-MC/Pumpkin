@@ -985,7 +985,10 @@ impl EnchantmentHelper {
                 let Some((key, activation)) = activation else {
                     return;
                 };
-                if !living.has_attribute(attribute) {
+                // A listener may have ended the effect while asked about an earlier modifier.
+                if !living.has_attribute(attribute)
+                    || !Self::location_effect_runs(living, key, Some(activation))
+                {
                     return;
                 }
                 let modifier = Self::attribute_modifier(id, amount, operation, level, slot);
@@ -1038,6 +1041,22 @@ impl EnchantmentHelper {
         }
     }
 
+    /// Whether the effect `key` is active, by `activation` if given.
+    fn location_effect_runs(
+        living: &LivingEntity,
+        key: &ActiveLocationEffectKey,
+        activation: Option<u64>,
+    ) -> bool {
+        living
+            .active_location_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)
+            .is_some_and(|effect| {
+                effect.active && activation.is_none_or(|id| effect.activation == id)
+            })
+    }
+
     /// `false` when a modifier stays, as a plugin kept it.
     fn deactivate_location_effect(
         effect: &EnchantmentEntityEffect,
@@ -1046,6 +1065,10 @@ impl EnchantmentHelper {
     ) -> bool {
         match effect {
             EnchantmentEntityEffect::Attribute { id, attribute, .. } => {
+                // A listener may have started it again while asked about an earlier modifier.
+                if Self::location_effect_runs(living, key, None) {
+                    return true;
+                }
                 let modifier_id = format!("{id}/{}", key.0.to_name());
                 let cause = AttributeCause::Item(AttributeItemCause::Enchantment);
                 let Some(approval) =
@@ -1273,14 +1296,18 @@ mod location_effect_tests {
     async fn an_effect_a_listener_ends_while_asked_leaves_no_modifier() {
         let server = TestServer::new();
         let living = player(&server);
-        let inner = living.clone();
+        let asked = Arc::new(AtomicU64::new(0));
+        let (inner, counter) = (living.clone(), asked.clone());
         listen(&server, move |event| {
             if matches!(event.action, AttributeAction::AddModifier) {
+                counter.fetch_add(1, Ordering::Relaxed);
                 stop(&inner);
             }
         });
         start(&living, 3);
         assert_eq!(speed(&living), None);
+        // The effect's second modifier is not asked about once it ended.
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1341,16 +1368,18 @@ mod location_effect_tests {
         let server = TestServer::new();
         let living = player(&server);
         start(&living, 3);
-        let (inner, nested) = (living.clone(), std::sync::atomic::AtomicBool::new(false));
+        let asked = Arc::new(AtomicU64::new(0));
+        let (inner, counter) = (living.clone(), asked.clone());
         listen(&server, move |event| {
             if matches!(event.action, AttributeAction::RemoveModifier)
-                && !nested.swap(true, Ordering::Relaxed)
+                && counter.fetch_add(1, Ordering::Relaxed) == 0
             {
                 start(&inner, 3);
             }
         });
         stop(&living);
         assert!(speed(&living).is_some());
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
         stop(&living);
         assert_eq!(speed(&living), None);
     }
