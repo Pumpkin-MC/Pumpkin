@@ -27,7 +27,7 @@ use crate::entity::{
     mob::{Mob, MobEntity, equipment::equip_on_target},
     passive::abstract_horse::{
         AbstractHorse, AbstractHorseData, BEDROCK_SADDLE_INVENTORY_SIZE, spawn_age_up_particle,
-        stand_on_hurt,
+        stand_on_hurt, start_riding_if,
     },
     passive::animal::Animal,
     player::Player,
@@ -621,13 +621,16 @@ impl Mob for CamelEntity {
             return self.fed_food(player, item_stack);
         }
         let entity = self.get_entity();
-        let passengers = entity
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len();
-        if passengers < MAX_PASSENGERS && !self.is_baby() {
-            self.do_player_ride(player);
+        let seat_available = || {
+            entity
+                .passengers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len()
+                < MAX_PASSENGERS
+        };
+        if seat_available() && !self.is_baby() {
+            start_riding_if(self, player, seat_available);
             return true;
         }
         self.is_baby()

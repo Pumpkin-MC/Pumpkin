@@ -5698,25 +5698,17 @@ impl Player {
         .await
     }
 
-    /// Moves the player to another world as the passenger of a vehicle that changed
-    /// world, and mounts it on `vehicle_id` there.
-    pub(crate) fn teleport_world_and_mount(
+    /// Follow a portal transition, optionally rejoining the carrier at the destination.
+    pub(crate) fn schedule_portal_transfer(
         &self,
-        new_world: Arc<World>,
-        position: Vector3<f64>,
-        yaw: Option<f32>,
-        pitch: Option<f32>,
+        transition: TeleportTransition,
         cause: TeleportCause,
-        vehicle_id: i32,
+        portal: super::PortalTransfer,
     ) {
         if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
             self.spawn_task(async move {
                 player_arc
-                    .teleport_world_with_vehicle(
-                        TeleportTransition::absolute(new_world, position, yaw, pitch),
-                        cause,
-                        Some(vehicle_id),
-                    )
+                    .teleport_world_with_vehicle(transition, cause, Some(portal))
                     .await;
             });
         }
@@ -5869,7 +5861,7 @@ impl Player {
         self: &Arc<Self>,
         transition: TeleportTransition,
         cause: TeleportCause,
-        mount_vehicle_id: Option<i32>,
+        portal: Option<super::PortalTransfer>,
     ) -> bool {
         let TeleportTransition {
             new_world,
@@ -5883,6 +5875,12 @@ impl Player {
         // `PlayerChangeWorldEvent` needs both angles; an omitted one shows the current
         // rotation and stays relative unless a plugin changes it.
         let entity = &self.living_entity.entity;
+        if portal
+            .as_ref()
+            .is_some_and(|ride| entity.riding_revision() != ride.revision)
+        {
+            return false;
+        }
         let (current_yaw, current_pitch) = (entity.yaw.load(), entity.pitch.load());
         let (requested_yaw, requested_pitch) = (yaw, pitch);
         let yaw = yaw.unwrap_or(current_yaw);
@@ -5930,6 +5928,10 @@ impl Player {
                 {
                     return false;
                 }
+                // Waking can move the player and send a position correction.
+                if portal.as_ref().is_some_and(|ride| entity.riding_revision() != ride.revision) {
+                    return false;
+                }
                 // Vanilla `ServerPlayer.teleportTo`; the bed belongs to the old world.
                 if self.is_sleeping() {
                     self.stop_sleep_in_bed(true, true);
@@ -5939,6 +5941,18 @@ impl Player {
                 let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
                 let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
 
+                // Exclude boarding on either side while detach callbacks and the
+                // asynchronous world change run. The first transfer owns this interval.
+                // Never hold the commit lock across callbacks or awaits.
+                let transfer = {
+                    let _commit = current_world.riding_link_commits.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if !Arc::ptr_eq(&entity.world.load(), &current_world)
+                        || portal.as_ref().is_some_and(|ride| entity.riding_revision() != ride.revision)
+                        || entity.transferring_riders.swap(true, Ordering::AcqRel) {
+                        return false;
+                    }
+                    super::RidingGuard(&entity.transferring_riders)
+                };
                 self.reset_mining();
                 self.set_client_loaded(false);
                 // The client rebuilds its player on respawn, so health, hunger
@@ -5987,6 +6001,7 @@ impl Player {
                     self.living_entity.entity.velocity.store(Vector3::default());
                 }
                 self.living_entity.entity.set_world(new_world.clone());
+                drop(transfer);
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
                     self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
@@ -6092,7 +6107,7 @@ impl Player {
                     new_world.place_portal_ticket(BlockPos::floored_v(position));
                 }
 
-                if let Some(vehicle_id) = mount_vehicle_id {
+                if let Some(vehicle_id) = portal.and_then(|ride| ride.vehicle_id) {
                     new_world.queue_pending_mount(vehicle_id, self.gameprofile.id);
                 }
 
@@ -6131,6 +6146,35 @@ impl Player {
             .awaiting_teleport
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.record_teleport(position, &mut awaiting)
+    }
+
+    pub(super) fn reserve_riding_teleport(
+        &self,
+        position: Vector3<f64>,
+        expected: i32,
+        revision: u64,
+    ) -> Option<i32> {
+        let mut awaiting = self
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Every attachment change holds vehicle through its revision update.
+        let rider = self.get_entity();
+        let _vehicle = rider
+            .vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (self.teleport_id_count.load(Ordering::Acquire) == expected
+            && rider.riding_revision() == revision)
+            .then(|| self.record_teleport(position, &mut awaiting))
+    }
+
+    fn record_teleport(
+        &self,
+        position: Vector3<f64>,
+        awaiting: &mut Option<(VarInt, Vector3<f64>)>,
+    ) -> i32 {
         let teleport_id = self.next_teleport_id();
         if !matches!(
             self.client.as_ref(),
@@ -8571,15 +8615,9 @@ impl Player {
 
     /// Only rears/dashes and plays the sound; the rider's client simulates the jump itself.
     pub fn start_riding_jump(&self, server: &Arc<Server>, jump_scale: i32) {
-        let Some(vehicle) = self.get_entity().get_vehicle() else {
+        let Some(vehicle) = self.get_entity().get_controlled_vehicle() else {
             return;
         };
-        if vehicle
-            .get_controlling_passenger()
-            .is_none_or(|rider| rider.get_entity().entity_id != self.entity_id())
-        {
-            return;
-        }
         let Some(mob) = vehicle.get_mob() else {
             return;
         };
@@ -9651,17 +9689,24 @@ impl EntityBase for Player {
         cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
         if Arc::ptr_eq(&world, &self.world()) {
-            // Same world
+            // A listener can board even a previously unmounted player during teleport or wake-up.
+            let entity = self.get_entity();
+            let current = entity.teleport_ride_guard(cause);
             let (position, yaw, pitch) = self.fire_teleport_event(position, yaw, pitch, cause)?;
+            if !current() {
+                return None;
+            }
             // Vanilla `ServerPlayer.teleportTo`.
             if self.is_sleeping() {
                 self.stop_sleep_in_bed(true, true);
+            }
+            if !current() {
+                return None;
             }
             self.send_teleport(position, yaw, pitch, cause);
             if cause == TeleportCause::EndGateway {
                 world.place_portal_ticket(BlockPos::floored_v(position));
             }
-            let entity = self.get_entity();
             let position = entity.pos.load();
             let (yaw, pitch) = (entity.yaw.load(), entity.pitch.load());
             let chunk_pos = entity.chunk_pos.load();

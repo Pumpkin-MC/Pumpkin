@@ -714,7 +714,7 @@ impl EntityBase for ItemEntity {
         world: Arc<World>,
         cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
-        let position = self.entity.fire_teleport_event(position)?;
+        let position = self.entity.teleport_event_destination(position, cause)?;
         // Vanilla `ItemEntity.teleport`: merge at the destination, as itself or as the
         // copy made when the item changed world.
         match self

@@ -634,11 +634,21 @@ async fn passenger_of_a_player_ticks_once_with_or_without_a_root_vehicle()
     let player_vehicle: Arc<dyn EntityBase> = player.clone();
     let passenger = from_type(&EntityType::MARKER, position, &world, Uuid::new_v4());
     assert!(world.spawn_entity(passenger.clone()));
+    // A player is not a serializable vehicle. Simulate a plugin-supplied link for ticking.
     assert!(
-        player
+        !player
             .get_entity()
-            .add_passenger(player_vehicle.clone(), passenger.clone())
+            .add_passenger_forced(player_vehicle.clone(), passenger.clone())
     );
+    player
+        .get_entity()
+        .passengers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(passenger.clone());
+    passenger
+        .get_entity()
+        .set_vehicle(Some(Arc::downgrade(&player_vehicle)));
 
     server.tick();
     assert_eq!(passenger.get_entity().tick_count.load(Relaxed), 1);
