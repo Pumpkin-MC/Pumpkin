@@ -51,14 +51,12 @@ pub trait FlowingFluid: Send + Sync {
     /// Runs before a spreading fluid breaks a block.
     fn before_destroying_block(&self, _world: &Arc<World>, _pos: &BlockPos) {}
 
-    /// Returns true if `state_id` represents the given fluid — either as a direct fluid state
-    /// or as a waterlogged block (when the fluid is water-type).
+    /// Returns whether the block state contains the given fluid.
     fn has_fluid_at(&self, fluid: &'static Fluid, state_id: BlockStateId) -> bool {
         self.get_effective_props(fluid, state_id).is_some()
     }
 
-    /// Returns correct fluid properties for a state, treating waterlogged blocks as water sources
-    /// (level 8, non-falling). Returns `None` if the state doesn't contain this fluid.
+    /// Preserves flowing levels and treats water inside other blocks as source water.
     fn get_effective_props(
         &self,
         fluid: &'static Fluid,
@@ -67,12 +65,9 @@ pub trait FlowingFluid: Send + Sync {
         if let Some(props) = FlowingFluidProperties::from_state_id(state_id, fluid) {
             return Some(props);
         }
-        // TODO: vanilla reads `getFluidState()`, so kelp, seagrass and bubble columns are water sources too.
-        if fluid.matches_type(&Fluid::WATER) {
-            let block = Block::from_state_id(state_id);
-            if block.is_waterlogged(state_id) {
-                return Some(self.get_source(false));
-            }
+        if fluid.matches_type(&Fluid::WATER) && Fluid::of_block_state(state_id).matches_type(fluid)
+        {
+            return Some(self.get_source(false));
         }
         None
     }
@@ -271,7 +266,7 @@ pub trait FlowingFluid: Send + Sync {
                 .is_some_and(|p| p.level == Level::L8 && p.falling == Falling::False);
 
             // If the block below is solid (solid block) or a source of same fluid, form a source here.
-            if below_is_same_source || below_state.is_solid_block() {
+            if below_is_same_source || below_state.is_solid() {
                 return Some(self.get_source(false));
             }
             // Otherwise continue to standard falling/flowing logic
@@ -294,7 +289,7 @@ pub trait FlowingFluid: Send + Sync {
     ///
     /// Implements:
     /// - Quiescence: prevents unnecessary updates (e.g., source blocks, lower levels)
-    /// - Infinite source formation checks (before and after placement)
+    /// - Source formation before the spread event
     /// - Block replacement for non-fluid blocks
     /// - Fluid tick scheduling for non-source blocks
     ///
@@ -304,49 +299,32 @@ pub trait FlowingFluid: Send + Sync {
         world: &Arc<World>,
         fluid: &'static Fluid,
         pos: &BlockPos,
-        new_props: FlowingFluidProperties,
+        mut new_props: FlowingFluidProperties,
     ) {
-        let state_id = new_props.to_state_id(fluid);
+        let source = self.get_source(false);
         let current_state_id = world.get_block_state_id(pos);
-        if let Some(current_props) = self.get_effective_props(fluid, current_state_id) {
-            let current_level = i32::from(current_props.level.to_index()) + 1;
-            let new_level = i32::from(new_props.level.to_index()) + 1;
-            let current_is_source =
-                current_props.level == Level::L8 && current_props.falling == Falling::False;
-            let new_is_source = new_props.level == Level::L8 && new_props.falling == Falling::False;
-
-            // Never overwrite a source with anything
-            if current_is_source {
-                return;
-            }
-
-            // Check for infinite source formation before quiescence checks
-            if !current_is_source && self.can_convert_to_source(world) {
-                let should_convert = self.check_infinite_source_formation(world, fluid, pos);
-
-                if should_convert {
-                    // TODO: no `BlockFromToEvent` for this source conversion, unlike the
-                    // spread below.
-                    let source_props = self.get_source(false);
-                    let source_state_id = source_props.to_state_id(fluid);
-                    world.set_block_state(pos, source_state_id, BlockFlags::NOTIFY_ALL);
-
-                    // Sources don't need ticks
-                    return;
-                }
-            }
-
-            // If new is a source, always accept it
-            if new_is_source {
-                // Continue to set state below
-            } else if current_props.falling == new_props.falling {
-                // Same falling state - check level
-                if new_level <= current_level {
-                    return;
-                }
-            }
+        let current_props = self.get_effective_props(fluid, current_state_id);
+        if current_props == Some(source) {
+            return;
         }
 
+        // A placement callback can turn water into brittle ice.
+        if new_props != source
+            && self.can_convert_to_source(world)
+            && self.check_infinite_source_formation(world, fluid, pos)
+        {
+            new_props = source;
+        }
+
+        if new_props != source
+            && let Some(current) = current_props
+            && current.falling == new_props.falling
+            && new_props.level.to_index() <= current.level.to_index()
+        {
+            return;
+        }
+
+        let state_id = new_props.to_state_id(fluid);
         // Before the replaced block breaks, so a cancel leaves it in place.
         // TODO: pass the source position as `from`, not the target.
         let replaced = Block::from_state_id(current_state_id);
@@ -360,36 +338,19 @@ pub trait FlowingFluid: Send + Sync {
             return;
         }
         // Replace non-fluid blocks
-        if self.get_effective_props(fluid, current_state_id).is_none()
-            && replaced.id != Block::AIR.id
-        {
+        if current_props.is_none() && replaced.id != Block::AIR.id {
             self.before_destroying_block(world, pos);
             world.break_block(pos, None, BlockFlags::NOTIFY_ALL);
         }
 
         world.set_block_state(pos, state_id, BlockFlags::NOTIFY_ALL);
 
-        // Check for infinite source formation after placing new fluid
-        if self.can_convert_to_source(world) {
-            let should_convert = self.check_infinite_source_formation(world, fluid, pos);
-
-            if should_convert {
-                let source_props = self.get_source(false);
-                let source_state_id = source_props.to_state_id(fluid);
-                world.set_block_state(pos, source_state_id, BlockFlags::NOTIFY_ALL);
-
-                // Sources don't need ticks
-                return;
-            }
+        if new_props == source {
+            return;
         }
 
-        // Only schedule tick if not a source
-        let is_source = new_props.level == Level::L8 && new_props.falling == Falling::False;
-
-        if !is_source {
-            let tick_delay = self.get_flow_speed(world);
-            world.schedule_fluid_tick(fluid, *pos, tick_delay, TickPriority::Normal);
-        }
+        let tick_delay = self.get_flow_speed(world);
+        world.schedule_fluid_tick(fluid, *pos, tick_delay, TickPriority::Normal);
     }
 
     /// Checks if infinite source formation conditions are met.
@@ -441,7 +402,7 @@ pub trait FlowingFluid: Send + Sync {
             .is_some_and(|p| p.level == Level::L8 && p.falling == Falling::False);
 
         // Convert to source if below is solid or a source of same fluid
-        below_is_same_source || below_state.is_solid_block()
+        below_is_same_source || below_state.is_solid()
     }
 
     /// Spreads fluid to a target position with the given state.
