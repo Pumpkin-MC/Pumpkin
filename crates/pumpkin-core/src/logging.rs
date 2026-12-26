@@ -494,7 +494,7 @@ impl Completer for PumpkinCommandCompleter {
             if reader.peek() == Some('/') {
                 reader.skip();
             }
-            let parsed = dispatcher.parse(&mut reader, &source);
+            let parsed = dispatcher.parse(&reader, &source);
             let suggestions = dispatcher.get_completion_suggestions(parsed, cursor);
 
             if !suggestions.is_empty() {

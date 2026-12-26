@@ -441,27 +441,27 @@ impl<S: CommandSource> CommandDispatcher<S> {
         id
     }
 
-    /// Executes the given command with the provided source, returning a result of execution.
+    /// Parses and executes a command for this source.
     ///
-    /// # Note
-    /// This does not cache parsed input.
+    /// # Errors
+    /// Returns a syntax error if the command is unavailable, parsing fails, or a callback fails.
     pub fn execute_input(&self, input: &str, source: &S) -> Result<i32, CommandSyntaxError> {
-        let mut reader = StringReader::new(input);
+        let reader = StringReader::new(input);
 
         if self.is_disabled(Self::command_name(input)) {
             return Err(Self::unknown_command_error(&reader));
         }
 
-        self.execute_reader(&mut reader, source)
+        self.execute_reader(&reader, source)
     }
 
-    /// Executes the given command in a [`StringReader`] with the provided source, returning a result of execution.
+    /// Executes a command from the reader's current position without advancing it.
     ///
-    /// # Note
-    /// This does not cache parsed input.
+    /// # Errors
+    /// Returns the same errors as [`Self::execute_input`].
     pub fn execute_reader(
         &self,
-        reader: &mut StringReader<'_>,
+        reader: &StringReader<'_>,
         source: &S,
     ) -> Result<i32, CommandSyntaxError> {
         let parsed = self.parse(reader, source);
@@ -512,15 +512,14 @@ impl<S: CommandSource> CommandDispatcher<S> {
         Err(Self::unknown_command_error(reader))
     }
 
-    /// Only parses a given source with the specified source.
+    /// Parses a command without executing it.
     #[must_use]
     pub fn parse_input(&self, command: &str, source: &S) -> ParsingResult<'_, S> {
-        let mut reader = StringReader::new(command);
-        self.parse(&mut reader, source)
+        self.parse(&StringReader::new(command), source)
     }
 
-    /// Parses a command owned by a [`StringReader`] with the provided source.
-    pub fn parse(&self, reader: &mut StringReader<'_>, source: &S) -> ParsingResult<'_, S> {
+    /// Parses from the reader's current position without advancing it.
+    pub fn parse(&self, reader: &StringReader<'_>, source: &S) -> ParsingResult<'_, S> {
         let context = CommandContextBuilder::new(
             self,
             Arc::new(source.clone()),
@@ -533,13 +532,12 @@ impl<S: CommandSource> CommandDispatcher<S> {
     fn parse_nodes<'a>(
         &'a self,
         node: NodeId,
-        original_reader: &mut StringReader<'_>,
+        original_reader: &StringReader<'_>,
         context_so_far: &CommandContextBuilder<'a, S>,
     ) -> ParsingResult<'a, S> {
         let source = context_so_far.source.clone();
         let mut errors: FxHashMap<NodeId, CommandSyntaxError> = FxHashMap::default();
         let mut potentials: Vec<ParsingResult<'a, S>> = Vec::new();
-        let cursor = original_reader.cursor();
 
         for child in self.tree.get_relevant_nodes(original_reader, node) {
             let access = self.node_access(child, &source);
@@ -562,7 +560,6 @@ impl<S: CommandSource> CommandDispatcher<S> {
             };
             if let Err(parse_error) = parse_result {
                 errors.insert(child, parse_error);
-                reader.set_cursor(cursor);
                 continue;
             }
 
@@ -579,7 +576,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
                     }
                     let child_context =
                         CommandContextBuilder::new(self, source, target, reader.cursor());
-                    let parsed = self.parse_nodes(target, &mut reader, &child_context);
+                    let parsed = self.parse_nodes(target, &reader, &child_context);
                     context.with_child(parsed.context);
                     return ParsingResult {
                         context,
@@ -587,7 +584,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
                         reader: parsed.reader,
                     };
                 }
-                let parsed = self.parse_nodes(child, &mut reader, &context);
+                let parsed = self.parse_nodes(child, &reader, &context);
                 potentials.push(parsed);
             } else {
                 potentials.push(ParsingResult {

@@ -464,48 +464,26 @@ impl<S: CommandSource> Tree<S> {
         matches!(self[node].classification(), NodeClassification::Command)
     }
 
+    /// An exact command or literal takes precedence over all argument parsers.
     #[must_use]
-    pub fn get_relevant_nodes(&self, reader: &mut StringReader, node: NodeId) -> Vec<NodeId> {
-        let children = self.get_children(node);
-        let mut literals = Vec::new();
-        let mut commands = Vec::new();
-        let mut arguments = Vec::new();
-        for child in children {
-            let id = self.classify_id(child);
-            match id {
-                NodeIdClassification::Root => {}
-                NodeIdClassification::Literal(literal) => literals.push(literal),
-                NodeIdClassification::Command(command) => commands.push(command),
-                NodeIdClassification::Argument(arg) => arguments.push(arg),
-            }
+    pub fn get_relevant_nodes(&self, reader: &StringReader<'_>, node: NodeId) -> Vec<NodeId> {
+        let children = self[node].children_ref();
+        let input = reader.remaining_part();
+        let token = input.split_once(' ').map_or(input, |(token, _)| token);
+        if let Some(&id) = children.get(token)
+            && matches!(
+                self[id],
+                AttachedNode::Command(_) | AttachedNode::Literal(_)
+            )
+        {
+            return vec![id];
         }
 
-        // Priority order:
-        // 1. Commands > Literals
-        // 2. Arguments
-
-        if !literals.is_empty() || !commands.is_empty() {
-            let cursor = reader.cursor();
-            while !matches!(reader.peek(), None | Some(' ')) {
-                reader.skip();
-            }
-            let new_cursor = reader.cursor();
-            reader.set_cursor(cursor);
-            let text = &reader.string()[cursor..new_cursor];
-
-            for command in commands {
-                if self[command].meta.literal == text {
-                    return vec![command.into()];
-                }
-            }
-            for literal in literals {
-                if self[literal].meta.literal == text {
-                    return vec![literal.into()];
-                }
-            }
-        }
-
-        arguments.into_iter().map(ArgumentNodeId::into).collect()
+        children
+            .values()
+            .copied()
+            .filter(|&id| matches!(self[id], AttachedNode::Argument(_)))
+            .collect()
     }
 
     /// Parses the given node, returning an error on failure.
