@@ -52,8 +52,8 @@ mod tests {
             ClientPlatform, GameProfile, PlayerConfig,
             bedrock::nethernet::{test_client, test_packets},
             chat::{
-                FilterMask, OutgoingChatMessage, PlayerChatMessage, SignedMessageBody,
-                SignedMessageLink,
+                FilterMask, OutgoingChatMessage, PlayerChatError, PlayerChatMessage,
+                SignedMessageBody, SignedMessageLink,
             },
         },
         plugin::{
@@ -75,11 +75,9 @@ mod tests {
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
                 assert_eq!(event.recipients.len(), 2);
-                assert!(
-                    server
-                        .chat_as_player(&event.player, "recursive")
-                        .await
-                        .is_err()
+                assert_eq!(
+                    server.chat_as_player(&event.player, "recursive").await,
+                    Err(PlayerChatError::RecursiveCall)
                 );
                 match event.message.as_str() {
                     "private" => {
@@ -208,9 +206,12 @@ mod tests {
         );
         sender.set_display_name(Some(TextComponent::text("Alias")));
         let spam_before = sender.chat_spam_tick_count.load(Ordering::SeqCst);
-        for text in ["silent", "cancel", "private"] {
-            server.chat_as_player(sender, text).await?;
-        }
+        server.chat_as_player(sender, "silent").await?;
+        assert_eq!(
+            server.chat_as_player(sender, "cancel").await,
+            Err(PlayerChatError::Cancelled)
+        );
+        server.chat_as_player(sender, "private").await?;
         assert_eq!(
             sender.chat_spam_tick_count.load(Ordering::SeqCst),
             spam_before
@@ -358,11 +359,9 @@ mod tests {
                 GameMode::Survival,
             ));
             assert!(!player.client.closed());
-            assert!(
-                server
-                    .chat_as_player(&player, "not admitted")
-                    .await
-                    .is_err()
+            assert_eq!(
+                server.chat_as_player(&player, "not admitted").await,
+                Err(PlayerChatError::PlayerOffline)
             );
             assert!(server.admit_player(&world, &player));
             players.push((client, player));

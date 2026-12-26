@@ -18,6 +18,20 @@ use pumpkin_util::text::TextComponent;
 use rustc_hash::FxHashSet;
 use std::sync::Arc;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PlayerChatError {
+    #[error("Player is no longer connected")]
+    PlayerOffline,
+    #[error("Player chat message is too long")]
+    MessageTooLong,
+    #[error("Player chat message contains illegal characters")]
+    IllegalCharacters,
+    #[error("Cannot send player chat recursively")]
+    RecursiveCall,
+    #[error("Player chat or command was cancelled")]
+    Cancelled,
+}
+
 pub enum ChatSource<'a> {
     Java(&'a SChatMessage<'a>),
     Bedrock(Option<String>),
@@ -71,7 +85,7 @@ impl Server {
         self: &Arc<Self>,
         player: &Arc<Player>,
         message: &str,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), PlayerChatError> {
         if let Some(command) = self.prepare_plugin_chat(player, message).await? {
             sync_scope_chat_callback(|| self.execute_player_command(player, &command));
         }
@@ -83,7 +97,7 @@ impl Server {
         self: &Arc<Self>,
         player: &Arc<Player>,
         message: &str,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), PlayerChatError> {
         // Leave block_on before dispatching commands that enter the runtime themselves.
         if let Some(command) = self
             .runtime
@@ -98,19 +112,30 @@ impl Server {
         self: &Arc<Self>,
         player: &Arc<Player>,
         message: &str,
-    ) -> Result<Option<String>, &'static str> {
+    ) -> Result<Option<String>, PlayerChatError> {
         if in_chat_callback() {
-            return Err("Cannot send player chat recursively");
+            return Err(PlayerChatError::RecursiveCall);
         }
         if !self.is_player_list_entry_current(player) {
-            return Err("Player is no longer connected");
+            return Err(PlayerChatError::PlayerOffline);
         }
         if let Some(command) = message.strip_prefix('/') {
-            return Ok(self.preprocess_player_command(player, command).await);
+            return self
+                .preprocess_player_command(player, command)
+                .await
+                .map(Some)
+                .ok_or(PlayerChatError::Cancelled);
         }
-        validate_text(message).map_err(|_| "Invalid player chat message")?;
-        self.send_player_chat(player, message, ChatSource::Plugin)
-            .await;
+        validate_text(message).map_err(|error| match error {
+            ChatError::OversizedMessage => PlayerChatError::MessageTooLong,
+            _ => PlayerChatError::IllegalCharacters,
+        })?;
+        if !self
+            .send_player_chat(player, message, ChatSource::Plugin)
+            .await
+        {
+            return Err(PlayerChatError::Cancelled);
+        }
         Ok(None)
     }
 
@@ -159,13 +184,13 @@ impl Server {
         player: &Arc<Player>,
         original: &str,
         source: ChatSource<'_>,
-    ) {
+    ) -> bool {
         if !matches!(source, ChatSource::Plugin) && player.check_chat_spam(self, SpamType::Chat) {
-            return;
+            return false;
         }
         IN_CHAT
             .scope((), self.dispatch_chat(player, original, source))
-            .await;
+            .await
     }
 
     async fn legacy_chat_format(
@@ -255,7 +280,7 @@ impl Server {
         player: &Arc<Player>,
         original: &str,
         source: ChatSource<'_>,
-    ) {
+    ) -> bool {
         let packet = match source {
             ChatSource::Java(packet) => Some(packet),
             _ => None,
@@ -277,7 +302,7 @@ impl Server {
             )
             .await;
         if event.cancelled {
-            return;
+            return false;
         }
         let display_name = player.get_display_name();
         let format = &self.advanced_config.chat.format;
@@ -285,7 +310,7 @@ impl Server {
             .legacy_chat_format(player, &display_name, event.message)
             .await
         else {
-            return;
+            return false;
         };
         let text =
             seasonal_events::modify_chat_message(&text, &self.advanced_config).unwrap_or(text);
@@ -310,7 +335,7 @@ impl Server {
             cancelled: false,
         };
         let Some((chat, unchanged)) = self.render_chat(chat, automatic).await else {
-            return;
+            return false;
         };
         tracing::info!(
             "<chat> {}: {}",
@@ -337,6 +362,7 @@ impl Server {
             ))
         };
         self.deliver_chat(player, chat, delivery).await;
+        true
     }
 
     async fn deliver_chat(

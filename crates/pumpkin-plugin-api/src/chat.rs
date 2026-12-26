@@ -9,8 +9,8 @@
 //! [`PlayerChatEvent`]: crate::events::PlayerChatEvent
 //! [`AsyncPlayerChatEvent`]: crate::events::AsyncPlayerChatEvent
 
-pub use crate::host::chat::send_to_audience;
 use crate::host::chat::{self, ChatRenderer as RenderMode};
+pub use crate::host::{chat::send_to_audience, player::ChatError};
 
 use crate::{
     Context, EventHandler, EventKind, EventRef, Player, Server, TextComponent, World,

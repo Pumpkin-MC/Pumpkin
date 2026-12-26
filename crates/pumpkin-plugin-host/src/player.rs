@@ -828,6 +828,22 @@ pub struct JavaPlayerSettings {
     pub server_listing: bool,
 }
 
+/// Why the server rejected a player message or slash command.
+#[api(mirror = pumpkin_core::net::chat::PlayerChatError)]
+#[derive(Clone, Copy, Debug)]
+pub enum ChatError {
+    /// The handle no longer refers to an online session.
+    PlayerOffline,
+    /// The message exceeds 256 UTF-16 code units.
+    MessageTooLong,
+    /// The message contains a character forbidden in chat.
+    IllegalCharacters,
+    /// The call would re-enter an active chat callback.
+    RecursiveCall,
+    /// A plugin cancelled the message or command before dispatch.
+    Cancelled,
+}
+
 /// The chat visibility settings for a player.
 #[api(mirror = pumpkin_core::entity::player::ChatMode)]
 #[derive(Clone, Copy)]
@@ -1478,13 +1494,25 @@ impl Player {
     /// Makes the player send a chat message, or executes a command if it begins with '/'.
     #[api(blocking)]
     pub fn chat(&self, ctx: &HostContext<'_>, message: &str) -> HostResult<()> {
-        if let Err(reason) = ctx
-            .require_server()?
-            .chat_as_player_blocking(&self.0, message)
-        {
-            tracing::debug!(plugin = ctx.name, %reason, "Rejected plugin chat");
+        if let Err(reason) = self.try_chat(ctx, message)? {
+            tracing::debug!(plugin = ctx.name, ?reason, "Rejected plugin chat");
         }
         Ok(())
+    }
+
+    /// Like chat, but reports why a message or slash command was rejected.
+    /// Success means accepted for dispatch. Delivery and command execution can still fail.
+    /// An empty audience or cancellation for a single viewer still counts as success.
+    #[api(blocking)]
+    pub fn try_chat(
+        &self,
+        ctx: &HostContext<'_>,
+        message: &str,
+    ) -> HostResult<Result<(), ChatError>> {
+        Ok(ctx
+            .require_server()?
+            .chat_as_player_blocking(&self.0, message)
+            .map_err(Into::into))
     }
 
     /// Adds custom chat completions to this player's client.
