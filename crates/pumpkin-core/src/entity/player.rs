@@ -13,7 +13,9 @@ use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::num::NonZero;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering,
+};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -770,6 +772,8 @@ pub struct Player {
     /// Start tick of the delayed destroy.
     pub delayed_tick_start: AtomicI32,
     pub last_input: AtomicI8,
+    /// Riding revision whose sneak exit a plugin cancelled, 0 for none. A new key press clears it.
+    denied_exit_revision: AtomicU64,
     /// A counter for teleport IDs used to track pending teleports.
     pub teleport_id_count: AtomicI32,
     /// The `tick_counter` value when the last teleport was issued.
@@ -1110,6 +1114,7 @@ impl Player {
             tick_counter: AtomicI32::new(0),
             start_mining_time: AtomicI32::new(0),
             last_input: AtomicI8::new(0),
+            denied_exit_revision: AtomicU64::new(0),
             carried_item: Mutex::new(None),
             experience_pick_up_delay: Mutex::new(0),
             teleport_id_count: AtomicI32::new(0),

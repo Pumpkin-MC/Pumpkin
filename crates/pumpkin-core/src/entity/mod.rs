@@ -1938,7 +1938,7 @@ pub(crate) fn tick_player_passenger(vehicle: &dyn EntityBase, player: &Player) {
             .get_vehicle()
             .is_some_and(|current| std::ptr::eq(current.get_entity(), vehicle.get_entity()))
     {
-        vehicle.get_entity().remove_passenger(rider.entity_id);
+        player.stop_riding_by_sneaking();
     }
     // A cancelled exit still needs a seat update. A successful exit or a
     // callback remount no longer has a seat on the old vehicle.

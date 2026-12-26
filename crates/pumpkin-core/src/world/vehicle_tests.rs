@@ -2090,6 +2090,65 @@ async fn boat_dismount_uses_the_rider_heading() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_sneak_exit_waits_for_a_new_key_press() -> TestResult {
+    use pumpkin_protocol::java::server::play::SPlayerInput;
+    use std::sync::atomic::AtomicUsize;
+
+    struct CountExits(AtomicBool, AtomicUsize);
+    impl EventRwHandler<EntityDismountEvent> for CountExits {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut EntityDismountEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.1.fetch_add(1, Ordering::Relaxed);
+                event.cancelled = self.0.load(Ordering::Relaxed);
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (java, _peer) = java_rider(&server, &world, "JavaRider")?;
+    let bedrock = bedrock_rider(&server, &world, "BedrockRider").await?;
+    let exits = Arc::new(CountExits(AtomicBool::new(true), AtomicUsize::new(0)));
+    server
+        .plugin_manager
+        .register_blocking::<EntityDismountEvent, _>(exits.clone(), EventPriority::Normal, None);
+    for player in [&java, &bedrock] {
+        let boat = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::OAK_BOAT,
+        )));
+        world.spawn_entity(boat.clone());
+        boat.get_entity()
+            .add_passenger_silently(boat.clone(), player.clone());
+        let hold = |input| {
+            for _ in 0..3 {
+                player.apply_client_input(&server, input);
+                crate::entity::ride_tick_riders(boat.as_ref());
+            }
+            exits.1.swap(0, Ordering::Relaxed)
+        };
+        exits.0.store(true, Ordering::Relaxed);
+        assert_eq!(hold(SPlayerInput::SNEAK), 1);
+        assert_eq!(hold(SPlayerInput::SNEAK | SPlayerInput::FORWARD), 0);
+        assert_eq!(hold(0), 0);
+        assert_eq!(hold(SPlayerInput::SNEAK), 1);
+        assert_mounted(boat.get_entity(), player.get_entity());
+
+        exits.0.store(false, Ordering::Relaxed);
+        assert_eq!(hold(0), 0);
+        assert_eq!(hold(SPlayerInput::SNEAK), 1);
+        assert!(!player.get_entity().has_vehicle());
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn voluntary_exit_uses_the_last_java_input_and_immediate_bedrock_input() -> TestResult {
     use pumpkin_protocol::bedrock::server::{InteractAction, SInteract};
     use pumpkin_protocol::codec::var_ulong::VarULong;

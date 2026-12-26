@@ -69,9 +69,11 @@ impl Player {
             return;
         }
 
-        self.last_input.store(input, Ordering::Relaxed);
-
+        let previous = self.last_input.swap(input, Ordering::Relaxed);
         let sneak = input & SPlayerInput::SNEAK != 0;
+        if (previous ^ input) & SPlayerInput::SNEAK != 0 {
+            self.denied_exit_revision.store(0, Ordering::Relaxed);
+        }
         if sneak
             && self.gamemode.load() == GameMode::Spectator
             && self.camera_target_id.load().is_some()
@@ -88,12 +90,25 @@ impl Player {
                 'after: {
                     entity.set_sneaking(event.is_sneaking);
                     if event.is_sneaking && self.client.bedrock().is_some() {
-                        entity.stop_riding();
+                        self.stop_riding_by_sneaking();
                     }
                 }
             }}
         } else if sneak && self.client.bedrock().is_some() {
-            entity.stop_riding();
+            self.stop_riding_by_sneaking();
+        }
+    }
+
+    /// Vanilla retries every tick while Shift is held. After a plugin cancels the exit, wait for
+    /// a new key press or another ride so its events do not fire every tick.
+    pub(crate) fn stop_riding_by_sneaking(&self) {
+        let entity = self.get_entity();
+        let revision = entity.riding_revision();
+        if self.denied_exit_revision.load(Ordering::Relaxed) == revision {
+            return;
+        }
+        if !entity.stop_riding() && entity.riding_revision() == revision {
+            self.denied_exit_revision.store(revision, Ordering::Relaxed);
         }
     }
 
