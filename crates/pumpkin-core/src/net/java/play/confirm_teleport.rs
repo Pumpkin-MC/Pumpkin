@@ -540,6 +540,35 @@ mod view_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_nether_portal_takes_a_player_after_the_full_delay() -> TestResult<()> {
+        use crate::world::portal::{PortalProcessor, PortalType};
+
+        let (server, overworld, player, _peer) = java_player_in(&Dimension::OVERWORLD)?;
+        let nether = server.get_world_from_dimension(&Dimension::THE_NETHER);
+        let ticks_until_teleport = || {
+            let mut portal = PortalProcessor::new(PortalType::Nether, PORTAL, nether.clone());
+            (1..10).find(|_| {
+                portal.inside_portal_this_tick = true;
+                portal.process_portal_teleportation(&overworld, player.as_ref(), true)
+            })
+        };
+        overworld.set_game_rule(
+            &GameRule::PlayersNetherPortalCreativeDelay,
+            GameRuleValue::Int(0),
+        );
+        overworld.set_game_rule(
+            &GameRule::PlayersNetherPortalDefaultDelay,
+            GameRuleValue::Int(3),
+        );
+
+        player.set_invulnerable(false);
+        assert_eq!(ticks_until_teleport(), Some(4));
+        player.set_invulnerable(true);
+        assert_eq!(ticks_until_teleport(), Some(1));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_nether_portal_in_the_end_rolls_no_credits() -> TestResult<()> {
         let (server, _end, player, _peer) = java_player_in(&Dimension::THE_END)?;
 

@@ -4296,6 +4296,31 @@ impl Entity {
             )
     }
 
+    /// Vanilla `Entity.canTeleport`: no way out of the End for a player who has not seen the credits.
+    fn can_teleport(entity_arc: &Arc<dyn EntityBase>, from: &World, to: &World) -> bool {
+        if from.dimension != Dimension::THE_END || to.dimension != Dimension::OVERWORLD {
+            return true;
+        }
+        let needs_credits = |passenger: &Arc<dyn EntityBase>| {
+            passenger
+                .get_player()
+                .is_some_and(|player| !player.seen_credits.load(Ordering::Relaxed))
+        };
+        let entity = entity_arc.get_entity();
+        let carries_player = entity
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(needs_credits);
+        let thrown_by_player = entity.entity_type == &EntityType::ENDER_PEARL
+            && entity_arc
+                .get_owner_entity()
+                .as_ref()
+                .is_some_and(needs_credits);
+        !carries_player && !thrown_by_player
+    }
+
     /// Runs a resolved portal transition synchronously on `source_world`'s tick, like
     /// vanilla `handlePortal` -> `teleport`. A non-player changing world takes its
     /// passengers along (`teleportCrossDimension`); a player leaves them behind.
@@ -4311,29 +4336,10 @@ impl Entity {
             return;
         }
         let dest_world = transition.new_world;
-        if source_world.dimension == Dimension::THE_END
-            && dest_world.dimension == Dimension::OVERWORLD
+        if !source_world.is_allowed_to_enter_portal(&dest_world)
+            || !Self::can_teleport(entity_arc, source_world, &dest_world)
         {
-            let needs_credits = |passenger: &Arc<dyn EntityBase>| {
-                passenger
-                    .get_player()
-                    .is_some_and(|player| !player.seen_credits.load(Ordering::Relaxed))
-            };
-            let entity = entity_arc.get_entity();
-            if entity
-                .passengers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter()
-                .any(needs_credits)
-                || (entity.entity_type == &EntityType::ENDER_PEARL
-                    && entity_arc
-                        .get_owner_entity()
-                        .as_ref()
-                        .is_some_and(needs_credits))
-            {
-                return;
-            }
+            return;
         }
         let entity = entity_arc.get_entity();
         if cause == TeleportCause::EndPortal
@@ -4395,10 +4401,16 @@ impl Entity {
             return;
         };
 
-        if matches!(cause, TeleportCause::EndPortal | TeleportCause::EndGateway)
-            && entity_arc.get_player().is_none()
+        if matches!(
+            cause,
+            TeleportCause::NetherPortal | TeleportCause::EndPortal | TeleportCause::EndGateway
+        ) && entity_arc.get_player().is_none()
         {
-            dest_world.place_portal_ticket(BlockPos::floored_v(position));
+            dest_world.place_portal_ticket(
+                transition
+                    .portal_ticket
+                    .unwrap_or_else(|| BlockPos::floored_v(position)),
+            );
         }
 
         // Vanilla `teleportSameDimension`. A player's riders stay seated and follow it,
@@ -8477,7 +8489,8 @@ mod cross_dimension_teleport_tests {
 
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::entity::EntityType;
-    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_data::game_rules::{GameRule, GameRuleValue};
+    use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
     use uuid::Uuid;
 
     use super::{Entity, RemovalReason};
@@ -8649,6 +8662,7 @@ mod cross_dimension_teleport_tests {
                 pitch: None,
                 relative_rotation: true,
                 missing_respawn_block: false,
+                portal_ticket: None,
             },
         );
 
@@ -8659,6 +8673,45 @@ mod cross_dimension_teleport_tests {
         assert!(passenger.get_entity().has_vehicle());
 
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn entering_the_nether_needs_the_gamerule_and_keeps_the_exit_loaded() -> TestResult {
+        let overworld_dir = tempfile::tempdir()?;
+        let nether_dir = tempfile::tempdir()?;
+        let overworld = world_in_dimension(&overworld_dir, Dimension::OVERWORLD.clone());
+        let nether = world_in_dimension(&nether_dir, Dimension::THE_NETHER.clone());
+
+        let start = Vector3::new(0.5, 64.0, 0.5);
+        let exit = BlockPos::new(200, 64, 0);
+        let cow = from_type(&EntityType::COW, start, &overworld, Uuid::new_v4());
+        assert!(overworld.add_entity_silent(cow.clone()));
+        let enter = |allowed: bool| {
+            overworld.set_game_rule(
+                &GameRule::AllowEnteringNetherUsingPortals,
+                GameRuleValue::Bool(allowed),
+            );
+            let mut transition = TeleportTransition::absolute(nether.clone(), start, None, None);
+            transition.portal_ticket = Some(exit);
+            Entity::complete_portal_teleport(
+                &overworld,
+                &cow,
+                TeleportCause::NetherPortal,
+                transition,
+            );
+        };
+
+        enter(false);
+        assert!(nether.entities.load().is_empty());
+        assert!(!nether.has_portal_ticket(exit.chunk_position()));
+
+        enter(true);
+        assert_eq!(nether.entities.load().len(), 1);
+        assert!(nether.has_portal_ticket(exit.chunk_position()));
+
+        overworld.level.shutdown().await;
+        nether.level.shutdown().await;
         Ok(())
     }
 

@@ -36,19 +36,21 @@ impl PortalType {
         match self {
             Self::End | Self::EndGateway => 0,
             Self::Nether => {
-                let entity_type = entity.get_entity().entity_type;
-                let level_info = current_world.level_info.load();
-                match entity_type.id {
-                    id if id == pumpkin_data::entity::EntityType::PLAYER.id => (current_world
-                        .get_player_by_id(entity.get_entity().entity_id))
-                    .map_or(80, |player| match player.gamemode.load() {
-                        pumpkin_util::GameMode::Creative => {
-                            level_info.game_rules.players_nether_portal_creative_delay as u32
-                        }
-                        _ => level_info.game_rules.players_nether_portal_default_delay as u32,
-                    }),
-                    _ => 0,
-                }
+                let Some(player) = entity.get_player() else {
+                    return 0;
+                };
+                let invulnerable = player
+                    .abilities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .invulnerable;
+                let game_rules = &current_world.level_info.load().game_rules;
+                let delay = if invulnerable {
+                    game_rules.players_nether_portal_creative_delay
+                } else {
+                    game_rules.players_nether_portal_default_delay
+                };
+                delay.max(0) as u32
             }
         }
     }
@@ -104,6 +106,7 @@ impl PortalType {
                         pitch: Some(respawn.pitch),
                         relative_rotation: false,
                         missing_respawn_block: false,
+                        portal_ticket: None,
                     });
                 }
                 missing_respawn_block = true;
@@ -138,6 +141,7 @@ impl PortalType {
             pitch: Some(pitch),
             relative_rotation: player.is_none(),
             missing_respawn_block,
+            portal_ticket: None,
         })
     }
 
@@ -179,10 +183,10 @@ impl PortalType {
                     .map_or(HorizontalAxis::X, |portal| portal.axis);
 
                 let to_nether = dest_world.dimension == Dimension::THE_NETHER;
-                let exit_portal = {
+                let (exit_portal, portal_ticket) = {
                     // Entities entering together must share one new portal.
                     let mut checked_chunks = dest_world.portal_checked_chunks.lock().await;
-                    match NetherPortal::search_for_portal(
+                    match NetherPortal::find_closest_portal_position(
                         &dest_world,
                         approximate_exit_pos,
                         to_nether,
@@ -190,7 +194,7 @@ impl PortalType {
                     )
                     .await
                     {
-                        Some(portal) => portal,
+                        Some(pos) => (PortalSearchResult::around(&dest_world, pos)?, Some(pos)),
                         None if caller.is_spectator() => return None,
                         None => {
                             let created = NetherPortal::create_portal(
@@ -204,7 +208,7 @@ impl PortalType {
                                     "Unable to create a portal at {approximate_exit_pos:?}"
                                 );
                             }
-                            created?
+                            (created?, None)
                         }
                     }
                 };
@@ -214,8 +218,12 @@ impl PortalType {
                     |source| source.entity_pos_in_portal(pos, &dimensions),
                 );
                 let target_pos = exit_portal.calculate_exit_position(relative_offset, &dimensions);
-                let final_pos =
-                    exit_portal.find_open_position(&dest_world, target_pos, &dimensions);
+                let final_pos = PortalSearchResult::find_collision_free_position(
+                    &dest_world,
+                    caller,
+                    target_pos,
+                    &dimensions,
+                );
                 let yaw = Some(exit_portal.teleport_yaw_turn(source_portal_axis));
 
                 Some(PortalDestination::Ready(TeleportTransition {
@@ -225,6 +233,7 @@ impl PortalType {
                     pitch: None,
                     relative_rotation: true,
                     missing_respawn_block: false,
+                    portal_ticket,
                 }))
             }
         }
@@ -239,6 +248,8 @@ pub struct TeleportTransition {
     /// Vanilla `Relative.ROTATION`: `yaw` and `pitch` turn the rotation the entity has at teleport.
     pub relative_rotation: bool,
     pub missing_respawn_block: bool,
+    /// Where to keep chunks loaded after the teleport, or `None` for the entity's new position.
+    pub portal_ticket: Option<BlockPos>,
 }
 
 impl TeleportTransition {
@@ -255,6 +266,7 @@ impl TeleportTransition {
             pitch,
             relative_rotation: false,
             missing_respawn_block: false,
+            portal_ticket: None,
         }
     }
 }
@@ -294,11 +306,12 @@ impl PortalProcessor {
         if self.inside_portal_this_tick {
             self.inside_portal_this_tick = false;
             if allowed_to_teleport {
-                self.portal_time += 1;
                 let transition_time = self
                     .portal_type
                     .get_portal_transition_time(current_world, entity);
-                self.portal_time >= transition_time
+                let elapsed = self.portal_time;
+                self.portal_time += 1;
+                elapsed >= transition_time
             } else {
                 false
             }

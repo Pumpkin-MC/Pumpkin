@@ -7,7 +7,10 @@ use pumpkin_data::{
     tag::Taggable,
 };
 use pumpkin_util::math::{
-    boundingbox::EntityDimensions, position::BlockPos, vector2::Vector2, vector3::Vector3,
+    boundingbox::{BoundingBox, EntityDimensions},
+    position::BlockPos,
+    vector2::Vector2,
+    vector3::Vector3,
 };
 use pumpkin_world::{
     chunk::{
@@ -19,7 +22,10 @@ use pumpkin_world::{
 use rustc_hash::FxHashSet;
 use std::sync::Arc;
 
-use crate::world::{World, poi_scan};
+use crate::{
+    entity::EntityBase,
+    world::{World, poi_scan},
+};
 
 const NETHER_PORTAL_RADIUS: i32 = 16;
 const OVERWORLD_PORTAL_RADIUS: i32 = 128;
@@ -189,9 +195,6 @@ impl PortalSearchResult {
             HorizontalAxis::X => entity_pos.z - (f64::from(lower.z) + 0.5),
             HorizontalAxis::Z => entity_pos.x - (f64::from(lower.x) + 0.5),
         };
-        // Clamp perpendicular offset to keep exit position within portal bounds
-        // (prevents spawning inside solid blocks next to the portal)
-        let perp_offset = perp_offset.clamp(-0.5, 0.5);
 
         Vector3::new(axis_progress, y_progress, perp_offset)
     }
@@ -234,78 +237,32 @@ impl PortalSearchResult {
         }
     }
 
-    pub fn find_open_position(
-        &self,
-        world: &Arc<World>,
-        fallback: Vector3<f64>,
+    /// Vanilla `PortalShape.findCollisionFreePosition`.
+    pub fn find_collision_free_position(
+        world: &World,
+        entity: &dyn EntityBase,
+        bottom_center: Vector3<f64>,
         dimensions: &EntityDimensions,
     ) -> Vector3<f64> {
         if dimensions.width > 4.0 || dimensions.height > 4.0 {
-            return fallback;
+            return bottom_center;
         }
-
-        let half_height = f64::from(dimensions.height) / 2.0;
-        let check_pos = Vector3::new(fallback.x, fallback.y + half_height, fallback.z);
-
-        if Self::is_position_clear(world, check_pos, dimensions) {
-            return fallback;
-        }
-
-        let search_radius = 1.0;
-        let step = 0.5;
-
-        let mut best_pos = fallback;
-        let mut best_dist = f64::MAX;
-
-        let mut dx = -search_radius;
-        while dx <= search_radius {
-            let mut dz = -search_radius;
-            while dz <= search_radius {
-                let test_pos = Vector3::new(check_pos.x + dx, check_pos.y, check_pos.z + dz);
-                if Self::is_position_clear(world, test_pos, dimensions) {
-                    let dist = dx * dx + dz * dz;
-                    if dist < best_dist {
-                        best_dist = dist;
-                        best_pos = Vector3::new(test_pos.x, fallback.y, test_pos.z);
-                    }
-                }
-                dz += step;
-            }
-            dx += step;
-        }
-
-        best_pos
-    }
-
-    fn is_position_clear(
-        world: &Arc<World>,
-        center: Vector3<f64>,
-        dimensions: &EntityDimensions,
-    ) -> bool {
-        let half_width = f64::from(dimensions.width) / 2.0;
+        let width = f64::from(dimensions.width);
         let height = f64::from(dimensions.height);
-
-        // Calculate the bounding box in block coordinates
-        let min_x = (center.x - half_width).floor() as i32;
-        let max_x = (center.x + half_width).floor() as i32;
-        let min_y = (center.y - height / 2.0).floor() as i32;
-        let max_y = (center.y + height / 2.0).floor() as i32;
-        let min_z = (center.z - half_width).floor() as i32;
-        let max_z = (center.z + half_width).floor() as i32;
-
-        // Check ALL blocks that overlap with the entity bounding box
-        for x in min_x..=max_x {
-            for y in min_y..=max_y {
-                for z in min_z..=max_z {
-                    let block_pos = BlockPos(Vector3::new(x, y, z));
-                    let state = world.get_block_state(&block_pos);
-                    if state.is_solid_block() {
-                        return false;
-                    }
-                }
-            }
-        }
-        true
+        let center = bottom_center.add_raw(0.0, height / 2.0, 0.0);
+        let allowed_centers = BoundingBox::of_size(center, width, 0.0, width)
+            .expand_towards(0.0, 1.0, 0.0)
+            .expand_all(1.0e-6);
+        world
+            .find_free_position(
+                entity,
+                &allowed_centers,
+                center,
+                Vector3::new(width, height, width),
+            )
+            .map_or(bottom_center, |position| {
+                position.add_raw(0.0, -height / 2.0, 0.0)
+            })
     }
 }
 
@@ -545,13 +502,13 @@ impl NetherPortal {
         block.has_tag(&tag::Block::MINECRAFT_NETHER_PORTAL_FRAME)
     }
 
-    /// Vanilla `PortalForcer.findClosestPortalPosition`, resolved to the portal's rectangle.
-    pub async fn search_for_portal(
+    /// Vanilla `PortalForcer.findClosestPortalPosition`. Also loads the chunks its portal reaches.
+    pub async fn find_closest_portal_position(
         world: &Arc<World>,
         target_pos: BlockPos,
         to_nether: bool,
         checked_chunks: &mut FxHashSet<Vector2<i32>>,
-    ) -> Option<PortalSearchResult> {
+    ) -> Option<BlockPos> {
         let radius = if to_nether {
             NETHER_PORTAL_RADIUS
         } else {
@@ -587,7 +544,7 @@ impl NetherPortal {
         // The rectangle can reach into chunks that hold no candidate.
         let reach = Self::MAX_WIDTH as i32;
         Self::load_chunks(world, closest, reach, reach).await;
-        PortalSearchResult::around(world, closest)
+        Some(closest)
     }
 
     /// Scans the saved chunks around `center` for points of interest, once per session. Worlds
@@ -641,6 +598,7 @@ impl NetherPortal {
                     LoadedData::Missing(_) => {}
                     LoadedData::Error((pos, error)) => {
                         tracing::warn!("Failed to read chunk {pos:?} for portals: {error}");
+                        checked_chunks.remove(&pos);
                     }
                 }
             }
@@ -928,8 +886,10 @@ impl FrameSearch<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entity::r#type::from_type;
     use crate::test_support::TestServer;
     use pumpkin_data::dimension::Dimension;
+    use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::boundingbox::EntityDimensions;
 
     #[test]
@@ -1075,10 +1035,15 @@ mod tests {
         assert_eq!(created.lower_corner, BlockPos::new(8, 65, 8));
         assert_eq!(created.axis, HorizontalAxis::Z);
 
-        let found =
-            NetherPortal::search_for_portal(&world, origin, false, &mut FxHashSet::default())
-                .await
-                .unwrap();
+        let pos = NetherPortal::find_closest_portal_position(
+            &world,
+            origin,
+            false,
+            &mut FxHashSet::default(),
+        )
+        .await
+        .unwrap();
+        let found = PortalSearchResult::around(&world, pos).unwrap();
         assert_eq!(found.lower_corner, created.lower_corner);
         assert_eq!((found.width, found.height), (2, 3));
     }
@@ -1103,7 +1068,7 @@ mod tests {
         }
 
         // The base row spans all three columns, where 3x2 beats the 1x5 tower.
-        let found = NetherPortal::search_for_portal(
+        let pos = NetherPortal::find_closest_portal_position(
             &world,
             BlockPos::new(4, 60, 4),
             false,
@@ -1111,6 +1076,7 @@ mod tests {
         )
         .await
         .unwrap();
+        let found = PortalSearchResult::around(&world, pos).unwrap();
         assert_eq!(found.lower_corner, BlockPos::new(4, 70, 4));
         assert_eq!((found.width, found.height), (3, 2));
     }
@@ -1169,5 +1135,31 @@ mod tests {
             search.find_position(BlockPos::new(8, 80, 8)),
             Some(BlockPos::new(9, 65, 8))
         );
+    }
+
+    #[tokio::test]
+    async fn a_blocked_exit_moves_up_to_the_free_space() {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        load_empty_chunks(&world);
+        for pos in BlockPos::iterate(BlockPos::new(2, 64, 2), BlockPos::new(6, 64, 6)) {
+            world.set_block_state(
+                &pos,
+                Block::SMOOTH_STONE_SLAB.default_state.id,
+                BlockFlags::NOTIFY_LISTENERS,
+            );
+        }
+        let start = Vector3::new(4.5, 64.0, 4.5);
+        let cow = from_type(&EntityType::COW, start, &world, uuid::Uuid::new_v4());
+        let dimensions = cow.get_entity().entity_dimension.load();
+
+        let free = PortalSearchResult::find_collision_free_position(
+            &world,
+            cow.as_ref(),
+            start,
+            &dimensions,
+        );
+        assert!((free.y - 64.5).abs() < 1.0e-5, "{free:?}");
+        assert!((free.x - start.x).abs() < 1.0e-5 && (free.z - start.z).abs() < 1.0e-5);
     }
 }
