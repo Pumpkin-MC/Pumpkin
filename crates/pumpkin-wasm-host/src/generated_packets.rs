@@ -3540,7 +3540,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
         }
         BClientboundPacket::CShowCredits(data) => {
             let p = pumpkin_protocol::bedrock::packets::client::CShowCredits {
-                player_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
+                player_runtime_id: pumpkin_protocol::bedrock::types::ActorRuntimeID(
                     data.player_runtime_id.try_into().unwrap(),
                 ),
                 credits_state: VarInt(data.credits_state),

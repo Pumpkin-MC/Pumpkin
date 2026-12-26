@@ -26,14 +26,17 @@ impl SShowCredits {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{bedrock::packets::client::CShowCredits, serial::PacketWrite};
+    use crate::{
+        bedrock::{packets::client::CShowCredits, types::ActorRuntimeID},
+        serial::PacketWrite,
+    };
 
     #[test]
     fn credits_packet_round_trip() -> std::io::Result<()> {
         for state in [CShowCredits::START, CShowCredits::END] {
             let mut bytes = Vec::new();
             CShowCredits {
-                player_runtime_id: VarULong(300),
+                player_runtime_id: ActorRuntimeID(300),
                 credits_state: VarInt(state),
             }
             .write(&mut bytes)?;
