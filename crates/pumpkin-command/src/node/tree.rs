@@ -76,7 +76,6 @@ pub enum NodeIdClassification {
 ///
 /// - **Argument**:
 ///   Parses and accepts a specific type of value. This is very dynamic.
-#[derive(Clone)]
 pub struct Tree<S: CommandSource = DummySource> {
     // Track aliases explicitly because independent redirects can have different owners.
     pub(super) aliases: FxHashMap<Arc<str>, Arc<str>>,
@@ -85,6 +84,21 @@ pub struct Tree<S: CommandSource = DummySource> {
 
     // Merged declarations can give one node several global IDs.
     ids_map: FxHashMap<GlobalNodeId, NodeId>,
+}
+
+impl<S: CommandSource> Clone for Tree<S> {
+    fn clone(&self) -> Self {
+        // Registrations append to a snapshot. Vec::clone would force the first push
+        // of every registration to reallocate the entire node array.
+        let mut nodes = Vec::with_capacity(self.nodes.capacity());
+        nodes.extend_from_slice(&self.nodes);
+        Self {
+            aliases: self.aliases.clone(),
+            owners: self.owners.clone(),
+            nodes,
+            ids_map: self.ids_map.clone(),
+        }
+    }
 }
 
 impl<S: CommandSource> Default for Tree<S> {
@@ -257,6 +271,8 @@ impl<S: CommandSource> Tree<S> {
             }
             true
         });
+        // A large unload should not carry peak capacity into every future snapshot.
+        self.nodes.shrink_to(self.nodes.len().next_power_of_two());
         let roots = self.nodes[0].children_ref();
         self.aliases
             .retain(|name, _| roots.contains_key(name.as_ref()));
