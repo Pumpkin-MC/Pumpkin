@@ -2883,6 +2883,11 @@ impl Entity {
         }
     }
 
+    pub(crate) fn set_portal_cooldown(&self) {
+        self.portal_cooldown
+            .store(self.default_portal_cooldown(), Ordering::Relaxed);
+    }
+
     #[must_use]
     pub fn root_vehicle_id(&self) -> i32 {
         if let Some(parent) = self.parent_entity() {
@@ -4228,8 +4233,7 @@ impl Entity {
                 caller,
                 caller.can_use_portal(),
             ) {
-                self.portal_cooldown
-                    .store(self.default_portal_cooldown(), Ordering::Relaxed);
+                self.set_portal_cooldown();
 
                 let world_clone = self.world.load_full();
                 let portal_type = portal_processor.portal_type;
@@ -4501,8 +4505,7 @@ impl Entity {
         }
 
         if self.portal_cooldown.load(Ordering::Relaxed) > 0 {
-            self.portal_cooldown
-                .store(self.default_portal_cooldown(), Ordering::Relaxed);
+            self.set_portal_cooldown();
             return true;
         }
 
@@ -6964,7 +6967,11 @@ impl Entity {
             None => vehicle,
         };
         let vehicle_entity = vehicle.get_entity();
-        let passenger_id = passenger.get_entity().entity_id;
+        let passenger_entity = passenger.get_entity();
+        if vehicle_entity.is_removed() || passenger_entity.is_removed() {
+            return false;
+        }
+        let passenger_id = passenger_entity.entity_id;
         let mut carrier = Some(vehicle.clone());
         while let Some(current) = carrier {
             if current.get_entity().entity_id == passenger_id {
@@ -7019,6 +7026,9 @@ impl Entity {
             && passenger_entity.has_leash_data()
             && !passenger_entity.drop_leash()
         {
+            return false;
+        }
+        if vehicle_entity.is_removed() || passenger_entity.is_removed() {
             return false;
         }
         let mut passengers = vehicle_entity

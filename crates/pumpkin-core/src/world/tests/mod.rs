@@ -3630,3 +3630,412 @@ async fn generated_shape_removal_respects_cancellation_and_retries_replacements(
     server.shutdown().await;
     Ok(())
 }
+
+struct CancelEntitySpawn(std::sync::atomic::AtomicI32);
+
+impl EventRwHandler<crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent>
+    for CancelEntitySpawn
+{
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if event.entity_id == self.0.load(std::sync::atomic::Ordering::Relaxed) {
+                event.cancelled = true;
+            }
+        })
+    }
+}
+
+struct CancelMountOnVehicle(std::sync::atomic::AtomicI32);
+
+impl EventRwHandler<crate::plugin::api::events::entity::entity_mount::EntityMountEvent>
+    for CancelMountOnVehicle
+{
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut crate::plugin::api::events::entity::entity_mount::EntityMountEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if event.mount_id == self.0.load(std::sync::atomic::Ordering::Relaxed) {
+                event.cancelled = true;
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn jockey_keeps_existing_chicken_unchanged_when_spawn_or_mount_is_vetoed()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{ai::test_support, passive::chicken::ChickenEntity, r#type::from_type};
+    use crate::plugin::{
+        EventPriority,
+        api::events::entity::{entity_mount::EntityMountEvent, entity_spawn::EntitySpawnEvent},
+    };
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_util::math::vector3::Vector3;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+
+    let cancelled_spawn_id = Arc::new(CancelEntitySpawn(AtomicI32::new(-1)));
+    server
+        .plugin_manager
+        .register_blocking::<EntitySpawnEvent, _>(
+            cancelled_spawn_id.clone(),
+            EventPriority::Normal,
+            None,
+        );
+    let cancelled_mount_id = Arc::new(CancelMountOnVehicle(AtomicI32::new(-1)));
+    server
+        .plugin_manager
+        .register_blocking::<EntityMountEvent, _>(
+            cancelled_mount_id.clone(),
+            EventPriority::Normal,
+            None,
+        );
+
+    let make_baby_piglin = |vehicle: &Arc<dyn crate::entity::EntityBase>| {
+        let piglin = from_type(
+            &EntityType::ZOMBIFIED_PIGLIN,
+            Vector3::new(0.5, 64.0, 0.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        let mob = piglin.get_mob().ok_or("expected Mob")?;
+        mob.as_zombie()
+            .ok_or("expected ZombieEntityBase")?
+            .set_baby(true);
+        mob.get_mob_entity()
+            .set_existing_pending_vehicle(vehicle.clone());
+        Ok::<_, Box<dyn std::error::Error>>(piglin)
+    };
+    let is_jockey = |chicken: &Arc<dyn crate::entity::EntityBase>| {
+        chicken
+            .cast_any()
+            .downcast_ref::<ChickenEntity>()
+            .map(ChickenEntity::is_chicken_jockey)
+            .ok_or("expected ChickenEntity")
+    };
+
+    // 1. Piglin EntitySpawnEvent veto must leave existing chicken unmodified.
+    let chicken1 = from_type(
+        &EntityType::CHICKEN,
+        Vector3::new(0.5, 64.0, 0.5),
+        &world,
+        Uuid::new_v4(),
+    );
+    assert!(world.spawn_entity(chicken1.clone()));
+    let piglin1 = make_baby_piglin(&chicken1)?;
+    cancelled_spawn_id
+        .0
+        .store(piglin1.get_entity().entity_id, Ordering::Relaxed);
+    assert!(!world.spawn_entity(piglin1));
+    assert!(!is_jockey(&chicken1)?);
+    assert!(!chicken1.get_entity().has_passengers());
+
+    // 2. Mount veto must leave existing chicken unmodified even after piglin is admitted.
+    let chicken2 = from_type(
+        &EntityType::CHICKEN,
+        Vector3::new(2.5, 64.0, 0.5),
+        &world,
+        Uuid::new_v4(),
+    );
+    assert!(world.spawn_entity(chicken2.clone()));
+    cancelled_mount_id
+        .0
+        .store(chicken2.get_entity().entity_id, Ordering::Relaxed);
+    let piglin2 = make_baby_piglin(&chicken2)?;
+    assert!(world.spawn_entity(piglin2.clone()));
+    assert!(!is_jockey(&chicken2)?);
+    assert!(!chicken2.get_entity().has_passengers());
+    assert!(!piglin2.get_entity().has_vehicle());
+
+    // 3. Unvetoed mount attaches and marks IsChickenJockey.
+    let chicken3 = from_type(
+        &EntityType::CHICKEN,
+        Vector3::new(4.5, 64.0, 0.5),
+        &world,
+        Uuid::new_v4(),
+    );
+    assert!(world.spawn_entity(chicken3.clone()));
+    let piglin3 = make_baby_piglin(&chicken3)?;
+    assert!(world.spawn_entity(piglin3.clone()));
+    assert!(is_jockey(&chicken3)?);
+    assert!(chicken3.get_entity().has_passengers());
+    assert!(piglin3.get_entity().has_vehicle());
+
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_companion_chicken_requires_its_own_spawn_approval()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{ai::test_support, passive::chicken::ChickenEntity, r#type::from_type};
+    use crate::plugin::{
+        EventPriority, EventRwHandler, api::events::entity::entity_spawn::EntitySpawnEvent,
+    };
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_util::math::vector3::Vector3;
+
+    struct RejectChickens(Mutex<Vec<i32>>);
+
+    impl EventRwHandler<EntitySpawnEvent> for RejectChickens {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut EntitySpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.entity_type == EntityType::CHICKEN.id.to_string() {
+                    self.0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(event.entity_id);
+                    event.cancelled = true;
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+
+    let listener = Arc::new(RejectChickens(Mutex::new(Vec::new())));
+    server
+        .plugin_manager
+        .register_blocking::<EntitySpawnEvent, _>(listener.clone(), EventPriority::Normal, None);
+
+    let chicken = from_type(
+        &EntityType::CHICKEN,
+        Vector3::new(0.5, 64.0, 0.5),
+        &world,
+        Uuid::new_v4(),
+    );
+    let piglin = from_type(
+        &EntityType::ZOMBIFIED_PIGLIN,
+        Vector3::new(0.5, 64.0, 0.5),
+        &world,
+        Uuid::new_v4(),
+    );
+    let mob = piglin.get_mob().ok_or("expected Mob")?;
+    mob.as_zombie()
+        .ok_or("expected ZombieEntityBase")?
+        .set_baby(true);
+    mob.get_mob_entity().set_pending_vehicle(chicken.clone());
+
+    assert!(world.spawn_entity(piglin.clone()));
+    assert_eq!(
+        *listener
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        vec![chicken.get_entity().entity_id]
+    );
+    assert!(
+        world
+            .get_entity_by_id(chicken.get_entity().entity_id)
+            .is_none()
+    );
+    assert!(!piglin.get_entity().has_vehicle());
+    let chicken_ref = chicken
+        .cast_any()
+        .downcast_ref::<ChickenEntity>()
+        .ok_or("expected ChickenEntity")?;
+    assert!(!chicken_ref.is_chicken_jockey());
+
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn companion_spawn_callback_removing_host_skips_mount_across_rider_loops()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
+    use crate::plugin::{
+        EventPriority, EventRwHandler, api::events::entity::entity_spawn::EntitySpawnEvent,
+    };
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_util::math::vector3::Vector3;
+
+    struct RemoveHostOnCompanionSpawn(Mutex<Option<(i32, Arc<dyn EntityBase>)>>);
+
+    impl EventRwHandler<EntitySpawnEvent> for RemoveHostOnCompanionSpawn {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut EntitySpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let target = self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .filter(|(trigger_id, _)| *trigger_id == event.entity_id)
+                    .map(|(_, host)| host.clone());
+                if let Some(host) = target {
+                    event.world.remove_entity(host.as_ref());
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+
+    let remover = Arc::new(RemoveHostOnCompanionSpawn(Mutex::new(None)));
+    server
+        .plugin_manager
+        .register_blocking::<EntitySpawnEvent, _>(remover.clone(), EventPriority::Normal, None);
+
+    // 1. Direct `pending_riders` loop (`mob.pending_riders`): spider + skeleton.
+    let spider = from_type(
+        &EntityType::SPIDER,
+        Vector3::new(0.5, 64.0, 0.5),
+        &world,
+        Uuid::new_v4(),
+    );
+    let skeleton = from_type(
+        &EntityType::SKELETON,
+        Vector3::new(0.5, 64.0, 0.5),
+        &world,
+        Uuid::new_v4(),
+    );
+    spider
+        .get_mob()
+        .ok_or("expected Mob")?
+        .get_mob_entity()
+        .add_pending_rider(skeleton.clone());
+    *remover
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some((skeleton.get_entity().entity_id, spider.clone()));
+
+    assert!(world.spawn_entity(spider.clone()));
+    assert!(spider.get_entity().is_removed());
+    assert!(
+        world
+            .get_entity_by_id(spider.get_entity().entity_id)
+            .is_none()
+    );
+    assert!(!spider.get_entity().has_passengers());
+    assert!(!skeleton.get_entity().is_removed());
+    assert!(
+        world
+            .get_entity_by_id(skeleton.get_entity().entity_id)
+            .is_some()
+    );
+    assert!(!skeleton.get_entity().has_vehicle());
+
+    // 2. `own_vehicle`'s `pending_riders` loop: husk -> camel_husk -> parched.
+    let husk = from_type(
+        &EntityType::HUSK,
+        Vector3::new(4.5, 64.0, 0.5),
+        &world,
+        Uuid::new_v4(),
+    );
+    let camel_husk = from_type(
+        &EntityType::CAMEL_HUSK,
+        Vector3::new(4.5, 64.0, 0.5),
+        &world,
+        Uuid::new_v4(),
+    );
+    let parched = from_type(
+        &EntityType::PARCHED,
+        Vector3::new(4.5, 64.0, 0.5),
+        &world,
+        Uuid::new_v4(),
+    );
+    camel_husk
+        .get_mob()
+        .ok_or("expected Mob")?
+        .get_mob_entity()
+        .add_pending_rider(parched.clone());
+    husk.get_mob()
+        .ok_or("expected Mob")?
+        .get_mob_entity()
+        .set_pending_vehicle(camel_husk.clone());
+    *remover
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some((parched.get_entity().entity_id, camel_husk.clone()));
+
+    assert!(world.spawn_entity(husk.clone()));
+    assert!(camel_husk.get_entity().is_removed());
+    assert!(
+        world
+            .get_entity_by_id(camel_husk.get_entity().entity_id)
+            .is_none()
+    );
+    assert!(!camel_husk.get_entity().has_passengers());
+    assert!(!husk.get_entity().has_vehicle());
+    assert!(!parched.get_entity().is_removed());
+    assert!(
+        world
+            .get_entity_by_id(parched.get_entity().entity_id)
+            .is_some()
+    );
+    assert!(!parched.get_entity().has_vehicle());
+
+    // 3. `pending_vehicle` approval removing rider leaves host live, unmounted, and non-jockey.
+    let chicken = from_type(
+        &EntityType::CHICKEN,
+        Vector3::new(8.5, 64.0, 0.5),
+        &world,
+        Uuid::new_v4(),
+    );
+    let baby_piglin = from_type(
+        &EntityType::ZOMBIFIED_PIGLIN,
+        Vector3::new(8.5, 64.0, 0.5),
+        &world,
+        Uuid::new_v4(),
+    );
+    let piglin_mob = baby_piglin.get_mob().ok_or("expected Mob")?;
+    piglin_mob
+        .as_zombie()
+        .ok_or("expected ZombieEntityBase")?
+        .set_baby(true);
+    piglin_mob
+        .get_mob_entity()
+        .set_pending_vehicle(chicken.clone());
+    *remover
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some((chicken.get_entity().entity_id, baby_piglin.clone()));
+
+    assert!(world.spawn_entity(baby_piglin.clone()));
+    assert!(baby_piglin.get_entity().is_removed());
+    assert!(
+        world
+            .get_entity_by_id(baby_piglin.get_entity().entity_id)
+            .is_none()
+    );
+    assert!(!baby_piglin.get_entity().has_vehicle());
+    assert!(!chicken.get_entity().is_removed());
+    assert!(
+        world
+            .get_entity_by_id(chicken.get_entity().entity_id)
+            .is_some()
+    );
+    assert!(!chicken.get_entity().has_passengers());
+    let chicken_ref = chicken
+        .cast_any()
+        .downcast_ref::<crate::entity::passive::chicken::ChickenEntity>()
+        .ok_or("expected ChickenEntity")?;
+    assert!(!chicken_ref.is_chicken_jockey());
+
+    server.shutdown().await;
+    Ok(())
+}

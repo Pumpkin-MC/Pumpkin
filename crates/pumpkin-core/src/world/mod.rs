@@ -4539,7 +4539,7 @@ impl World {
             new_entities
         });
         self.record_tick_spawn(entity.get_entity().entity_id);
-        self.add_pending_riders(&entity);
+        self.add_pending_riders(&entity, None);
     }
 
     /// Records the sequential order of an entity spawned while an entity ticks.
@@ -4580,40 +4580,77 @@ impl World {
         });
     }
 
+    fn is_live_mount_endpoint(&self, entity: &dyn EntityBase) -> bool {
+        let base = entity.get_entity();
+        base.is_alive()
+            && !base.removed.load(Ordering::Acquire)
+            && self
+                .get_entity_by_id(base.entity_id)
+                .is_some_and(|registered| registered.get_entity().entity_uuid == base.entity_uuid)
+    }
+
+    fn mount_pending_companion(
+        &self,
+        host: &Arc<dyn EntityBase>,
+        rider: Arc<dyn EntityBase>,
+    ) -> bool {
+        self.is_live_mount_endpoint(host.as_ref())
+            && self.is_live_mount_endpoint(rider.as_ref())
+            && host.get_entity().add_passenger(host.clone(), rider)
+    }
+
+    fn insert_pending_companion(
+        &self,
+        entity: &Arc<dyn EntityBase>,
+        admit_world: Option<&Arc<Self>>,
+    ) -> bool {
+        admit_world.map_or_else(
+            || {
+                entity.init_data_tracker();
+                self.add_entity_silent(entity.clone())
+            },
+            |world| world.spawn_entity(entity.clone()),
+        )
+    }
+
     /// Adds the riders a mob queued while being finalized (vanilla `addFreshEntityWithPassengers`).
-    fn add_pending_riders(&self, vehicle: &Arc<dyn EntityBase>) {
+    fn add_pending_riders(&self, vehicle: &Arc<dyn EntityBase>, admit_world: Option<&Arc<Self>>) {
         let Some(mob) = vehicle.get_mob() else {
             return;
         };
-        if let Some(own_vehicle) = mob.get_mob_entity().take_pending_vehicle() {
+        if let Some(pending) = mob.get_mob_entity().take_pending_vehicle() {
+            let own_vehicle = pending.entity;
             // Taken first so this mob mounts before the vehicle's other riders.
             let riders = own_vehicle
                 .get_mob()
                 .map(|vehicle| vehicle.get_mob_entity().take_pending_riders())
                 .unwrap_or_default();
-            // A jockey can mount a mob that is already in the world.
-            if self
-                .get_entity_by_id(own_vehicle.get_entity().entity_id)
-                .is_none()
-            {
-                own_vehicle.init_data_tracker();
-                self.add_entity_silent(own_vehicle.clone());
-            }
-            own_vehicle
-                .get_entity()
-                .add_passenger(own_vehicle.clone(), vehicle.clone());
-            for rider in riders {
-                rider.init_data_tracker();
-                self.add_entity_silent(rider.clone());
-                own_vehicle
-                    .get_entity()
-                    .add_passenger(own_vehicle.clone(), rider);
+            let ready = if pending.is_existing {
+                let base = own_vehicle.get_entity();
+                self.is_live_mount_endpoint(own_vehicle.as_ref())
+                    && !base.has_passengers()
+                    && !base.has_vehicle()
+            } else {
+                self.insert_pending_companion(&own_vehicle, admit_world)
+            };
+            if ready {
+                if self.mount_pending_companion(&own_vehicle, vehicle.clone()) {
+                    crate::entity::mob::zombie::mark_chicken_jockey(
+                        own_vehicle.as_ref(),
+                        vehicle.as_ref(),
+                    );
+                }
+                for rider in riders {
+                    if self.insert_pending_companion(&rider, admit_world) {
+                        self.mount_pending_companion(&own_vehicle, rider);
+                    }
+                }
             }
         }
         for rider in mob.get_mob_entity().take_pending_riders() {
-            rider.init_data_tracker();
-            self.add_entity_silent(rider.clone());
-            vehicle.get_entity().add_passenger(vehicle.clone(), rider);
+            if self.insert_pending_companion(&rider, admit_world) {
+                self.mount_pending_companion(vehicle, rider);
+            }
         }
     }
 
@@ -4644,7 +4681,7 @@ impl World {
         }
 
         entity.init_data_tracker();
-        self.add_entity_with(entity, before_spawn)
+        self.add_entity_with(entity, before_spawn, Some(self))
     }
 
     /// Fires [`CreatureSpawnEvent`], then spawns the entity; `false` if either event is cancelled.
@@ -4675,7 +4712,7 @@ impl World {
     }
 
     pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) -> bool {
-        self.add_entity_with(entity, || true)
+        self.add_entity_with(entity, || true, None)
     }
 
     #[expect(clippy::needless_pass_by_value)]
@@ -4683,6 +4720,7 @@ impl World {
         &self,
         entity: Arc<dyn EntityBase>,
         before_spawn: impl FnOnce() -> bool,
+        admit_world: Option<&Arc<Self>>,
     ) -> bool {
         let base_entity = entity.get_entity();
         if base_entity.removed.load(Ordering::Acquire) {
@@ -4725,7 +4763,7 @@ impl World {
         });
         drop(pending_guard);
         self.record_tick_spawn(base_entity.entity_id);
-        self.add_pending_riders(&entity);
+        self.add_pending_riders(&entity, admit_world);
         true
     }
 
