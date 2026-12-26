@@ -28,7 +28,7 @@ use pumpkin_data::dimension::Dimension;
 use pumpkin_data::{Block, BlockStateId, block_properties::has_random_ticks, fluid::Fluid};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::world_seed::Seed;
-use rustc_hash::{FxBuildHasher, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
@@ -98,6 +98,8 @@ pub struct Level {
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) io_lock: crate::chunk_system::IOLock,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
+    /// Plugin and `GameTest` force leases, separate from persistent `/forceload` chunks.
+    temporary_forced_chunks: Mutex<FxHashMap<Vector2<i32>, usize>>,
     pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
     /// How many scheduled tick dispatches are running. Collecting a tick takes it out of its
     /// chunk, so no chunk may unload until the tick ran. Vanilla unloads only between ticks.
@@ -212,13 +214,14 @@ impl Drop for UnloadHold<'_> {
 
 /// The unload checks, locked so the scheduler can unpublish a chunk before any of them change.
 pub(crate) struct UnloadGate<'a> {
+    tickets: MutexGuard<'a, FxHashMap<Vector2<i32>, usize>>,
     veins: std::sync::MutexGuard<'a, FxHashSet<Vector2<i32>>>,
     tick_dispatches: std::sync::MutexGuard<'a, usize>,
 }
 
 impl UnloadGate<'_> {
     pub(crate) fn defers(&self, pos: Vector2<i32>) -> bool {
-        *self.tick_dispatches > 0 || self.veins.contains(&pos)
+        *self.tick_dispatches > 0 || self.veins.contains(&pos) || self.tickets.contains_key(&pos)
     }
 }
 
@@ -453,6 +456,7 @@ impl Level {
             loaded_chunks: Arc::default(),
             io_lock: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
+            temporary_forced_chunks: Mutex::default(),
             finishing_veins: Mutex::default(),
             tick_dispatches: Mutex::default(),
             loaded_entity_chunks: Arc::default(),
@@ -1481,6 +1485,67 @@ impl Level {
         *self.lock_tick_dispatches() > 0
     }
 
+    pub fn collect_temporary_forced_chunks(&self, chunks: &mut FxHashSet<Vector2<i32>>) {
+        chunks.extend(self.temporary_forced_chunks().keys().copied());
+    }
+
+    pub fn has_chunk_ticket(&self, pos: Vector2<i32>) -> bool {
+        self.temporary_forced_chunks().contains_key(&pos)
+    }
+
+    fn temporary_forced_chunks(&self) -> MutexGuard<'_, FxHashMap<Vector2<i32>, usize>> {
+        self.temporary_forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Retains a chunk until the matching release without changing saved force loads.
+    /// Returns whether this is the first owner, or None if a loaded-only request failed.
+    pub fn acquire_chunk_ticket(&self, chunk: Vector2<i32>, loaded_only: bool) -> Option<bool> {
+        let mut leases = self.temporary_forced_chunks();
+        // The scheduler holds this same lock until unpublication completes.
+        if loaded_only && !self.is_chunk_loaded(&chunk) {
+            return None;
+        }
+        if let Some(users) = leases.get_mut(&chunk) {
+            *users = users.saturating_add(1);
+            return Some(false);
+        }
+        let mut chunk_loading = self
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        chunk_loading.add_force_ticket(chunk);
+        chunk_loading.send_change();
+        drop(chunk_loading);
+        leases.insert(chunk, 1);
+        Some(true)
+    }
+
+    /// Returns whether this was the last temporary owner.
+    pub fn release_chunk_ticket(&self, chunk: Vector2<i32>) -> bool {
+        let mut leases = self.temporary_forced_chunks();
+        match leases.get_mut(&chunk) {
+            Some(users) if *users > 1 => {
+                *users -= 1;
+                return false;
+            }
+            Some(_) => {}
+            None => return false,
+        }
+        leases.remove(&chunk);
+
+        let mut chunk_loading = self
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        chunk_loading.remove_force_ticket(chunk);
+        chunk_loading.send_change();
+        drop(chunk_loading);
+
+        true
+    }
+
     /// Locks vein reservations before tick dispatches, the order every caller uses.
     pub(crate) fn unload_gate(&self) -> UnloadGate<'_> {
         UnloadGate {
@@ -1489,6 +1554,7 @@ impl Level {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
             tick_dispatches: self.lock_tick_dispatches(),
+            tickets: self.temporary_forced_chunks(),
         }
     }
 
@@ -1787,6 +1853,29 @@ mod tests {
     use pumpkin_config::world::LevelConfig;
     use pumpkin_nbt::compound::NbtCompound;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn loaded_tickets_defer_queued_unloads_until_last_release() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
+        let pos = Vector2::new(3, -2);
+        assert_eq!(level.acquire_chunk_ticket(pos, true), None);
+        level.insert_loaded_chunk(pos, ChunkData::empty_sync(pos.x, pos.y));
+        assert_eq!(level.acquire_chunk_ticket(pos, true), Some(true));
+        assert_eq!(level.acquire_chunk_ticket(pos, false), Some(false));
+        assert!(!level.release_chunk_ticket(pos));
+        assert!(level.unload_gate().defers(pos));
+        assert!(!level.unload_gate().defers(Vector2::new(3, -1)));
+        assert!(level.release_chunk_ticket(pos));
+        assert!(!level.unload_gate().defers(pos));
+        level.shutdown().await;
+    }
 
     #[tokio::test]
     async fn unload_hold_defers_every_unload_until_dropped() {

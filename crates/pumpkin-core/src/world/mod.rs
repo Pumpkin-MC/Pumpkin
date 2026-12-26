@@ -431,8 +431,6 @@ pub struct World {
     pending_forced_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pending_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
-    /// `GameTest` force leases, separate from persistent `/forceload` chunks.
-    pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
     /// Mode changes temporarily replace the block entity, so the edit lock must outlive it.
     pub(crate) command_block_edit_lock: std::sync::Mutex<()>,
     /// Block entities indexed by chunk, so ticking only visits the currently
@@ -633,7 +631,6 @@ impl World {
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             pending_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             forced_chunks: std::sync::Mutex::new(forced_chunks),
-            game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
             server,
             command_block_edit_lock: std::sync::Mutex::new(()),
             block_entities: DashMap::default(),
@@ -931,13 +928,8 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         self.collect_portal_chunks(&mut forced_chunks);
-        forced_chunks.extend(
-            self.game_test_forced_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .keys()
-                .copied(),
-        );
+        self.level
+            .collect_temporary_forced_chunks(&mut forced_chunks);
         if let Some(fight) = &self.dragon_fight {
             let fight = fight
                 .lock()
@@ -1082,11 +1074,7 @@ impl World {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .contains(&pos)
-                        || world
-                            .game_test_forced_chunks
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .contains_key(&pos)
+                        || world.level.has_chunk_ticket(pos)
                         || world.has_portal_ticket(pos)
                         || world.dragon_fight.as_ref().is_some_and(|fight| {
                             let fight = fight
@@ -2147,6 +2135,53 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = changes;
     }
 
+    fn send_water_layer(client: &BedrockClient, pos: BlockPos, state: BlockStateId) {
+        let packet = CUpdateBlock::with_layer(
+            pos,
+            BlockState::to_be_network_id(bedrock_water_state(state)),
+            1,
+        );
+        if let Ok(data) = client.serialize_packet(&packet) {
+            client.try_enqueue_packet(data);
+        }
+    }
+
+    pub fn send_block_preview(player: &Player, pos: BlockPos, state: BlockStateId) {
+        player.send_block_change(pos, state.as_u16());
+        if let ClientPlatform::Bedrock(client) = player.client.as_ref() {
+            Self::send_water_layer(client, pos, state);
+        }
+    }
+
+    /// Restore client-visible data after the block state has been sent to this player.
+    pub fn send_block_entity_to_player(&self, player: &Player, pos: BlockPos, state: BlockStateId) {
+        let block = state.to_block();
+        if !block.has_block_entity() {
+            return;
+        }
+        let entity = self
+            .get_block_entity(&pos)
+            .filter(|e| e.get_id() == u32::from(block.block_entity_type));
+        match player.client.as_ref() {
+            ClientPlatform::SimulatedPlayer(_) => {}
+            ClientPlatform::Java(_) => {
+                if let Some(packet) =
+                    entity.and_then(|e| Self::block_entity_update_packet(pos, e.as_ref()))
+                {
+                    player.try_send_client_packet(&packet);
+                }
+            }
+            ClientPlatform::Bedrock(client) => {
+                if let Some(data) = bedrock_chest_block_actor(state, pos)
+                    .or_else(|| entity?.bedrock_block_actor_data(state))
+                    && let Ok(packet) = client.serialize_packet(&CBlockActorData::new(pos, data))
+                {
+                    client.try_enqueue_packet(packet);
+                }
+            }
+        }
+    }
+
     fn send_block_changes(
         &self,
         players: &[Arc<Player>],
@@ -2224,14 +2259,7 @@ impl World {
                 for player in players.iter().filter(in_range) {
                     if let ClientPlatform::Bedrock(client) = player.client.as_ref() {
                         for (block_pos, block_state_id) in updates {
-                            let packet = CUpdateBlock::with_layer(
-                                *block_pos,
-                                BlockState::to_be_network_id(bedrock_water_state(*block_state_id)),
-                                1,
-                            );
-                            if let Ok(data) = client.serialize_packet(&packet) {
-                                client.try_enqueue_packet(data);
-                            }
+                            Self::send_water_layer(client, *block_pos, *block_state_id);
                         }
                     }
                 }
@@ -6577,17 +6605,109 @@ impl World {
         }
     }
 
-    pub fn add_block_entity(&self, block_entity: Arc<dyn BlockEntity>) {
+    fn bind_block_entity(&self, block_entity: &dyn BlockEntity) {
         if let Some(weak) = self.weak_self() {
             // Only live NBT applications resolve sign text. Pending chunk entities
             // load their text before receiving a level in vanilla.
-            if let Some(sign) = crate::block::entities::sign::SignEntityRef::from_block_entity(
-                block_entity.as_ref(),
-            ) {
+            if let Some(sign) =
+                crate::block::entities::sign::SignEntityRef::from_block_entity(block_entity)
+            {
                 sign.resolve_lines(&weak);
             }
             block_entity.set_world(weak);
         }
+    }
+
+    fn broadcast_added_block_entity(&self, block_entity: &dyn BlockEntity, state: BlockStateId) {
+        let block_pos = block_entity.get_position();
+        let chunk_pos = block_pos.chunk_position();
+        self.broadcast_block_entity_update(chunk_pos, block_pos, block_entity);
+
+        if let Some(data) = bedrock_chest_block_actor(state, block_pos)
+            .or_else(|| block_entity.bedrock_block_actor_data(state))
+        {
+            self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
+        }
+    }
+
+    /// Installs a prepared entity only while its original chunk and state are still present.
+    pub fn restore_block_entity_if_unchanged(
+        self: &Arc<Self>,
+        owner: &Weak<ChunkData>,
+        state: BlockStateId,
+        entity: &Arc<dyn BlockEntity>,
+        nbt: NbtCompound,
+    ) -> bool {
+        use pumpkin_world::chunk::CHUNK_WIDTH;
+
+        let pos = entity.get_position();
+        let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
+        let Some(owner) = owner.upgrade() else {
+            return false;
+        };
+        if u32::from(state.to_block().block_entity_type) != entity.get_id() {
+            return false;
+        }
+        self.bind_block_entity(entity.as_ref());
+        let Some(chunk) = self.level.loaded_chunks.get(&chunk_pos) else {
+            return false;
+        };
+        if !Arc::ptr_eq(&owner, chunk.value()) {
+            return false;
+        }
+        let Ok(y) = usize::try_from(relative.y - chunk.section.min_y) else {
+            return false;
+        };
+        // Match write_block_state_checked's lock order through the whole replacement.
+        let installed = chunk.section.with_blocks(|sections| {
+            if sections.get(y / CHUNK_WIDTH).is_none_or(|section| {
+                section.get(relative.x as usize, y % CHUNK_WIDTH, relative.z as usize) != state
+            }) {
+                return false;
+            }
+            let mut pending = chunk
+                .pending_block_entities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut live = self.block_entities.entry(chunk_pos).or_default();
+            if live
+                .get(&pos)
+                .is_some_and(|current| current.resource_location() != entity.resource_location())
+            {
+                return false;
+            }
+            if let Some(data) = nbt
+                .get_compound("PumpkinCustomData")
+                .or_else(|| nbt.get_compound("BukkitValues"))
+            {
+                self.custom_block_entity_data.insert(pos, data.clone());
+            } else {
+                self.custom_block_entity_data.remove(&pos);
+            }
+            pending.insert(pos, nbt);
+            live.insert(pos, entity.clone());
+            self.track_ticking_block_entity(chunk_pos, pos, entity);
+            if MovingBlocks::is_moving_block(entity.as_ref()) {
+                self.moving_blocks.track(pos);
+            }
+            chunk
+                .block_entity_snapshot_revision
+                .fetch_add(1, Ordering::Release);
+            chunk.mark_dirty(true);
+            true
+        });
+        drop(chunk);
+        if installed {
+            self.pending_block_entity_migrations.push(chunk_pos);
+            self.close_container_screens_at(&pos);
+            self.broadcast_added_block_entity(entity.as_ref(), state);
+            self.update_neighbour_for_output_signal(&pos, state.to_block());
+        }
+        installed
+    }
+
+    pub fn add_block_entity(&self, block_entity: Arc<dyn BlockEntity>) {
+        self.bind_block_entity(block_entity.as_ref());
         let block_pos = block_entity.get_position();
         let chunk_pos = block_pos.chunk_position();
         let block_entity_nbt = block_entity.chunk_data_nbt();
@@ -6597,14 +6717,10 @@ impl World {
             block_entity_nbt.as_ref(),
         );
 
-        self.broadcast_block_entity_update(chunk_pos, block_pos, block_entity.as_ref());
-
-        let state = self.get_block_state(&block_pos);
-        if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
-            .or_else(|| block_entity.bedrock_block_actor_data(state.id))
-        {
-            self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
-        }
+        self.broadcast_added_block_entity(
+            block_entity.as_ref(),
+            self.get_block_state_id(&block_pos),
+        );
 
         // Track after the insert: the moving block tick drops tracked positions it can't find.
         let moving = MovingBlocks::is_moving_block(block_entity.as_ref());
@@ -6806,22 +6922,25 @@ impl World {
         block_pos: BlockPos,
         block_entity: &dyn BlockEntity,
     ) {
-        let Some(nbt) = block_entity.update_packet_nbt() else {
-            return;
-        };
+        if let Some(packet) = Self::block_entity_update_packet(block_pos, block_entity) {
+            self.broadcast_to_chunk(chunk_pos, &packet);
+        }
+    }
+
+    fn block_entity_update_packet(
+        block_pos: BlockPos,
+        block_entity: &dyn BlockEntity,
+    ) -> Option<CBlockEntityData> {
+        let nbt = block_entity.update_packet_nbt()?;
         match pumpkin_nbt::Nbt::from(nbt).try_write_unnamed() {
-            Ok(bytes) => {
-                self.broadcast_to_chunk(
-                    chunk_pos,
-                    &CBlockEntityData::new(
-                        block_pos,
-                        VarInt(block_entity.get_id() as i32),
-                        bytes.as_ref().into(),
-                    ),
-                );
-            }
+            Ok(bytes) => Some(CBlockEntityData::new(
+                block_pos,
+                VarInt(block_entity.get_id() as i32),
+                bytes.as_ref().into(),
+            )),
             Err(error) => {
                 error!("Failed to serialize block entity update at {block_pos:?}: {error}");
+                None
             }
         }
     }

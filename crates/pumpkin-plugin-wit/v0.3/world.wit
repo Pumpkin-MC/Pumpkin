@@ -338,6 +338,40 @@ interface %world {
         changes: list<block-change>,
     }
 
+    /// A state replacement guarded by the state observed at capture time.
+    @since(version = 0.3.0)
+    record conditional-block-change {
+        index: u32,
+        expected: u16,
+        state: u16,
+    }
+
+    /// Sparse conditional writes using the bounds and index order of a block region.
+    @since(version = 0.3.0)
+    record conditional-block-diff {
+        min: block-pos,
+        max: block-pos,
+        changes: list<conditional-block-change>,
+    }
+
+    /// Each requested index is counted once or listed in one of the two failure lists.
+    @since(version = 0.3.0)
+    record block-batch-result {
+        changed: u32,
+        unchanged: u32,
+        /// Region indices whose current state differed from the expected state.
+        conflicts: list<u32>,
+        /// Region indices whose chunks were unavailable at write time.
+        unavailable: list<u32>,
+    }
+
+    /// Unnamed Java NBT for one block entity at a region-relative index.
+    @since(version = 0.3.0)
+    record block-entity-nbt {
+        index: u32,
+        nbt: list<u8>,
+    }
+
     /// Controls how a chunk generation stage is executed.
     @since(version = 0.2.1)
     enum phase-mode {
@@ -933,6 +967,27 @@ interface %world {
         /// Concurrent world changes may be reflected inconsistently across the region.
         @since(version = 0.3.0)
         get-region: async func(min: block-pos, max: block-pos) -> result<block-region, string>;
+        /// Validates the entire diff before applying up to 65,536 unique changes in input order.
+        /// Each state comparison and write is atomic. Conflicts skip only that index.
+        /// State comparisons do not detect changes to block entity data.
+        @since(version = 0.3.0)
+        apply-if-unchanged: async func(diff: conditional-block-diff, %flags: block-flags) -> result<block-batch-result, string>;
+        /// Keeps an already loaded chunk active until removal or plugin unload.
+        /// A plugin may hold 64 tickets across all worlds. Returns false for a duplicate.
+        @since(version = 0.3.0)
+        add-chunk-ticket: async func(x: s32, z: s32) -> result<bool, string>;
+        /// Releases this plugin's ticket without affecting other owners or persistent force loads.
+        @since(version = 0.3.0)
+        remove-chunk-ticket: async func(x: s32, z: s32) -> bool;
+        /// Reads up to 1,024 unique region indices in input order, omitting missing entities.
+        /// Unloaded chunks and payloads over 4 MiB fail the request.
+        @since(version = 0.3.0)
+        get-block-entities-nbt: async func(min: block-pos, max: block-pos, indices: list<u32>) -> result<list<block-entity-nbt>, string>;
+        /// Validates up to 1,024 unique entries and 4 MiB of NBT before restoring them in order.
+        /// Coordinates come from the region. Returns indices skipped during application if a
+        /// destination becomes unavailable or incompatible. Successful writes are retained.
+        @since(version = 0.3.0)
+        set-block-entities-nbt: async func(min: block-pos, max: block-pos, entries: list<block-entity-nbt>) -> result<list<u32>, string>;
     }
 
     resource chunk {

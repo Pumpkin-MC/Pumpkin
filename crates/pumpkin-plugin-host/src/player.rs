@@ -8,6 +8,7 @@ use crate::{
     status_effect::{StatusEffectInstance, StatusEffectType},
     uuid::Uuid,
     world::RayTraceBlockResult,
+    world_bulk::{self, BlockDiff, RegionBounds},
     world_living::EquipmentSlot,
 };
 use bytes::Bytes;
@@ -1761,6 +1762,43 @@ impl Player {
     /// Resets a temporary fake block change by resending the actual world block at that position.
     pub fn reset_block_change(&self, pos: BlockPos) {
         self.0.reset_block_change(pos.into());
+    }
+
+    /// Sends up to 65,536 temporary block states in watched chunks to this player only.
+    /// Real world updates and chunk resends can replace the preview.
+    #[api(blocking, since = "0.3.0")]
+    pub fn send_multi_block_change(&self, diff: BlockDiff) -> Result<(), String> {
+        let world = self.0.world();
+        let bounds = RegionBounds::new(&world, diff.min, diff.max)?;
+        let positions = bounds.positions(diff.changes.iter().map(|c| c.index))?;
+        let mut updates = positions
+            .into_iter()
+            .zip(diff.changes)
+            .map(|(pos, change)| Ok((pos, world_bulk::state_id(change.state)?)))
+            .collect::<Result<Vec<_>, String>>()?;
+        send_preview(&self.0, &world, &mut updates, false)
+    }
+
+    /// Restores the current world states at the selected region indices for this player.
+    /// An unloaded chunk fails the request before any updates are sent.
+    #[api(blocking, since = "0.3.0")]
+    pub fn reset_multi_block_change(
+        &self,
+        min: BlockPos,
+        max: BlockPos,
+        indices: Vec<u32>,
+    ) -> Result<(), String> {
+        let world = self.0.world();
+        let bounds = RegionBounds::new(&world, min, max)?;
+        let positions = bounds.positions(indices.into_iter())?;
+        let mut updates = Vec::with_capacity(positions.len());
+        for pos in positions {
+            let state = world
+                .get_block_state_id_if_loaded(&pos)
+                .ok_or("Chunk unloaded")?;
+            updates.push((pos, state));
+        }
+        send_preview(&self.0, &world, &mut updates, true)
     }
 
     /// Sends a hurt / damage-tilt animation to the player's client (causes screen shake in the given yaw direction).
@@ -3796,4 +3834,43 @@ pub fn get_world_players(world_ref: World) -> Vec<Player> {
         .cloned()
         .map(Player)
         .collect()
+}
+
+fn send_preview(
+    player: &CorePlayer,
+    world: &Arc<CoreWorld>,
+    updates: &mut [(InternalBlockPos, pumpkin_data::BlockStateId)],
+    restore_entities: bool,
+) -> Result<(), String> {
+    use pumpkin_protocol::java::client::play::CMultiBlockUpdate;
+    use pumpkin_util::math::position::chunk_section_from_pos;
+
+    if player.client.closed() || !Arc::ptr_eq(world, &player.world()) {
+        return Err("Player disconnected or changed worlds".to_string());
+    }
+    let watched = player.watched_section.load();
+    let key = |(pos, _): &(InternalBlockPos, pumpkin_data::BlockStateId)| {
+        let section = chunk_section_from_pos(pos);
+        (section.x, section.z, section.y)
+    };
+    updates.sort_unstable_by_key(key);
+    for section in updates.chunk_by(|a, b| key(a) == key(b)) {
+        let (x, z, _) = key(&section[0]);
+        if !watched.is_within_distance(x, z) {
+            continue;
+        }
+        if section.len() > 1 && matches!(player.client.as_ref(), ClientPlatform::Java(_)) {
+            player.try_send_client_packet(&CMultiBlockUpdate::new(section));
+        } else {
+            for (pos, state) in section {
+                CoreWorld::send_block_preview(player, *pos, *state);
+            }
+        }
+        if restore_entities {
+            for (pos, state) in section {
+                world.send_block_entity_to_player(player, *pos, *state);
+            }
+        }
+    }
+    Ok(())
 }

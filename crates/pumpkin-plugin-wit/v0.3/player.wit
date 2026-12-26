@@ -19,6 +19,7 @@ interface player {
     use status-effect.{status-effect-instance};
     use status-effect.{status-effect-type};
     use uuid.{uuid};
+    use %world.{block-diff};
     use %world.{equipment-slot};
     use %world.{ray-trace-block-result};
     use %world.{ray-trace-entity-result};
@@ -1129,6 +1130,14 @@ interface player {
         send-block-change: func(pos: block-pos, block-id: u16);
         /// Resets a temporary fake block change by resending the actual world block at that position.
         reset-block-change: func(pos: block-pos);
+        /// Sends up to 65,536 temporary block states in watched chunks to this player only.
+        /// Real world updates and chunk resends can replace the preview.
+        @since(version = 0.3.0)
+        send-multi-block-change: async func(diff: block-diff) -> result<_, string>;
+        /// Restores the current world states at the selected region indices for this player.
+        /// An unloaded chunk fails the request before any updates are sent.
+        @since(version = 0.3.0)
+        reset-multi-block-change: async func(min: block-pos, max: block-pos, indices: list<u32>) -> result<_, string>;
         /// Sends a hurt / damage-tilt animation to the player's client (causes screen shake in the given yaw direction).
         send-hurt-animation: func(yaw: f32);
         /// Sends a visual block break stage (0.0 to 1.0) to this player's client.

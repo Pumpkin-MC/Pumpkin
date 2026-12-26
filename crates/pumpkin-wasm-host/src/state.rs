@@ -11,12 +11,14 @@ use wasmtime_wasi_http::{
 
 use crate::plugin::WasmPlugin;
 use pumpkin_core::server::Server;
+use pumpkin_plugin_host::world_bulk::ChunkTickets;
 
 pub use pumpkin_plugin_host::scoreboard::ScoreboardProvider;
 
 pub use pumpkin_plugin_host::inventory::InventoryProvider;
 
 pub struct PluginHostState {
+    pub(crate) chunk_tickets: Arc<ChunkTickets>,
     pub wasi_ctx: WasiCtx,
     pub wasi_http_ctx: WasiHttpCtx,
     pub wasi_http_hooks: PluginHttpHooks,
@@ -51,6 +53,7 @@ impl PluginHostState {
             wasi_http_ctx: WasiHttpCtx::new(),
             wasi_http_hooks: PluginHttpHooks::new(),
             resource_table,
+            chunk_tickets: Arc::default(),
             limits: wasmtime::StoreLimitsBuilder::new().build(),
             plugin: None,
             server: None,
@@ -110,6 +113,7 @@ impl PluginHostState {
 
     pub(crate) fn api_context(&self) -> pumpkin_plugin_host::HostContext<'_> {
         pumpkin_plugin_host::HostContext {
+            chunk_tickets: &self.chunk_tickets,
             server: self.server.as_ref(),
             name: self.name.as_deref(),
             plugin_context: None,
@@ -136,6 +140,7 @@ impl PluginHostState {
 
     pub(crate) fn api_snapshot(&self) -> ApiSnapshot {
         ApiSnapshot {
+            chunk_tickets: self.chunk_tickets.clone(),
             server: self.server.clone(),
             name: self.name.clone(),
             plugin_context: None,
@@ -162,6 +167,7 @@ impl PluginHostState {
 }
 
 pub(crate) struct ApiSnapshot {
+    chunk_tickets: Arc<ChunkTickets>,
     server: Option<Arc<Server>>,
     name: Option<String>,
     plugin_context: Option<Weak<pumpkin_core::plugin::Context>>,
@@ -176,6 +182,7 @@ pub(crate) struct ApiSnapshot {
 impl ApiSnapshot {
     pub(crate) fn context(&self) -> pumpkin_plugin_host::HostContext<'_> {
         pumpkin_plugin_host::HostContext {
+            chunk_tickets: &self.chunk_tickets,
             server: self.server.as_ref(),
             name: self.name.as_deref(),
             plugin_context: self.plugin_context.as_ref(),
