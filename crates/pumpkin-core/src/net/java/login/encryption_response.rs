@@ -1,7 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use pumpkin_util::version::JavaMinecraftVersion;
-use tracing::warn;
 
 impl PendingConnection {
     /// Checks the client's decrypted verify token against the one sent with the request.
@@ -61,6 +60,11 @@ impl PendingConnection {
         ))
     }
 
+    /// Whether the client switches encryption on after `CApplyOptions` instead of right away.
+    fn confirms_options(&self) -> bool {
+        self.version.load() >= JavaMinecraftVersion::V_26_4
+    }
+
     pub async fn handle_encryption_response(
         &mut self,
         server: &Arc<Server>,
@@ -102,8 +106,9 @@ impl PendingConnection {
             }
         };
 
-        let confirms_options = self.version.load() >= JavaMinecraftVersion::V_26_4;
-        if !confirms_options && let Err(error) = self.set_encryption(&stream_keys).await {
+        if !self.confirms_options()
+            && let Err(error) = self.set_encryption(&stream_keys).await
+        {
             self.kick(TextComponent::text(error.to_string())).await;
             return Some(PacketHandlerResult::Stop);
         }
@@ -111,16 +116,16 @@ impl PendingConnection {
         if server.advanced_config.networking.java.online_mode {
             match self.authenticate(server, &server_hash, &profile_name).await {
                 Ok(new_profile) => self.gameprofile = Some(new_profile),
+                Err(AuthError::UnverifiedUsername) => {
+                    return self
+                        .handle_authentication_failed(server, stream_keys, server_hash, None)
+                        .await;
+                }
                 Err(error) => {
                     self.kick(match error {
                         AuthError::FailedResponse => TextComponent::translate_cross(
                             translation::java::MULTIPLAYER_DISCONNECT_AUTHSERVERS_DOWN,
                             translation::bedrock::DISCONNECT_LOGINFAILEDINFO_SERVERSUNAVAILABLE,
-                            [],
-                        ),
-                        AuthError::UnverifiedUsername => TextComponent::translate_cross(
-                            translation::java::MULTIPLAYER_DISCONNECT_UNVERIFIED_USERNAME,
-                            translation::bedrock::DISCONNECT_LOGINFAILEDINFO_INVALIDSESSION,
                             [],
                         ),
                         e => TextComponent::text(e.to_string()),
@@ -131,7 +136,16 @@ impl PendingConnection {
             }
         }
 
-        if !confirms_options {
+        self.finish_authentication(server, stream_keys).await
+    }
+
+    /// Continues with the authenticated profile in `gameprofile`.
+    pub(super) async fn finish_authentication(
+        &mut self,
+        server: &Arc<Server>,
+        stream_keys: StreamKeys,
+    ) -> Option<PacketHandlerResult> {
+        if !self.confirms_options() {
             return self.finish_encrypted_login(server).await;
         }
         self.pending_stream_keys = Some(stream_keys);

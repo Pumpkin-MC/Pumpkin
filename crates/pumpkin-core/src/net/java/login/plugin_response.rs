@@ -8,6 +8,11 @@ impl PendingConnection {
         plugin_response: SLoginPluginResponse,
     ) -> Option<PacketHandlerResult> {
         debug!("Handling plugin");
+        if let Some(pending) = self.pending_plugin_login.take() {
+            return self
+                .handle_login_query_answer(server, pending, plugin_response)
+                .await;
+        }
         let proxy_config = &server.advanced_config.networking.proxy;
         // The request side is gated on this too, so forwarding must not stay
         // reachable through an unsolicited response while proxy mode is off.

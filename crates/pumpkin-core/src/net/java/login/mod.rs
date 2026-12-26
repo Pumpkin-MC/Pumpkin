@@ -18,7 +18,7 @@ use pumpkin_protocol::{
 };
 use pumpkin_util::text::TextComponent;
 use std::sync::Arc;
-use tracing::debug;
+use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::{
@@ -36,6 +36,7 @@ use crate::{
     },
 };
 
+pub mod authentication_failed;
 pub mod cookie_response;
 pub mod encryption_response;
 pub mod known_packs;

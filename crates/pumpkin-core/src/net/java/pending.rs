@@ -13,7 +13,7 @@ use pumpkin_protocol::{
     codec::var_int::VarInt,
     java::{
         client::config::CConfigDisconnect,
-        client::login::CLoginDisconnect,
+        client::login::{CLoginDisconnect, CLoginPluginRequest},
         client::play::CPlayDisconnect,
         packet_decoder::TCPNetworkDecoder,
         packet_encoder::TCPNetworkEncoder,
@@ -61,6 +61,16 @@ const BRAND_CHANNEL_PREFIX: &str = "minecraft:brand";
 /// on every packet, so a slow but progressing login is never cut off.
 const HANDSHAKE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// A login a plugin decides on after the session server rejected it.
+pub struct PendingPluginLogin {
+    pub server_hash: String,
+    /// Not in `pending_stream_keys` until the plugin accepts, because
+    /// `SOptionsApplied` finishes the login once that is set.
+    pub stream_keys: StreamKeys,
+    pub message_id: i32,
+    pub channel: String,
+}
+
 pub struct PendingConnection {
     pub id: u64,
     pub address: SocketAddr,
@@ -78,6 +88,8 @@ pub struct PendingConnection {
     pub session_key_exchange: Option<SessionKeyExchange>,
     pub vine_challenge: Option<[u8; 16]>,
     pub velocity_message_id: Option<i32>,
+    /// A login a plugin took over, waiting for the answer to its query.
+    pub pending_plugin_login: Option<PendingPluginLogin>,
     /// Whether a login was started. Used to reject a second `SLoginStart`, which
     /// would otherwise replace an already authenticated profile.
     pub login_started: bool,
@@ -152,6 +164,7 @@ impl PendingConnection {
             session_key_exchange: None,
             vine_challenge: None,
             velocity_message_id: None,
+            pending_plugin_login: None,
             server,
         }
     }
@@ -263,30 +276,57 @@ impl PendingConnection {
         packet: &P,
         layout: JavaMinecraftVersion,
     ) {
+        self.send_and_find(packet, layout, |_| true).await;
+    }
+
+    /// Whether the client got `query`. `JavaConnectionPacketSentEvent` can cancel it, or replace it
+    /// with something the client does not answer.
+    pub(super) async fn send_login_query(&mut self, query: &CLoginPluginRequest<'_>) -> bool {
+        let id = CLoginPluginRequest::to_id(self.version.load());
+        self.send_and_find(query, CURRENT_MC_VERSION, |mut packet| {
+            packet.get_var_int().is_ok_and(|found| found.0 == id)
+                && packet.get_var_int().is_ok_and(|id| id == query.message_id)
+                && packet
+                    .get_str()
+                    .is_ok_and(|channel| &*channel == query.channel)
+        })
+        .await
+    }
+
+    /// Whether everything was written and one of the packets the client got `matches`.
+    async fn send_and_find<P: ClientPacket>(
+        &mut self,
+        packet: &P,
+        layout: JavaMinecraftVersion,
+        matches: impl Fn(&[u8]) -> bool,
+    ) -> bool {
         let mut packet_buf = Vec::new();
         if let Err(err) = JavaClient::write_packet_for_version(packet, layout, &mut packet_buf) {
             error!("Failed to write packet: {err:?}");
-            return;
+            return false;
         }
         let (payload, extras) = self.translate_outgoing(Bytes::from(packet_buf)).await;
+        let found = payload.iter().chain(&extras).any(|packet| matches(packet));
         if let Some(payload) = payload
             && let Err(err) = self.network_writer.write_packet(payload).await
         {
             warn!("Failed to send packet to client {}: {}", self.id, err);
             self.close();
-            return;
+            return false;
         }
         for extra in extras {
             if let Err(err) = self.network_writer.write_packet(extra).await {
                 warn!("Failed to send extra packet to client {}: {}", self.id, err);
                 self.close();
-                return;
+                return false;
             }
         }
         if let Err(err) = self.network_writer.flush().await {
             warn!("Failed to flush packet for client {}: {}", self.id, err);
             self.close();
+            return false;
         }
+        found
     }
 
     fn frame_raw_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {

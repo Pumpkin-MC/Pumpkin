@@ -392,9 +392,12 @@ impl Scanner<'_> {
 fn dispatch_argument(call: &syn::ExprMethodCall) -> Option<&Expr> {
     match call.method.to_string().as_str() {
         "fire_with_update" => call.args.get(1),
-        "fire" | "fire_blocking" | "plugin_event" | "cancelled_by_plugin" | "fire_block_event" => {
-            call.args.last()
-        }
+        "fire"
+        | "try_fire"
+        | "fire_blocking"
+        | "plugin_event"
+        | "cancelled_by_plugin"
+        | "fire_block_event" => call.args.last(),
         _ => None,
     }
 }
