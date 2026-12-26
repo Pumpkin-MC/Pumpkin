@@ -1,5 +1,6 @@
 @since(version = 0.1.0)
 interface event {
+    use attributes.{attribute, modifier-operation};
     use bedrock-packets.{clientbound-packet as bedrock-clientbound-packet, serverbound-packet as bedrock-serverbound-packet};
     use common.{block-pos, click-type, game-mode, hand, position};
     use damage-types.{damage-type};
@@ -108,6 +109,49 @@ interface event {
         consumable-effect,
         dismount,
         exit-bed,
+        unknown,
+    }
+
+    /// What changes on an attribute.
+    enum attribute-action {
+        /// The base value changes.
+        set-base,
+        /// A modifier is added, or replaces one with the same id.
+        add-modifier,
+        /// A modifier is taken away.
+        remove-modifier,
+    }
+
+    /// An item the entity wears or holds.
+    enum attribute-item-cause {
+        /// An item put on or taken off.
+        equipment,
+        /// An enchantment, e.g. efficiency on the held tool.
+        enchantment,
+    }
+
+    /// The mob's own stats or behaviour.
+    enum attribute-mob-cause {
+        /// Behaviour, e.g. an angry enderman or a drinking witch.
+        behavior,
+        /// A foal inheriting its parents' stats.
+        breed,
+        /// Random stats or bonuses rolled when a mob spawns.
+        spawn,
+    }
+
+    /// Why an attribute changes, grouped by where it comes from.
+    variant attribute-cause {
+        item(attribute-item-cause),
+        mob(attribute-mob-cause),
+        command,
+        /// A status effect starting or ending.
+        effect,
+        plugin,
+        /// Starting or stopping to sprint.
+        sprint,
+        /// Freezing in powder snow.
+        freeze,
         unknown,
     }
 
@@ -3068,6 +3112,30 @@ interface event {
         cancelled: bool
     }
 
+    /// Fired before an attribute's base value or one of its modifiers changes.
+    ///
+    /// Cancelling keeps the attribute as it is. `value` is the new base value, or the
+    /// modifier's amount; it may be changed for `SetBase` and `AddModifier`.
+    ///
+    /// A Wasm plugin is usually not asked about changes its own calls make, as the call waits for
+    /// the event.
+    record entity-attribute-change-event {
+        /// The ID of the entity.
+        entity-id: s32,
+        attribute: attribute,
+        action: attribute-action,
+        cause: attribute-cause,
+        /// The new base value, or the modifier's amount.
+        value: f64,
+        /// The modifier's id, for modifier actions.
+        modifier-id: option<string>,
+        /// The modifier's operation, for modifier actions.
+        operation: option<modifier-operation>,
+        /// The base value before, or the amount of the modifier being replaced or removed.
+        old-value: option<f64>,
+        cancelled: bool
+    }
+
     enum event-type {
         player-join,
         player-leave,
@@ -3354,6 +3422,7 @@ interface event {
         raid-stop,
         raid-trigger,
         lightning-strike,
+        entity-attribute-change,
     }
 
     resource event {
@@ -4214,5 +4283,8 @@ interface event {
 
         get-lightning-strike: func() -> result<lightning-strike-event>;
         set-lightning-strike: func(data: lightning-strike-event) -> result;
+
+        get-entity-attribute-change: func() -> result<entity-attribute-change-event>;
+        set-entity-attribute-change: func(data: entity-attribute-change-event) -> result;
     }
 }

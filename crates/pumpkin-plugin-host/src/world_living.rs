@@ -23,8 +23,8 @@ pub type TextComponent = pumpkin_util::text::TextComponent;
 
 #[api(import = "attributes")]
 pub type Attribute = crate::item_stack::Attribute;
-#[api(structural, import = "attributes")]
-pub type ModifierOperation = crate::attribute_modifier::ModifierOperation;
+#[api(import = "attributes")]
+pub type ModifierOperation = pumpkin_core::entity::attributes::ModifierOperation;
 #[api(structural, import = "attributes")]
 pub type AttributeModifier = crate::attribute_modifier::AttributeModifier;
 #[api(import = "damage-types")]

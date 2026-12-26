@@ -286,5 +286,6 @@
   "raid-spawn-wave",
   "raid-stop",
   "raid-trigger",
-  "lightning-strike"
+  "lightning-strike",
+  "entity-attribute-change"
 ]

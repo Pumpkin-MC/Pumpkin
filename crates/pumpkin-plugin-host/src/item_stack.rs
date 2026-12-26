@@ -466,7 +466,7 @@ impl ItemStack {
                     modifier: AttributeModifier {
                         id: m.id.to_string(),
                         amount: m.amount,
-                        operation: m.operation.into(),
+                        operation: m.operation,
                     },
                     slot: m.slot.clone(),
                 });
@@ -480,7 +480,7 @@ impl ItemStack {
         let mut stack = self.0.lock().await;
         let attr = modifier.attribute;
         let slot = modifier.slot;
-        let op = modifier.modifier.operation.into();
+        let op = modifier.modifier.operation;
         let mod_id = modifier.modifier.id;
 
         let mut current_mods = stack

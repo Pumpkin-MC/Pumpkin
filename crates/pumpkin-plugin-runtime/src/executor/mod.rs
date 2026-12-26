@@ -40,6 +40,19 @@ pub use self::{
 
 const STORE_QUEUE_CAPACITY: usize = 64;
 
+/// A guest call into a Store whose driver an import of the same chain blocks, see
+/// [`crate::BlockedStore`]: the call could never start.
+#[derive(Clone, Copy, Debug)]
+pub struct StoreBlockedError;
+
+impl std::fmt::Display for StoreBlockedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Wasm plugin store is blocked by the import that waits for this call")
+    }
+}
+
+impl std::error::Error for StoreBlockedError {}
+
 struct StoreShared<T, P> {
     sender: mpsc::Sender<StoreMessage<T>>,
     accessor_sender: mpsc::UnboundedSender<Box<dyn AccessorJob<T>>>,
@@ -240,6 +253,9 @@ where
             return Err(wasmtime::Error::msg(format!(
                 "Wasm plugin store failed during a guest call: {message}"
             )));
+        }
+        if self.shared.reentry.waits_for_current_chain() {
+            return Err(StoreBlockedError.into());
         }
         // The writer waits only as long as this call is awaited, not as long as its guest tasks.
         let writer_callback = packet_writer.map(WriterCallback::wait);

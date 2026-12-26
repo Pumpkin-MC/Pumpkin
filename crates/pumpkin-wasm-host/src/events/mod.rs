@@ -13,6 +13,7 @@ use pumpkin_core::{
     plugin::{BoxFuture, DynEventHandler, EventPriority, Payload, QueuedEvent},
     server::Server,
 };
+use pumpkin_plugin_runtime::{BlockedStore, StoreBlockedError};
 
 pub mod cleanup;
 pub mod dialog;
@@ -346,6 +347,10 @@ impl DynEventHandler for WasmPluginEventHandler {
             let handler_id = self.handler_id;
             let plugin = Arc::clone(&self.plugin);
             let packet_writer = pumpkin_core::net::bedrock::current_packet_writer();
+            // Fired by an import of a plugin, whose Store cannot run the handler meanwhile.
+            let _blocked = pumpkin_core::plugin::in_blocking_dispatch()
+                .then(BlockedStore::current)
+                .flatten();
             let result = self
                 .plugin
                 .store
@@ -373,7 +378,11 @@ impl DynEventHandler for WasmPluginEventHandler {
                 })
                 .await;
             if let Err(error) = result {
-                tracing::error!(handler_id, %error, "Wasm event dispatch failed");
+                if error.is::<StoreBlockedError>() {
+                    tracing::debug!(handler_id, "Skipped a Wasm event handler: {error}");
+                } else {
+                    tracing::error!(handler_id, %error, "Wasm event dispatch failed");
+                }
             }
         })
     }
