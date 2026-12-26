@@ -1144,6 +1144,11 @@ interface player {
         open-sign-editor: func(pos: block-pos, is-front-text: bool);
         /// Broadcasts an arm-swing animation for this player's specified hand.
         swing-hand: async func(hand: hand);
+        /// Uses the item in `hand` on `target`, as a right click on it would, without checking
+        /// reach. `at` is the clicked point relative to the target's position.
+        /// Spectators can't use items.
+        @since(version = 0.3.0)
+        use-on-entity: async func(target: borrow<entity>, hand: hand, at: option<position>);
         /// Sets the player's velocity / motion vector.
         set-velocity: func(velocity: position);
         /// Applies directional knockback impulse to the player.
