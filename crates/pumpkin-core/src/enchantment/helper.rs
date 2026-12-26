@@ -706,6 +706,8 @@ impl EnchantmentHelper {
         for (slot, stack) in Self::equipped_stacks(living, caller.get_player()) {
             Self::run_location_changed_effects_in_slot(caller, living, &slot, &stack);
         }
+        // Asks again about modifiers a plugin kept when their item came off.
+        Self::stop_unequipped_location_effects(caller, living, false);
     }
 
     pub fn run_location_changed_effects_in_slot(
@@ -765,6 +767,16 @@ impl EnchantmentHelper {
     }
 
     pub fn stop_stale_location_effects(caller: &dyn EntityBase, living: &LivingEntity) {
+        // A modifier a plugin kept waits for the next equipment or block change.
+        Self::stop_unequipped_location_effects(caller, living, true);
+    }
+
+    /// Stops the running effects, or those a plugin kept, whose item is no longer equipped.
+    fn stop_unequipped_location_effects(
+        caller: &dyn EntityBase,
+        living: &LivingEntity,
+        running: bool,
+    ) {
         let mut active_slots: Vec<EquipmentSlot> = Vec::new();
         {
             let active = living
@@ -774,17 +786,16 @@ impl EnchantmentHelper {
             if active.is_empty() {
                 return;
             }
-            for key in active.keys() {
-                if !active_slots.contains(&key.0) {
+            for (key, effect) in active.iter() {
+                if effect.active == running && !active_slots.contains(&key.0) {
                     active_slots.push(key.0.clone());
                 }
             }
         }
         for slot in active_slots {
             let stack = Self::equipped_stack(living, caller.get_player(), &slot);
-            // A modifier a plugin kept waits for the next equipment or block change.
             Self::stop_location_effects(living, &slot, |_, effect| {
-                effect.active && stack.get_enchantment_level(effect.enchantment) == 0
+                effect.active == running && stack.get_enchantment_level(effect.enchantment) == 0
             });
         }
     }
@@ -865,7 +876,7 @@ impl EnchantmentHelper {
         let Some(conditional) = effect.enchantment.effects.location_changed.get(key.2) else {
             return;
         };
-        if !Self::deactivate_location_effect(&conditional.effect, living, &key.0) {
+        if !Self::deactivate_location_effect(&conditional.effect, living, &key) {
             // One a listener started again meanwhile owns the modifier now.
             living
                 .active_location_effects
@@ -1031,16 +1042,28 @@ impl EnchantmentHelper {
     fn deactivate_location_effect(
         effect: &EnchantmentEntityEffect,
         living: &LivingEntity,
-        slot: &EquipmentSlot,
+        key: &ActiveLocationEffectKey,
     ) -> bool {
         match effect {
             EnchantmentEntityEffect::Attribute { id, attribute, .. } => {
-                let modifier_id = format!("{id}/{}", slot.to_name());
-                living.remove_attribute_modifier(
-                    attribute,
-                    &modifier_id,
-                    AttributeCause::Item(AttributeItemCause::Enchantment),
-                );
+                let modifier_id = format!("{id}/{}", key.0.to_name());
+                let cause = AttributeCause::Item(AttributeItemCause::Enchantment);
+                let Some(approval) =
+                    living.approve_modifier_removal(attribute, &modifier_id, cause)
+                else {
+                    return false;
+                };
+                // One a listener started again meanwhile owns the modifier now, even an
+                // equal one.
+                let active = living
+                    .active_location_effects
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if active.get(key).is_some_and(|effect| effect.active) {
+                    return true;
+                }
+                living.remove_approved_modifier(attribute, &modifier_id, &approval);
+                drop(active);
                 living
                     .get_attribute_modifier(attribute, &modifier_id)
                     .is_none()
@@ -1048,7 +1071,7 @@ impl EnchantmentHelper {
             EnchantmentEntityEffect::AllOf(effects) => {
                 let mut ended = true;
                 for effect in *effects {
-                    ended &= Self::deactivate_location_effect(effect, living, slot);
+                    ended &= Self::deactivate_location_effect(effect, living, key);
                 }
                 ended
             }
@@ -1293,6 +1316,40 @@ mod location_effect_tests {
         assert!(speed(&living).is_some());
         // The tick only looks for running effects, so it does not ask over and over.
         EnchantmentHelper::stop_stale_location_effects(living.as_ref(), &living);
+        assert!(speed(&living).is_some());
+        stop(&living);
+        assert_eq!(speed(&living), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_modifier_a_plugin_keeps_goes_with_the_next_block_after_unequipping() {
+        let server = TestServer::new();
+        let living = player(&server);
+        start(&living, 3);
+        let asked = AtomicU64::new(0);
+        listen(&server, move |event| {
+            event.cancelled = asked.fetch_add(1, Ordering::Relaxed) == 0;
+        });
+        stop(&living);
+        assert!(speed(&living).is_some());
+        EnchantmentHelper::run_location_changed_effects(living.as_ref());
+        assert_eq!(speed(&living), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_effect_a_listener_restarts_while_it_ends_keeps_its_modifier() {
+        let server = TestServer::new();
+        let living = player(&server);
+        start(&living, 3);
+        let (inner, nested) = (living.clone(), std::sync::atomic::AtomicBool::new(false));
+        listen(&server, move |event| {
+            if matches!(event.action, AttributeAction::RemoveModifier)
+                && !nested.swap(true, Ordering::Relaxed)
+            {
+                start(&inner, 3);
+            }
+        });
+        stop(&living);
         assert!(speed(&living).is_some());
         stop(&living);
         assert_eq!(speed(&living), None);

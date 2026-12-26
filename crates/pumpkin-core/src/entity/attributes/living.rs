@@ -519,6 +519,13 @@ impl LivingEntity {
             approvals.push((id, approval));
         }
 
+        // An effect a listener started meanwhile keeps its modifiers too.
+        let effect_modifiers = self.effect_modifiers();
+        approvals.retain(|(id, _)| {
+            !effect_modifiers
+                .iter()
+                .any(|&(owner, owned)| owner == attribute.id && owned == &**id)
+        });
         let mut map = self
             .attributes
             .write()
@@ -782,6 +789,8 @@ impl LivingEntity {
 
     /// Adds `spec` when `enabled`, replacing one with the same id like vanilla's remove and
     /// add, else removes it. `false` when a plugin cancels.
+    // TODO: a listener that toggles the same modifier meanwhile (sprinting, a mob's target)
+    // loses to the outer call, so the modifier no longer matches the state behind it.
     pub fn toggle_modifier(
         &self,
         spec: &ModifierSpec,
@@ -1223,6 +1232,44 @@ mod tests {
                 .get_attribute_modifier(speed, "minecraft:effect.speed")
                 .is_some()
         );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reset_keeps_the_modifier_of_an_effect_a_listener_starts() -> TestResult {
+        use pumpkin_data::effect::StatusEffect;
+        use pumpkin_data::potion::Effect;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = Arc::new(test_support::living(&world, &EntityType::PLAYER));
+        let speed = &Attributes::MOVEMENT_SPEED;
+        let id = "minecraft:effect.speed";
+        living.add_permanent_attribute_modifier(
+            speed,
+            Modifier {
+                id: id.into(),
+                amount: 1.0,
+                operation: ModifierOperation::AddValue,
+            },
+            AttributeCause::Command,
+        );
+        living.set_attribute_base(speed, 0.5, AttributeCause::Command);
+        let inner = living.clone();
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                if matches!(event.action, AttributeAction::SetBase) {
+                    inner.add_effect(Effect::new(&StatusEffect::SPEED, 200, 0));
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+
+        assert!(living.reset_attribute(speed, AttributeCause::Plugin));
+        assert!(living.get_attribute_modifier(speed, id).is_some());
         server.shutdown().await;
         Ok(())
     }
