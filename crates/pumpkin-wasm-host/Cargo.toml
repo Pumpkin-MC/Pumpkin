@@ -54,6 +54,7 @@ thiserror.workspace = true
 wasm-encoder.workspace = true
 
 [dev-dependencies]
+pumpkin-config.workspace = true
 wasmtime = { workspace = true, features = ["wat"] }
 tempfile.workspace = true
 wasm-encoder.workspace = true
