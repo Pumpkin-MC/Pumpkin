@@ -386,7 +386,7 @@ impl Layout {
         // A setter's WIT signature does not describe cancellation, replacement or defaults.
         for (name, policy) in previous.as_object().ok_or("invalid old policy")? {
             let setter = format!("pumpkin:plugin/event/[method]event.set-{name}");
-            if current.get(name) == Some(policy) {
+            if current.get(name) == Some(policy) || migration.rules.removed.contains(&setter) {
                 continue;
             }
             if !migration.rules.adapters.contains_key(&setter) {
