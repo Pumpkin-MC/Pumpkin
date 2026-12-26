@@ -22,7 +22,7 @@ use pumpkin_data::{
 use pumpkin_macros::api;
 use pumpkin_util::math::{
     boundingbox::BoundingBox as InternalBoundingBox, position::BlockPos as InternalBlockPos,
-    vector2::Vector2, vector3::Vector3,
+    vector2::Vector2, vector3::Vector3, wrap_degrees,
 };
 use pumpkin_world::{
     chunk::{ChunkHeightmapType, io::Dirtiable},
@@ -380,6 +380,29 @@ impl EntityHandle {
             base.body_yaw.load()
         } else {
             base.yaw.load()
+        }
+    }
+
+    /// Turns the head. Players nearby see it like any other head turn.
+    /// A mob's own look control may turn it again in its next tick.
+    /// Players turn with their client, so this does nothing for them.
+    /// A yaw that is not finite is ignored.
+    #[api(since = "0.3.0")]
+    pub fn set_head_yaw(&self, yaw: f32) {
+        if self.0.get_player().is_none() && yaw.is_finite() {
+            self.0.get_entity().head_yaw.store(wrap_degrees(yaw));
+        }
+    }
+
+    /// Turns the body of a living entity. Players and entities without a body rotation are left alone.
+    /// A mob's own body control may turn it again in its next tick.
+    /// Java clients aren't told: they turn the body themselves, after the head and the movement.
+    /// A yaw that is not finite is ignored.
+    #[api(since = "0.3.0")]
+    pub fn set_body_yaw(&self, yaw: f32) {
+        if self.0.get_living_entity().is_some() && self.0.get_player().is_none() && yaw.is_finite()
+        {
+            self.0.get_entity().body_yaw.store(wrap_degrees(yaw));
         }
     }
 
