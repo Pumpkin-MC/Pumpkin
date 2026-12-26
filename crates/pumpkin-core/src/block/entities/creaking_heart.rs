@@ -641,7 +641,11 @@ impl CreakingHeartBlockEntity {
                         SoundCategory::Blocks,
                         &pos.to_centered_f64(),
                     );
-                    world.emit_game_event("block_place", pos.to_centered_f64());
+                    world.emit_game_event_with_context(
+                        "block_place",
+                        pos.to_centered_f64(),
+                        &GameEventContext::new(None, Some(world.get_block_state(&self.position))),
+                    );
                 }
             }
         }
