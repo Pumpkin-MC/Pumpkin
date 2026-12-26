@@ -1,10 +1,9 @@
+use crate::assets::read_data_dir;
 use heck::ToPascalCase;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use serde::Deserialize;
-use serde_json::Value;
 use std::collections::BTreeMap;
-use std::fs;
 
 /// Supplementary data for a jukebox song entry from the synced registries' asset.
 #[derive(Deserialize)]
@@ -17,23 +16,7 @@ struct JukeboxSongData {
 
 /// Generates the `TokenStream` for the `JukeboxSong` enum and its length, comparator, and name methods.
 pub fn build() -> TokenStream {
-    let dir = std::path::Path::new("../../assets/datapack/data/minecraft/jukebox_song");
-    let mut song_data: BTreeMap<String, JukeboxSongData> = BTreeMap::new();
-    let mut entries: Vec<_> = fs::read_dir(dir)
-        .expect("Missing jukebox_song directory")
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
-        .collect();
-    entries.sort_by_key(|e| e.path());
-
-    for entry in entries {
-        let path = entry.path();
-        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
-        let content = fs::read_to_string(&path).expect("Failed to read jukebox_song file");
-        let data: JukeboxSongData =
-            serde_json::from_str(&content).expect("Failed to parse jukebox_song JSON");
-        song_data.insert(stem, data);
-    }
+    let song_data: BTreeMap<String, JukeboxSongData> = read_data_dir("jukebox_song");
 
     let songs: BTreeMap<String, u32> = song_data
         .keys()

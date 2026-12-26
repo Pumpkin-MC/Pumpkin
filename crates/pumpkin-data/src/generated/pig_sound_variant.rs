@@ -2,10 +2,10 @@
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[repr(u8)]
 pub enum PigSoundVariant {
-    Big = 0u8,
+    Big,
     #[default]
-    Classic = 1u8,
-    Mini = 2u8,
+    Classic,
+    Mini,
 }
 impl PigSoundVariant {
     pub const ALL: &'static [Self] = &[Self::Big, Self::Classic, Self::Mini];
@@ -172,6 +172,7 @@ impl PigSoundVariant {
             }
         }
     }
+    #[doc = "Returns every vanilla sound variant."]
     #[must_use]
     pub const fn all() -> &'static [Self] {
         Self::ALL

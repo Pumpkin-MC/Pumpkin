@@ -130,7 +130,7 @@ impl Instrument {
             Self::YearnGoatHorn => "instrument.minecraft.yearn_goat_horn",
         }
     }
-    #[doc = "Returns all vanilla instrument variants."]
+    #[doc = "Returns every vanilla instrument."]
     #[must_use]
     pub const fn all() -> &'static [Self] {
         &[

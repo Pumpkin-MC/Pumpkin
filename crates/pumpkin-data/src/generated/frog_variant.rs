@@ -23,15 +23,6 @@ impl FrogVariant {
     pub const fn id(&self) -> u32 {
         *self as u32
     }
-    #[doc = "Returns the frog variant from numeric ID."]
-    #[must_use]
-    pub const fn from_id(id: u32) -> Self {
-        match id {
-            0 => Self::Cold,
-            2 => Self::Warm,
-            _ => Self::Temperate,
-        }
-    }
     #[doc = "Returns the bare string name of the frog variant."]
     #[must_use]
     pub const fn to_name(&self) -> &'static str {
@@ -39,6 +30,15 @@ impl FrogVariant {
             Self::Cold => "cold",
             Self::Temperate => "temperate",
             Self::Warm => "warm",
+        }
+    }
+    #[doc = "Returns the frog variant from numeric ID."]
+    #[must_use]
+    pub const fn from_id(id: u32) -> Self {
+        match id {
+            0 => Self::Cold,
+            2 => Self::Warm,
+            _ => Self::Temperate,
         }
     }
     #[doc = "Returns the fully-qualified asset id of the frog variant."]
@@ -59,7 +59,7 @@ impl FrogVariant {
             Self::Warm => "minecraft:entity/frog/frog_warm",
         }
     }
-    #[doc = "Selects the variant a frog spawning in this biome gets, from the variants' spawn conditions."]
+    #[doc = "Selects the variant that spawns in this biome, from the variants' spawn conditions."]
     #[must_use]
     pub fn select_for_biome(biome_name: &str) -> Self {
         let bare = biome_name.strip_prefix("minecraft:").unwrap_or(biome_name);
@@ -77,7 +77,7 @@ impl FrogVariant {
         }
         Self::Temperate
     }
-    #[doc = "Returns all vanilla frog variants."]
+    #[doc = "Returns every vanilla frog variant."]
     #[must_use]
     pub const fn all() -> &'static [Self] {
         &[Self::Cold, Self::Temperate, Self::Warm]

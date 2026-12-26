@@ -2,14 +2,14 @@
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[repr(u8)]
 pub enum WolfSoundVariant {
-    Angry = 0u8,
-    Big = 1u8,
+    Angry,
+    Big,
     #[default]
-    Classic = 2u8,
-    Cute = 3u8,
-    Grumpy = 4u8,
-    Puglin = 5u8,
-    Sad = 6u8,
+    Classic,
+    Cute,
+    Grumpy,
+    Puglin,
+    Sad,
 }
 impl WolfSoundVariant {
     pub const ALL: &'static [Self] = &[
@@ -444,6 +444,7 @@ impl WolfSoundVariant {
             }
         }
     }
+    #[doc = "Returns every vanilla sound variant."]
     #[must_use]
     pub const fn all() -> &'static [Self] {
         Self::ALL

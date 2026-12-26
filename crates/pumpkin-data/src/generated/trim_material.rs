@@ -123,7 +123,7 @@ impl TrimMaterial {
             Self::Resin => "trim_material.minecraft.resin",
         }
     }
-    #[doc = "Returns all vanilla trim materials."]
+    #[doc = "Returns every vanilla trim material."]
     #[must_use]
     pub const fn all() -> &'static [Self] {
         &[

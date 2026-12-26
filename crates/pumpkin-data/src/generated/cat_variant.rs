@@ -99,23 +99,6 @@ impl CatVariant {
             Self::White => "minecraft:entity/cat/cat_white",
         }
     }
-    #[doc = "Returns all vanilla cat variants."]
-    #[must_use]
-    pub const fn all() -> &'static [Self] {
-        &[
-            Self::AllBlack,
-            Self::Black,
-            Self::BritishShorthair,
-            Self::Calico,
-            Self::Jellie,
-            Self::Persian,
-            Self::Ragdoll,
-            Self::Red,
-            Self::Siamese,
-            Self::Tabby,
-            Self::White,
-        ]
-    }
     #[doc = "Returns the spawn selectors of the cat variant, from its `spawn_conditions`."]
     #[must_use]
     pub const fn spawn_selectors(&self) -> &'static [CatSpawnSelector] {
@@ -176,5 +159,22 @@ impl CatVariant {
                 condition: None,
             }],
         }
+    }
+    #[doc = "Returns every vanilla cat variant."]
+    #[must_use]
+    pub const fn all() -> &'static [Self] {
+        &[
+            Self::AllBlack,
+            Self::Black,
+            Self::BritishShorthair,
+            Self::Calico,
+            Self::Jellie,
+            Self::Persian,
+            Self::Ragdoll,
+            Self::Red,
+            Self::Siamese,
+            Self::Tabby,
+            Self::White,
+        ]
     }
 }
