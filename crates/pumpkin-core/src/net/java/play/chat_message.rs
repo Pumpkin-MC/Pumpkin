@@ -1,6 +1,5 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use pumpkin_data::world::RAW;
 
 impl JavaClient {
     pub async fn handle_chat_message(
@@ -36,50 +35,13 @@ impl JavaClient {
             return;
         }
 
-        if player.check_chat_spam(server, crate::entity::player::SpamType::Chat) {
-            return;
-        }
-
-        send_cancellable! {{
-            server;
-            PlayerChatEvent::new(
-                player.clone(),
-                chat_message.message.to_string(),
-                vec![],
-                chat_message.signature.map(<[u8]>::to_vec),
-            );
-
-            'after: {
-                info!("<chat> {}: {}", gameprofile.name, event.message);
-
-                let config = &server.advanced_config;
-
-                let message = match seasonal_events::modify_chat_message(&event.message, config) {
-                    Some(m) => m,
-                    None => event.message.clone(),
-                };
-
-                let decorated_message = TextComponent::chat_decorated(
-                    &config.chat.format,
-                    &gameprofile.name,
-                    &message,
-                );
-
-                if server.basic_config.allow_chat_reports {
-                    player.world().broadcast_secure_player_chat(player, &chat_message, &decorated_message);
-                } else {
-                    let outgoing = crate::net::chat::PlayerChatMessage::system(message).with_unsigned_content(decorated_message);
-                    server.broadcast_chat_message(
-                        &outgoing,
-                        Player::is_text_filtering_enabled,
-                        Some(player),
-                        (RAW + 1).into(),
-                        &TextComponent::empty(),
-                        None,
-                    );
-                }
-            }
-        }}
+        server
+            .send_player_chat(
+                player,
+                chat_message.message,
+                crate::net::chat::ChatSource::Java(&chat_message),
+            )
+            .await;
     }
 
     /// Runs all vanilla checks for a valid chat message
@@ -89,19 +51,7 @@ impl JavaClient {
         player: &Arc<Player>,
         chat_message: &SChatMessage<'_>,
     ) -> Result<(), ChatError> {
-        // Check for oversized messages
-        // If we're able to find the 257th UTF-16 character, the message is too big.
-        if chat_message.message.encode_utf16().nth(256).is_some() {
-            return Err(ChatError::OversizedMessage);
-        }
-        // Check for illegal characters
-        if chat_message
-            .message
-            .chars()
-            .any(|c| c == '§' || c < ' ' || c == '\x7F')
-        {
-            return Err(ChatError::IllegalCharacters);
-        }
+        crate::net::chat::validate_text(chat_message.message)?;
         // These checks are only run in secure chat mode
         if server.basic_config.allow_chat_reports {
             // Check for unsigned chat

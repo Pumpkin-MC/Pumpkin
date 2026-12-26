@@ -241,6 +241,8 @@ event_kinds! {
         RaidSpawnWaveEvent => RaidSpawnWave, get_raid_spawn_wave, set_raid_spawn_wave;
         RaidTriggerEvent => RaidTrigger, get_raid_trigger, set_raid_trigger;
         LightningStrikeEvent => LightningStrike, get_lightning_strike, set_lightning_strike;
+        PlayerChatRenderEvent => PlayerChatRender, get_player_chat_render, set_player_chat_render;
+        PlayerChatViewerEvent => PlayerChatViewer, get_player_chat_viewer, set_player_chat_viewer;
     }
     by_ref {
         ServerCommandEvent => ServerCommand, get_server_command, set_server_command;

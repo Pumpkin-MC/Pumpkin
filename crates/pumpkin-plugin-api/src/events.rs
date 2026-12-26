@@ -209,7 +209,8 @@ impl Context {
     /// blocks an operating system thread: a blocking handler's [`EventRef::set`] changes the
     /// event, and a notification handler's `set` fails with [`EventAccessError`]
     ///
-    /// `event_priority` decides when this handler runs relative to the others for the same event
+    /// Blocking handlers run from [`EventPriority::Lowest`] to [`EventPriority::Highest`].
+    /// Ties follow registration order. Notifications run concurrently after all edits.
     ///
     /// # Examples
     ///
@@ -230,13 +231,17 @@ impl Context {
         E: EventKind + 'static,
         H: EventHandler<E>,
     {
-        let id = EVENT_HANDLERS.register(Arc::new(HandlerWrapper {
-            handler,
-            _kind: PhantomData::<fn() -> E>,
-        }));
+        let id = store_handler(handler);
         self.register_event(id, E::EVENT_TYPE, event_priority, blocking);
         id
     }
+}
+
+pub(crate) fn store_handler<E: EventKind + 'static>(handler: impl EventHandler<E>) -> u32 {
+    EVENT_HANDLERS.register(Arc::new(HandlerWrapper {
+        handler,
+        _kind: PhantomData::<fn() -> E>,
+    }))
 }
 
 /// Drops the handler registered under `handler_id` and returns whether there was one

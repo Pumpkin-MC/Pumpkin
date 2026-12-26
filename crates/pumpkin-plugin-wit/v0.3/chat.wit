@@ -1,0 +1,45 @@
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
+@since(version = 0.3.0)
+interface chat {
+    use event.{event-priority};
+    use context.{context};
+    use player.{player};
+    use text.{text-component};
+    use %world.{%world};
+
+    /// Selects which event the host passes to the plugin's handle-event callback.
+    enum chat-renderer {
+        /// Edit player-chat-render once before delivery.
+        shared,
+        /// Edit player-chat-viewer separately for each recipient.
+        per-viewer,
+    }
+
+    resource audience {
+        /// Starts with all online players and no console output.
+        constructor();
+        /// Selects all online players again, preserving filters.
+        all: func();
+        /// Replaces the selection with specific sessions. An empty list selects nobody.
+        players: func(players: list<player>);
+        /// Selects players in this world at send time.
+        %world: func(%world: %world);
+        /// Restricts players to holders of a permission. Pass none to clear the filter.
+        permission: func(node: option<string>);
+        /// Toggles console output independently of the player selection.
+        include-console: func(enabled: bool);
+        /// Returns the current filtered recipients for use in chat events.
+        recipients: async func() -> list<player>;
+        /// Sends a system message in each recipient's edition and locale.
+        send: async func(message: text-component);
+    }
+
+    /// Registers a blocking renderer using a plugin event handler ID.
+    /// Cancelling a per-viewer render suppresses only that viewer's copy.
+    register-renderer: func(context: borrow<context>, handler-id: u32, renderer: chat-renderer, priority: event-priority);
+
+    /// Sends a system message once per selected online session.
+    /// Omit players to select everyone. An empty list selects nobody.
+    /// The permission filter applies to players only. Console output is opt-in.
+    send-to-audience: async func(message: text-component, players: option<list<player>>, permission: option<string>, console: bool);
+}

@@ -17,7 +17,7 @@ pub struct PlayerChatEvent {
     /// The message being sent.
     pub message: String,
 
-    /// The recipients of the message. If empty, the message is broadcasted to all players.
+    /// The recipients of the message. Starts with all online players. Clear it to suppress delivery.
     pub recipients: Vec<Arc<Player>>,
 
     /// The optional 256-byte cryptographic signature of the message.
@@ -30,7 +30,7 @@ impl PlayerChatEvent {
     /// # Arguments
     /// - `player`: A reference to the player sending the message.
     /// - `message`: The message being sent.
-    /// - `recipients`: The recipients of the message. If empty, the message is broadcasted to all players.
+    /// - `recipients`: The recipients of the message. Starts with all online players. Clear it to suppress delivery.
     /// - `signature`: The optional cryptographic signature of the message.
     ///
     /// # Returns

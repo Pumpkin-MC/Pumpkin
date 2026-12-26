@@ -103,6 +103,12 @@ impl Text {
         serde_json::from_str(json).map_err(|error| error.to_string())
     }
 
+    /// Copies the full component so a renderer can reuse it without consuming the event field.
+    #[must_use]
+    pub fn copy(&self) -> TextComponent {
+        self.component.clone()
+    }
+
     /// Serializes the component including its styles and children.
     #[must_use]
     pub fn to_json(&self) -> String {

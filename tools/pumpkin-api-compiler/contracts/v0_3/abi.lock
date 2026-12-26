@@ -286,5 +286,7 @@
   "raid-spawn-wave",
   "raid-stop",
   "raid-trigger",
-  "lightning-strike"
+  "lightning-strike",
+  "player-chat-render",
+  "player-chat-viewer"
 ]

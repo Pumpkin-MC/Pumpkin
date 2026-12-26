@@ -84,6 +84,7 @@ impl RootAdmission {
             chain_id: self.state.next_chain_id.fetch_add(1, Ordering::Relaxed),
             depth: 0,
             packet_writer: None,
+            chat_callback: None,
         }
     }
 
@@ -284,6 +285,8 @@ pub struct ReentryContext {
     pub chain_id: u64,
     pub depth: usize,
     pub packet_writer: Option<PacketWriter>,
+    /// The chat or command callback this call descends from, named by its wait.
+    pub chat_callback: Option<u64>,
 }
 
 impl ReentryContext {
@@ -345,38 +348,47 @@ impl ReentryContext {
 /// callback, e.g. in a guest task the callback abandoned, so it names the wait as well.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct PacketWriter {
-    id: u64,
-    callback: u64,
+    pub id: u64,
+    pub callback: u64,
 }
 
-static NEXT_WRITER_CALLBACK: AtomicU64 = AtomicU64::new(0);
-static WAITING_WRITER_CALLBACKS: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+static NEXT_CALLBACK: AtomicU64 = AtomicU64::new(0);
+static WAITING_CALLBACKS: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 
 fn waiting_callbacks() -> std::sync::MutexGuard<'static, BTreeSet<u64>> {
-    WAITING_WRITER_CALLBACKS
+    WAITING_CALLBACKS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Marks writer `id` as waiting on a guest callback until dropped.
-pub struct WriterCallback(PacketWriter);
+/// Marks a guest callback as awaited by the host until dropped.
+pub struct WaitingCallback(u64);
 
-impl WriterCallback {
-    pub fn wait(id: u64) -> Self {
-        let callback = NEXT_WRITER_CALLBACK.fetch_add(1, Ordering::Relaxed);
+impl WaitingCallback {
+    pub fn wait() -> Self {
+        let callback = NEXT_CALLBACK.fetch_add(1, Ordering::Relaxed);
         waiting_callbacks().insert(callback);
-        Self(PacketWriter { id, callback })
+        Self(callback)
     }
 
-    pub const fn writer(&self) -> PacketWriter {
+    pub const fn id(&self) -> u64 {
         self.0
     }
 }
 
-impl Drop for WriterCallback {
+impl Drop for WaitingCallback {
     fn drop(&mut self) {
-        waiting_callbacks().remove(&self.0.callback);
+        waiting_callbacks().remove(&self.0);
     }
+}
+
+/// Whether the current import descends from a chat or command callback the host still waits on.
+/// A guest task that outlives its callback may chat again, since nothing is left to recurse into.
+#[must_use]
+pub fn in_chat_callback() -> bool {
+    ReentryContext::current()
+        .and_then(|context| context.chat_callback)
+        .is_some_and(|callback| waiting_callbacks().contains(&callback))
 }
 
 /// Returns the writer awaiting the active guest call, if it was invoked by a packet callback

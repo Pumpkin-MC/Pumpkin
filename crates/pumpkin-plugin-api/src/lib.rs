@@ -22,6 +22,8 @@ use std::sync::{Arc, OnceLock};
 pub use registry::LocalBoxFuture;
 
 pub mod block;
+pub mod chat;
+pub use chat::Audience;
 pub mod datapack;
 pub mod enchantment;
 mod ext;

@@ -1606,19 +1606,50 @@ impl TextComponent {
     /// A formatted chat component.
     #[must_use]
     pub fn chat_decorated(format: &str, player_name: &str, content: &str) -> Self {
-        // Todo: maybe allow players to use & in chat contingent on permissions
-        let with_resolved_fields = format
-            .replace('&', "§")
-            .replace("{DISPLAYNAME}", player_name)
-            .replace("{MESSAGE}", content);
+        Self::chat_decorated_components(
+            format,
+            &Self::text(player_name.to_owned()),
+            &Self::text(content.to_owned()),
+        )
+    }
 
-        Self(TextComponentBase {
-            content: Box::new(TextContent::Text {
-                text: Cow::Owned(with_resolved_fields),
-            }),
-            style: Box::new(Style::default()),
-            extra: vec![],
-        })
+    /// Parses formatting only in the template, preserving styles and events on inserted components.
+    #[must_use]
+    pub fn chat_decorated_components(format: &str, name: &Self, message: &Self) -> Self {
+        let template = Self::from_legacy_string(&format.replace('&', "§"));
+        let mut result = Self::empty();
+        for part in template.0.extra {
+            let TextContent::Text { text } = *part.content else {
+                continue;
+            };
+            let mut remaining = text.as_ref();
+            let styled = |mut component: Self| {
+                let style = &mut component.0.style;
+                style.color = style.color.or(part.style.color);
+                style.bold = style.bold.or(part.style.bold);
+                style.italic = style.italic.or(part.style.italic);
+                style.underlined = style.underlined.or(part.style.underlined);
+                style.strikethrough = style.strikethrough.or(part.style.strikethrough);
+                style.obfuscated = style.obfuscated.or(part.style.obfuscated);
+                component
+            };
+            while let Some((index, token, component)) =
+                [("{DISPLAYNAME}", name), ("{MESSAGE}", message)]
+                    .into_iter()
+                    .filter_map(|(key, value)| remaining.find(key).map(|index| (index, key, value)))
+                    .min_by_key(|v| v.0)
+            {
+                if index > 0 {
+                    result = result.add_child(styled(Self::text(remaining[..index].to_owned())));
+                }
+                result = result.add_child(styled(component.clone()));
+                remaining = &remaining[index + token.len()..];
+            }
+            if !remaining.is_empty() {
+                result = result.add_child(styled(Self::text(remaining.to_owned())));
+            }
+        }
+        result
     }
 
     /// Converts this component to a pretty console string.
