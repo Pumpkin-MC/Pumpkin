@@ -967,6 +967,15 @@ interface %world {
         /// Concurrent world changes may be reflected inconsistently across the region.
         @since(version = 0.3.0)
         get-region: async func(min: block-pos, max: block-pos) -> result<block-region, string>;
+        /// Writes all states in X, Z, Y order, translating the region minimum to destination-min.
+        /// Block entity indices are snapshot metadata. Use set-block-entities-nbt separately for NBT.
+        /// Invalid inputs fail before writing. Unloaded cells are skipped and reported by region index.
+        @since(version = 0.3.0)
+        set-region: async func(destination-min: block-pos, region: block-region, %flags: block-flags) -> result<block-batch-result, string>;
+        /// Applies up to 65,536 unique changes in input order without comparing previous states.
+        /// Invalid inputs fail before writing. Unloaded cells are skipped and reported by region index.
+        @since(version = 0.3.0)
+        apply-diff: async func(diff: block-diff, %flags: block-flags) -> result<block-batch-result, string>;
         /// Validates the entire diff before applying up to 65,536 unique changes in input order.
         /// Each state comparison and write is atomic. Conflicts skip only that index.
         /// State comparisons do not detect changes to block entity data.

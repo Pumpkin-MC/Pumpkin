@@ -1,4 +1,4 @@
-use crate::common::BlockPos;
+use crate::{common::BlockPos, world_blocks::BlockFlags};
 use pumpkin_core::world::World as CoreWorld;
 use pumpkin_data::BlockStateId;
 use pumpkin_macros::api;
@@ -160,6 +160,15 @@ impl RegionBounds {
         })
     }
 
+    const fn position(&self, index: u32) -> InternalBlockPos {
+        let row = index / self.width;
+        InternalBlockPos::new(
+            self.min.x + (index % self.width) as i32,
+            self.min.y + (row / self.depth) as i32,
+            self.min.z + (row % self.depth) as i32,
+        )
+    }
+
     pub(crate) fn positions(
         &self,
         indices: impl ExactSizeIterator<Item = u32>,
@@ -173,12 +182,7 @@ impl RegionBounds {
                 if index >= self.volume || !seen.insert(index) {
                     return Err(format!("Invalid or duplicate region index {index}"));
                 }
-                let row = index / self.width;
-                Ok(InternalBlockPos::new(
-                    self.min.x + (index % self.width) as i32,
-                    self.min.y + (row / self.depth) as i32,
-                    self.min.z + (row % self.depth) as i32,
-                ))
+                Ok(self.position(index))
             })
             .collect()
     }
@@ -188,11 +192,58 @@ pub(crate) fn state_id(id: u16) -> Result<BlockStateId, String> {
     BlockStateId::new(id).ok_or_else(|| format!("Invalid block state ID {id}"))
 }
 
+impl BlockBatchResult {
+    fn write(
+        &mut self,
+        world: &Arc<CoreWorld>,
+        flags: pumpkin_world::world::BlockFlags,
+        index: u32,
+        pos: InternalBlockPos,
+        state: BlockStateId,
+        expected: Option<BlockStateId>,
+    ) {
+        let mismatch = std::cell::Cell::new(false);
+        let previous = world.set_block_state_if(&pos, state, flags, |current| {
+            let matches = expected.is_none_or(|id| current == id);
+            mismatch.set(!matches);
+            matches
+        });
+        match previous {
+            Some(old) if old == state => self.unchanged += 1,
+            Some(_) => self.changed += 1,
+            None if mismatch.get() => self.conflicts.push(index),
+            None => self.unavailable.push(index),
+        }
+    }
+}
+
+impl BlockDiff {
+    pub(crate) fn apply(
+        self,
+        world: &Arc<CoreWorld>,
+        flags: BlockFlags,
+    ) -> Result<BlockBatchResult, String> {
+        let bounds = RegionBounds::new(world, self.min, self.max)?;
+        let positions = bounds.positions(self.changes.iter().map(|c| c.index))?;
+        let states = self
+            .changes
+            .iter()
+            .map(|c| state_id(c.state))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut result = BlockBatchResult::default();
+        let flags = flags.into();
+        for ((change, pos), state) in self.changes.into_iter().zip(positions).zip(states) {
+            result.write(world, flags, change.index, pos, state, None);
+        }
+        Ok(result)
+    }
+}
+
 impl ConditionalBlockDiff {
     pub(crate) fn apply(
         self,
         world: &Arc<CoreWorld>,
-        flags: crate::world_blocks::BlockFlags,
+        flags: BlockFlags,
     ) -> Result<BlockBatchResult, String> {
         let bounds = RegionBounds::new(world, self.min, self.max)?;
         let positions = bounds.positions(self.changes.iter().map(|c| c.index))?;
@@ -206,20 +257,7 @@ impl ConditionalBlockDiff {
         for ((change, pos), (expected, state)) in
             self.changes.into_iter().zip(positions).zip(states)
         {
-            let mismatch = std::cell::Cell::new(false);
-            let applied = world.set_block_state_if(&pos, state, flags, |current| {
-                mismatch.set(current != expected);
-                current == expected
-            });
-            if mismatch.get() {
-                result.conflicts.push(change.index);
-            } else if applied.is_none() {
-                result.unavailable.push(change.index);
-            } else if expected == state {
-                result.unchanged += 1;
-            } else {
-                result.changed += 1;
-            }
+            result.write(world, flags, change.index, pos, state, Some(expected));
         }
         Ok(result)
     }
@@ -290,6 +328,52 @@ impl ChunkTickets {
 }
 
 impl BlockRegion {
+    pub(crate) fn paste(
+        self,
+        world: &Arc<CoreWorld>,
+        destination_min: BlockPos,
+        flags: BlockFlags,
+    ) -> Result<BlockBatchResult, String> {
+        let translate = |min: i32, max: i32, dest: i32| {
+            max.checked_sub(min)
+                .and_then(|size| dest.checked_add(size))
+                .ok_or("Region coordinate overflow")
+        };
+        let destination_max = BlockPos {
+            x: translate(self.min.x, self.max.x, destination_min.x)?,
+            y: translate(self.min.y, self.max.y, destination_min.y)?,
+            z: translate(self.min.z, self.max.z, destination_min.z)?,
+        };
+        let bounds = RegionBounds::new(world, destination_min, destination_max)?;
+        if self.states.len() != bounds.volume as usize {
+            return Err("State count must equal the region volume".to_string());
+        }
+        if self
+            .block_entities
+            .last()
+            .is_some_and(|&i| i >= bounds.volume)
+            || self
+                .block_entities
+                .windows(2)
+                .any(|pair| pair[0] >= pair[1])
+        {
+            return Err(
+                "Block entity indices must be in bounds and strictly increasing".to_string(),
+            );
+        }
+        let states = self
+            .states
+            .into_iter()
+            .map(state_id)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut result = BlockBatchResult::default();
+        let flags = flags.into();
+        for (index, state) in (0..bounds.volume).zip(states) {
+            result.write(world, flags, index, bounds.position(index), state, None);
+        }
+        Ok(result)
+    }
+
     /// Returns the flattened index of an absolute position inside this region.
     /// The caller must ensure the position is within bounds.
     const fn index_of(&self, x: i32, y: i32, z: i32) -> usize {

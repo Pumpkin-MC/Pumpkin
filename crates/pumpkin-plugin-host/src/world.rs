@@ -4,7 +4,8 @@ use crate::{
     uuid::Uuid,
     world_blocks::{Block, BlockFlags, BlockState, BoundingBox, to_block_state},
     world_bulk::{
-        self, BlockBatchResult, BlockEntityNbt, BlockRegion, ConditionalBlockDiff, RegionBounds,
+        self, BlockBatchResult, BlockDiff, BlockEntityNbt, BlockRegion, ConditionalBlockDiff,
+        RegionBounds,
     },
     world_chunks::{GeneratorPhases, OverlayPhases},
 };
@@ -2330,6 +2331,30 @@ impl WorldHandle {
     #[api(blocking, since = "0.3.0")]
     pub fn get_region(&self, min: BlockPos, max: BlockPos) -> Result<BlockRegion, String> {
         world_bulk::read_region(&self.0, min, max, None)
+    }
+
+    /// Writes all states in X, Z, Y order, translating the region minimum to destination-min.
+    /// Block entity indices are snapshot metadata. Use set-block-entities-nbt separately for NBT.
+    /// Invalid inputs fail before writing. Unloaded cells are skipped and reported by region index.
+    #[api(blocking, since = "0.3.0")]
+    pub fn set_region(
+        &self,
+        destination_min: BlockPos,
+        region: BlockRegion,
+        flags: BlockFlags,
+    ) -> Result<BlockBatchResult, String> {
+        region.paste(&self.0, destination_min, flags)
+    }
+
+    /// Applies up to 65,536 unique changes in input order without comparing previous states.
+    /// Invalid inputs fail before writing. Unloaded cells are skipped and reported by region index.
+    #[api(blocking, since = "0.3.0")]
+    pub fn apply_diff(
+        &self,
+        diff: BlockDiff,
+        flags: BlockFlags,
+    ) -> Result<BlockBatchResult, String> {
+        diff.apply(&self.0, flags)
     }
 
     /// Validates the entire diff before applying up to 65,536 unique changes in input order.
