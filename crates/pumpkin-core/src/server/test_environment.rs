@@ -50,17 +50,20 @@ impl WeatherKind {
         }
     }
 
-    fn apply(self, world: &World) {
+    fn apply(self, world: &World) -> GameTestResult<()> {
         let (clear_time, rain_time, raining, thundering) = match self {
             Self::Clear => (100_000, 0, false, false),
             Self::Rain => (0, 100_000, true, false),
             Self::Thunder => (0, 100_000, true, true),
         };
         world
-            .weather
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_weather_parameters(world, clear_time, rain_time, raining, thundering);
+            .update_weather(|weather| {
+                (
+                    (),
+                    weather.set_weather_parameters(clear_time, rain_time, raining, thundering),
+                )
+            })
+            .map_err(invalid)
     }
 
     fn current(world: &World) -> Self {
@@ -235,14 +238,25 @@ fn run_function(server: &Arc<Server>, world: &Arc<World>, id: &str) {
 }
 
 impl Environment {
-    fn activate(self, server: &Arc<Server>, world: &Arc<World>) -> SavedEnvironment {
-        match self {
-            Self::AllOf(definitions) => SavedEnvironment::AllOf(
-                definitions
-                    .into_iter()
-                    .map(|definition| definition.activate(server, world))
-                    .collect(),
-            ),
+    fn activate(
+        self,
+        server: &Arc<Server>,
+        world: &Arc<World>,
+    ) -> GameTestResult<SavedEnvironment> {
+        Ok(match self {
+            Self::AllOf(definitions) => {
+                let mut applied = Vec::with_capacity(definitions.len());
+                for definition in definitions {
+                    match definition.activate(server, world) {
+                        Ok(saved) => applied.push(saved),
+                        Err(error) => {
+                            SavedEnvironment::AllOf(applied).teardown(server, world);
+                            return Err(error);
+                        }
+                    }
+                }
+                SavedEnvironment::AllOf(applied)
+            }
             Self::ClockTime(time) => {
                 let clock_world = server.get_world_from_dimension(&Dimension::OVERWORLD);
                 let previous = clock_world.get_time_of_day();
@@ -262,7 +276,7 @@ impl Environment {
             }
             Self::Weather(weather) => {
                 let previous = WeatherKind::current(world);
-                weather.apply(world);
+                weather.apply(world)?;
                 SavedEnvironment::Weather(previous)
             }
             Self::Function { setup, teardown } => {
@@ -271,7 +285,7 @@ impl Environment {
                 }
                 SavedEnvironment::Function(teardown)
             }
-        }
+        })
     }
 }
 
@@ -292,12 +306,13 @@ impl SavedEnvironment {
                 }
             }
             Self::Weather(previous) => {
-                world
-                    .weather
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .reset_weather_cycle(world);
-                previous.apply(world);
+                if let Err(err) = world
+                    .update_weather(|weather| ((), weather.reset_weather_cycle()))
+                    .map_err(invalid)
+                    .and_then(|()| previous.apply(world))
+                {
+                    error!(target: "pumpkin::gametest", "Failed to restore test weather: {err}");
+                }
             }
             Self::Function(teardown) => {
                 if let Some(id) = teardown {
@@ -314,7 +329,7 @@ pub(super) fn activate(
     value: &Value,
 ) -> GameTestResult<Box<dyn std::any::Any + Send>> {
     let definition = resolve(server, value, &mut HashSet::new(), 0)?;
-    Ok(Box::new(definition.activate(server, world)))
+    Ok(Box::new(definition.activate(server, world)?))
 }
 
 pub(super) fn teardown(

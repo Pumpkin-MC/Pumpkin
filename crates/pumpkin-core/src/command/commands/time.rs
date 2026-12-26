@@ -187,14 +187,16 @@ impl CommandExecutor for ActionExecutor {
                 } else {
                     TimeArgumentType::get(context, "time")?
                 };
-                let level_time = {
+                let level_time = world.level.coordinate_world_sync(|| {
                     let mut guard = world
                         .level_time
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     guard.set_time(time_count.into());
                     guard.clone()
-                };
+                });
+                let level_time =
+                    level_time.map_err(|_| super::WORLD_UNLOADING.create_without_context())?;
                 level_time.send_time(world);
                 context.source.send_feedback(
                     pumpkin_macros::translate_cross!(
@@ -209,7 +211,7 @@ impl CommandExecutor for ActionExecutor {
             }
             Action::Add => {
                 let time_count = TimeArgumentType::get(context, "time")?;
-                let (level_time, total_ticks) = {
+                let time_update = world.level.coordinate_world_sync(|| {
                     let mut guard = world
                         .level_time
                         .lock()
@@ -217,7 +219,9 @@ impl CommandExecutor for ActionExecutor {
                     guard.add_time(time_count.into());
                     let total_ticks = guard.time_of_day;
                     (guard.clone(), total_ticks)
-                };
+                });
+                let (level_time, total_ticks) =
+                    time_update.map_err(|_| super::WORLD_UNLOADING.create_without_context())?;
                 level_time.send_time(world);
                 context.source.send_feedback(
                     pumpkin_macros::translate_cross!(
@@ -231,14 +235,16 @@ impl CommandExecutor for ActionExecutor {
                 Ok(wrap_time(total_ticks))
             }
             Action::Pause => {
-                let level_time = {
+                let level_time = world.level.coordinate_world_sync(|| {
                     let mut guard = world
                         .level_time
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     guard.set_paused(true);
                     guard.clone()
-                };
+                });
+                let level_time =
+                    level_time.map_err(|_| super::WORLD_UNLOADING.create_without_context())?;
                 level_time.send_time(world);
                 context.source.send_feedback(
                     pumpkin_macros::translate_cross!(
@@ -251,14 +257,16 @@ impl CommandExecutor for ActionExecutor {
                 Ok(1)
             }
             Action::Resume => {
-                let level_time = {
+                let level_time = world.level.coordinate_world_sync(|| {
                     let mut guard = world
                         .level_time
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     guard.set_paused(false);
                     guard.clone()
-                };
+                });
+                let level_time =
+                    level_time.map_err(|_| super::WORLD_UNLOADING.create_without_context())?;
                 level_time.send_time(world);
                 context.source.send_feedback(
                     pumpkin_macros::translate_cross!(
@@ -272,14 +280,16 @@ impl CommandExecutor for ActionExecutor {
             }
             Action::Rate => {
                 let rate = FloatArgumentType::get(context, "rate")?;
-                let level_time = {
+                let level_time = world.level.coordinate_world_sync(|| {
                     let mut guard = world
                         .level_time
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     guard.set_rate(rate);
                     guard.clone()
-                };
+                });
+                let level_time =
+                    level_time.map_err(|_| super::WORLD_UNLOADING.create_without_context())?;
                 level_time.send_time(world);
                 context.source.send_feedback(
                     pumpkin_macros::translate_cross!(

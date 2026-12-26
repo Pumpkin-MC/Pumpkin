@@ -1032,8 +1032,8 @@ mod tests {
         // Simulate a save followed by the support chunk unloading before the check.
         home.mark_dirty(false);
         world.level.loaded_chunks.remove(&east);
-        world.tick_chunks();
-        world.tick_chunks();
+        world.tick_chunks().await?;
+        world.tick_chunks().await?;
         assert!(world.is_block_tick_scheduled(&pos, &Block::CREAKING_HEART));
         assert!(home.is_dirty());
         home.mark_dirty(false);
@@ -1044,7 +1044,7 @@ mod tests {
             .loaded_chunks
             .insert(east, ChunkData::empty_sync(1, 0));
         for _ in 0..UPDATE_TICKS {
-            world.tick_chunks();
+            world.tick_chunks().await?;
         }
         assert_eq!(world.get_block_state_id(&pos), state);
         assert!(!world.is_block_tick_scheduled(&pos, &Block::CREAKING_HEART));
@@ -1065,8 +1065,8 @@ mod tests {
             world.set_block_state(&pos.east(), support, BlockFlags::empty());
             assert!(world.is_block_tick_scheduled(&pos, &Block::CREAKING_HEART));
             assert!(!home.is_dirty(), "queued {creaking_heart_state:?} check");
-            world.tick_chunks();
-            world.tick_chunks();
+            world.tick_chunks().await?;
+            world.tick_chunks().await?;
             assert!(!world.is_block_tick_scheduled(&pos, &Block::CREAKING_HEART));
             assert!(!home.is_dirty(), "consumed {creaking_heart_state:?} check");
         }
@@ -1129,7 +1129,7 @@ mod tests {
         world.set_block_state(&position.west(), log, BlockFlags::empty());
         // Drain the neighbor update before the east chunk becomes available. Like vanilla,
         // a tick scheduled between ticks runs on the next one.
-        world.tick_chunks();
+        world.tick_chunks().await?;
         assert_eq!(world.get_block_state_id_if_loaded(&position.east()), None);
         let uprooted = world.get_block_state_id(&position);
         assert_eq!(
@@ -1143,10 +1143,10 @@ mod tests {
         world.level.loaded_chunks.insert(neighbor, east);
         // The retry must run on the twentieth scheduler advance after the first check.
         for _ in 1..UPDATE_TICKS {
-            world.tick_chunks();
+            world.tick_chunks().await?;
         }
         assert_eq!(world.get_block_state_id(&position), uprooted);
-        world.tick_chunks();
+        world.tick_chunks().await?;
         assert_eq!(world.get_block_state_id(&position), state);
 
         world.set_block_state(

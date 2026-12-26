@@ -252,15 +252,7 @@ impl World {
     }
 
     pub fn set_time_of_day(&self, time: i64) {
-        let level_time = {
-            let mut guard = self
-                .level_time
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.set_time(time);
-            guard.clone()
-        };
-        level_time.send_time(self);
+        self.update_time_of_day(|_| time);
     }
 }
 
