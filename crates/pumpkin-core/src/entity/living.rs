@@ -456,6 +456,10 @@ impl LivingEntity {
         !self.experience_consumed.swap(true, Relaxed)
     }
 
+    pub(crate) fn restore_experience(&self) {
+        self.experience_consumed.store(false, Relaxed);
+    }
+
     pub(crate) fn award_it_spreads(&self) {
         use crate::entity::player::advancement::trigger::AdvancementTrigger;
         if let Some(attacker) = self.get_last_hurt_by_mob()

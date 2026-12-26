@@ -8374,6 +8374,25 @@ impl Player {
             (wt, payment, viewer)
         };
 
+        // Close callbacks can open a replacement menu.
+        let player_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> =
+            self.player_screen_handler.clone();
+
+        if !Arc::ptr_eq(&player_screen_handler, &current_screen_handler) {
+            player_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .copy_shared_slots(current_screen_handler);
+        }
+
+        *self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            self.player_screen_handler.clone();
+        self.open_container_pos.store(None);
+        self.bedrock_mount_screen.store(None);
+
         let world = self.living_entity.entity.world.load();
         if let Some(inventory) = viewer {
             crate::block::viewer::change_viewers(self, inventory.as_ref(), false);
@@ -8398,23 +8417,6 @@ impl Player {
             server.plugin_manager.fire_blocking(&server, event);
         }
 
-        let player_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> =
-            self.player_screen_handler.clone();
-
-        if !Arc::ptr_eq(&player_screen_handler, &current_screen_handler) {
-            player_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .copy_shared_slots(current_screen_handler);
-        }
-
-        *self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            self.player_screen_handler.clone();
-        self.open_container_pos.store(None);
-        self.bedrock_mount_screen.store(None);
         // Spawn callbacks can close the player's current menu.
         if let Some(payment) = payment {
             self.drop_or_refund(payment);
@@ -8463,6 +8465,14 @@ impl Player {
         }
     }
 
+    fn close_previous_screen(&self) -> bool {
+        if !self.has_open_handled_screen() {
+            return true;
+        }
+        self.close_handled_screen();
+        !self.has_open_handled_screen()
+    }
+
     fn has_open_handled_screen(&self) -> bool {
         !self
             .current_screen_handler
@@ -8502,8 +8512,8 @@ impl Player {
             return None;
         }
 
-        if self.has_open_handled_screen() {
-            self.close_handled_screen();
+        if !self.close_previous_screen() {
+            return None;
         }
 
         let world = self.world();
@@ -8647,8 +8657,8 @@ impl Player {
         bedrock_slots: NbtCompound,
         create_handler: impl FnOnce(u8, &Arc<PlayerInventory>) -> SharedScreenHandler,
     ) -> bool {
-        if self.has_open_handled_screen() {
-            self.close_handled_screen();
+        if !self.close_previous_screen() {
+            return false;
         }
 
         let world = self.world();
@@ -8705,8 +8715,8 @@ impl Player {
         screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>>,
         title: &TextComponent,
     ) {
-        if self.has_open_handled_screen() {
-            self.close_handled_screen();
+        if !self.close_previous_screen() {
+            return;
         }
 
         let screen_handler_temp = screen_handler

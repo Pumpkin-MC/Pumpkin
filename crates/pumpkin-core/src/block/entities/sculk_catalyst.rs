@@ -149,6 +149,7 @@ impl GameEventListener for SculkCatalystBlockEntity {
                 event = server.plugin_manager.fire_blocking(&server, event);
             }
             if event.cancelled || !self.is_current(world) {
+                living.restore_experience();
                 return true;
             }
             self.spreader().add_cursors(pos, event.charge);
@@ -167,9 +168,9 @@ fn load_cursor(tag: &NbtTag) -> Option<ChargeCursor> {
     let &[x, y, z] = data.get_int_array("pos")? else {
         return None;
     };
-    let charge = u16::try_from(data.get_int("charge").unwrap_or(0)).ok()?;
-    let decay_delay = u8::try_from(data.get_int("decay_delay").unwrap_or(1)).ok()?;
-    let update_delay = data.get_int("update_delay").unwrap_or(0);
+    let charge = u16::try_from(data.get_numeric_int("charge").unwrap_or(0)).ok()?;
+    let decay_delay = u8::try_from(data.get_numeric_int("decay_delay").unwrap_or(1)).ok()?;
+    let update_delay = data.get_numeric_int("update_delay").unwrap_or(0);
     if charge > MAX_CHARGE || decay_delay > 1 || update_delay < 0 {
         return None;
     }
@@ -358,6 +359,59 @@ mod tests {
     use crate::test_support::TestWorld;
     use pumpkin_world::chunk::ChunkData;
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_bloom_leaves_experience_available() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::entity::{Entity, EntityBase, ai::test_support, mob::creeper::CreeperEntity};
+        use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
+        use crate::server::Server;
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+
+        struct CancelBloom(AtomicBool);
+        impl EventRwHandler<SculkBloomEvent> for CancelBloom {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut SculkBloomEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    self.0.store(true, Ordering::Relaxed);
+                    event.cancelled = true;
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let cancel = Arc::new(CancelBloom(AtomicBool::new(false)));
+        server
+            .plugin_manager
+            .register_blocking::<SculkBloomEvent, _>(cancel.clone(), EventPriority::Normal, None);
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &pos,
+            Block::SCULK_CATALYST.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let origin = pos.north().to_centered_f64();
+        let mob = CreeperEntity::new(Entity::new(world.clone(), origin, &EntityType::CREEPER));
+        world.game_event(Some(mob.as_ref()), GameEvent::EntityDie, origin);
+        assert!(cancel.0.load(Ordering::Relaxed));
+        assert!(
+            mob.get_living_entity()
+                .ok_or("missing living entity")?
+                .consume_experience()
+        );
+        assert!(!SculkCatalystLikeProperties::from_state_id(world.get_block_state_id(&pos)).bloom);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn zero_experience_still_pulses_without_adding_charge()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -441,6 +495,16 @@ mod tests {
         let mut saved = NbtCompound::new();
         catalyst.write_nbt(&mut saved);
         assert_eq!(saved, nbt);
+        cursor.put_short("charge", 1000);
+        cursor.put_long("update_delay", 300);
+        cursor.put_byte("decay_delay", 0);
+        let decoded = load_cursor(&NbtTag::Compound(cursor.clone()));
+        assert_eq!(
+            decoded
+                .as_ref()
+                .map(|c| (c.charge, c.update_delay, c.decay_delay)),
+            Some((1000, 300, 0))
+        );
         nbt.put_list("cursors", vec![NbtTag::Compound(cursor.clone()); 33]);
         assert!(
             SculkCatalystBlockEntity::from_nbt(&nbt, pos)
