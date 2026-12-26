@@ -5942,7 +5942,7 @@ impl Player {
                 // Exclude boarding on either side while detach callbacks and the
                 // asynchronous world change run. The first transfer owns this interval.
                 // Never hold the commit lock across callbacks or awaits.
-                let transfer = {
+                let riding_transfer = {
                     let _commit = current_world.riding_link_commits.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if !Arc::ptr_eq(&entity.world.load(), &current_world)
                         || portal.as_ref().is_some_and(|ride| entity.riding_revision() != ride.revision)
@@ -5998,7 +5998,7 @@ impl Player {
                     self.living_entity.entity.velocity.store(Vector3::default());
                 }
                 self.living_entity.entity.set_world(new_world.clone());
-                drop(transfer);
+                drop(riding_transfer);
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
                     self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
