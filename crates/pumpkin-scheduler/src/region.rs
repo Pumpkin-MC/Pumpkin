@@ -1,6 +1,9 @@
 //! Coordinates access to chunks, entities and players that tick together.
 //!
 //! The world groups nearby chunks into regions and assigns each a [`RegionOwner`].
+//! Most gameplay needs just one owner. An interaction that crosses a boundary,
+//! such as moving a player between regions, can reserve both regions for the
+//! duration of the operation. Other regions remain free to tick.
 //!
 //! # Operations and callbacks
 //!
@@ -52,6 +55,7 @@ use crate::{
 };
 
 mod dependency;
+mod transfer;
 pub use dependency::RegionWait;
 use dependency::{PendingRegionTask, RegionDependency};
 
@@ -126,10 +130,9 @@ trait ReservationState: Send + Sync {
 
 impl<S: Send> ReservationState for Mutex<RegionState<S>> {
     fn invalidate(&self) {
-        RegionState::invalidate(
-            self.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        RegionState::invalidate([self
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)]);
     }
 
     fn release(&self) {
@@ -352,27 +355,27 @@ impl RegionContext {
 
     fn for_owner(&self, identity: &Arc<()>) -> Option<&Self> {
         let target = Arc::as_ptr(identity);
-        let mut context = Some(self);
-        while let Some(current) = context {
-            if current.inner.owner.as_ptr() == target {
-                return Some(current);
-            }
-            let peer = current
-                .inner
-                .owners
-                .iter()
-                .find(|owner| owner.inner.owner.as_ptr() == target);
-            if let Some(owner) = peer {
-                return Some(owner);
-            }
-            context = current.inner.parent.as_ref();
-        }
-        None
+        std::iter::successors(Some(self), |context| context.inner.parent.as_ref())
+            .flat_map(|context| std::iter::once(context).chain(&context.inner.owners))
+            .find(|owner| {
+                owner.inner.owner.as_ptr() == target && owner.inner.session.strong_count() != 0
+            })
     }
 
     /// Keeps this region and the regions held by callers and group members
     /// reserved until the returned guard is dropped.
     pub fn retain(&self) -> Result<RegionInvocationGuard, SchedulerError> {
+        let mut guard = self.retain_for_poll()?;
+        if let Some(count) = &self.inner.retained_parents {
+            RegionDependency::retain_parents(count)?;
+            guard.retained_parents = Some(count.clone());
+        }
+        Ok(guard)
+    }
+
+    // A poll releases its invocation before suspending. Only guards that
+    // survive a yield add borrowed ancestors to the dependency graph.
+    fn retain_for_poll(&self) -> Result<RegionInvocationGuard, SchedulerError> {
         let reservation = self
             .inner
             .session
@@ -403,11 +406,22 @@ impl RegionContext {
                 guard.retain_peer(context)?;
             }
         }
-        if let Some(count) = &self.inner.retained_parents {
-            RegionDependency::retain_parents(count)?;
-            guard.retained_parents = Some(count.clone());
-        }
         Ok(guard)
+    }
+
+    fn held_contexts(&self) -> impl Iterator<Item = &Self> {
+        let retained = self
+            .inner
+            .retained_parents
+            .as_ref()
+            .is_some_and(|count| count.load(Ordering::Acquire) != 0);
+        let depth = if retained {
+            self.inner.depth
+        } else {
+            self.inner.held_parents
+        };
+        std::iter::successors(Some(self), |context| context.inner.parent.as_ref())
+            .take(usize::from(depth) + 1)
     }
 
     // A CPU job pins even a detached submitter's reservation until it
@@ -418,6 +432,20 @@ impl RegionContext {
             inner.held_parents = inner.depth;
         }
         self.retain()
+    }
+
+    fn group(operations: &[RegionOperation]) -> Result<Self, SchedulerError> {
+        let (first, rest) = operations
+            .split_first()
+            .ok_or(SchedulerError::EmptyRegionGroup)?;
+        let mut context = first.context.clone();
+        if !rest.is_empty() {
+            Arc::make_mut(&mut context.inner).owners = rest
+                .iter()
+                .map(|operation| operation.context.clone())
+                .collect();
+        }
+        Ok(context)
     }
 
     /// Makes a region already reserved by this operation current for `work`.
@@ -550,8 +578,17 @@ impl RegionContext {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.with(operation))) {
             Ok(result) => result,
             Err(payload) => {
-                if let Some(reservation) = self.inner.session.upgrade() {
-                    reservation.state.invalidate();
+                // A selected peer points back to the group through its parent.
+                // The callback may have already modified any member.
+                for context in self.held_contexts() {
+                    if !std::ptr::eq(context, self) && context.inner.owners.is_empty() {
+                        continue;
+                    }
+                    for member in std::iter::once(context).chain(&context.inner.owners) {
+                        if let Some(reservation) = member.inner.session.upgrade() {
+                            reservation.state.invalidate();
+                        }
+                    }
                 }
                 std::panic::resume_unwind(payload)
             }
@@ -678,7 +715,7 @@ impl<S: Send + 'static> RegionSession<S> {
             });
         }
         let state = owner.state.take().ok_or(SchedulerError::Stopped)?;
-        RegionState::invalidate(owner);
+        RegionState::invalidate([owner]);
         Ok(state)
     }
 }
@@ -719,7 +756,9 @@ impl Drop for BytePermit {
 /// Reserves a region for one operation and its callbacks at a time.
 ///
 /// The world looks up the owner for the chunk or entity an operation will
-/// access. Clones share the same state and reservation.
+/// access. Clones share the same state and reservation. If an operation
+/// needs several regions, pass their owners to [`run_group`](Self::run_group)
+/// before making any changes.
 ///
 /// # Choosing an operation
 ///
@@ -758,17 +797,21 @@ impl<S> Clone for RegionOwner<S> {
 }
 
 impl<S> RegionState<S> {
-    fn invalidate(mut state: MutexGuard<'_, Self>) {
-        state.active = false;
-        let driver = state.driver.take();
-        let stopped = state.stopped.take();
-        // Dropping a queued task can release a reservation and lock this state again.
-        drop(state);
-        if let Some(driver) = driver {
-            driver.stop();
-        }
-        if let Some(stopped) = stopped {
-            let _ = stopped.send(());
+    fn invalidate<const N: usize>(mut states: [MutexGuard<'_, Self>; N]) {
+        let notifications = states.each_mut().map(|state| {
+            state.active = false;
+            (state.driver.take(), state.stopped.take())
+        });
+        // A queued callback on either side of a transfer can retain both
+        // reservations. Release every state lock before dropping any tasks.
+        drop(states);
+        for (driver, stopped) in notifications {
+            if let Some(driver) = driver {
+                driver.stop();
+            }
+            if let Some(stopped) = stopped {
+                let _ = stopped.send(());
+            }
         }
     }
 
@@ -783,7 +826,7 @@ impl<S> RegionState<S> {
             None
         };
         if std::thread::panicking() {
-            Self::invalidate(state);
+            Self::invalidate([state]);
         } else {
             drop(state);
         }
@@ -1177,6 +1220,8 @@ impl<S: Send + 'static> RegionOwner<S> {
 
     /// Waits for the region to become available, then runs synchronous work on a CPU worker.
     /// The region stays locked until the job finishes, even if the caller stops awaiting its result.
+    /// If the owner stops before the worker starts, the callback is skipped. Put
+    /// mandatory cleanup in a drop guard that the job owns.
     pub async fn run_on<T, F>(
         &self,
         route: RegionRoute,
@@ -1189,15 +1234,186 @@ impl<S: Send + 'static> RegionOwner<S> {
     {
         let mut operation = self.acquire_operation(route).await?;
         let invocation = operation.context.retain_for_worker()?;
+        let owner = self.clone();
         executor
             .run(move || {
                 let _invocation = invocation;
                 let context = operation.context.clone();
-                let result = context.execute(|| work(context.clone()));
+                let result = context.execute(|| {
+                    if !owner.is_active() {
+                        return Err(SchedulerError::Stopped);
+                    }
+                    work(context.clone())
+                });
                 drop(operation);
                 result
             })
             .await?
+    }
+
+    /// Reserves all the regions an asynchronous operation can access.
+    ///
+    /// Supply each route once. The scheduler acquires owners in a consistent
+    /// order and checks nested requests for cycles. Use
+    /// [`RegionContext::with_region`] to select an owner within the group.
+    /// The callback starts only after the entire group is available.
+    /// Stopping a member cancels a suspended group. A callback already
+    /// executing can finish its current poll. Cancellation does not undo a completed
+    /// step. Use [`RegionSession::step_with`] to commit a two-owner change together.
+    pub async fn run_group<T, F, Fut>(mut owners: Vec<Self>, work: F) -> Result<T, SchedulerError>
+    where
+        F: FnOnce(RegionContext) -> Fut,
+        Fut: Future<Output = Result<T, SchedulerError>>,
+    {
+        Self::prepare_group(&mut owners)?;
+        let operation = std::pin::pin!(async {
+            let single;
+            let group;
+            let context = if let [owner] = owners.as_slice() {
+                single = owner.acquire_operation(owner.route).await?;
+                single.context.clone()
+            } else {
+                group = Self::acquire_group(&owners).await?;
+                RegionContext::group(&group)?
+            };
+            let mut future = std::pin::pin!(async { work(context.clone()).await });
+            context
+                .clone()
+                .scope(poll_fn(|cx| {
+                    // The reservations span awaits, but join only drains callbacks
+                    // that are running or explicitly retained by another worker.
+                    let _invocation = context.retain_for_poll()?;
+                    future.as_mut().poll(cx)
+                }))
+                .await
+        });
+        Self::while_active(&owners, operation).await
+    }
+
+    fn prepare_group(owners: &mut [Self]) -> Result<(), SchedulerError> {
+        if owners.is_empty() {
+            return Err(SchedulerError::EmptyRegionGroup);
+        }
+        Self::check_group_routes(owners.iter())?;
+        owners.sort_unstable_by_key(|owner| Arc::as_ptr(&owner.identity));
+        Ok(())
+    }
+
+    fn check_group_routes<'a>(
+        owners: impl ExactSizeIterator<Item = &'a Self>,
+    ) -> Result<(), SchedulerError> {
+        let current = RegionContext::current();
+        let multiple = owners.len() > 1;
+        let mut routes = HashSet::new();
+        for owner in owners {
+            // Clones always have the same route. Distinct owners sharing a
+            // route would also be indistinguishable to with_region.
+            if (multiple && !routes.insert(owner.route))
+                || current.as_ref().is_some_and(|context| {
+                    context.contains_route(owner.route)
+                        && context.for_owner(&owner.identity).is_none()
+                })
+            {
+                return Err(SchedulerError::DuplicateRegionOwner);
+            }
+        }
+        Ok(())
+    }
+
+    async fn while_active<T>(
+        owners: &[Self],
+        work: impl Future<Output = Result<T, SchedulerError>>,
+    ) -> Result<T, SchedulerError> {
+        // Subscribe only when work suspends. A successful admission still
+        // validates every reservation before entering the callback.
+        let stopped = async {
+            futures::future::select_all(owners.iter().map(|owner| owner.stopped.clone())).await
+        }
+        .fuse();
+        let work = work.fuse();
+        futures::pin_mut!(work, stopped);
+        futures::select_biased! {
+            result = work => result,
+            _ = stopped => Err(SchedulerError::Stopped),
+        }
+    }
+
+    /// Reserves a group of regions before sending a job to a CPU worker.
+    ///
+    /// As with [`run_on`](Self::run_on), cancelling the caller after submission
+    /// leaves the reservations with the job until the worker finishes.
+    pub async fn run_group_on<T, F>(
+        mut owners: Vec<Self>,
+        executor: &CpuExecutor,
+        work: F,
+    ) -> Result<T, SchedulerError>
+    where
+        T: Send + 'static,
+        F: FnOnce(RegionContext) -> Result<T, SchedulerError> + Send + 'static,
+    {
+        Self::prepare_group(&mut owners)?;
+        if let [owner] = owners.as_slice() {
+            return owner.run_on(owner.route, executor, work).await;
+        }
+        let operations = Self::while_active(&owners, Self::acquire_group(&owners)).await?;
+        let mut context = RegionContext::group(&operations)?;
+        let invocation = context.retain_for_worker()?;
+        executor
+            .run(move || {
+                let _invocation = invocation;
+                let result = context.execute(|| {
+                    // A member can stop while the job waits for a worker or
+                    // for the caller to release the shared execution permit.
+                    if owners.iter().any(|owner| !owner.is_active()) {
+                        return Err(SchedulerError::Stopped);
+                    }
+                    work(context.clone())
+                });
+                drop(operations);
+                result
+            })
+            .await?
+    }
+
+    async fn acquire_group(owners: &[Self]) -> Result<Vec<RegionOperation>, SchedulerError> {
+        let origin = RegionContext::current();
+        let mut operations: Vec<RegionOperation> = Vec::with_capacity(owners.len());
+        for owner in owners {
+            let operation = if origin
+                .as_ref()
+                .and_then(|context| context.for_owner(&owner.identity))
+                .is_some()
+            {
+                owner.acquire_operation(owner.route).await?
+            } else {
+                // Callbacks in a group execute one at a time, even when they
+                // select different members of the group.
+                let execution = origin
+                    .as_ref()
+                    .or_else(|| operations.first().map(|op| &op.context))
+                    .map(|context| &context.inner.execution);
+                // Only a blocked request can create a wait cycle. If the first poll
+                // would block, record the dependency before awaiting the same request.
+                let mut acquire = std::pin::pin!(owner.begin_operation(execution));
+                let mut operation = match futures::poll!(acquire.as_mut()) {
+                    Poll::Ready(result) => result?,
+                    Poll::Pending if origin.is_none() && operations.is_empty() => acquire.await?,
+                    Poll::Pending => {
+                        let held = origin.iter().chain(operations.iter().map(|op| &op.context));
+                        let _waiting = RegionDependency::for_contexts(held, owner)?;
+                        acquire.await?
+                    }
+                };
+                operation.context.set_parent(origin.clone())?;
+                operation.dependency = origin
+                    .as_ref()
+                    .map(|origin| RegionDependency::new(origin, owner))
+                    .transpose()?;
+                operation
+            };
+            operations.push(operation);
+        }
+        Ok(operations)
     }
 
     async fn acquire_operation(
@@ -1355,7 +1571,7 @@ impl<S: Send + 'static> RegionOwner<S> {
                 Ok(value)
             }
             Err(payload) => {
-                RegionState::invalidate(owner);
+                RegionState::invalidate([owner]);
                 std::panic::resume_unwind(payload)
             }
         }
@@ -1378,7 +1594,7 @@ impl<S: Send + 'static> RegionOwner<S> {
             });
         }
         let state = owner.state.take().ok_or(SchedulerError::Stopped)?;
-        RegionState::invalidate(owner);
+        RegionState::invalidate([owner]);
         Ok(state)
     }
 }
@@ -1585,6 +1801,9 @@ impl<S: Send + 'static> RegionScheduler<S> {
     /// [`SchedulerError::RegionDependencyCycle`]. This cancels work still
     /// awaiting admission. Work already running can finish. Dropping the
     /// handle alone leaves the queued operation intact.
+    ///
+    /// A peer acquired directly by [`RegionOwner::run_group`] has no parent queue
+    /// task. Use [`RegionOwner::run`] to reenter it, or submit after leaving the group.
     pub fn submit_owned<T, F, Fut>(
         &self,
         route: RegionRoute,
@@ -1598,17 +1817,20 @@ impl<S: Send + 'static> RegionScheduler<S> {
     {
         self.owner.check_route(route)?;
         let origin = RegionContext::current();
-        if origin
-            .as_ref()
-            .is_some_and(|origin| origin.inner.depth >= MAXIMUM_REGION_DEPTH)
-        {
-            return Err(SchedulerError::RegionReentryLimit);
-        }
-        if let Some(context) = origin
-            .as_ref()
-            .and_then(|origin| origin.for_owner(&self.owner.identity))
-        {
-            return self.submit_callback(context, retained_bytes, work);
+        if let Some(caller) = &origin {
+            if caller.inner.depth >= MAXIMUM_REGION_DEPTH {
+                return Err(SchedulerError::RegionReentryLimit);
+            }
+            // Keep the caller live through lookup so an expired callback
+            // cannot fall through to the independent root queue.
+            let _active = caller
+                .inner
+                .session
+                .upgrade()
+                .ok_or(SchedulerError::InactiveRegionContext)?;
+            if let Some(context) = caller.for_owner(&self.owner.identity) {
+                return self.submit_callback(context, retained_bytes, work);
+            }
         }
         let (pending, wait) = PendingRegionTask::new(&self.owner, None);
         let owner = self.owner.clone();
