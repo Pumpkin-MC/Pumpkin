@@ -10,8 +10,9 @@ use pumpkin_core::entity::{
         pathfinder::{NavigatorGoal, node::PathType},
     },
     mob::{
-        Mob as InternalMob, creeper::CreeperEntity, cube_mob::CubeMob, enderman::EndermanEntity,
-        shulker::ShulkerEntity, slime::SlimeEntity, zombie::zombie::ZombieEntity,
+        Flight, Mob as InternalMob, Steering, creeper::CreeperEntity, cube_mob::CubeMob,
+        enderman::EndermanEntity, shulker::ShulkerEntity, slime::SlimeEntity,
+        zombie::zombie::ZombieEntity,
     },
     passive::{
         cat::CatEntity, fox::FoxEntity, iron_golem::IronGolemEntity, sheep::SheepEntity,
@@ -336,6 +337,70 @@ pub enum MobData {
     Generic,
 }
 
+/// Vertical keys of a flying mob. Each tick it stops falling and climbs or sinks by its movement
+/// speed attribute; it sinks only while off the ground.
+#[api(since = "0.3.0")]
+#[derive(Clone, Copy)]
+pub struct MobFlight {
+    pub rise: bool,
+    pub sink: bool,
+}
+
+/// Movement applied to a mob each tick while it is steered.
+#[api(since = "0.3.0")]
+#[derive(Clone, Copy)]
+pub struct MobSteering {
+    /// Strafe input, positive to the mob's left.
+    pub sideways: f32,
+    /// Vertical input, used by swimming and flying movement.
+    pub upward: f32,
+    /// Forward input, negative to move backwards.
+    pub forward: f32,
+    /// Multiplies the mob's movement speed attribute.
+    pub speed_modifier: f32,
+    /// Jumps if the mob stood on the ground or was in water as the tick began.
+    pub jump: bool,
+    /// Flies the mob instead of letting it fall.
+    pub flight: Option<MobFlight>,
+    /// Movement and head yaw in degrees.
+    pub yaw: f32,
+    /// Pitch in degrees.
+    pub pitch: f32,
+}
+
+impl MobSteering {
+    fn is_finite(&self) -> bool {
+        [
+            self.sideways,
+            self.upward,
+            self.forward,
+            self.speed_modifier,
+            self.yaw,
+            self.pitch,
+        ]
+        .iter()
+        .all(|value| value.is_finite())
+    }
+}
+
+impl From<MobSteering> for Steering {
+    fn from(steering: MobSteering) -> Self {
+        Self {
+            sideways: steering.sideways,
+            upward: steering.upward,
+            forward: steering.forward,
+            speed_modifier: steering.speed_modifier,
+            jump: steering.jump,
+            flight: steering.flight.map(|flight| Flight {
+                rise: flight.rise,
+                sink: flight.sink,
+            }),
+            yaw: steering.yaw,
+            pitch: steering.pitch,
+        }
+    }
+}
+
 #[repr(transparent)]
 #[derive(RefCast)]
 pub struct MobHandle(pub Mob);
@@ -582,6 +647,35 @@ impl MobHandle {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .look_at_entity(mob, &target);
         }
+    }
+
+    /// Drives the mob every tick in place of its move and look controls, as a rider would.
+    /// `none` hands movement back to its AI. It stays until cleared, even after the plugin unloads.
+    /// Paused while the AI is off or a riding player controls the mob. A mob that swims or flies its
+    /// own way, such as a squid, may ignore the movement input.
+    /// Ignored when a value is not finite.
+    #[api(since = "0.3.0")]
+    pub fn set_steering(&self, steering: Option<MobSteering>) {
+        if steering.is_some_and(|steering| !steering.is_finite()) {
+            return;
+        }
+        if let Some(mob) = self.0.get_mob() {
+            mob.get_mob_entity()
+                .requested_steering
+                .store(steering.map(Into::into));
+        }
+    }
+
+    /// Whether the mob stood on the ground when its steering was last applied. Steering counts
+    /// a mob as grounded for the rest of its tick, so `is-on-ground` can't tell meanwhile.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn steered_on_ground(&self) -> bool {
+        self.0.get_mob().is_some_and(|mob| {
+            mob.get_mob_entity()
+                .steered_on_ground
+                .load(Ordering::Relaxed)
+        })
     }
 
     /// Returns the specialized mob-specific data for this mob.

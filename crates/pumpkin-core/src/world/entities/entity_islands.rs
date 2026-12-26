@@ -389,9 +389,10 @@ impl EntityReach {
         // damage effects such as death protection teleports. TNT can exceed the configured
         // margins through its blast power and chained block updates.
         reach.global = entity.cast_any().is::<WindChargeEntity>()
-            || entity
-                .get_mob()
-                .is_some_and(crate::entity::mob::Mob::has_global_tick_reach)
+            || entity.get_mob().is_some_and(|mob| {
+                // A plugin sets a steered mob's speed, which no margin bounds.
+                mob.has_global_tick_reach() || mob.get_mob_entity().is_steered()
+            })
             || entity
                 .cast_any()
                 .downcast_ref::<TNTEntity>()
