@@ -238,17 +238,25 @@ impl PluginManager {
                     let mut loaded = false;
                     let mut blocked = Vec::new();
                     for (child, child_path) in pending {
-                        if self.is_plugin_loaded(&child) {
-                            continue;
-                        }
-                        match self.try_load_plugin(server, &child_path).await {
-                            Ok(_) => loaded = true,
-                            Err(e @ ManagerError::DependencyError(_)) => {
-                                blocked.push((child, child_path, e));
+                        let mut failure = None;
+                        if !self.is_plugin_loaded(&child) {
+                            match self.try_load_plugin(server, &child_path).await {
+                                Ok(_) => {}
+                                Err(e @ ManagerError::DependencyError(_)) => {
+                                    blocked.push((child, child_path, e));
+                                    continue;
+                                }
+                                Err(e) => failure = Some(e),
                             }
-                            Err(e) => error!(
-                                "Failed to reload plugin {child} after its loader's owner: {e}"
-                            ),
+                        }
+                        // The new loader's retry of waiting files may have taken it first. A
+                        // blocked child can depend on it all the same
+                        if self.wait_for_initialization(&child).await.is_ok()
+                            && self.is_plugin_active(&child)
+                        {
+                            loaded = true;
+                        } else if let Some(e) = failure {
+                            error!("Failed to reload plugin {child} after its loader's owner: {e}");
                         }
                     }
                     if !loaded || blocked.is_empty() {

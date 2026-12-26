@@ -661,6 +661,58 @@ fn hot_reloaded_owner_brings_its_children_back() {
     });
 }
 
+#[test]
+fn hot_reload_waits_for_a_child_its_loaders_retry_took() {
+    let loader = Arc::new(TestLoader::default());
+    let mut child = PathBuf::new();
+    let mut child_loaders = Vec::new();
+    for _ in 0..2 {
+        let child_loader = Arc::new(TestLoader::default());
+        // Still initializing when the reload gets to it
+        child = child_loader.add(
+            "c",
+            hook(|_| async {
+                tokio::time::sleep(HANDLER_DRAIN_POLL * 5).await;
+                Ok(())
+            }),
+            ok(),
+        );
+        child_loaders.push(child_loader);
+    }
+    let child_loaders = SyncMutex::new(child_loaders);
+    let owner = loader.add(
+        "p",
+        hook(move |context| {
+            let child_loader = child_loaders
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop();
+            async move {
+                if let Some(child_loader) = child_loader {
+                    let manager = Arc::clone(&context.plugin_manager);
+                    let retries = !manager.unloaded_files.read().await.is_empty();
+                    context.register_plugin_loader(child_loader).await;
+                    if retries {
+                        eventually(|| manager.is_plugin_loaded("c")).await;
+                    }
+                }
+                Ok(())
+            }
+        }),
+        ok(),
+    );
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        assert!(manager.try_load_plugin(&server, &owner).await.is_ok());
+        assert!(manager.try_load_plugin(&server, &child).await.is_ok());
+
+        manager.unloaded_files.write().await.insert(child);
+        manager.hot_reload(&server, &owner).await;
+        assert!(manager.is_plugin_active("c"));
+    });
+}
+
 /// A loader hook handing out one of `loaders` per load.
 fn registers_one_of(loaders: Arc<SyncMutex<Vec<Arc<TestLoader>>>>) -> Hook {
     hook(move |context| {
