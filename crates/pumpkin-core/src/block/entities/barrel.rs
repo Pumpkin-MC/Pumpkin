@@ -1,4 +1,5 @@
 use pumpkin_data::block_properties::{BarrelLikeProperties, BlockProperties};
+use pumpkin_data::data_component_impl::ContainerLootImpl;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::{Block, FacingExt, item_stack::ItemStack};
 use pumpkin_nbt::compound::NbtCompound;
@@ -7,8 +8,7 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::xoroshiro128::Xoroshiro;
 use pumpkin_util::random::{RandomImpl, get_seed};
 use std::any::Any;
-use std::sync::atomic::AtomicI64;
-use std::sync::{Mutex, RwLock, Weak};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::{
     array::from_fn,
     sync::{
@@ -17,11 +17,28 @@ use std::{
     },
 };
 
+use crate::block::blocks::chests::unpack_container_loot;
 use crate::block::viewer::{ViewerCountListener, ViewerCountTracker, ViewerCountTrackerExt};
+use crate::entity::player::Player;
+use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
+use crate::world::loot::place_items_in_slots;
 use crate::world::{BlockFlags, World};
 use pumpkin_inventory::{Clearable, Inventory, sync_write_items_to_nbt};
 
 use super::BlockEntity;
+
+#[derive(Default)]
+struct BarrelLoot {
+    pending: Option<ContainerLootImpl>,
+    unpacking: Option<ContainerLootImpl>,
+    removed_from: Option<Weak<World>>,
+}
+
+impl BarrelLoot {
+    fn saved_table(&self) -> Option<&ContainerLootImpl> {
+        self.pending.as_ref().or(self.unpacking.as_ref())
+    }
+}
 
 pub struct BarrelBlockEntity {
     pub position: BlockPos,
@@ -32,8 +49,7 @@ pub struct BarrelBlockEntity {
     // Viewer
     viewers: ViewerCountTracker,
     pub metadata: super::ContainerMetadata,
-    loot_table: Mutex<Option<String>>,
-    loot_table_seed: AtomicI64,
+    loot: Mutex<BarrelLoot>,
     world: RwLock<Weak<World>>,
 }
 
@@ -57,8 +73,13 @@ impl BlockEntity for BarrelBlockEntity {
             comparator_dirty: AtomicBool::new(false),
             viewers: ViewerCountTracker::new(),
             metadata: super::ContainerMetadata::from_nbt(nbt),
-            loot_table: Mutex::new(nbt.get_string("LootTable").map(str::to_owned)),
-            loot_table_seed: AtomicI64::new(nbt.get_long("LootTableSeed").unwrap_or(0)),
+            loot: Mutex::new(BarrelLoot {
+                pending: nbt.get_string("LootTable").map(|key| ContainerLootImpl {
+                    loot_table: key.to_owned(),
+                    seed: nbt.get_long("LootTableSeed").unwrap_or(0),
+                }),
+                ..BarrelLoot::default()
+            }),
             world: RwLock::new(Weak::new()),
         };
 
@@ -76,33 +97,26 @@ impl BlockEntity for BarrelBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Some(key) = self.loot_table_key() {
-            nbt.put_string("LootTable", key);
-            let seed = self.loot_table_seed.load(Ordering::Relaxed);
-            if seed != 0 {
-                nbt.put_long("LootTableSeed", seed);
+        let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(loot) = self.lock_loot().saved_table() {
+            nbt.put_string("LootTable", loot.loot_table.clone());
+            if loot.seed != 0 {
+                nbt.put_long("LootTableSeed", loot.seed);
             }
         } else {
-            self.write_inventory_nbt(nbt, true);
+            nbt.put_list("Items", Vec::new());
+            sync_write_items_to_nbt(&*items, nbt);
         }
+        drop(items);
         self.metadata.write_nbt(nbt);
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
         self.metadata.apply_item_components(stack);
-        if let Some(loot) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::ContainerLootImpl>()
-        {
-            self.loot_table_seed.store(loot.seed, Ordering::Relaxed);
-            *self
-                .loot_table
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loot.loot_table.clone());
+        let mut items = self.items.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(loot) = stack.get_data_component::<ContainerLootImpl>() {
+            self.lock_loot().pending = Some(loot.clone());
         }
-        let mut items = self
-            .items
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         super::apply_container_items_to_slice(stack, &mut *items);
     }
 
@@ -112,16 +126,10 @@ impl BlockEntity for BarrelBlockEntity {
 
     fn collect_pick_item_components(&self, stack: &mut ItemStack) {
         self.metadata.collect_item_components(stack);
-        if let Some(loot_table) = self.loot_table_key() {
-            stack.set_data_component(pumpkin_data::data_component_impl::ContainerLootImpl {
-                loot_table,
-                seed: self.loot_table_seed.load(Ordering::Relaxed),
-            });
+        let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(loot) = self.lock_loot().saved_table() {
+            stack.set_data_component(loot.clone());
         }
-        let items = self
-            .items
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         super::collect_container_items_from_slice(&*items, stack);
     }
 
@@ -144,37 +152,59 @@ impl BlockEntity for BarrelBlockEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = world;
     }
 
-    fn loot_table_key(&self) -> Option<String> {
-        self.loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+    fn has_loot_table(&self) -> bool {
+        self.lock_loot().saved_table().is_some()
     }
 
-    fn has_loot_table(&self) -> bool {
-        self.loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
+    fn loot_table_key(&self) -> Option<String> {
+        self.lock_loot()
+            .saved_table()
+            .map(|loot| loot.loot_table.clone())
     }
 
     fn unpack_loot_table_with(&self, generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {
-        if crate::world::loot::unpack_loot_into_slots(
-            &self.loot_table,
-            self.loot_table_seed.load(Ordering::Relaxed),
-            &self.items,
-            generate,
-        )
-        .is_some()
-        {
+        let pending = {
+            let mut loot = self.lock_loot();
+            if loot.unpacking.is_some() {
+                return;
+            }
+            let Some(pending) = loot.pending.take() else {
+                return;
+            };
+            // Claim the roll before firing plugins without hiding its table from saves.
+            loot.unpacking = Some(pending.clone());
+            pending
+        };
+
+        let generated = generate(pending.loot_table, pending.seed);
+        let scatter_world = {
+            let mut items = self.items.write().unwrap_or_else(PoisonError::into_inner);
+            place_items_in_slots(&mut *items, generated, pending.seed);
+            let mut loot = self.lock_loot();
+            loot.unpacking = None;
             self.mark_dirty();
+            loot.removed_from.as_ref().and_then(Weak::upgrade)
+        };
+        if let Some(world) = scatter_world {
+            self.scatter_contents(&world);
         }
     }
 
-    fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, position: &BlockPos) {
-        crate::block::blocks::chests::unpack_loot_table(world, self.as_ref(), None);
-        let inventory: Arc<dyn Inventory> = self;
-        world.scatter_inventory(position, &inventory);
+    fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, _position: &BlockPos) {
+        let has_loot = {
+            let mut loot = self.lock_loot();
+            if loot.removed_from.is_some() {
+                return;
+            }
+            loot.removed_from = Some(Arc::downgrade(world));
+            loot.saved_table().is_some()
+        };
+        if has_loot {
+            // If the loot event caused this removal, its caller scatters after the roll.
+            self.unpack_loot_table(world, None);
+        } else {
+            self.scatter_contents(world);
+        }
     }
 
     fn tick(&self, world: &Arc<World>) {
@@ -253,9 +283,29 @@ impl BarrelBlockEntity {
             comparator_dirty: AtomicBool::new(false),
             viewers: ViewerCountTracker::new(),
             metadata: super::ContainerMetadata::default(),
-            loot_table: Mutex::new(None),
-            loot_table_seed: AtomicI64::new(0),
+            loot: Mutex::new(BarrelLoot::default()),
             world: RwLock::new(Weak::new()),
+        }
+    }
+
+    fn lock_loot(&self) -> MutexGuard<'_, BarrelLoot> {
+        self.loot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn unpack_loot_table(&self, world: &World, player: Option<&Player>) {
+        unpack_container_loot(world, self, player, |key| {
+            world.cancelled_by_plugin(|| LootGenerateEvent::new(key.to_owned()))
+        });
+    }
+
+    fn scatter_contents(&self, world: &Arc<World>) {
+        let items = {
+            let mut items = self.items.write().unwrap_or_else(PoisonError::into_inner);
+            std::mem::replace(&mut *items, from_fn(|_| ItemStack::EMPTY.clone()))
+        };
+        let pos = self.position.0.to_f64();
+        for stack in items.into_iter().filter(|stack| !stack.is_empty()) {
+            world.scatter_stack(pos.x, pos.y, pos.z, stack);
         }
     }
 
@@ -269,7 +319,7 @@ impl BarrelBlockEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .upgrade();
         if let Some(world) = world {
-            crate::block::blocks::chests::unpack_loot_table(&world, self, None);
+            self.unpack_loot_table(&world, None);
         }
     }
 
@@ -443,6 +493,13 @@ mod tests {
             calls += 1;
             assert_eq!(key, "minecraft:barrels/abandoned_camp_barrel");
             assert_eq!(seed, 42);
+            let mut during_unpack = NbtCompound::new();
+            barrel.write_nbt(&mut during_unpack);
+            assert_eq!(
+                during_unpack.get_string("LootTable"),
+                Some("minecraft:barrels/abandoned_camp_barrel")
+            );
+            assert_eq!(during_unpack.get_long("LootTableSeed"), Some(42));
             vec![ItemStack::new(1, &Item::DIAMOND)]
         });
         barrel.unpack_loot_table_with(&mut |_, _| {

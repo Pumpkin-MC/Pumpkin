@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use crate::block::entities::{barrel::BarrelBlockEntity, can_unlock};
 use crate::block::{GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, OnPlaceArgs};
 use crate::block::{
     registry::BlockActionResult,
@@ -91,15 +92,14 @@ impl BlockBehaviour for BarrelBlock {
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
         let block_entity = args.world.get_block_entity(args.position)?;
-        let can_unlock = block_entity
+        let unlocked = block_entity
             .get_lock()
-            .is_none_or(|lock| lock.unlocks_with(&args.player.inventory.held_item()));
-        if args.player.gamemode.load() != pumpkin_util::GameMode::Spectator && can_unlock {
-            crate::block::blocks::chests::unpack_loot_table(
-                args.world,
-                block_entity.as_ref(),
-                Some(args.player),
-            );
+            .is_none_or(|lock| can_unlock(&lock, args.player.inventory.held_item()));
+        if args.player.gamemode.load() != pumpkin_util::GameMode::Spectator
+            && unlocked
+            && let Some(barrel) = block_entity.as_any().downcast_ref::<BarrelBlockEntity>()
+        {
+            barrel.unpack_loot_table(args.world, Some(args.player));
         }
         let loot_pending = block_entity.has_loot_table();
         let inventory = block_entity.get_inventory()?;
@@ -111,7 +111,9 @@ impl BlockBehaviour for BarrelBlock {
 
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {
         let entity = args.world.get_block_entity(args.position)?;
-        crate::block::blocks::chests::unpack_loot_table(args.world, entity.as_ref(), None);
+        if let Some(barrel) = entity.as_any().downcast_ref::<BarrelBlockEntity>() {
+            barrel.unpack_loot_table(args.world, None);
+        }
         let inventory = entity.get_inventory()?;
         Some(crate::block::calculate_comparator_output(
             inventory.as_ref(),

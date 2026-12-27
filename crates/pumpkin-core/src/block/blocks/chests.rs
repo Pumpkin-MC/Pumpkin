@@ -210,7 +210,7 @@ impl Drop for LootEventDispatch {
 }
 
 /// Vanilla `RandomizableContainer.unpackLootTable`: fills the chest from its pending loot table once.
-pub(crate) fn unpack_loot_table(world: &World, entity: &dyn BlockEntity, player: Option<&Player>) {
+fn unpack_loot_table(world: &World, entity: &dyn BlockEntity, player: Option<&Player>) {
     // Fired before the loot lock -> a handler reading this chest would unpack it again.
     // A cancel still clears the key, the chest just stays empty.
     // TODO let `LootGenerateEvent` carry the container, context and generated items so a plugin can edit the loot.
@@ -225,10 +225,21 @@ pub(crate) fn unpack_loot_table(world: &World, entity: &dyn BlockEntity, player:
         let _dispatch = LootEventDispatch::enter(chest);
         world.cancelled_by_plugin(|| LootGenerateEvent::new(key.clone()))
     });
+    unpack_container_loot(world, entity, player, |key| {
+        // The cancel only covers the key the event saw.
+        cancelled_key.as_deref() == Some(key)
+    });
+}
+
+pub(crate) fn unpack_container_loot(
+    world: &World,
+    entity: &dyn BlockEntity,
+    player: Option<&Player>,
+    mut is_cancelled: impl FnMut(&str) -> bool,
+) {
     let mut unpacked = None;
     entity.unpack_loot_table_with(&mut |loot_key, seed| {
-        // The cancel only covers the key the event saw.
-        let items = if cancelled_key.as_deref() == Some(loot_key.as_str()) {
+        let items = if is_cancelled(&loot_key) {
             Vec::new()
         } else {
             generate_chest_loot(world, entity, player, &loot_key, seed)
