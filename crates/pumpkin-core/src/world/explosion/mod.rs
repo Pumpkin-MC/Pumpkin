@@ -23,6 +23,7 @@ use crate::{
         finish_loot, roll_loot,
     },
     entity::{Entity, EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
+    plugin::api::events::block::block_ignite::BlockIgniteEvent,
     world::loot::LootContextParameters,
 };
 
@@ -742,6 +743,10 @@ impl<'a> Explosion<'a> {
     }
 
     fn create_fire(world: &Arc<World>, blocks: &[BlockPos]) {
+        let listening_server = world
+            .server
+            .upgrade()
+            .filter(|server| server.plugin_manager.has_handlers::<BlockIgniteEvent>());
         for pos in blocks {
             let lights = world
                 .random
@@ -753,6 +758,12 @@ impl<'a> Explosion<'a> {
                 && world.get_block_state(pos).is_air()
                 && world.get_block_state(&pos.down()).is_solid_render()
             {
+                if let Some(server) = &listening_server {
+                    let event = BlockIgniteEvent::new(*pos, &Block::FIRE, None);
+                    if server.plugin_manager.fire_blocking(server, event).cancelled {
+                        continue;
+                    }
+                }
                 let block = FireBlockBase::get_fire_type(world, pos);
                 let fire = FireBlock.get_state_for_position(world, &block, pos);
                 world.set_block_state(pos, fire, BlockFlags::NOTIFY_ALL);

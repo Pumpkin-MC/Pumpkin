@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use super::{
     BlockInteraction, Explosion, ExplosionDamageCalculator, SimpleExplosionDamageCalculator,
@@ -23,7 +26,8 @@ use crate::{
     plugin::{
         BoxFuture, EventRwHandler,
         api::events::{
-            EventPriority, block::block_drop_item::BlockDropItemEvent,
+            EventPriority,
+            block::{block_drop_item::BlockDropItemEvent, block_ignite::BlockIgniteEvent},
             world::generic_game::GenericGameEvent,
         },
     },
@@ -452,6 +456,66 @@ async fn only_an_explosion_with_fire_lights_the_floor() -> Result<(), Box<dyn st
     assert!(!heights.is_empty());
     assert!(heights.iter().all(|y| *y == 65), "{heights:?}");
 
+    world.level.shutdown().await;
+    Ok(())
+}
+
+struct CancelIgnition(AtomicUsize);
+
+impl EventRwHandler<BlockIgniteEvent> for CancelIgnition {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut BlockIgniteEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            event.cancelled = true;
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_ignition_leaves_a_crater_without_fire() -> Result<(), Box<dyn std::error::Error>>
+{
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let center = BlockPos::new(8, 65, 8);
+    world
+        .level
+        .loaded_chunks
+        .insert(center.chunk_position(), ChunkData::empty_sync(0, 0));
+    let count = |block: &Block| {
+        (0..16)
+            .flat_map(|x| (56..76).flat_map(move |y| (0..16).map(move |z| (x, y, z))))
+            .filter(|&(x, y, z)| world.get_block(&BlockPos::new(x, y, z)) == block)
+            .count()
+    };
+    for x in 0..16 {
+        for y in 60..65 {
+            for z in 0..16 {
+                world.set_block_state(
+                    &BlockPos::new(x, y, z),
+                    Block::STONE.default_state.id,
+                    BlockFlags::FORCE_STATE,
+                );
+            }
+        }
+    }
+    let stone = count(&Block::STONE);
+    let handler = Arc::new(CancelIgnition(AtomicUsize::new(0)));
+    server
+        .plugin_manager
+        .register_blocking::<BlockIgniteEvent, _>(handler.clone(), EventPriority::Normal, None);
+
+    Explosion::new(5.0, center.to_centered_f64(), BlockInteraction::Destroy)
+        .with_fire()
+        .explode(&world);
+
+    assert!(count(&Block::STONE) < stone);
+    assert_eq!(count(&Block::FIRE), 0);
+    assert!(handler.0.load(Ordering::Relaxed) > 0);
     world.level.shutdown().await;
     Ok(())
 }
