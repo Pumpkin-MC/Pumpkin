@@ -324,8 +324,7 @@ impl SculkLevel for CatalystLevel<'_> {
         let Some(old) = self.sculk_get(pos) else {
             return SpreadResult::Rejected;
         };
-        let mut target = state.id;
-        if let Some(event) = self
+        let target = if let Some(event) = self
             .0
             .plugin_event(|| BlockSpreadEvent::new(self.1.position, pos, self.0.clone(), state.id))
         {
@@ -339,8 +338,10 @@ impl SculkLevel for CatalystLevel<'_> {
             if event.cancelled || event.new_state_id == old || !still_valid(self) {
                 return SpreadResult::Rejected;
             }
-            target = event.new_state_id;
-        }
+            event.new_state_id
+        } else {
+            state.id
+        };
         if self
             .0
             .set_block_state_if(&pos, target, BlockFlags::NOTIFY_ALL, |id| id == old)

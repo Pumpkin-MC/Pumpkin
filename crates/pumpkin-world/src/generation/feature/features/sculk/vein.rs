@@ -456,7 +456,7 @@ impl VeinRules {
         Self::can_replace(existing)
     }
 
-    fn can_replace(state: BlockStateId) -> bool {
+    const fn can_replace(state: BlockStateId) -> bool {
         // Water passes the source check above but is not flagged as replaceable.
         state.to_state().replaceable()
             || matches!(
