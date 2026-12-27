@@ -384,7 +384,9 @@ use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::world::chunk_send::ChunkSend;
 use crate::server::Server;
-use crate::world::{BlockBreakingProgress, World, chunker, region::PlayerChunks};
+use crate::world::{
+    BlockBreakingProgress, World, bedrock_dimension_id, chunker, region::PlayerChunks,
+};
 use bytes::Bytes;
 
 use super::breath::BreathManager;
@@ -6408,28 +6410,24 @@ impl Player {
                     }
                 }
                 ClientPlatform::Bedrock(bedrock) => {
-                    let bedrock_dimension = if new_world.dimension == Dimension::OVERWORLD {
-                        0
-                    } else if new_world.dimension == Dimension::THE_NETHER {
-                        1
-                    } else if new_world.dimension == Dimension::THE_END {
-                        2
-                    } else {
-                        0
-                    };
-                    let pos_f32 =
-                        Vector3::new(position.x as f32, position.y as f32, position.z as f32);
-                    let change_dim_packet = pumpkin_protocol::bedrock::client::CChangeDimension {
-                        dimension_id: bedrock_dimension.into(),
-                        position: pos_f32,
-                        respawn: false,
-                        loading_screen_id: None,
-                    };
-                    if let Ok(data) = bedrock.serialize_packet(&change_dim_packet) {
-                        if regional {
-                            bedrock.try_enqueue_packet(data);
-                        } else {
-                            bedrock.enqueue_packet(data).await;
+                    let bedrock_dimension = bedrock_dimension_id(&new_world.dimension);
+                    // The client freezes the player if told to change to the dimension it is in.
+                    if bedrock_dimension != bedrock_dimension_id(&current_world.dimension) {
+                        let pos_f32 =
+                            Vector3::new(position.x as f32, position.y as f32, position.z as f32);
+                        let change_dim_packet =
+                            pumpkin_protocol::bedrock::client::CChangeDimension {
+                                dimension_id: bedrock_dimension.into(),
+                                position: pos_f32,
+                                respawn: false,
+                                loading_screen_id: None,
+                            };
+                        if let Ok(data) = bedrock.serialize_packet(&change_dim_packet) {
+                            if regional {
+                                bedrock.try_enqueue_packet(data);
+                            } else {
+                                bedrock.enqueue_packet(data).await;
+                            }
                         }
                     }
                     self.bedrock_spawned.store(false, Ordering::Relaxed);
