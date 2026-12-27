@@ -9,6 +9,7 @@ interface server {
     use permission.{permission-level};
     use player.{ban-ip-options};
     use player.{ban-player-options};
+    use player.{command-failure};
     use player.{known-server-link};
     use player.{server-link};
     use player.{server-link-label};
@@ -126,6 +127,16 @@ interface server {
         player(player),
     }
 
+    /// A visible command and its usage for a specific sender.
+    @since(version = 0.3.0)
+    record command-info {
+        name: string,
+        description: string,
+        usage: string,
+        owner: option<string>,
+        aliases: list<string>,
+    }
+
     resource ban-manager {
         /// Checks if a player UUID is currently banned.
         is-player-banned: func(id: uuid) -> bool;
@@ -197,6 +208,16 @@ interface server {
         /// Checks if a world exists by name or dimension.
         has-world: func(name: string) -> bool;
         execute-command: async func(command: string, sender: command-sender);
+        /// Executes with normal sender feedback. A successful result may be zero.
+        @since(version = 0.3.0)
+        try-execute-command: async func(command: string, sender: command-sender) -> result<s32, command-failure>;
+        /// Checks syntax and requirements without running the command or sending feedback.
+        /// Execution-time errors such as missing targets are not checked.
+        @since(version = 0.3.0)
+        validate-command: async func(command: string, sender: command-sender) -> result<_, command-failure>;
+        /// Lists only commands and aliases available to this sender.
+        @since(version = 0.3.0)
+        commands: async func(sender: command-sender) -> list<command-info>;
         /// Creates or loads a world by its name and dimension.
         /// If a world with the given name already exists, it will be returned.
         create-world: async func(name: string, dimension: dimension) -> %world;

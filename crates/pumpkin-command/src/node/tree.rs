@@ -248,6 +248,60 @@ impl<S: CommandSource> Tree<S> {
         }
     }
 
+    /// Drops command subtrees and redirects into them. Reindex only the new
+    /// snapshot, so dispatches still holding the previous tree can finish.
+    pub(super) fn remove_commands(&mut self, commands: impl IntoIterator<Item = CommandNodeId>) {
+        let mut pending: Vec<_> = commands.into_iter().map(NodeId::from).collect();
+        if pending.is_empty() {
+            return;
+        }
+        let mut redirects: FxHashMap<NodeId, Vec<NodeId>> = FxHashMap::default();
+        let ids = || (1..).filter_map(NonZero::new).map(NodeId);
+        for (id, node) in ids().zip(&self.nodes) {
+            if let Some(target) = node.redirect().and_then(|redirect| self.resolve(redirect)) {
+                redirects.entry(target).or_default().push(id);
+            }
+        }
+        let mut removed = FxHashSet::default();
+        while let Some(id) = pending.pop() {
+            if removed.insert(id) {
+                pending.extend(self[id].children_ref().values().copied());
+                if let Some(links) = redirects.remove(&id) {
+                    pending.extend(links);
+                }
+            }
+        }
+        let mut remap = FxHashMap::default();
+        let old = std::mem::take(&mut self.nodes);
+        for (id, node) in ids().zip(old) {
+            if !removed.contains(&id) {
+                remap.insert(id, self.alloc());
+                self.nodes.push(node);
+            }
+        }
+        let remap_id = |id: &mut NodeId| {
+            let Some(new) = remap.get(id) else {
+                return false;
+            };
+            *id = *new;
+            true
+        };
+        for node in &mut self.nodes {
+            node.children_mut_ref().retain(|_, id| remap_id(id));
+            if let Some(Redirection::Local(id)) = node.redirect_mut_ref() {
+                remap_id(id);
+            }
+        }
+        self.ids_map.retain(|_, id| remap_id(id));
+        self.command_node_mappings.retain(|_, id| {
+            let Some(new) = remap.get(&NodeId::from(*id)) else {
+                return false;
+            };
+            *id = CommandNodeId(new.0);
+            true
+        });
+    }
+
     /// Gets the children of a given node in the tree.
     #[must_use]
     pub fn get_children(&self, node: NodeId) -> Vec<NodeId> {
@@ -408,7 +462,7 @@ impl<S: CommandSource> Tree<S> {
         match redirect {
             Redirection::Root => Some(ROOT_NODE_ID),
             Redirection::Global(id) => self.ids_map.get(&id).copied(),
-            Redirection::Local(id) => (id.0 < self.size_nonzero()).then_some(id),
+            Redirection::Local(id) => (id.0 <= self.size_nonzero()).then_some(id),
         }
     }
 

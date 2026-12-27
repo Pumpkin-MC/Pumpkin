@@ -118,6 +118,22 @@ impl Context {
             .register_command_with_aliases(command.builder.build(), aliases, permission);
     }
 
+    /// Returns a conflict instead of replacing an existing command or alias.
+    #[api(since = "0.3.0", blocking)]
+    pub fn try_register_command(&self, command: Command, permission: String) -> Result<(), String> {
+        let aliases = command.names.get(1..).unwrap_or_default();
+        self.0
+            .core
+            .try_register_command(command.builder.build(), aliases, permission)
+    }
+
+    /// Removes a command belonging to this plugin. Its aliases are removed too.
+    #[api(since = "0.3.0", blocking)]
+    #[must_use]
+    pub fn unregister_command(&self, name: &str) -> bool {
+        self.0.core.try_unregister_command(name)
+    }
+
     /// Resends the command tree to all currently connected players.
     #[api(blocking)]
     pub fn reload_commands_for_everyone(&self) {

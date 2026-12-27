@@ -58,6 +58,10 @@ impl<S: CommandSource, A: ArgumentType<S>> ArgumentType<S> for ClientParsed<A> {
         self.inner.override_suggestion_providers()
     }
 
+    fn choices(&self) -> Option<&[String]> {
+        self.inner.choices()
+    }
+
     fn examples(&self) -> Vec<String> {
         self.inner.examples()
     }

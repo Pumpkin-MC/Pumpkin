@@ -42,7 +42,18 @@ impl SuggestionsBuilder {
     /// Gets the remaining substring of the underlying lowercased input string.
     #[must_use]
     pub fn remaining_lowercase(&self) -> &str {
-        &self.input_lowercase[self.start.min(self.input_lowercase.len())..]
+        let prefix = &self.input[..self.input.floor_char_boundary(self.start)];
+        // Unicode case conversion can change byte offsets before the argument.
+        let start = if prefix.is_ascii() {
+            prefix.len()
+        } else {
+            prefix
+                .chars()
+                .flat_map(char::to_lowercase)
+                .map(char::len_utf8)
+                .sum()
+        };
+        &self.input_lowercase[start..]
     }
 
     /// Builds the [`Suggestions`] object, consuming itself in the process.

@@ -95,11 +95,6 @@ pub struct CommandDispatcher<S: CommandSource = DummySource> {
     /// configuration. A disabled command behaves as if it does not exist: it
     /// cannot be executed and is left out of listings and suggestions.
     disabled: FxHashSet<String>,
-
-    /// Commands whose plugin source is currently unloaded. These are kept
-    /// separate from configuration disables so loading the plugin again can
-    /// make its commands available without overriding server configuration.
-    inactive_plugin_commands: FxHashSet<String>,
 }
 
 impl<S: CommandSource> Default for CommandDispatcher<S> {
@@ -122,7 +117,6 @@ impl<S: CommandSource> CommandDispatcher<S> {
             tree,
             consumer: Arc::new(ResultDeferrer),
             disabled: FxHashSet::default(),
-            inactive_plugin_commands: FxHashSet::default(),
         }
     }
 
@@ -138,43 +132,32 @@ impl<S: CommandSource> CommandDispatcher<S> {
         self.disabled.insert(Self::normalize_command_name(&name));
     }
 
-    /// Makes a plugin command unavailable until it is registered again.
-    fn deactivate_plugin_command(&mut self, name: impl AsRef<str>) {
-        self.inactive_plugin_commands
-            .insert(Self::normalize_command_name(name.as_ref()));
-    }
-
-    /// Makes a plugin command and its aliases unavailable until registration.
+    /// Removes a command and all redirects pointing into it.
     pub fn deactivate_plugin_command_and_aliases(&mut self, name: &str) {
-        let primary_name = self.primary_command_name(name);
-        for alias in self.tree_alias_names(&primary_name) {
-            self.deactivate_plugin_command(alias);
-        }
-        self.deactivate_plugin_command(primary_name);
+        let primary = self.primary_command_name(name);
+        self.tree.remove_commands(self.tree.get(&primary));
     }
 
-    /// Makes every root command registered by a plugin source unavailable.
-    pub fn deactivate_commands_from_source(&mut self, source: &str) {
-        let primary_names = self
-            .tree
+    pub fn commands_from_source(&self, source: &str) -> impl Iterator<Item = CommandNodeId> {
+        self.tree
             .get_root_children()
             .into_iter()
-            .filter_map(|node_id| {
-                let metadata = &self.tree[node_id].meta;
-                (metadata.source.as_deref() == Some(source)).then(|| metadata.literal.to_string())
-            })
-            .collect::<Vec<_>>();
-
-        for primary_name in primary_names {
-            self.deactivate_plugin_command_and_aliases(&primary_name);
-        }
+            .filter(move |&id| self.tree[id].meta.source.as_deref() == Some(source))
     }
 
-    /// Returns `true` if a command is disabled or its plugin is inactive.
+    /// Removes commands registered by a plugin, including their subcommands and aliases.
+    pub fn deactivate_commands_from_source(&mut self, source: &str) {
+        let commands = self.commands_from_source(source).collect::<Vec<_>>();
+        self.tree.remove_commands(commands);
+    }
+
     #[must_use]
     pub fn is_disabled(&self, name: &str) -> bool {
+        if self.disabled.is_empty() {
+            return false;
+        }
         Self::contains_command_name(&self.disabled, name)
-            || Self::contains_command_name(&self.inactive_plugin_commands, name)
+            || Self::contains_command_name(&self.disabled, &self.primary_command_name(name))
     }
 
     fn contains_command_name(commands: &FxHashSet<String>, name: &str) -> bool {
@@ -187,17 +170,6 @@ impl<S: CommandSource> CommandDispatcher<S> {
         commands.contains(base_name)
             || commands.contains(&format!("/{base_name}"))
             || commands.contains(&format!("//{base_name}"))
-    }
-
-    fn reactivate_plugin_command(&mut self, name: &str) {
-        let name = Self::normalize_command_name(name);
-        let base_name = name.trim_start_matches('/');
-        self.inactive_plugin_commands.remove(&name);
-        self.inactive_plugin_commands.remove(base_name);
-        self.inactive_plugin_commands
-            .remove(&format!("/{base_name}"));
-        self.inactive_plugin_commands
-            .remove(&format!("//{base_name}"));
     }
 
     /// Returns `true` if a command (or alias) with the given name is registered
@@ -268,97 +240,61 @@ impl<S: CommandSource> CommandDispatcher<S> {
 
     /// Registers a command which can then be dispatched.
     /// Returns the local ID of the node attached to the tree.
-    ///
-    /// Note that, at least for now with this system, there is no way to
-    /// unregister a command. This is due to redirection to
-    /// potentially unregistered (freed) nodes.
     pub fn register(&mut self, command_node: impl Into<CommandDetachedNode<S>>) -> CommandNodeId {
         let mut node = command_node.into();
         let name = Self::normalize_command_name(&node.meta.literal);
         node.meta.literal = name.clone().into();
         node.meta.literal_lowercase.clone_from(&name);
-        self.reactivate_plugin_command(&name);
+
         let main_node_id = self.tree.add_child_to_root(node);
 
-        // For double-slash or slash-prefixed commands (e.g. //set or /set),
-        // automatically register the alternate slash variant as an alias.
-        if let Some(stripped) = name.strip_prefix("//") {
-            let single_slash = format!("/{stripped}");
-            if self.tree.get(&single_slash).is_none() {
-                let main_node = &self.tree[main_node_id];
-                let description = main_node.meta.description.clone();
-                let mut alias =
-                    crate::argument_builder::CommandArgumentBuilder::new(single_slash, description)
-                        .overwrite_requirements(main_node.owned.requirements.clone());
-                if let Some(executor) = &main_node.owned.command {
-                    alias = alias.executes_arc(executor.clone());
-                }
-                alias = alias.redirect(crate::node::Redirection::Local(main_node_id.into()));
-                self.tree.add_child_to_root(alias.build());
-            }
-        } else if let Some(stripped) = name.strip_prefix('/') {
-            let double_slash = format!("//{stripped}");
-            if self.tree.get(&double_slash).is_none() {
-                let main_node = &self.tree[main_node_id];
-                let description = main_node.meta.description.clone();
-                let mut alias =
-                    crate::argument_builder::CommandArgumentBuilder::new(double_slash, description)
-                        .overwrite_requirements(main_node.owned.requirements.clone());
-                if let Some(executor) = &main_node.owned.command {
-                    alias = alias.executes_arc(executor.clone());
-                }
-                alias = alias.redirect(crate::node::Redirection::Local(main_node_id.into()));
-                self.tree.add_child_to_root(alias.build());
-            }
-        }
-
+        self.register_alternate_slash(&name, main_node_id);
         main_node_id
     }
 
-    /// Registers a command which can then be dispatched, along with its
-    /// aliases as the second argument. Returns the local ID of the node attached to the tree.
-    ///
-    /// Behind the scenes, `redirect` and `executes_arc` calls are made
-    /// for each provided alias. This method is for convenience.
-    ///
-    /// Note that, at least for now with this system, there is no way to
-    /// unregister a command. This is due to redirection to
-    /// potentially unregistered (freed) nodes.
+    fn register_alias(&mut self, name: String, primary: CommandNodeId) {
+        let node = &self.tree[primary];
+        let mut alias = CommandArgumentBuilder::new(name, node.meta.description.clone())
+            .overwrite_requirements(node.owned.requirements.clone());
+        if let Some(executor) = &node.owned.command {
+            alias = alias.executes_arc(executor.clone());
+        }
+        self.tree
+            .add_child_to_root(alias.redirect(Redirection::Local(primary.into())).build());
+    }
+
+    // A slash-prefixed alias must also point directly to the primary command.
+    // Chaining redirects loses its children and can bypass a disabled primary.
+    fn register_alternate_slash(&mut self, name: &str, primary: CommandNodeId) {
+        if let Some(alternate) = Self::alternate_slash_name(name)
+            && self.tree.get(&alternate).is_none()
+        {
+            self.register_alias(alternate, primary);
+        }
+    }
+
+    #[must_use]
+    pub fn alternate_slash_name(name: &str) -> Option<String> {
+        let base = name.strip_prefix('/')?;
+        Some(
+            base.strip_prefix('/')
+                .map_or_else(|| format!("//{base}"), |base| format!("/{base}")),
+        )
+    }
+
+    /// Registers a command and its aliases as root literals.
     pub fn register_with_aliases<Str: AsRef<str>>(
         &mut self,
         command_node: impl Into<CommandDetachedNode<S>>,
         aliases: &[Str],
     ) -> CommandNodeId {
-        let main_node_id = self.register(command_node);
-
-        let main_node = &self.tree[main_node_id];
-        let description = &main_node.meta.description;
-
-        let mut built_nodes = Vec::with_capacity(aliases.len());
-
+        let primary = self.register(command_node);
         for alias in aliases {
-            let mut alias =
-                CommandArgumentBuilder::new(alias.as_ref().to_string(), description.clone());
-
-            // We take a look at the original node's owned data.
-            let reference = &main_node.owned;
-            alias = alias.overwrite_requirements(reference.requirements.clone());
-            if let Some(executor) = &reference.command {
-                alias = alias.executes_arc(executor.clone());
-            }
-
-            // And we redirect to the node.
-            alias = alias.redirect(Redirection::Local(main_node_id.into()));
-
-            // Build the nodes.
-            built_nodes.push(alias.build());
+            let name = Self::normalize_command_name(alias.as_ref());
+            self.register_alternate_slash(&name, primary);
+            self.register_alias(name, primary);
         }
-
-        for alias in built_nodes {
-            self.register(alias);
-        }
-
-        main_node_id
+        primary
     }
 
     /// Executes the given command with the provided source, returning a result of execution.
@@ -466,7 +402,16 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let cursor = original_reader.cursor();
 
         for child in self.tree.get_relevant_nodes(original_reader, node) {
-            if !self.tree.can_use(child, &source) {
+            if node == ROOT_NODE_ID
+                && !self.disabled.is_empty()
+                && self.is_disabled(&self.tree[child].name())
+            {
+                continue;
+            }
+            if !self.tree[child]
+                .requirements()
+                .evaluate_with_input(&source, original_reader.string())
+            {
                 continue;
             }
             let mut context = context_so_far.clone();
@@ -548,7 +493,35 @@ impl<S: CommandSource> CommandDispatcher<S> {
     ///
     /// If the input starts with one slash (`/`), it is removed
     /// inside the call itself.
-    pub fn handle_command<'a>(&'a self, source: &S, mut input: &'a str) {
+    pub fn handle_command(&self, source: &S, input: &str) {
+        let _ = self.try_handle_command(source, input);
+    }
+
+    /// Dispatches with normal sender feedback and preserves the command's return value.
+    pub fn try_handle_command(&self, source: &S, input: &str) -> Result<i32, CommandSyntaxError> {
+        let input = self.command_input(input);
+        self.execute_input(input, source).inspect_err(|error| {
+            Self::send_error_to_source(source, error.clone(), input);
+        })
+    }
+
+    /// Parses and checks the executable path without invoking executors or redirect modifiers.
+    pub fn validate_command(&self, source: &S, input: &str) -> Result<(), CommandSyntaxError> {
+        let input = self.command_input(input);
+        if self.is_disabled(Self::command_name(input)) {
+            return Err(Self::unknown_command_error(&StringReader::new(input)));
+        }
+        let parsed = self.parse_input(input, source);
+        if parsed.reader.peek().is_some() {
+            return Err(Self::unparsed_input_error(&parsed));
+        }
+        let context = parsed.context.build(input);
+        ContextChain::try_flatten(&context)
+            .map(|_| ())
+            .ok_or_else(|| Self::unknown_command_error(&parsed.reader))
+    }
+
+    fn command_input<'a>(&self, mut input: &'a str) -> &'a str {
         // If input starts with '/', but the command with that leading slash is NOT
         // registered, while the stripped command IS registered (or if it's an unknown command
         // starting with a single slash, e.g. from console input), strip one leading slash.
@@ -564,20 +537,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
             }
         }
 
-        // A command that has been turned off in the configuration must behave as
-        // if it does not exist, so we report the usual "unknown command" error
-        // before either dispatcher gets a chance to run it.
-        if self.is_disabled(Self::command_name(input)) {
-            let reader = StringReader::new(input);
-            Self::send_error_to_source(source, Self::unknown_command_error(&reader), input);
-            return;
-        }
-
-        let output = self.execute_input(input, source);
-
-        if let Err(error) = output {
-            Self::send_error_to_source(source, error, input);
-        }
+        input
     }
 
     /// Sends a command error to the provided source.
@@ -592,7 +552,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         source.send_message(error.message.color(Color::Named(NamedColor::Red)));
 
         if let Some(context) = error.context {
-            let i = context.input.len().min(context.cursor);
+            let i = context.input.floor_char_boundary(context.cursor);
 
             let mut error_text = TextComponent::empty()
                 .color(Color::Named(NamedColor::Gray))
@@ -604,7 +564,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
                 error_text = error_text.add_text("...");
             }
 
-            let start = i.saturating_sub(10);
+            let start = context.input.ceil_char_boundary(i.saturating_sub(10));
 
             let command_snippet = &context.input[start..i];
             error_text = error_text.add_text(command_snippet.to_owned());
@@ -652,6 +612,8 @@ impl<S: CommandSource> CommandDispatcher<S> {
         parsing_result: ParsingResult<'_, S>,
         cursor: usize,
     ) -> Suggestions {
+        let full_input = parsing_result.reader.string();
+        let cursor = full_input.floor_char_boundary(cursor);
         let context = parsing_result.context;
         let (parent, start) = {
             let node_before_cursor = context.find_suggestion_context(cursor);
@@ -661,9 +623,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
             )
         };
 
-        let full_input = parsing_result.reader.string();
-
-        let truncated_input = &full_input[0..cursor.min(full_input.len())];
+        let truncated_input = &full_input[..cursor];
 
         // Alias nodes only redirect to their target and have no children of their own,
         // so when the cursor sits right after an alias (e.g. `/alias `), suggest the
@@ -672,18 +632,32 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .redirect()
             .and_then(|redirect| self.tree.resolve(redirect))
             .unwrap_or(parent);
+        if !self.tree[suggestion_parent]
+            .requirements()
+            .evaluate_with_input(&context.source, truncated_input)
+        {
+            return Suggestions::empty();
+        }
         let children = self.tree.get_children(suggestion_parent);
         let context = context.build(truncated_input);
         let mut suggestions = Vec::with_capacity(children.len());
 
         for child in children {
+            if !self.tree[child]
+                .requirements()
+                .evaluate_with_input(&context.source, truncated_input)
+            {
+                continue;
+            }
             let builder = SuggestionsBuilder::new(truncated_input, start);
 
             match self.tree.classify_id(child) {
                 NodeIdClassification::Root => {}
                 NodeIdClassification::Literal(literal_node_id) => {
                     let node = &self.tree[literal_node_id];
-                    if node
+                    if let Some(provider) = &node.meta.suggestion_provider {
+                        suggestions.push(provider.suggest(&context, builder));
+                    } else if node
                         .meta
                         .literal_lowercase
                         .starts_with(builder.remaining_lowercase())
@@ -693,6 +667,9 @@ impl<S: CommandSource> CommandDispatcher<S> {
                 }
                 NodeIdClassification::Command(command_node_id) => {
                     let node = &self.tree[command_node_id];
+                    if self.is_disabled(&node.meta.literal_lowercase) {
+                        continue;
+                    }
                     if node
                         .meta
                         .literal_lowercase
@@ -805,6 +782,39 @@ impl<S: CommandSource> CommandDispatcher<S> {
         commands
     }
 
+    /// Collect aliases separately so they never rerun a command's child predicates.
+    pub fn get_permitted_command_summaries(
+        &self,
+        source: &S,
+    ) -> impl Iterator<Item = (&super::CommandNodeMetadata, String, Vec<String>)> {
+        let mut commands = BTreeMap::new();
+        let mut aliases = FxHashMap::<_, Vec<String>>::default();
+        for id in self.tree.get_root_children() {
+            let meta = &self.tree[id].meta;
+            if self.is_disabled(&meta.literal_lowercase) {
+                continue;
+            }
+            let node = &self.tree[NodeId::from(id)];
+            if let Some(target) = node.redirect().and_then(|r| self.tree.resolve(r))
+                && self.tree.is_command_node(target)
+            {
+                if self.tree.can_use(id.into(), source) {
+                    aliases
+                        .entry(target)
+                        .or_default()
+                        .push(meta.literal.to_string());
+                }
+            } else if let Some(usage) = self.get_usage_of_command(id, source) {
+                commands.insert(&meta.literal, (id, meta, usage));
+            }
+        }
+        commands.into_values().map(move |(id, meta, usage)| {
+            let mut names = aliases.remove(&NodeId::from(id)).unwrap_or_default();
+            names.sort_unstable();
+            (meta, usage, names)
+        })
+    }
+
     /// Gets the description and usage of commands from a specific plugin.
     /// Only returns commands that the source has permission to use.
     #[must_use]
@@ -843,6 +853,9 @@ impl<S: CommandSource> CommandDispatcher<S> {
         source: &S,
         command: &str,
     ) -> Option<(&str, Box<str>)> {
+        if self.is_disabled(command) {
+            return None;
+        }
         let command_node_id = self.tree.get(command)?;
 
         // This propagates `None` to the function result if permissions are insufficient.
@@ -936,59 +949,38 @@ impl<S: CommandSource> CommandDispatcher<S> {
                     return Some(format!("{usage_text}{ARG_SEPARATOR}{target_usage}"));
                 }
             } else {
-                let mut children = Vec::new();
+                let mut child_usages = Vec::new();
                 for child in self.tree.get_children(node) {
-                    if self.tree.can_use(child, source) {
-                        children.push(child);
+                    if let Some(usage) =
+                        self.get_usage_recursive(child, source, child_optional, true, None)
+                        && !child_usages.contains(&usage)
+                    {
+                        child_usages.push(usage);
                     }
                 }
+                if let [child_usage] = child_usages.as_slice() {
+                    return Some(format!("{usage_text}{ARG_SEPARATOR}{child_usage}"));
+                }
+                if !child_usages.is_empty() {
+                    let (open, close) = if child_optional {
+                        (USAGE_OPTIONAL_OPEN, USAGE_OPTIONAL_CLOSE)
+                    } else {
+                        (USAGE_REQUIRED_OPEN, USAGE_REQUIRED_CLOSE)
+                    };
 
-                if children.len() == 1 {
-                    let child = children[0];
-                    if let Some(child_usage_text) =
-                        self.get_usage_recursive(child, source, child_optional, true, None)
-                    {
-                        return Some(format!("{usage_text}{ARG_SEPARATOR}{child_usage_text}"));
-                    }
-                } else if !children.is_empty() {
-                    let mut child_usages = Vec::new();
-                    // TODO: Optimize this set algorithm while keeping insertion order.
-                    for child in children {
-                        if let Some(child_usage_text) =
-                            self.get_usage_recursive(child, source, child_optional, true, None)
-                            && !child_usages.contains(&child_usage_text)
-                        {
-                            child_usages.push(child_usage_text);
+                    let mut result_usage = usage_text;
+                    result_usage += ARG_SEPARATOR;
+                    result_usage += open;
+                    let mut first = true;
+                    for child_usage in child_usages {
+                        if !first {
+                            result_usage += USAGE_OR;
                         }
+                        result_usage += &*child_usage;
+                        first = false;
                     }
-                    if child_usages.len() == 1 {
-                        let mut child_usage = child_usages.pop().unwrap_or_default();
-                        if is_optional {
-                            child_usage =
-                                format!("{USAGE_OPTIONAL_OPEN}{child_usage}{USAGE_OPTIONAL_CLOSE}");
-                        }
-                        return Some(format!("{usage_text}{ARG_SEPARATOR}{child_usage}"));
-                    } else if !child_usages.is_empty() {
-                        let (open, close) = if child_optional {
-                            (USAGE_OPTIONAL_OPEN, USAGE_OPTIONAL_CLOSE)
-                        } else {
-                            (USAGE_REQUIRED_OPEN, USAGE_REQUIRED_CLOSE)
-                        };
-
-                        let mut result_usage = usage_text;
-                        result_usage += ARG_SEPARATOR;
-                        result_usage += open;
-                        let mut first = true;
-                        for child_usage in child_usages {
-                            if !first {
-                                result_usage += USAGE_OR;
-                            }
-                            result_usage += &*child_usage;
-                            first = false;
-                        }
-                        result_usage += close;
-                        return Some(result_usage);
-                    }
+                    result_usage += close;
+                    return Some(result_usage);
                 }
             }
         }
@@ -999,10 +991,16 @@ impl<S: CommandSource> CommandDispatcher<S> {
 
 #[cfg(test)]
 mod test {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
     use pumpkin_util::text::TextComponent;
 
     use crate::argument_builder::{
         ArgumentBuilder, CommandArgumentBuilder, LiteralArgumentBuilder, RequiredArgumentBuilder,
+        command, literal,
     };
     use crate::argument_types::core::integer::IntegerArgumentType;
     use crate::context::command_context::CommandContext;
@@ -1010,6 +1008,10 @@ mod test {
     use crate::node::dispatcher::CommandDispatcher;
     use crate::node::{CommandExecutor, CommandExecutorResult};
     use crate::source::{CommandSource, DummySource};
+    use crate::suggestion::{
+        provider::SuggestionProvider,
+        suggestions::{Suggestions, SuggestionsBuilder},
+    };
 
     #[test]
     fn unknown_command() {
@@ -1098,6 +1100,8 @@ mod test {
         assert_eq!(dispatcher.execute_input("plugin-alias", &source), Ok(1));
 
         dispatcher.deactivate_commands_from_source("test-plugin");
+        assert!(!dispatcher.has_command("plugin-alias"));
+        assert!(!dispatcher.has_command("plugin-command"));
         assert!(
             dispatcher
                 .execute_input("plugin-command", &source)
@@ -1138,6 +1142,34 @@ mod test {
                 .execute_input("plugin-command", &source)
                 .is_err_and(|error| error.error_type == &DISPATCHER_UNKNOWN_COMMAND)
         );
+    }
+
+    #[test]
+    fn unloading_a_plugin_preserves_later_redirects_and_drops_old_children() {
+        let mut dispatcher = CommandDispatcher::new();
+        let executor: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(0);
+        dispatcher.register_with_aliases(
+            command("old", "")
+                .with_source("plugin")
+                .then(literal("child").executes(executor)),
+            &["alias"],
+        );
+        dispatcher.register_with_aliases(
+            command("keep", "").then(literal("child").executes(executor)),
+            &["redirect", "/other"],
+        );
+        dispatcher.deactivate_commands_from_source("plugin");
+        dispatcher.register(command("old", "").with_source("plugin").executes(executor));
+        let source = DummySource::dummy();
+        assert!(dispatcher.validate_command(&source, "old child").is_err());
+        assert!(dispatcher.validate_command(&source, "alias child").is_err());
+        assert_eq!(
+            dispatcher.try_handle_command(&source, "/redirect child"),
+            Ok(0)
+        );
+        assert_eq!(dispatcher.execute_input("//other child", &source), Ok(0));
+        dispatcher.disable_command("keep");
+        assert!(dispatcher.execute_input("//other child", &source).is_err());
     }
 
     #[test]
@@ -1245,6 +1277,123 @@ mod test {
         let source = DummySource::dummy();
         assert_eq!(dispatcher.execute_input("a 5", &source), Ok(5));
         assert_eq!(dispatcher.execute_input("b 7", &source), Ok(7));
+    }
+
+    #[test]
+    fn completion_offsets_follow_original_utf8_input() {
+        // U+0130 expands to three bytes when lowercased.
+        let input = "echo İİ É";
+        let start = "echo İİ ".len();
+        let builder = SuggestionsBuilder::new(input, start);
+        assert_eq!(builder.remaining_lowercase(), "é");
+        assert_eq!(builder.suggest("éclair").build().range.start, start);
+    }
+
+    #[test]
+    fn aliases_share_usage_and_preserve_literal_suggestions() -> Result<(), &'static str> {
+        struct Provider;
+
+        impl SuggestionProvider for Provider {
+            fn suggest(&self, _: &CommandContext, builder: SuggestionsBuilder) -> Suggestions {
+                builder.suggest("join").build()
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let mut dispatcher = CommandDispatcher::new();
+        let executor: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(1);
+        dispatcher.register_with_aliases(
+            command("arena", "Arena").then(
+                literal("join")
+                    .requires(crate::node::Requirement::with_input(move |_, input| {
+                        if input.is_empty() {
+                            counter.fetch_add(1, Ordering::Relaxed);
+                        }
+                        !input.starts_with("blocked ")
+                    }))
+                    .suggests(Provider)
+                    .executes(executor),
+            ),
+            &["queue", "blocked"],
+        );
+        let source = DummySource::dummy();
+        let (_, usage, aliases) = dispatcher
+            .get_permitted_command_summaries(&source)
+            .next()
+            .ok_or("missing arena command")?;
+        assert_eq!(usage, "/arena join");
+        assert_eq!(aliases, ["blocked", "queue"]);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(dispatcher.suggest("blocked ", &source).is_empty());
+        assert!(dispatcher.execute_input("blocked join", &source).is_err());
+        assert_eq!(dispatcher.suggest("queue ", &source)[0].suggestion, "join");
+        Ok(())
+    }
+
+    #[test]
+    fn completion_respects_child_permissions() {
+        #[derive(Clone)]
+        struct PermissionSource(bool);
+
+        impl CommandSource for PermissionSource {
+            fn send_message(&self, _message: TextComponent) {}
+
+            fn has_permission(&self, permission: &str) -> bool {
+                permission == "test.manage" && self.0
+            }
+        }
+
+        struct CountingProvider(Arc<AtomicUsize>);
+
+        impl SuggestionProvider<PermissionSource> for CountingProvider {
+            fn suggest(
+                &self,
+                _context: &CommandContext<PermissionSource>,
+                builder: SuggestionsBuilder,
+            ) -> Suggestions {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                builder.suggest("123").build()
+            }
+        }
+
+        let mut dispatcher = CommandDispatcher::<PermissionSource>::new();
+        let executor: fn(&CommandContext<PermissionSource>) -> CommandExecutorResult = |_| Ok(1);
+        let calls = Arc::new(AtomicUsize::new(0));
+        dispatcher.register(
+            CommandArgumentBuilder::new("warp", "Warp commands")
+                .then(LiteralArgumentBuilder::new("list").executes(executor))
+                .then(
+                    LiteralArgumentBuilder::new("set")
+                        .requires("test.manage")
+                        .executes(executor),
+                )
+                .then(
+                    RequiredArgumentBuilder::new("warp-id", IntegerArgumentType::any())
+                        .requires("test.manage")
+                        .suggests(CountingProvider(calls.clone()))
+                        .executes(executor),
+                ),
+        );
+
+        let denied = dispatcher.suggest("warp ", &PermissionSource(false));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert!(!denied.iter().any(|entry| entry.suggestion == "123"));
+        let allowed = dispatcher.suggest("warp ", &PermissionSource(true));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(allowed.iter().any(|entry| entry.suggestion == "123"));
+        assert!(denied.iter().any(|entry| entry.suggestion == "list"));
+        assert!(!denied.iter().any(|entry| entry.suggestion == "set"));
+        assert!(allowed.iter().any(|entry| entry.suggestion == "set"));
+        assert!(
+            dispatcher
+                .execute_input("warp set", &PermissionSource(false))
+                .is_err()
+        );
+        assert_eq!(
+            dispatcher.execute_input("warp set", &PermissionSource(true)),
+            Ok(1)
+        );
     }
 
     #[test]

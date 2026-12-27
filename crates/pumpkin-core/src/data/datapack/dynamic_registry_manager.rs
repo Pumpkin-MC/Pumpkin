@@ -365,11 +365,17 @@ impl DynamicRegistryManager {
 
     #[must_use]
     pub fn contains_entry(&self, registry_id: &str, entry_id: &str) -> bool {
+        self.entry_status(registry_id, entry_id) == Some(true)
+    }
+
+    /// Returns None when the registry is unavailable for validation.
+    #[must_use]
+    pub fn entry_status(&self, registry_id: &str, entry_id: &str) -> Option<bool> {
         let reg_guard = self
             .registries
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Self::find_registry(&reg_guard, registry_id).is_some_and(|r| r.contains(entry_id))
+        Self::find_registry(&reg_guard, registry_id).map(|r| r.contains(entry_id))
     }
 
     #[must_use]

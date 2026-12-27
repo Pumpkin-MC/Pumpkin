@@ -105,7 +105,7 @@ pub struct LiteralAttachedNode<S: CommandSource = DummySource> {
     pub owned: OwnedNodeData<S>,
     pub children: FxHashMap<String, NodeId>,
     pub redirect: Option<Redirection>,
-    pub meta: LiteralNodeMetadata,
+    pub meta: LiteralNodeMetadata<S>,
 }
 
 /// Represents a literal, command node that has already been attached

@@ -1,18 +1,23 @@
+use crate::command_args;
+
 use crate::{HostContext, HostResult};
 use pumpkin_core::{
     command::{
-        CommandSender as Sender,
+        CommandSender as Sender, CommandSource,
         argument_builder::{
             ArgumentBuilder, CommandArgumentBuilder, LiteralArgumentBuilder,
             RequiredArgumentBuilder, argument, command, literal,
         },
         argument_types::{
+            argument_type::{ArgumentType as Parser, JavaClientArgumentType as ClientParser},
             block::BlockArgumentType,
             block_predicate::BlockPredicateArgumentType,
+            client_parsed::MessageArgumentType,
             component::ComponentArgumentType,
             coordinates::{
-                block_pos::BlockPosArgumentType, rotation::RotationArgumentType,
-                vec2::Vec2ArgumentType, vec3::Vec3ArgumentType,
+                angle::AngleArgumentType, block_pos::BlockPosArgumentType,
+                column_pos::ColumnPosArgumentType, rotation::RotationArgumentType,
+                swizzle::SwizzleArgumentType, vec2::Vec2ArgumentType, vec3::Vec3ArgumentType,
             },
             core::{
                 bool::BoolArgumentType, double::DoubleArgumentType, float::FloatArgumentType,
@@ -20,16 +25,37 @@ use pumpkin_core::{
             },
             entity::EntityArgumentType,
             entity_anchor::EntityAnchorArgumentType,
+            function::FunctionArgumentType,
             game_profile::GameProfileArgumentType,
             gamemode::GameModeArgumentType,
             identifier::IdentifierArgumentType,
             item::ItemStackArgumentType,
             item_predicate::ItemPredicateArgumentType,
+            nbt::{NbtCompoundArgumentType, NbtTagArgumentType},
+            nbt_path::NbtPathArgumentType,
+            objective::{ObjectiveArgumentType, ObjectiveCriterionArgument},
+            operation::OperationArgumentType,
+            particle::ParticleArgumentType,
+            range::{FloatRangeArgumentType, IntRangeArgumentType},
+            registry::RegistryArgument,
+            registry_id::RegistryIdArgumentType,
+            resource::{ENCHANTMENT_ARGUMENT, MOB_EFFECT_ARGUMENT, ResourceArgument},
+            resource_key::{DIMENSION_REGISTRY, ResourceKeyArgument},
+            resource_or_tag::ResourceOrTagKeyArgument,
+            score_holder::ScoreHolderArgumentType,
+            slot::SlotArgumentType,
+            style::StyleArgumentType,
+            team::TeamArgumentType,
+            team_color::TeamColorArgumentType,
             time::TimeArgumentType,
+            uuid::UuidArgumentType,
         },
-        context::command_context::CommandContext,
+        commands::ScoreboardSlotArgument,
+        context::command_context::CommandContext as CoreCommandContext,
+        errors::command_syntax_error::CommandSyntaxError,
         errors::error_types::DISPATCHER_PARSE_EXCEPTION,
         node::{CommandExecutor, CommandExecutorResult, detached::DetachedNode},
+        string_reader::StringReader,
         suggestion::{
             provider::SuggestionProvider,
             suggestions::{Suggestions, SuggestionsBuilder},
@@ -38,16 +64,21 @@ use pumpkin_core::{
     server::Server,
 };
 use pumpkin_macros::api;
+use pumpkin_protocol::java::client::play::SuggestionProviders;
+use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::color::{Color, NamedColor};
 use ref_cast::RefCast;
 use std::{
     collections::HashMap,
-    sync::{Arc, Weak},
+    sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
+    time::Instant,
 };
 
 pub const API_SINCE: &str = "0.1.0";
-pub const API_REEXPORTS: &[&str] = &["world.entity", "item-stack.item-stack", "server.server"];
+pub const API_REEXPORTS: &[&str] = &["item-stack.item-stack", "server.server"];
 
+#[api(import = "world")]
+pub type Entity = crate::world::Entity;
 #[api(import = "world")]
 pub type World = Arc<pumpkin_core::world::World>;
 #[api(import = "player")]
@@ -76,6 +107,142 @@ pub enum CommandError {
 }
 
 pub struct CommandNode(Node);
+#[api(name = "command-node")]
+pub type OwnedCommandNode = CommandNode;
+
+fn registry(value: &str) -> Result<Identifier, String> {
+    Identifier::parse(value).map_err(|_| format!("Invalid registry identifier: {value}"))
+}
+
+struct ChoiceArgument {
+    values: Vec<String>,
+    parser: ClientParser,
+}
+
+impl Parser<CommandSource> for ChoiceArgument {
+    type Item = String;
+
+    fn parse(&self, reader: &mut StringReader) -> Result<String, CommandSyntaxError> {
+        let start = reader.cursor();
+        let value = reader.read_unquoted_string();
+        if self.values.contains(&value) {
+            Ok(value)
+        } else {
+            reader.set_cursor(start);
+            Err(DISPATCHER_PARSE_EXCEPTION.create(reader, TextComponent::text(value)))
+        }
+    }
+
+    fn choices(&self) -> Option<&[String]> {
+        Some(&self.values)
+    }
+
+    fn client_side_parser(&self) -> ClientParser {
+        self.parser.clone()
+    }
+
+    fn override_suggestion_providers(&self) -> Option<SuggestionProviders> {
+        Some(SuggestionProviders::AskServer)
+    }
+
+    fn list_suggestions(&self, _: &CoreCommandContext, builder: SuggestionsBuilder) -> Suggestions {
+        builder
+            .filter_and_suggest_iter(self.values.iter().cloned())
+            .build()
+    }
+}
+
+impl From<StringType> for StringArgumentType {
+    fn from(kind: StringType) -> Self {
+        match kind {
+            StringType::SingleWord => Self::SingleWord,
+            StringType::Quotable => Self::QuotablePhrase,
+            StringType::Greedy => Self::GreedyPhrase,
+        }
+    }
+}
+
+struct CustomArgument {
+    name: String,
+    kind: StringArgumentType,
+    handler: Handler,
+}
+
+impl Parser<CommandSource> for CustomArgument {
+    type Item = String;
+
+    fn parse(&self, reader: &mut StringReader) -> Result<String, CommandSyntaxError> {
+        Parser::<CommandSource>::parse(&self.kind, reader)
+    }
+
+    fn parse_with_source(
+        &self,
+        reader: &mut StringReader,
+        source: &CommandSource,
+    ) -> Result<String, CommandSyntaxError> {
+        let start = reader.cursor();
+        let value = self.parse(reader)?;
+        let mut args = ConsumedArgs::empty(source, reader.string().to_owned());
+        args.values
+            .insert(self.name.clone(), Arg::Simple(value.clone()));
+        match self.handler.call(source, args, "validate") {
+            Ok(result) if result > 0 => Ok(value),
+            result => {
+                reader.set_cursor(start);
+                if let Err(error) = result {
+                    Err(CommandSyntaxError::create(
+                        error.error_type,
+                        error.message,
+                        reader,
+                    ))
+                } else {
+                    Err(DISPATCHER_PARSE_EXCEPTION.create(reader, TextComponent::text(value)))
+                }
+            }
+        }
+    }
+
+    fn client_side_parser(&self) -> ClientParser {
+        Parser::<CommandSource>::client_side_parser(&self.kind)
+    }
+}
+
+struct DifficultyArgument;
+
+impl Parser<CommandSource> for DifficultyArgument {
+    type Item = Difficulty;
+
+    fn parse(&self, reader: &mut StringReader) -> Result<Difficulty, CommandSyntaxError> {
+        let start = reader.cursor();
+        let value = reader.read_unquoted_string();
+        value.parse().map_err(|_| {
+            reader.set_cursor(start);
+            DISPATCHER_PARSE_EXCEPTION.create(reader, TextComponent::text(value))
+        })
+    }
+
+    fn client_side_parser(&self) -> ClientParser {
+        Parser::<CommandSource>::client_side_parser(&StringArgumentType::SingleWord)
+    }
+
+    fn override_suggestion_providers(&self) -> Option<SuggestionProviders> {
+        Some(SuggestionProviders::AskServer)
+    }
+
+    fn list_suggestions(&self, _: &CoreCommandContext, builder: SuggestionsBuilder) -> Suggestions {
+        builder
+            .filter_and_suggest_iter(
+                [
+                    Difficulty::Peaceful,
+                    Difficulty::Easy,
+                    Difficulty::Normal,
+                    Difficulty::Hard,
+                ]
+                .map(Difficulty::name),
+            )
+            .build()
+    }
+}
 
 #[api(resource)]
 impl CommandNode {
@@ -84,6 +251,10 @@ impl CommandNode {
         Self(Node::Literal(literal(name)))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the complete WIT argument to parser mapping exhaustive"
+    )]
     pub fn argument(name: String, r#type: ArgumentType) -> HostResult<Self, String> {
         let node = match r#type {
             ArgumentType::Bool => Node::Argument(argument(name, BoolArgumentType)),
@@ -103,17 +274,9 @@ impl CommandNode {
                 name,
                 LongArgumentType::new(min.unwrap_or(i64::MIN), max.unwrap_or(i64::MAX)),
             )),
-            ArgumentType::String(st) => match st {
-                StringType::SingleWord => {
-                    Node::Argument(argument(name, StringArgumentType::SingleWord))
-                }
-                StringType::Quotable => {
-                    Node::Argument(argument(name, StringArgumentType::QuotablePhrase))
-                }
-                StringType::Greedy => {
-                    Node::Argument(argument(name, StringArgumentType::GreedyPhrase))
-                }
-            },
+            ArgumentType::String(st) => {
+                Node::Argument(argument(name, StringArgumentType::from(st)))
+            }
             ArgumentType::Entities => Node::Argument(argument(name, EntityArgumentType::Entities)),
             ArgumentType::Entity => Node::Argument(argument(name, EntityArgumentType::Entity)),
             ArgumentType::Players => Node::Argument(argument(name, EntityArgumentType::Players)),
@@ -131,23 +294,151 @@ impl CommandNode {
             }
             ArgumentType::Component => Node::Argument(argument(name, ComponentArgumentType)),
             ArgumentType::Rotation => Node::Argument(argument(name, RotationArgumentType)),
-            ArgumentType::ResourceLocation | ArgumentType::Resource(_) => {
+            ArgumentType::ResourceLocation => {
                 Node::Argument(argument(name, IdentifierArgumentType))
             }
+            ArgumentType::Resource(key) => {
+                let id = registry(&key)?;
+                // Enchantments may be supplied by a datapack in addition to the built-in set.
+                if let Some(parser) = ResourceArgument::for_registry(&id)
+                    && parser.0 != ENCHANTMENT_ARGUMENT.0
+                {
+                    Node::Argument(argument(name, parser.clone()))
+                } else {
+                    Node::Argument(argument(
+                        name,
+                        RegistryArgument {
+                            key: ResourceOrTagKeyArgument(id),
+                            allow_tags: false,
+                        },
+                    ))
+                }
+            }
+            ArgumentType::ResourceKey(key) => Node::Argument(argument(
+                name,
+                RegistryIdArgumentType::resource_key(registry(&key)?),
+            )),
+            ArgumentType::ResourceOrTag(key) => Node::Argument(argument(
+                name,
+                RegistryArgument {
+                    key: ResourceOrTagKeyArgument(registry(&key)?),
+                    allow_tags: true,
+                },
+            )),
+            ArgumentType::ResourceOrTagKey(key) => {
+                Node::Argument(argument(name, ResourceOrTagKeyArgument(registry(&key)?)))
+            }
+            ArgumentType::ColumnPos => Node::Argument(argument(name, ColumnPosArgumentType)),
+            ArgumentType::Color => Node::Argument(argument(name, TeamColorArgumentType)),
+            ArgumentType::Style => Node::Argument(argument(name, StyleArgumentType)),
+            ArgumentType::Message => Node::Argument(argument(name, MessageArgumentType)),
+            ArgumentType::NbtCompoundTag => Node::Argument(argument(name, NbtCompoundArgumentType)),
+            ArgumentType::NbtTag => Node::Argument(argument(name, NbtTagArgumentType)),
+            ArgumentType::NbtPath => Node::Argument(argument(name, NbtPathArgumentType)),
+            ArgumentType::Objective => Node::Argument(argument(name, ObjectiveArgumentType)),
+            ArgumentType::ObjectiveCriteria => {
+                Node::Argument(argument(name, ObjectiveCriterionArgument))
+            }
+            ArgumentType::Operation => Node::Argument(argument(name, OperationArgumentType)),
+            ArgumentType::Particle => Node::Argument(argument(name, ParticleArgumentType)),
+            ArgumentType::Angle => Node::Argument(argument(name, AngleArgumentType)),
+            ArgumentType::ScoreboardSlot => Node::Argument(argument(name, ScoreboardSlotArgument)),
+            ArgumentType::ScoreHolder(multiple) => Node::Argument(argument(
+                name,
+                if multiple {
+                    ScoreHolderArgumentType::Multiple
+                } else {
+                    ScoreHolderArgumentType::Single
+                },
+            )),
+            ArgumentType::Swizzle => Node::Argument(argument(name, SwizzleArgumentType)),
+            ArgumentType::Team => Node::Argument(argument(name, TeamArgumentType)),
+            ArgumentType::ItemSlot => Node::Argument(argument(name, SlotArgumentType)),
+            ArgumentType::MobEffect => Node::Argument(argument(name, MOB_EFFECT_ARGUMENT.clone())),
+            ArgumentType::Function => Node::Argument(argument(name, FunctionArgumentType)),
+            ArgumentType::IntRange => Node::Argument(argument(name, IntRangeArgumentType)),
+            ArgumentType::FloatRange => Node::Argument(argument(name, FloatRangeArgumentType)),
+            ArgumentType::Dimension => {
+                Node::Argument(argument(name, ResourceKeyArgument(DIMENSION_REGISTRY)))
+            }
+            ArgumentType::TemplateMirror => Node::Argument(argument(
+                name,
+                ChoiceArgument {
+                    values: ["none", "left_right", "front_back"]
+                        .map(String::from)
+                        .into(),
+                    parser: ClientParser::TemplateMirror,
+                },
+            )),
+            ArgumentType::TemplateRotation => Node::Argument(argument(
+                name,
+                ChoiceArgument {
+                    values: [
+                        "none",
+                        "clockwise_90",
+                        "clockwise_180",
+                        "counterclockwise_90",
+                    ]
+                    .map(String::from)
+                    .into(),
+                    parser: ClientParser::TemplateRotation,
+                },
+            )),
+            ArgumentType::Uuid => Node::Argument(argument(name, UuidArgumentType)),
             ArgumentType::EntityAnchor => Node::Argument(argument(name, EntityAnchorArgumentType)),
             ArgumentType::Gamemode => Node::Argument(argument(name, GameModeArgumentType)),
-            ArgumentType::Difficulty => {
-                Node::Argument(argument(name, StringArgumentType::SingleWord))
-            }
+            ArgumentType::Difficulty => Node::Argument(argument(name, DifficultyArgument)),
             ArgumentType::Time(min) => {
                 Node::Argument(argument(name, TimeArgumentType::new(min.unwrap_or(0))))
-            }
-            _ => {
-                return Err(format!("Unimplemented argument type: {type:?}"));
             }
         };
 
         Ok(Self(node))
+    }
+
+    /// Validates a string argument with handle-command before execution. The handler receives
+    /// the parsed string under name and returns a positive value to accept it or an error.
+    #[api(since = "0.3.0")]
+    pub fn custom_with_handler_id(
+        ctx: &HostContext<'_>,
+        name: String,
+        kind: StringType,
+        handler_id: u32,
+    ) -> HostResult<Self> {
+        let parser = CustomArgument {
+            name: name.clone(),
+            kind: kind.into(),
+            handler: Handler::new(ctx, handler_id)?,
+        };
+        Ok(Self(Node::Argument(argument(name, parser))))
+    }
+
+    /// A single-word argument validated and suggested by the host.
+    #[expect(
+        clippy::use_self,
+        reason = "The API compiler requires an explicit owned handle for a fallible resource allocation"
+    )]
+    #[api(since = "0.3.0", guest_allocation_error)]
+    pub fn choices(name: String, values: Vec<String>) -> Result<OwnedCommandNode, String> {
+        if values.is_empty()
+            || values.iter().any(|v| {
+                v.is_empty() || !v.chars().all(StringReader::is_allowed_in_unquoted_string)
+            })
+        {
+            return Err("Choices must be non-empty unquoted words".to_owned());
+        }
+        let mut values = values;
+        let mut seen = std::collections::HashSet::with_capacity(values.len());
+        values.retain(|value| seen.insert(value.clone()));
+        Ok(Self(Node::Argument(argument(
+            name,
+            ChoiceArgument {
+                values,
+                parser: Parser::<CommandSource>::client_side_parser(
+                    &StringArgumentType::SingleWord,
+                ),
+            },
+        ))))
     }
 
     pub fn then(&mut self, node: Self) {
@@ -164,19 +455,48 @@ impl CommandNode {
         Ok(())
     }
 
+    /// Java handles literal completion locally. Literal providers run only when the
+    /// request reaches the server. For dynamic Java completions use an argument.
     pub fn suggest_with_handler_id(
         &mut self,
         ctx: &HostContext<'_>,
         handler_id: u32,
     ) -> HostResult<()> {
-        let handler = Handler::new(ctx, handler_id)?;
+        let mut handler = Handler::new(ctx, handler_id)?;
+        handler.suggestion = true;
         self.0 = self.take().suggests(handler);
         Ok(())
     }
 
-    pub const fn require_with_handler_id(&mut self, handler_id: u32) -> HostResult<()> {
-        let _ = handler_id;
-        Err("require_with_handler_id not implemented")
+    /// Calls handle-command with no arguments. A positive result permits use.
+    /// The context includes the input during parsing and an empty input when listing commands.
+    /// Keep predicates side-effect free. Prefer require-permission for permission checks.
+    pub fn require_with_handler_id(
+        &mut self,
+        ctx: &HostContext<'_>,
+        handler_id: u32,
+    ) -> HostResult<()> {
+        let handler = Handler::new(ctx, handler_id)?;
+        self.0 = self
+            .take()
+            .requires(pumpkin_core::command::node::Requirement::with_input(
+                move |source: &CommandSource, input: &str| {
+                    handler
+                        .call(
+                            source,
+                            ConsumedArgs::empty(source, input.to_owned()),
+                            "requirement",
+                        )
+                        .is_ok_and(|value| value > 0)
+                },
+            ));
+        Ok(())
+    }
+
+    /// Requires the given permission to use this node or see it in command suggestions.
+    #[api(since = "0.3.0")]
+    pub fn require_permission(&mut self, permission: String) {
+        self.0 = self.take().requires(permission);
     }
 }
 
@@ -192,6 +512,14 @@ enum Node {
 }
 
 impl Node {
+    #[must_use]
+    fn requires(self, permission: impl Into<pumpkin_core::command::node::Requirement>) -> Self {
+        match self {
+            Self::Literal(b) => Self::Literal(b.requires(permission)),
+            Self::Argument(b) => Self::Argument(b.requires(permission)),
+        }
+    }
+
     #[must_use]
     fn then(self, child: Self) -> Self {
         match self {
@@ -211,7 +539,7 @@ impl Node {
     #[must_use]
     fn suggests(self, provider: Handler) -> Self {
         match self {
-            Self::Literal(b) => Self::Literal(b),
+            Self::Literal(b) => Self::Literal(b.suggests(provider)),
             Self::Argument(b) => Self::Argument(b.suggests(provider)),
         }
     }
@@ -550,32 +878,117 @@ pub enum NotInBounds {
     UpperBound((Number, Number)),
 }
 
-pub struct ConsumedArgs(pub HashMap<String, Arg>);
+/// The effective execution context after redirects such as /execute as and at.
+/// The command sender remains the original output recipient.
+#[api(since = "0.3.0")]
+#[derive(Clone)]
+pub struct CommandContext {
+    pub input: String,
+    pub executor: Option<Entity>,
+    pub world: Option<World>,
+    pub position: Position,
+    pub rotation: (f32, f32),
+    pub anchor: EntityAnchor,
+    pub silent: bool,
+}
+
+impl CommandContext {
+    pub(crate) fn from_source(source: &CommandSource, input: String) -> Self {
+        Self {
+            input,
+            executor: source.entity.clone(),
+            world: source.world.clone(),
+            position: source.position.into(),
+            rotation: (source.rotation.x, source.rotation.y),
+            anchor: source.entity_anchor.into(),
+            silent: source.silent,
+        }
+    }
+}
+
+pub struct ConsumedArgs {
+    pub values: HashMap<String, Arg>,
+    pub entities: HashMap<String, Vec<Entity>>,
+    pub context: CommandContext,
+}
+
+impl ConsumedArgs {
+    fn empty(source: &CommandSource, input: String) -> Self {
+        Self {
+            values: HashMap::new(),
+            entities: HashMap::new(),
+            context: CommandContext::from_source(source, input),
+        }
+    }
+}
 
 #[api(resource)]
 impl ConsumedArgs {
     #[must_use]
     pub fn get_value(&self, key: &str) -> Arg {
-        self.0
-            .get(key)
-            .cloned()
-            .unwrap_or_else(|| Arg::Simple(String::new()))
+        match self.try_get_value(key) {
+            // Keep the representations consumed by plugins built before the typed lookup.
+            Some(Arg::Time(ticks)) => Arg::Num(Ok(Number::Int32(ticks))),
+            Some(Arg::Difficulty(value)) => Arg::Simple(value.name().to_owned()),
+            Some(value) => value,
+            None => Arg::Simple(String::new()),
+        }
     }
+
+    /// Distinguishes a missing argument from an empty string.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn try_get_value(&self, key: &str) -> Option<Arg> {
+        self.values.get(key).cloned()
+    }
+
+    /// Returns the resolved targets of an entity or entities argument, including non-players.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn get_entities(&self, key: &str) -> Option<Vec<Entity>> {
+        self.entities.get(key).cloned()
+    }
+
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn context(&self) -> CommandContext {
+        self.context.clone()
+    }
+}
+
+/// Older guests do not collect callbacks. Only allocate a queue for SDKs opting in.
+pub type ReleasedHandlers = OnceLock<Mutex<Vec<(u32, bool)>>>;
+
+/// Opt into handler cleanup before registering callbacks.
+///
+/// Each pair contains the ID and a flag indicating a suggestion handler.
+/// Use a fresh ID for each attachment.
+/// Collection waits until every dispatcher snapshot has released the handler.
+#[api(since = "0.3.0")]
+pub fn take_released_handlers(ctx: &HostContext<'_>) -> Vec<(u32, bool)> {
+    let Some(plugin) = ctx.commands.as_ref().and_then(Weak::upgrade) else {
+        return Vec::new();
+    };
+    let queue = plugin.released_handlers().get_or_init(Mutex::default);
+    std::mem::take(&mut *queue.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 /// The backend invokes handlers in the plugin that registered the command.
 pub trait CommandCallbacks: Send + Sync {
+    fn released_handlers(&self) -> &ReleasedHandlers;
+
     fn execute(
         self: Arc<Self>,
         handler_id: u32,
         server: Arc<Server>,
-        context: &CommandContext,
+        sender: Sender,
+        args: ConsumedArgs,
     ) -> CommandExecutorResult;
     fn suggest(
         self: Arc<Self>,
         handler_id: u32,
         server: Arc<Server>,
-        context: &CommandContext,
+        context: &CoreCommandContext,
         builder: SuggestionsBuilder,
     ) -> Suggestions;
 }
@@ -584,7 +997,22 @@ struct Handler {
     // Builders can live in the owning plugin's resource table.
     plugin: Weak<dyn CommandCallbacks>,
     server: Weak<Server>,
+    owner: String,
     id: u32,
+    suggestion: bool,
+}
+
+impl Drop for Handler {
+    fn drop(&mut self) {
+        if let Some(plugin) = self.plugin.upgrade()
+            && let Some(queue) = plugin.released_handlers().get()
+        {
+            queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((self.id, self.suggestion));
+        }
+    }
 }
 
 impl Handler {
@@ -597,27 +1025,56 @@ impl Handler {
         Ok(Self {
             plugin: Arc::downgrade(&plugin),
             server: Arc::downgrade(ctx.require_server()?),
+            owner: ctx.name.unwrap_or_default().to_owned(),
             id,
+            suggestion: false,
+        })
+    }
+
+    fn timed<R>(&self, operation: &'static str, invoke: impl FnOnce() -> R) -> R {
+        if !tracing::enabled!(target: "pumpkin::plugin::commands", tracing::Level::DEBUG) {
+            return invoke();
+        }
+        let start = Instant::now();
+        let result = invoke();
+        tracing::debug!(target: "pumpkin::plugin::commands", plugin = %self.owner, handler = self.id, operation, elapsed_us = start.elapsed().as_micros(), "Command callback");
+        result
+    }
+
+    fn call(
+        &self,
+        source: &CommandSource,
+        args: ConsumedArgs,
+        operation: &'static str,
+    ) -> CommandExecutorResult {
+        let (Some(plugin), Some(server)) = (self.plugin.upgrade(), self.server.upgrade()) else {
+            return Err(DISPATCHER_PARSE_EXCEPTION
+                .create_without_context(TextComponent::text("Command owner unavailable")));
+        };
+        self.timed(operation, || {
+            plugin.execute(self.id, server, source.output.clone(), args)
         })
     }
 }
 
 impl CommandExecutor for Handler {
-    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let (Some(plugin), Some(server)) = (self.plugin.upgrade(), self.server.upgrade()) else {
-            return Err(DISPATCHER_PARSE_EXCEPTION
-                .create_without_context(TextComponent::text("Command owner unavailable")));
-        };
-        plugin.execute(self.id, server, context)
+    fn execute(&self, context: &CoreCommandContext) -> CommandExecutorResult {
+        self.call(
+            &context.source,
+            command_args::build_consumed_args_from_context(context)?,
+            "execute",
+        )
     }
 }
 
 impl SuggestionProvider for Handler {
-    fn suggest(&self, context: &CommandContext, builder: SuggestionsBuilder) -> Suggestions {
+    fn suggest(&self, context: &CoreCommandContext, builder: SuggestionsBuilder) -> Suggestions {
         let (Some(plugin), Some(server)) = (self.plugin.upgrade(), self.server.upgrade()) else {
             return Suggestions::empty();
         };
-        plugin.suggest(self.id, server, context, builder)
+        self.timed("suggest", || {
+            plugin.suggest(self.id, server, context, builder)
+        })
     }
 }
 
