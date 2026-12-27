@@ -31,10 +31,7 @@ use pumpkin_protocol::{
     codec::var_int::VarInt,
     codec::var_uint::VarUInt,
     java::{
-        client::play::{
-            CAcknowledgeBlockChange, CBlockUpdate, CKeepAlive, CSetContainerSlot,
-            CSetPlayerInventory,
-        },
+        client::play::{CAcknowledgeBlockChange, CBlockUpdate, CKeepAlive, CSetPlayerInventory},
         packet_decoder::TCPNetworkDecoder,
         server::play::SUseItemOn,
     },
@@ -370,7 +367,7 @@ async fn out_of_reach_placement_corrects_the_slot_without_reading_the_target() -
     assert!(current.are_equal(&source));
     player.process_inbound_packets();
     java.try_send_packet(&CKeepAlive::new(73));
-    assert_java_slot_correction(peer, 36, None).await?;
+    assert_java_slot_correction(peer, 0, None).await?;
     server.shutdown().await;
     Ok(())
 }
@@ -386,14 +383,9 @@ async fn rejected_java_placement_sends_the_authoritative_source_slot() -> TestRe
         None,
     );
 
-    for (hand, name, physical_slot, screen_slot) in [
-        (Hand::Right, "MainhandBuilder", 4, 40),
-        (
-            Hand::Left,
-            "OffhandBuilder",
-            PlayerInventory::OFF_HAND_SLOT,
-            45,
-        ),
+    for (hand, name, physical_slot) in [
+        (Hand::Right, "MainhandBuilder", 4),
+        (Hand::Left, "OffhandBuilder", PlayerInventory::OFF_HAND_SLOT),
     ] {
         let (player, peer) = test_support::java_sound_recipient(&server, &world, name)?;
         prepare_player(&player);
@@ -413,8 +405,12 @@ async fn rejected_java_placement_sends_the_authoritative_source_slot() -> TestRe
         let current = inventory.get_slot(physical_slot);
         assert_eq!(current.uid, source.uid);
         assert_eq!(current.item_count, 2);
-        assert_java_slot_correction(peer, screen_slot, Some(Block::COBBLESTONE.default_state.id))
-            .await?;
+        assert_java_slot_correction(
+            peer,
+            physical_slot,
+            Some(Block::COBBLESTONE.default_state.id),
+        )
+        .await?;
     }
     server.shutdown().await;
     Ok(())
@@ -437,7 +433,7 @@ async fn java_spectator_prediction_is_corrected_before_survival_retry() -> TestR
     java.try_send_packet(&CKeepAlive::new(73));
     assert_eq!(world.get_block(&TARGET), &Block::AIR);
     assert!(player.inventory().held_item().are_equal(&source));
-    assert_java_slot_correction(peer, 36, Some(Block::AIR.default_state.id)).await?;
+    assert_java_slot_correction(peer, 0, Some(Block::AIR.default_state.id)).await?;
 
     player.gamemode.store(GameMode::Survival);
     packet.sequence = 18.into();
@@ -760,6 +756,27 @@ async fn check_public_pot_insertion(detached: bool) -> TestResult {
         .and_then(crate::block::entities::BlockEntity::get_inventory)
         .ok_or("missing pot")?;
     assert_eq!(pot.get_stack(0).item_count, 1);
+    if detached {
+        let mut data = NbtCompound::new();
+        data.put_string("LootTable", "minecraft:pots/trial_chambers/corridor".into());
+        assert_eq!(world.load_block_entity_nbt(SUPPORT, &data), Some(true));
+        player.inventory().set_held_item(ItemStack::EMPTY.clone());
+        server.plugin_manager.register_blocking(
+            Arc::new(DuringPotLoot::ReplaceStack(player.clone())),
+            EventPriority::Normal,
+            None,
+        );
+        assert!(matches!(insert(&mut arrows), BlockActionResult::Success));
+        assert_eq!(arrows.item_count, 1);
+        let hand = player.inventory().held_item();
+        assert_eq!((hand.item, hand.item_count), (&Item::DIRT, 2));
+        let stored = world
+            .get_block_entity(&SUPPORT)
+            .and_then(crate::block::entities::BlockEntity::get_inventory)
+            .ok_or("missing loot pot")?
+            .get_stack(0);
+        assert_eq!((stored.item, stored.item_count), (&Item::ARROW, 1));
+    }
     server.shutdown().await;
     Ok(())
 }
@@ -1620,7 +1637,7 @@ fn assert_bedrock_correction(
 
 async fn assert_java_slot_correction(
     peer: tokio::io::DuplexStream,
-    screen_slot: i16,
+    physical_slot: usize,
     rejected_target: Option<BlockStateId>,
 ) -> TestResult {
     let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
@@ -1644,16 +1661,13 @@ async fn assert_java_slot_correction(
                     payload.get_var_int()?.0,
                 ));
             }
-            if packet.id == CSetContainerSlot::to_id(CURRENT_MC_VERSION) {
-                let window = payload.get_container_id(&CURRENT_MC_VERSION)?.0;
-                let _state_id = payload.get_var_int()?;
-                let slot = payload.get_i16_be()?;
+            if packet.id == CSetPlayerInventory::to_id(CURRENT_MC_VERSION) {
+                let slot = usize::try_from(payload.get_var_int()?.0)?;
+                assert_eq!(slot, physical_slot);
                 let stack =
                     ItemStackSerializer::read_with_version(&mut payload, &CURRENT_MC_VERSION)?;
-                if window == 0 && slot == screen_slot {
-                    assert_eq!((stack.0.item, stack.0.item_count), (&Item::DIRT, 2));
-                    corrected = true;
-                }
+                assert_eq!((stack.0.item, stack.0.item_count), (&Item::DIRT, 2));
+                corrected = true;
             }
         }
         assert_eq!(ack, Some(17));
@@ -1670,7 +1684,7 @@ async fn assert_java_slot_correction(
         }
         assert!(
             corrected,
-            "no inventory correction for screen slot {screen_slot}"
+            "no inventory correction for slot {physical_slot}"
         );
         Ok::<(), Box<dyn std::error::Error>>(())
     })

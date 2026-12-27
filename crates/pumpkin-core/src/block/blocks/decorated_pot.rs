@@ -123,15 +123,8 @@ impl DecoratedPotBlock {
         }) {
             return PotInsertion::Stale;
         }
-        // Loot generation can change the hand before the supplied stack is split.
-        if pot_entity.unpack_loot_table()
-            && let PotSource::Supplied(snapshot) = source
-            && snapshot.is_none_or(|snapshot| {
-                !snapshot.stack.are_equal(args.item_stack) || !snapshot.is_current(args.player)
-            })
-        {
-            return PotInsertion::Stale;
-        }
+        // Recheck the matched hand under the pot lock after loot callbacks.
+        pot_entity.unpack_loot_table();
         let _hold = args.world.level.hold_unloads();
         let chunk = args.position.chunk_position();
         if !args.world.level.is_chunk_loaded(&chunk) {
