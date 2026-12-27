@@ -65,8 +65,9 @@ with launch(command, folder, log) as server:
         if cmd("execute if loaded 0 64 0", r"Test (passed|failed)").endswith("passed"):
             break
         time.sleep(0.5)
-    cmd("forceload add 64 64", r"(Marked|Added|already)[^\r\n]*")
-    for chunk in ("0 64 0", "64 64 64"):
+    # The four chunks the platform is in: Pumpkin loads no neighbours, as vanilla does.
+    cmd("forceload add 48 48 79 79", r"(Marked|Added|already)[^\r\n]*")
+    for chunk in ("0 64 0", "48 64 48", "64 64 48", "48 64 64", "64 64 64"):
         for _ in range(120):
             if cmd(f"execute if loaded {chunk}", r"Test (passed|failed)").endswith("passed"):
                 break

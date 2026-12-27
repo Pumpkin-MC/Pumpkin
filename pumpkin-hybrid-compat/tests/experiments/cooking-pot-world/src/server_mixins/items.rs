@@ -1056,7 +1056,7 @@ pub(super) fn serve(
             match this? {
             Object::BlockTag(ids) => {
                 let id = *ids.get(usize::try_from(arguments[0]).ok()?)?;
-                let id = pumpkin_data::BlockId::new(id)?;
+                let id = pumpkin_data::BlockId::from_raw(id)?;
                 Some(add(Object::BlockHolder(pumpkin_data::Block::from_id(id))))
             }
             _ => None,

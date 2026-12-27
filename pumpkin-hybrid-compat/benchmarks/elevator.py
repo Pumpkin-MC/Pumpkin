@@ -59,7 +59,8 @@ with launch(command, folder, log) as server:
         wait_for(server, log, lambda r: "FABRIC_EXPERIMENT_READY" in r, 300)
     cmd = lambda line, pattern: ANSI.sub("", response(server, log, line, pattern, 60).group(0)).strip()
     time.sleep(5)
-    send(server, "forceload add 0 0")
+    # Pumpkin loads the chunks named and not their neighbours, as vanilla does.
+    send(server, "forceload add -16 -16 31 15")
     time.sleep(5)
     cmd("fill -3 99 -3 12 99 12 minecraft:stone", r"[Ff]illed[^\r\n]*")
     item = lambda x, z: cmd(f"data get entity @e[type=item,x={x},y=100,z={z},distance=..2,limit=1] Item",

@@ -1618,7 +1618,7 @@ fn decoded(code: u64) -> Option<Object> {
     let id = code as u16;
     Some(match code >> 16 {
         0 => Object::State(id.into()),
-        1 => Object::Block(Block::from_id(pumpkin_data::BlockId::new(id)?)),
+        1 => Object::Block(Block::from_id(pumpkin_data::BlockId::from_raw(id)?)),
         2 => Object::Fluid(Fluid::from_id(id)?),
         3 => Object::FluidState(Fluid::from_id(id)?),
         4 => Object::BiomeHolder(id as u8),
@@ -6871,6 +6871,34 @@ fn loaded_mods() -> &'static std::collections::BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A block a mod registered is read back from its handle, as vanilla's.
+    #[test]
+    fn a_registered_block_has_a_handle() {
+        let registered = Block::register_dynamic(pumpkin_data::block_registry::BlockRegistration {
+            key: "handles:block".to_owned(),
+            properties: Vec::new(),
+            default_state: Vec::new(),
+            hardness: 1.0,
+            blast_resistance: 1.0,
+            requires_correct_tool: false,
+            sound_type: "stone".to_owned(),
+            luminance: 0,
+            can_occlude: true,
+            replaceable: false,
+            map_color: 0,
+            collision_shape: pumpkin_data::block_registry::ShapeDefinition::FullCube,
+            selection_shape: pumpkin_data::block_registry::ShapeDefinition::FullCube,
+            connect_rules: Vec::new(),
+            drops: pumpkin_data::block_registry::BlockDrops::SelfItem,
+            tags: Vec::new(),
+        })
+        .unwrap();
+        for block in [&Block::STONE, registered] {
+            let handle = coded(&Object::Block(block)).unwrap() - pumpkin_hybrid_compat::aot::general_runtime::CODED;
+            assert!(matches!(decoded(handle), Some(Object::Block(read)) if read.id == block.id), "{}", block.name);
+        }
+    }
 
     #[test]
     fn what_a_run_gives_back_is_used_again() {

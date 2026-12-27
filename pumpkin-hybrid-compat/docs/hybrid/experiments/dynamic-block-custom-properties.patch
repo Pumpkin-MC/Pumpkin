@@ -18,7 +18,7 @@ diff --git a/crates/pumpkin-command/src/argument_types/block.rs b/crates/pumpkin
              nbt,
          }
      }
-@@ -81,11 +84,35 @@ impl BlockInput {
+@@ -81,11 +84,36 @@ impl BlockInput {
          if state_id == self.state_id {
              return state_id;
          }
@@ -50,7 +50,8 @@ diff --git a/crates/pumpkin-command/src/argument_types/block.rs b/crates/pumpkin
 +            index = next;
 +        }
 +    }
-+    BlockStateId::from_raw(info.base_state_id() + index).unwrap_or(state_id)
++    BlockStateId::from_raw(info.base_state_id() + pumpkin_data::RawBlockStateId::from(index))
++        .unwrap_or(state_id)
 +}
 +
  pub(crate) fn parse_nbt_compound(
