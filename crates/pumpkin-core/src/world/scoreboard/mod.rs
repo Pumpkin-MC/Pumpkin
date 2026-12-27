@@ -660,7 +660,7 @@ impl Scoreboard {
                 |objective| objective.display_name.clone().get_text(),
             ),
             criteria_name: "dummy".to_owned(),
-            sort_order: VarInt(0),
+            sort_order: 0,
         })
     }
 
@@ -1648,10 +1648,10 @@ impl BedrockScoreboard {
                     |objective| objective.display_name.clone(),
                 ),
                 criteria_name: "dummy".to_owned(),
-                sort_order: VarInt(match objective.map(|objective| objective.sort_order) {
+                sort_order: match objective.map(|objective| objective.sort_order) {
                     Some(BedrockSortOrder::Descending) => 1,
                     _ => 0,
-                }),
+                },
             }));
         }
         let rows = self
@@ -1750,7 +1750,7 @@ impl BedrockScoreboard {
                 objective_name: String::new(),
                 objective_display_name: String::new(),
                 criteria_name: "dummy".to_owned(),
-                sort_order: VarInt(0),
+                sort_order: 0,
             });
         }
     }
@@ -2197,7 +2197,7 @@ mod tests {
             for display in [first, second] {
                 assert_eq!(display.objective_name, "voxel_board");
                 assert_eq!(display.objective_display_name, title);
-                assert_eq!(display.sort_order.0, 1);
+                assert_eq!(display.sort_order, 1);
             }
             assert_eq!(scores.entries.len(), rows.len());
             let mut ids = FxHashMap::default();

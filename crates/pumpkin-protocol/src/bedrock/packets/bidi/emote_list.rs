@@ -2,10 +2,7 @@
 
 use uuid::Uuid;
 
-use crate::{
-    codec::var_ulong::VarULong,
-    serial::{PacketRead, PacketWrite},
-};
+use crate::serial::{PacketRead, PacketWrite};
 use pumpkin_macros::packet;
 
 /// Sent by the client to provide the server with a list of all emotes unlocked and equipped by the player.
@@ -13,7 +10,8 @@ use pumpkin_macros::packet;
 #[packet(152)]
 pub struct BEmoteList {
     /// Runtime entity ID of the player sending their emote inventory.
-    pub runtime_id: VarULong,
+    #[serial(varint)]
+    pub runtime_id: u64,
     /// List of emote piece UUIDs unlocked by the player.
     #[serial(max_items = 6)]
     pub emote_piece_ids: Vec<Uuid>,
@@ -27,7 +25,7 @@ mod tests {
     #[test]
     fn emote_list_serialization() {
         let packet = BEmoteList {
-            runtime_id: VarULong(123),
+            runtime_id: 123,
             emote_piece_ids: vec![Uuid::new_v4(), Uuid::new_v4()],
         };
 
@@ -37,7 +35,7 @@ mod tests {
         let mut reader = Cursor::new(buf);
         let decoded = BEmoteList::read(&mut reader).unwrap();
 
-        assert_eq!(packet.runtime_id.0, decoded.runtime_id.0);
+        assert_eq!(packet.runtime_id, decoded.runtime_id);
         assert_eq!(packet.emote_piece_ids, decoded.emote_piece_ids);
     }
 }

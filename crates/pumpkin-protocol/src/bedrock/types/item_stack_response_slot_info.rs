@@ -12,18 +12,18 @@ pub struct ItemStackResponseSlotInfo {
     /// Item count in the slot.
     pub amount: u8,
     /// Unique network stack ID assigned to the slot's item stack.
-    pub item_stack_net_id: VarInt,
+    pub item_stack_net_id: i32,
     /// Custom display name assigned to the item.
     pub custom_name: String,
     /// Filtered custom display name.
     pub filtered_custom_name: Option<String>,
     /// Durability correction delta.
-    pub durability_correction: VarInt,
+    pub durability_correction: i32,
 }
 
 impl PacketWrite for ItemStackResponseSlotInfo {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        if !(-32768..=32767).contains(&self.durability_correction.0) {
+        if !(-32768..=32767).contains(&self.durability_correction) {
             return Err(Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "durability correction must fit in an i16",
@@ -32,12 +32,12 @@ impl PacketWrite for ItemStackResponseSlotInfo {
         self.requested_slot.write(writer)?;
         self.slot.write(writer)?;
         self.amount.write(writer)?;
-        (self.item_stack_net_id.0 > 0).write(writer)?;
-        if self.item_stack_net_id.0 > 0 {
-            self.item_stack_net_id.write(writer)?;
+        (self.item_stack_net_id > 0).write(writer)?;
+        if self.item_stack_net_id > 0 {
+            VarInt(self.item_stack_net_id).write(writer)?;
         }
         self.custom_name.write(writer)?;
         self.filtered_custom_name.write(writer)?;
-        self.durability_correction.write(writer)
+        VarInt(self.durability_correction).write(writer)
     }
 }

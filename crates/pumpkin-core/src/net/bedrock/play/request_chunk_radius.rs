@@ -4,7 +4,7 @@ use super::*;
 impl BedrockClient {
     pub fn handle_request_chunk_radius(&self, player: &Arc<Player>, packet: &SRequestChunkRadius) {
         let chunk_radius = packet.chunk_radius;
-        if chunk_radius.0 < 1 {
+        if chunk_radius < 1 {
             self.try_kick(
                 DisconnectReason::Kicked,
                 "Cannot have zero or negative view distance!".to_string(),
@@ -21,7 +21,7 @@ impl BedrockClient {
         );
 
         self.try_enqueue_client_packet(&CChunkRadiusUpdated {
-            chunk_radius: VarInt(view_distance),
+            chunk_radius: view_distance,
         });
 
         let old_view_distance = {

@@ -2,7 +2,7 @@
 
 use pumpkin_macros::packet;
 
-use crate::{codec::var_uint::VarUInt, serial::PacketWrite};
+use crate::serial::PacketWrite;
 
 /// Synchronizes world difficulty level to the client.
 ///
@@ -11,5 +11,6 @@ use crate::{codec::var_uint::VarUInt, serial::PacketWrite};
 #[packet(60)]
 pub struct CSetDifficulty {
     /// World difficulty value (0: Peaceful, 1: Easy, 2: Normal, 3: Hard).
-    pub difficulty: VarUInt,
+    #[serial(varint)]
+    pub difficulty: u32,
 }

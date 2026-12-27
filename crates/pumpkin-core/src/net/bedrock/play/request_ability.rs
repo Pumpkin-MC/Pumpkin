@@ -8,7 +8,7 @@ impl BedrockClient {
         packet: &pumpkin_protocol::bedrock::packets::server::request_ability::SRequestAbility,
     ) {
         player.update_last_action_time();
-        let ability_id = packet.ability.0;
+        let ability_id = packet.ability;
         match ability_id {
             9 => {
                 // Flying

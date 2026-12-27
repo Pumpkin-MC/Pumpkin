@@ -1,9 +1,6 @@
 // Last verified for v2259
 
-use crate::{
-    codec::{var_int::VarInt, var_ulong::VarULong},
-    serial::PacketRead,
-};
+use crate::serial::PacketRead;
 use pumpkin_macros::packet;
 
 /// Sent back by the client once the end credits concluded, so the server puts the
@@ -14,9 +11,11 @@ use pumpkin_macros::packet;
 #[packet(75)]
 pub struct SShowCredits {
     /// Runtime entity identifier of the player viewing the credits.
-    pub player_runtime_id: VarULong,
+    #[serial(varint)]
+    pub player_runtime_id: u64,
     /// State transition flag (0: credits started, 1: credits ended).
-    pub credits_state: VarInt,
+    #[serial(varint)]
+    pub credits_state: i32,
 }
 
 impl SShowCredits {
@@ -37,13 +36,13 @@ mod tests {
             let mut bytes = Vec::new();
             CShowCredits {
                 player_runtime_id: ActorRuntimeID(300),
-                credits_state: VarInt(state),
+                credits_state: state,
             }
             .write(&mut bytes)?;
             let mut input = bytes.as_slice();
             let packet = SShowCredits::read(&mut input)?;
-            assert_eq!(packet.player_runtime_id, VarULong(300));
-            assert_eq!(packet.credits_state, VarInt(state));
+            assert_eq!(packet.player_runtime_id, 300);
+            assert_eq!(packet.credits_state, state);
             assert!(input.is_empty());
         }
         Ok(())

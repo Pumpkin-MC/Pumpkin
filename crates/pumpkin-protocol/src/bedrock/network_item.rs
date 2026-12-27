@@ -18,13 +18,13 @@ use crate::{
 #[derive(Default, Clone, Debug)]
 pub struct NetworkItemDescriptor {
     /// Runtime item identifier.
-    pub id: VarInt,
+    pub id: i32,
     /// Stack item count.
     pub stack_size: u16,
     /// Auxiliary metadata or damage value.
-    pub aux_value: VarUInt,
+    pub aux_value: u32,
     /// Block runtime ID associated with the item (for block items).
-    pub block_runtime_id: VarInt,
+    pub block_runtime_id: i32,
 
     // remainder is expansion of `User Data Buffer` (ItemInstanceUserData)
     /// NBT component data (display name, enchantments, etc.).
@@ -40,23 +40,23 @@ pub struct NetworkItemDescriptor {
 
 impl PacketWrite for NetworkItemDescriptor {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        (self.id.0 as i16).write(writer)?;
+        (self.id as i16).write(writer)?;
         self.write_stack_data(writer, None)
     }
 }
 
 impl PacketRead for NetworkItemDescriptor {
     fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
-        let id = VarInt(i32::from(i16::read(buf)?));
+        let id = i32::from(i16::read(buf)?);
         let stack_size = u16::read(buf)?;
-        let aux_value = VarUInt::read(buf)?;
+        let aux_value = VarUInt::read(buf)?.0;
 
         let has_net_id = bool::read(buf)?;
         if has_net_id {
             let _net_id = VarInt::read(buf)?;
         }
 
-        let block_runtime_id = VarInt(VarUInt::read(buf)?.0 as i32);
+        let block_runtime_id = VarUInt::read(buf)?.0 as i32;
 
         let user_data_len = VarUInt::read(buf)?.0 as usize;
         if user_data_len > 1_048_576 {
@@ -69,7 +69,7 @@ impl PacketRead for NetworkItemDescriptor {
         buf.read_exact(&mut user_data)?;
 
         let (nbt_data, place_on_blocks, destroy_blocks, shield_blocking_tick) =
-            read_user_data(user_data, id.0 == i32::from(BedrockItem::SHIELD.id))?;
+            read_user_data(user_data, id == i32::from(BedrockItem::SHIELD.id))?;
 
         Ok(Self {
             id,
@@ -85,18 +85,14 @@ impl PacketRead for NetworkItemDescriptor {
 }
 
 impl NetworkItemDescriptor {
-    fn write_stack_data<W: Write>(
-        &self,
-        writer: &mut W,
-        net_id: Option<VarInt>,
-    ) -> Result<(), Error> {
+    fn write_stack_data<W: Write>(&self, writer: &mut W, net_id: Option<i32>) -> Result<(), Error> {
         self.stack_size.write(writer)?;
-        self.aux_value.write(writer)?;
+        VarUInt(self.aux_value).write(writer)?;
         net_id.is_some().write(writer)?;
         if let Some(net_id) = net_id {
-            net_id.write(writer)?;
+            VarInt(net_id).write(writer)?;
         }
-        VarUInt(self.block_runtime_id.0 as u32).write(writer)?;
+        VarUInt(self.block_runtime_id as u32).write(writer)?;
         self.write_user_data(writer)?;
         Ok(())
     }
@@ -104,15 +100,15 @@ impl NetworkItemDescriptor {
     /// Writes the 1.26.40 `NetworkItemInstanceDescriptor` used by creative and
     /// crafting packets. Regular item fields use the stack descriptor instead.
     pub fn write_item_instance<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        self.id.write(writer)?;
+        VarInt(self.id).write(writer)?;
         self.stack_size.write(writer)?;
-        self.aux_value.write(writer)?;
-        self.block_runtime_id.write(writer)?;
+        VarUInt(self.aux_value).write(writer)?;
+        VarInt(self.block_runtime_id).write(writer)?;
         self.write_user_data(writer)
     }
 
     fn write_user_data<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        if self.id.0 == 0 {
+        if self.id == 0 {
             return VarUInt(0).write(writer);
         }
 
@@ -128,7 +124,7 @@ impl NetworkItemDescriptor {
         }
         write_user_data_strings(&mut buf, &self.place_on_blocks)?;
         write_user_data_strings(&mut buf, &self.destroy_blocks)?;
-        if self.id.0 == i32::from(BedrockItem::SHIELD.id) {
+        if self.id == i32::from(BedrockItem::SHIELD.id) {
             self.shield_blocking_tick.write(&mut buf)?;
         }
         VarUInt(buf.len() as u32).write(writer)?;
@@ -144,10 +140,10 @@ impl From<&ItemStack> for NetworkItemDescriptor {
             JavaToBedrockItemMapping::from_java_item_id(stack.get_item().id).map_or(
                 Self::default(),
                 |mapping| Self {
-                    id: VarInt::from(mapping.bedrock_item.id),
+                    id: i32::from(mapping.bedrock_item.id),
                     stack_size: stack.item_count as u16,
-                    aux_value: VarUInt(mapping.bedrock_data),
-                    block_runtime_id: VarInt::from(mapping.bedrock_block_state),
+                    aux_value: mapping.bedrock_data,
+                    block_runtime_id: i32::from(mapping.bedrock_block_state),
                     nbt_data: Nbt::default(),
                     place_on_blocks: Vec::default(),
                     destroy_blocks: Vec::default(),
@@ -166,9 +162,9 @@ pub struct ItemStackWrapper {
     /// Stack count.
     pub stack_size: u16,
     /// Auxiliary metadata or damage value.
-    pub aux_value: VarUInt,
+    pub aux_value: u32,
     /// Runtime block state identifier.
-    pub block_runtime_id: VarInt,
+    pub block_runtime_id: i32,
     /// Item NBT data.
     pub nbt_data: Nbt,
     /// Allowed block placement filter.
@@ -185,15 +181,15 @@ impl PacketWrite for ItemStackWrapper {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         self.id.write(writer)?;
         self.stack_size.write(writer)?;
-        self.aux_value.write(writer)?;
+        VarUInt(self.aux_value).write(writer)?;
         self.net_id.is_some().write(writer)?;
         if let Some(id) = self.net_id {
             VarInt(id.get()).write(writer)?;
         }
-        VarUInt(self.block_runtime_id.0 as u32).write(writer)?;
+        VarUInt(self.block_runtime_id as u32).write(writer)?;
 
         let descriptor = NetworkItemDescriptor {
-            id: VarInt(i32::from(self.id)),
+            id: i32::from(self.id),
             stack_size: self.stack_size,
             aux_value: self.aux_value,
             block_runtime_id: self.block_runtime_id,
@@ -210,7 +206,7 @@ impl PacketRead for ItemStackWrapper {
     fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
         let id = i16::read(buf)?;
         let stack_size = u16::read(buf)?;
-        let aux_value = VarUInt::read(buf)?;
+        let aux_value = VarUInt::read(buf)?.0;
 
         let has_net_id = bool::read(buf)?;
         let net_id = if has_net_id {
@@ -220,7 +216,7 @@ impl PacketRead for ItemStackWrapper {
             None
         };
 
-        let block_runtime_id = VarInt(VarUInt::read(buf)?.0 as i32);
+        let block_runtime_id = VarUInt::read(buf)?.0 as i32;
 
         let user_data_len = VarUInt::read(buf)?.0 as usize;
         if user_data_len > 1_048_576 {
@@ -259,8 +255,8 @@ impl From<&ItemStack> for ItemStackWrapper {
                 |mapping| Self {
                     id: mapping.bedrock_item.id,
                     stack_size: stack.item_count as u16,
-                    aux_value: VarUInt(mapping.bedrock_data),
-                    block_runtime_id: VarInt::from(mapping.bedrock_block_state),
+                    aux_value: mapping.bedrock_data,
+                    block_runtime_id: i32::from(mapping.bedrock_block_state),
                     nbt_data: Nbt::default(),
                     place_on_blocks: Vec::default(),
                     destroy_blocks: Vec::default(),
@@ -280,9 +276,9 @@ pub struct NetworkItemStackDescriptor {
     /// Stack count.
     pub stack_size: u16,
     /// Auxiliary metadata or damage value.
-    pub aux_value: VarUInt,
+    pub aux_value: u32,
     /// Runtime block state identifier.
-    pub block_runtime_id: VarUInt,
+    pub block_runtime_id: u32,
     /// Serialized user data buffer (NBT, filters).
     pub extra_data: Vec<u8>,
     /// Unique network stack ID.
@@ -294,14 +290,14 @@ impl PacketWrite for NetworkItemStackDescriptor {
         self.id.write(writer)?;
 
         self.stack_size.write(writer)?;
-        self.aux_value.write(writer)?;
+        VarUInt(self.aux_value).write(writer)?;
 
         self.net_id.is_some().write(writer)?;
         if let Some(id) = self.net_id {
             VarInt(id.get()).write(writer)?;
         }
 
-        self.block_runtime_id.write(writer)?;
+        VarUInt(self.block_runtime_id).write(writer)?;
 
         VarUInt(self.extra_data.len() as u32).write(writer)?;
         writer.write_all(&self.extra_data)?;
@@ -315,7 +311,7 @@ impl PacketRead for NetworkItemStackDescriptor {
         let id = i16::read(buf)?;
 
         let stack_size = u16::read(buf)?;
-        let aux_value = VarUInt::read(buf)?;
+        let aux_value = VarUInt::read(buf)?.0;
 
         let has_net_id = bool::read(buf)?;
         let net_id = if has_net_id {
@@ -325,7 +321,7 @@ impl PacketRead for NetworkItemStackDescriptor {
             None
         };
 
-        let block_runtime_id = VarUInt::read(buf)?;
+        let block_runtime_id = VarUInt::read(buf)?.0;
 
         let extra_data_len = VarUInt::read(buf)?.0 as usize;
         if extra_data_len > 1_048_576 {
@@ -366,8 +362,8 @@ impl From<&ItemStack> for NetworkItemStackDescriptor {
                     Self {
                         id: mapping.bedrock_item.id,
                         stack_size: stack.item_count as u16,
-                        aux_value: VarUInt(mapping.bedrock_data),
-                        block_runtime_id: VarUInt(mapping.bedrock_block_state as u32),
+                        aux_value: mapping.bedrock_data,
+                        block_runtime_id: mapping.bedrock_block_state as u32,
                         extra_data,
                         net_id: Some(stack.uid),
                     }
@@ -465,45 +461,22 @@ pub enum ContainerName {
 }
 
 /// Compact representation of an item stack in network transactions with raw extra data bytes.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PacketRead)]
 pub struct NetworkItemStack {
     /// Runtime item ID.
-    pub id: VarInt,
+    #[serial(varint)]
+    pub id: i32,
     /// Stack count.
     pub count: u16,
     /// Auxiliary metadata or damage value.
-    pub aux_value: VarUInt,
+    #[serial(varint)]
+    pub aux_value: u32,
     /// Runtime block state identifier.
-    pub block_runtime_id: VarInt,
+    #[serial(varint)]
+    pub block_runtime_id: i32,
     /// Raw unparsed extra user data buffer.
+    #[serial(max_items = 1_048_576)]
     pub extra_data: Vec<u8>,
-}
-
-impl PacketRead for NetworkItemStack {
-    fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
-        let id = VarInt::read(buf)?;
-        let count = u16::read(buf)?;
-        let aux_value = VarUInt::read(buf)?;
-        let block_runtime_id = VarInt::read(buf)?;
-
-        let extra_data_len = VarUInt::read(buf)?.0 as usize;
-        if extra_data_len > 1_048_576 {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                "extra_data_len exceeds 1MB limit",
-            ));
-        }
-        let mut extra_data = vec![0u8; extra_data_len];
-        buf.read_exact(&mut extra_data)?;
-
-        Ok(Self {
-            id,
-            count,
-            aux_value,
-            block_runtime_id,
-            extra_data,
-        })
-    }
 }
 
 fn write_user_data_strings<W: Write>(writer: &mut W, values: &[String]) -> Result<(), Error> {
@@ -587,11 +560,51 @@ mod tests {
     use pumpkin_nbt::compound::NbtCompound;
 
     #[test]
+    fn stack_and_crafting_item_ids_use_different_encodings() {
+        let item = NetworkItemDescriptor {
+            id: 300,
+            stack_size: 1,
+            aux_value: 128,
+            block_runtime_id: 65,
+            ..Default::default()
+        };
+        let mut stack = Vec::new();
+        item.write(&mut stack).unwrap();
+        assert!(stack.starts_with(&[0x2c, 1, 1, 0, 0x80, 1, 0, 65]));
+        let decoded = NetworkItemDescriptor::read(&mut stack.as_slice()).unwrap();
+        assert_eq!(decoded.id, item.id);
+        assert_eq!(decoded.aux_value, item.aux_value);
+        assert_eq!(decoded.block_runtime_id, item.block_runtime_id);
+
+        let mut crafting = Vec::new();
+        item.write_item_instance(&mut crafting).unwrap();
+        assert!(crafting.starts_with(&[0xd8, 4, 1, 0, 0x80, 1, 0x82, 1]));
+    }
+
+    #[test]
+    fn transaction_stack_uses_signed_ids_and_unsigned_aux_value() {
+        let bytes = [1, 2, 0, 0xac, 2, 0x81, 1, 2, 7, 8];
+        let stack = NetworkItemStack::read(&mut bytes.as_slice()).unwrap();
+        assert_eq!(stack.id, -1);
+        assert_eq!(stack.count, 2);
+        assert_eq!(stack.aux_value, 300);
+        assert_eq!(stack.block_runtime_id, -65);
+        assert_eq!(stack.extra_data, [7, 8]);
+    }
+
+    #[test]
+    fn transaction_stack_rejects_extra_data_over_one_mib_before_reading_it() {
+        let bytes = [0, 0, 0, 0, 0, 0x81, 0x80, 0x40];
+        let err = NetworkItemStack::read(&mut bytes.as_slice()).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidData);
+    }
+
+    #[test]
     fn user_data_nbt_is_fixed_width_little_endian() {
         let mut nbt = NbtCompound::new();
         nbt.put_int("Damage", 5);
         let item = NetworkItemDescriptor {
-            id: VarInt::from(BedrockItem::DIAMOND_SWORD.id),
+            id: i32::from(BedrockItem::DIAMOND_SWORD.id),
             stack_size: 1,
             nbt_data: nbt.into(),
             ..Default::default()

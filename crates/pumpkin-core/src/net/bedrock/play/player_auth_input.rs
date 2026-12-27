@@ -172,7 +172,7 @@ impl BedrockClient {
 
     /// Client state at this input, which push motions build on.
     fn store_input_state(&self, packet: &SPlayerAuthInput) {
-        self.input_tick.store(packet.tick.0, Ordering::Relaxed);
+        self.input_tick.store(packet.tick, Ordering::Relaxed);
         // Client predicted end-of-tick velocity. Knockback is an absolute `SetActorMotion`.
         // later entity pushes layer on this delta once that motion is no longer in flight.
         self.client_delta.store(packet.delta.to_f64());
@@ -244,9 +244,9 @@ fn sneaking_from_auth(
 
 fn java_input_from_auth(packet: &SPlayerAuthInput, sneaking: bool) -> i8 {
     let flags = &packet.input_data;
-    let mouse = packet.input_mode.0 == InputMode::Mouse as u32;
-    let classic_touch = packet.input_mode.0 == InputMode::Touch as u32
-        && packet.interaction_model.0 == InteractionModel::Classic as i32;
+    let mouse = packet.input_mode == InputMode::Mouse as u32;
+    let classic_touch = packet.input_mode == InputMode::Touch as u32
+        && packet.interaction_model == InteractionModel::Classic as i32;
     let (up, down, left, right) = if mouse || classic_touch {
         digital_move(flags, classic_touch)
     } else {

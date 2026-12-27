@@ -1,6 +1,6 @@
 // Last verified for v2259
 
-use crate::{bedrock::types::TitleType, codec::var_int::VarInt, serial::PacketWrite};
+use crate::{bedrock::types::TitleType, serial::PacketWrite};
 use pumpkin_macros::packet;
 
 /// Displays or controls on-screen titles, subtitles, or action bar notices.
@@ -14,11 +14,14 @@ pub struct CSetTitle {
     /// Content string or raw JSON component displayed on screen.
     pub title_text: String,
     /// Duration in ticks for the title to fade in.
-    pub fade_in_time: VarInt,
+    #[serial(varint)]
+    pub fade_in_time: i32,
     /// Duration in ticks for the title to remain fully visible.
-    pub stay_time: VarInt,
+    #[serial(varint)]
+    pub stay_time: i32,
     /// Duration in ticks for the title to fade out.
-    pub fade_out_time: VarInt,
+    #[serial(varint)]
+    pub fade_out_time: i32,
     /// Xbox Live user identifier of the recipient, if applicable.
     pub xuid: String,
     /// Platform-specific online identifier.
@@ -40,9 +43,9 @@ impl CSetTitle {
         Self {
             title_type,
             title_text,
-            fade_in_time: VarInt(fade_in_time),
-            stay_time: VarInt(stay_time),
-            fade_out_time: VarInt(fade_out_time),
+            fade_in_time,
+            stay_time,
+            fade_out_time,
             xuid: String::new(),
             platform_online_id: String::new(),
             filtered_title_message: String::new(),

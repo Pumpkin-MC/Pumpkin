@@ -9,8 +9,7 @@ use crate::{
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_protocol::codec::data_component::data_to_proto_sound;
 use pumpkin_protocol::{
-    IdOr, bedrock::packets::client::CLevelSoundEvent, codec::var_int::VarInt,
-    java::client::play::CSoundEffect,
+    IdOr, bedrock::packets::client::CLevelSoundEvent, java::client::play::CSoundEffect,
 };
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_util::random::RandomImpl;
@@ -140,7 +139,7 @@ impl World {
         let packet = CLevelSoundEvent {
             sound_event: sound_id.to_string(),
             position: Vector3::new(position.x as f32, position.y as f32, position.z as f32),
-            data: VarInt(extra_data),
+            data: extra_data,
             actor_identifier: actor_identifier.to_string(),
             is_baby: false,
             is_global: false,

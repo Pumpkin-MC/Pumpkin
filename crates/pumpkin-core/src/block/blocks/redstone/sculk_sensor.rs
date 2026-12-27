@@ -7,10 +7,7 @@ use pumpkin_data::{
     entity::EntityType,
     tag::{self, Taggable},
 };
-use pumpkin_protocol::{
-    bedrock::{packets::client::CLevelEvent, types::LevelEvent},
-    codec::var_int::VarInt,
-};
+use pumpkin_protocol::bedrock::{packets::client::CLevelEvent, types::LevelEvent};
 use pumpkin_util::random::RandomImpl;
 use std::sync::{Arc, atomic::Ordering};
 
@@ -240,9 +237,9 @@ impl SculkSensorBlock {
                 world.broadcast_to_chunk_bedrock(
                     neighbor.chunk_position(),
                     &CLevelEvent {
-                        event_id: VarInt(LevelEvent::SoundAmethystResonate as i32),
+                        event_id: LevelEvent::SoundAmethystResonate as i32,
                         position: neighbor.to_f64().to_f32_lossy(),
-                        data: VarInt((pitch * 1000.0) as i32),
+                        data: (pitch * 1000.0) as i32,
                     },
                 );
                 world.play_sound_fine(

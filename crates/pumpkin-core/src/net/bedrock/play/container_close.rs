@@ -16,7 +16,7 @@ impl BedrockClient {
 
         // Sync the cursor (make it empty) to Bedrock client
         self.try_enqueue_client_packet(&CInventoryContent {
-            container_id: VarUInt(59), // Cursor container ID
+            container_id: 59, // Cursor container ID
             slots: vec![NetworkItemStackDescriptor::default()],
             full_container_name: FullContainerName {
                 container_name: ContainerName::Cursor,
@@ -35,7 +35,7 @@ impl BedrockClient {
             .map(NetworkItemStackDescriptor::from)
             .collect();
         self.try_enqueue_client_packet(&CInventoryContent {
-            container_id: VarUInt(0), // player inventory
+            container_id: 0, // player inventory
             slots,
             full_container_name: FullContainerName {
                 container_name: ContainerName::Inventory,

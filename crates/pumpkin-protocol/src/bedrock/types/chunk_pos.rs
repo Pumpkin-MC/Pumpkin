@@ -1,18 +1,20 @@
 use pumpkin_util::math::vector2::Vector2;
 
-use crate::{codec::var_int::VarInt, serial::PacketWrite};
+use crate::serial::PacketWrite;
 
 #[derive(PacketWrite)]
 pub struct ChunkPos {
-    pub x: VarInt,
-    pub z: VarInt,
+    #[serial(varint)]
+    pub x: i32,
+    #[serial(varint)]
+    pub z: i32,
 }
 
 impl From<Vector2<i32>> for ChunkPos {
     fn from(value: Vector2<i32>) -> Self {
         Self {
-            x: value.x.into(),
-            z: value.y.into(),
+            x: value.x,
+            z: value.y,
         }
     }
 }

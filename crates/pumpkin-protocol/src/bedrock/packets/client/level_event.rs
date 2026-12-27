@@ -12,11 +12,13 @@ use crate::{codec::var_int::VarInt, serial::PacketWrite};
 #[packet(25)]
 pub struct CLevelEvent {
     /// Identifier corresponding to the specific level event action.
-    pub event_id: VarInt,
+    #[serial(varint)]
+    pub event_id: i32,
     /// World coordinates where the event originates or particle effect is centered.
     pub position: Vector3<f32>,
     /// Type-specific auxiliary parameter associated with the event (e.g. block runtime ID).
-    pub data: VarInt,
+    #[serial(varint)]
+    pub data: i32,
 }
 
 /// Bedrock's `LevelEventGeneric` payload for particles between a Creaking and its heart.

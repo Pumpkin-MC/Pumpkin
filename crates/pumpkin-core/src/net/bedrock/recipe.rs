@@ -7,13 +7,9 @@ use pumpkin_protocol::{
             RecipeUnlockRequirement,
         },
     },
-    codec::{
-        recipe::{
-            DynamicRecipe, OwnedCookingRecipe, OwnedCookingRecipeType, OwnedCraftingRecipe,
-            OwnedRecipeIngredient, OwnedRecipeResult, OwnedStonecutterRecipe,
-        },
-        var_int::VarInt,
-        var_uint::VarUInt,
+    codec::recipe::{
+        DynamicRecipe, OwnedCookingRecipe, OwnedCookingRecipeType, OwnedCraftingRecipe,
+        OwnedRecipeIngredient, OwnedRecipeResult, OwnedStonecutterRecipe,
     },
 };
 use uuid::Uuid;
@@ -88,11 +84,11 @@ pub fn stonecutter_output_for_recipe_id(
         for recipe in crafting_data(manager) {
             if let BedrockRecipe::Shapeless(shapeless) = recipe
                 && shapeless.block == "stonecutter"
-                && shapeless.recipe_network_id.0 == recipe_id
+                && shapeless.recipe_network_id == recipe_id
                 && let Some(out) = shapeless.output.first()
-                && let Ok(item_id) = i16::try_from(out.id.0)
+                && let Ok(item_id) = i16::try_from(out.id)
             {
-                return Some((item_id, out.aux_value.0));
+                return Some((item_id, out.aux_value));
             }
         }
     }
@@ -187,10 +183,10 @@ fn owned_output_descriptor(result: &OwnedRecipeResult) -> Option<NetworkItemDesc
     let item = Item::from_registry_key(&result.item_id)?;
     let mapping = JavaToBedrockItemMapping::from_java_item_id(item.id)?;
     Some(NetworkItemDescriptor {
-        id: VarInt::from(mapping.bedrock_item.id),
+        id: i32::from(mapping.bedrock_item.id),
         stack_size: u16::from(result.count),
-        aux_value: VarUInt(mapping.bedrock_data),
-        block_runtime_id: VarInt::from(mapping.bedrock_block_state),
+        aux_value: mapping.bedrock_data,
+        block_runtime_id: i32::from(mapping.bedrock_block_state),
         nbt_data: pumpkin_nbt::Nbt::default(),
         place_on_blocks: Vec::new(),
         destroy_blocks: Vec::new(),
@@ -246,16 +242,16 @@ fn append_dynamic_crafting_recipe(
                     .unwrap_or_else(|| format!("pumpkin:dynamic_{network_id}"));
                 recipes.push(BedrockRecipe::Shaped(BedrockShapedRecipe {
                     recipe_id: id_str,
-                    width: VarInt(width),
-                    height: VarInt(height),
+                    width,
+                    height,
                     input,
                     output: vec![output.clone()],
                     uuid: Uuid::from_u128(u128::from(*network_id)),
                     block: "crafting_table".to_string(),
-                    priority: VarInt(1),
+                    priority: 1,
                     assume_symmetry: true,
                     unlock_requirement: Some(RecipeUnlockRequirement::ALWAYS_UNLOCKED),
-                    recipe_network_id: VarUInt(*network_id),
+                    recipe_network_id: *network_id,
                 }));
                 *network_id += 1;
             }
@@ -283,9 +279,9 @@ fn append_dynamic_crafting_recipe(
                     output: vec![output.clone()],
                     uuid: Uuid::from_u128(u128::from(*network_id)),
                     block: "crafting_table".to_string(),
-                    priority: VarInt(1),
+                    priority: 1,
                     unlock_requirement: Some(RecipeUnlockRequirement::ALWAYS_UNLOCKED),
-                    recipe_network_id: VarUInt(*network_id),
+                    recipe_network_id: *network_id,
                 }));
                 *network_id += 1;
             }
@@ -309,9 +305,9 @@ fn append_dynamic_stonecutter_recipe(
             output: vec![output.clone()],
             uuid: Uuid::from_u128(u128::from(*network_id)),
             block: "stonecutter".to_string(),
-            priority: VarInt(1),
+            priority: 1,
             unlock_requirement: Some(RecipeUnlockRequirement::ALWAYS_UNLOCKED),
-            recipe_network_id: VarUInt(*network_id),
+            recipe_network_id: *network_id,
         }));
         *network_id += 1;
     }
@@ -341,9 +337,9 @@ fn append_dynamic_cooking_recipe(
                 output: vec![output.clone()],
                 uuid: Uuid::from_u128(u128::from(*network_id)),
                 block: block.to_string(),
-                priority: VarInt(0),
+                priority: 0,
                 unlock_requirement: Some(RecipeUnlockRequirement::ALWAYS_UNLOCKED),
-                recipe_network_id: VarUInt(*network_id),
+                recipe_network_id: *network_id,
             }));
             *network_id += 1;
         }

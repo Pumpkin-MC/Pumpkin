@@ -13,7 +13,7 @@ impl BedrockClient {
         let event =
             crate::plugin::api::events::player::bedrock_form_response::BedrockFormResponseEvent::new(
                 player.clone(),
-                packet.form_id.0,
+                packet.form_id,
                 packet
                     .json_response
                     .filter(|data| data != "null")

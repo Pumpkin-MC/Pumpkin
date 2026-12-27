@@ -3,10 +3,7 @@
 use pumpkin_macros::packet;
 use pumpkin_nbt::compound::NbtCompound;
 
-use crate::{
-    codec::{var_int::VarInt, var_long::VarLong},
-    serial::PacketWrite,
-};
+use crate::serial::PacketWrite;
 
 /// Opens or refreshes a Bedrock merchant screen with its complete offer list.
 #[derive(PacketWrite)]
@@ -17,13 +14,17 @@ pub struct CUpdateTrade {
     /// Window type identifier (typically 15 for villager trading).
     pub r#type: u8,
     /// Count of trading options available.
-    pub size: VarInt,
+    #[serial(varint)]
+    pub size: i32,
     /// Experience or progression tier of the trading merchant.
-    pub trader_tier: VarInt,
+    #[serial(varint)]
+    pub trader_tier: i32,
     /// Unique identifier of the merchant entity.
-    pub entity_unique_id: VarLong,
+    #[serial(varint)]
+    pub entity_unique_id: i64,
     /// Unique entity identifier of the last player to interact with this merchant.
-    pub last_trading_player: VarLong,
+    #[serial(varint)]
+    pub last_trading_player: i64,
     /// Visible title displayed at the top of the trading interface.
     #[serial(max_length = u32::MAX)]
     pub display_name: String,
@@ -49,10 +50,10 @@ mod tests {
         let packet = CUpdateTrade {
             container_id: 1,
             r#type: 15,
-            size: VarInt(0),
-            trader_tier: VarInt(0),
-            entity_unique_id: VarLong(2),
-            last_trading_player: VarLong(3),
+            size: 0,
+            trader_tier: 0,
+            entity_unique_id: -65,
+            last_trading_player: 3,
             display_name: "Villager".to_string(),
             use_new_trade_screen: true,
             using_economy_trade: true,
@@ -61,6 +62,7 @@ mod tests {
 
         let mut encoded = Vec::new();
         packet.write(&mut encoded).unwrap();
+        assert!(encoded.starts_with(&[1, 15, 0, 0, 0x81, 1, 6]));
         assert!(encoded.ends_with(&[0]));
     }
 }

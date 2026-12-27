@@ -22,7 +22,7 @@ pub struct CSetScore {
 
 /// Array element type of `Entries` field of `SetScorePacket`
 ///
-/// oneOf<RemoveScore, ChangePlayerScore, ChangeEntityScore, ChangeFakePlayerScore>
+/// `oneOf<RemoveScore, ChangePlayerScore, ChangeEntityScore, ChangeFakePlayerScore>`
 ///
 /// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/set-score-packet/>
 #[derive(Debug, Clone, PartialEq, Eq, PacketWrite)]
@@ -68,15 +68,14 @@ pub enum ScorePacketEntryAction {
     ChangeFakePlayer,
 }
 
-impl ToString for ScorePacketEntryAction {
-    fn to_string(&self) -> String {
-        match self {
+impl std::fmt::Display for ScorePacketEntryAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
             Self::Remove => "remove",
             Self::ChangePlayer => "changeplayer",
             Self::ChangeEntity => "changeentity",
             Self::ChangeFakePlayer => "changefakeplayer",
-        }
-        .into()
+        })
     }
 }
 
@@ -180,7 +179,7 @@ impl RemoveScore {
     #[must_use]
     pub const fn new(scoreboard_id: ScoreboardId, objective_name: Option<String>) -> Self {
         Self {
-            scoreboard_id: scoreboard_id,
+            scoreboard_id,
             objective_name,
         }
     }
@@ -216,7 +215,7 @@ mod tests {
 
         let mut encoded = Vec::new();
         ScoreInfo::from(ChangeFakePlayerScore::new(
-            ScoreboardId(5),
+            ScoreboardId(1),
             "o".into(),
             2,
             "n".into(),

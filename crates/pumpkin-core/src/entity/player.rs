@@ -336,8 +336,6 @@ use pumpkin_protocol::bedrock::{
     types::ActorEventID,
 };
 use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::codec::var_long::VarLong;
-use pumpkin_protocol::codec::var_ulong::VarULong;
 use pumpkin_protocol::java::client::play::{
     Animation, CAcknowledgeBlockChange, CActionBar, CAwardStats, CBlockEntityData, CBlockUpdate,
     CChangeDifficulty, CCloseContainer, CCombatDeath, CCustomPayload, CDisguisedChatMessage,
@@ -2164,7 +2162,7 @@ impl Player {
                 CEntityAnimation::new(victim_entity.entity_id.into(), Animation::CriticalEffect);
             let be_packet = pumpkin_protocol::bedrock::packets::bidi::BAnimate {
                 action: AnimateAction::CriticalHit,
-                target_actor_runtime_id: VarULong(victim_entity.entity_id as u64),
+                target_actor_runtime_id: victim_entity.entity_id as u64,
                 data: 0.0,
                 swing_source: None,
                 hand: 0,
@@ -2181,7 +2179,7 @@ impl Player {
             );
             let be_packet = pumpkin_protocol::bedrock::packets::bidi::BAnimate {
                 action: pumpkin_protocol::bedrock::types::AnimateAction::MagicCriticalHit,
-                target_actor_runtime_id: VarULong(victim_entity.entity_id as u64),
+                target_actor_runtime_id: victim_entity.entity_id as u64,
                 data: 0.0,
                 swing_source: None,
                 hand: 0,
@@ -3277,9 +3275,9 @@ impl Player {
     pub fn send_hurt_animation(&self, yaw: f32) {
         let je_packet = CHurtAnimation::new(self.entity_id().into(), yaw);
         let be_packet = BActorEvent {
-            target_runtime_id: VarULong(self.entity_id() as u64),
+            target_runtime_id: self.entity_id() as u64,
             event_id: ActorEventID::Hurt,
-            data: VarInt(0),
+            data: 0,
             fire_at_position: None,
         };
         self.try_enqueue_packet_editioned(&je_packet, &be_packet);
@@ -5113,7 +5111,7 @@ impl Player {
         self.client.try_enqueue_packet_editioned(
             &CChangeDifficulty::new(level_info.difficulty as u8, level_info.difficulty_locked),
             &pumpkin_protocol::bedrock::packets::client::CSetDifficulty {
-                difficulty: (level_info.difficulty as u32).into(),
+                difficulty: level_info.difficulty as u32,
             },
         );
     }
@@ -5803,8 +5801,7 @@ impl Player {
             &CGameEvent::new(GameEvent::WinGame, 0.0),
             &pumpkin_protocol::bedrock::packets::client::CShowCredits {
                 player_runtime_id: (self.entity_id() as u64).into(),
-                credits_state: pumpkin_protocol::bedrock::packets::client::CShowCredits::START
-                    .into(),
+                credits_state: pumpkin_protocol::bedrock::packets::client::CShowCredits::START,
             },
         );
         // Dropped (a plugin, a full buffer): no client would ever end the credits, so
@@ -6897,7 +6894,7 @@ impl Player {
                 self.hunger_manager.saturation.load(),
             ),
             &CBedrockAttributes {
-                target_runtime_id: VarULong(self.entity_id() as u64),
+                target_runtime_id: self.entity_id() as u64,
                 attribute_list: vec![
                     attribute(
                         "minecraft:health",
@@ -6920,7 +6917,7 @@ impl Player {
                 ],
                 // This is a client input tick, not our independent server tick counter.
                 // Zero applies the authoritative values without prediction-history matching.
-                tick: VarULong(0),
+                tick: 0,
             },
         );
     }
@@ -6930,7 +6927,7 @@ impl Player {
             client.try_enqueue_client_packet(&BRespawn {
                 position: self.bedrock_pos().to_f32_lossy(),
                 state,
-                player_runtime_id: VarULong(self.entity_id() as u64),
+                player_runtime_id: self.entity_id() as u64,
             });
         }
     }
@@ -7340,9 +7337,9 @@ impl Player {
         self.try_enqueue_packet_editioned(
             &CCombatDeath::new(self.entity_id().into(), death_msg),
             &BActorEvent {
-                target_runtime_id: VarULong(self.entity_id() as u64),
+                target_runtime_id: self.entity_id() as u64,
                 event_id: ActorEventID::Death,
-                data: VarInt(0),
+                data: 0,
                 fire_at_position: None,
             },
         );
@@ -7831,7 +7828,7 @@ impl Player {
             self.try_enqueue_packet_editioned(
                 &CSetExperience::new(progress.clamp(0.0, 1.0), level.into(), points.into()),
                 &CBedrockAttributes {
-                    target_runtime_id: VarULong(self.entity_id() as u64),
+                    target_runtime_id: self.entity_id() as u64,
                     attribute_list: vec![
                         attribute("minecraft:player.experience", progress.clamp(0.0, 1.0), 1.0),
                         attribute(
@@ -7840,7 +7837,7 @@ impl Player {
                             BEDROCK_MAX_LEVEL as f32,
                         ),
                     ],
-                    tick: VarULong(0),
+                    tick: 0,
                 },
             );
         }
@@ -8697,8 +8694,8 @@ impl Player {
             &CUpdateEquip {
                 container_id: sync_id,
                 container_type: HORSE_CONTAINER_TYPE,
-                size: VarInt(0),
-                entity_unique_id: VarLong(i64::from(mount_id)),
+                size: 0,
+                entity_unique_id: i64::from(mount_id),
                 data: bedrock_slots,
             },
         );
@@ -9206,7 +9203,7 @@ impl Player {
 
         let be_packet = pumpkin_protocol::bedrock::packets::bidi::BAnimate {
             action: AnimateAction::SwingArm,
-            target_actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(entity_id as u64),
+            target_actor_runtime_id: entity_id as u64,
             data: 0.0,
             swing_source: None,
             hand: u8::from(hand == Hand::Left),
@@ -10676,7 +10673,6 @@ impl InventoryPlayer for Player {
                         inventory_content::CInventoryContent, inventory_slot::CInventorySlot,
                     },
                 };
-                use pumpkin_protocol::codec::var_uint::VarUInt;
 
                 let window_id = packet.window_id.0 as u32;
                 if window_id == 0 {
@@ -10692,7 +10688,7 @@ impl InventoryPlayer for Player {
                         .map(NetworkItemStackDescriptor::from)
                         .collect();
                     let inv_packet = CInventoryContent {
-                        container_id: VarUInt(0),
+                        container_id: 0,
                         slots,
                         full_container_name: FullContainerName {
                             container_name: ContainerName::Inventory,
@@ -10717,7 +10713,7 @@ impl InventoryPlayer for Player {
                             .collect()
                     };
                     let armor_packet = CInventoryContent {
-                        container_id: VarUInt(120),
+                        container_id: 120,
                         slots: armor_slots,
                         full_container_name: FullContainerName {
                             container_name: ContainerName::Armor,
@@ -10737,7 +10733,7 @@ impl InventoryPlayer for Player {
                         )
                     };
                     let offhand_packet = CInventoryContent {
-                        container_id: VarUInt(119),
+                        container_id: 119,
                         slots: vec![offhand_desc],
                         full_container_name: FullContainerName {
                             container_name: ContainerName::Offhand,
@@ -10788,7 +10784,7 @@ impl InventoryPlayer for Player {
                         .map(|stack| NetworkItemStackDescriptor::from(&*stack.0))
                         .collect();
                     let bedrock_packet = CInventoryContent {
-                        container_id: VarUInt(window_id),
+                        container_id: window_id,
                         slots,
                         full_container_name: FullContainerName {
                             container_name: ContainerName::LevelEntity,
@@ -10817,8 +10813,8 @@ impl InventoryPlayer for Player {
                                 bedrock_slot_update_id(window_type, window_id, slot_id)
                         {
                             let bedrock_packet = CInventorySlot {
-                                container_id: VarUInt(container_id),
-                                slot: VarUInt(u32::from(slot_id)),
+                                container_id,
+                                slot: u32::from(slot_id),
                                 full_container_name: Some(FullContainerName {
                                     container_name,
                                     dynamic_id: None,
@@ -10855,7 +10851,6 @@ impl InventoryPlayer for Player {
                     network_item::{ContainerName, FullContainerName, NetworkItemStackDescriptor},
                     packets::client::inventory_slot::CInventorySlot,
                 };
-                use pumpkin_protocol::codec::var_uint::VarUInt;
 
                 let window_id = packet.window_id;
                 if window_id == 0 {
@@ -10903,8 +10898,8 @@ impl InventoryPlayer for Player {
 
                     if let Some((container_id, container_name, slot_id)) = bedrock_info {
                         let bedrock_packet = CInventorySlot {
-                            container_id: VarUInt(container_id),
-                            slot: VarUInt(u32::from(slot_id)),
+                            container_id,
+                            slot: u32::from(slot_id),
                             full_container_name: Some(FullContainerName {
                                 container_name,
                                 dynamic_id: None,
@@ -10935,11 +10930,10 @@ impl InventoryPlayer for Player {
                     network_item::{ContainerName, FullContainerName, NetworkItemStackDescriptor},
                     packets::client::inventory_content::CInventoryContent,
                 };
-                use pumpkin_protocol::codec::var_uint::VarUInt;
 
                 let item_desc = NetworkItemStackDescriptor::from(&*packet.stack.0);
                 let bedrock_packet = CInventoryContent {
-                    container_id: VarUInt(59),
+                    container_id: 59,
                     slots: vec![item_desc],
                     full_container_name: FullContainerName {
                         container_name: ContainerName::Cursor,
@@ -11038,7 +11032,7 @@ impl InventoryPlayer for Player {
         self.try_enqueue_packet_editioned(
             packet,
             &pumpkin_protocol::bedrock::packets::bidi::BPlayerHotbar {
-                selected_slot: pumpkin_protocol::codec::var_uint::VarUInt(packet.slot as u32),
+                selected_slot: packet.slot as u32,
                 container_id: 0,
                 should_select_slot: true,
             },

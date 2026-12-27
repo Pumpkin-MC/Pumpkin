@@ -20,7 +20,7 @@ impl BedrockClient {
         entity.world.load().broadcast_to_chunk_bedrock(
             entity.chunk_pos.load(),
             &BActorEvent {
-                target_runtime_id: VarULong(entity.entity_id as u64),
+                target_runtime_id: entity.entity_id as u64,
                 event_id: ActorEventID::Feed,
                 data: packet.data,
                 fire_at_position: None,

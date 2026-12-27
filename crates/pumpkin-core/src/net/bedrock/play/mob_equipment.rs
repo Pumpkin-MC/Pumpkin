@@ -18,7 +18,7 @@ impl BedrockClient {
         event = server.plugin_manager.fire_blocking(server, event);
         if event.cancelled {
             self.try_enqueue_client_packet(&BPlayerHotbar {
-                selected_slot: VarUInt(u32::from(previous_slot)),
+                selected_slot: u32::from(previous_slot),
                 container_id,
                 should_select_slot: true,
             });

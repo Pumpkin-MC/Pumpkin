@@ -7,7 +7,7 @@ impl BedrockClient {
     /// client reports that they ended.
     pub fn handle_show_credits(&self, player: &Arc<Player>, packet: &SShowCredits) {
         // A client only reports its own credits, so the runtime id is not checked.
-        if packet.credits_state.0 == SShowCredits::END {
+        if packet.credits_state == SShowCredits::END {
             player.finish_end_credits();
         }
     }

@@ -3,7 +3,6 @@ use crate::{
         network_item::NetworkItemDescriptor,
         types::{ItemDescriptorCount, RecipeUnlockRequirement},
     },
-    codec::{var_int::VarInt, var_uint::VarUInt},
     serial::PacketWrite,
 };
 use uuid::Uuid;
@@ -17,7 +16,9 @@ pub struct BedrockShapelessRecipe {
     pub output: Vec<NetworkItemDescriptor>,
     pub uuid: Uuid,
     pub block: String,
-    pub priority: VarInt,
+    #[serial(varint)]
+    pub priority: i32,
     pub unlock_requirement: Option<RecipeUnlockRequirement>,
-    pub recipe_network_id: VarUInt,
+    #[serial(varint)]
+    pub recipe_network_id: u32,
 }

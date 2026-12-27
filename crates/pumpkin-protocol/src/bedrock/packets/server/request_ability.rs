@@ -1,6 +1,6 @@
 // Last verified for v2259
 
-use crate::{bedrock::types::AbilityValueType, codec::var_int::VarInt, serial::PacketRead};
+use crate::{bedrock::types::AbilityValueType, serial::PacketRead};
 use pumpkin_macros::packet;
 
 /// Sent by the client to request permission to modify a player ability (such as flying).
@@ -8,7 +8,8 @@ use pumpkin_macros::packet;
 #[packet(184)]
 pub struct SRequestAbility {
     /// Identifier of the requested ability.
-    pub ability: VarInt,
+    #[serial(varint)]
+    pub ability: i32,
     pub value_type: AbilityValueType,
     pub bool_value: bool,
     pub float_value: f32,
@@ -23,7 +24,7 @@ mod tests {
         assert_eq!(<SRequestAbility as crate::Packet>::PACKET_ID, 184);
 
         let packet = SRequestAbility::read(&mut [2, 1, 1, 0, 0, 0, 0].as_slice()).unwrap();
-        assert_eq!(packet.ability, VarInt(1));
+        assert_eq!(packet.ability, 1);
         assert_eq!(packet.value_type, AbilityValueType::Bool);
         assert!(packet.bool_value);
     }

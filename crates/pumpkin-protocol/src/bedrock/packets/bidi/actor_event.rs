@@ -5,7 +5,6 @@ use pumpkin_util::math::vector3::Vector3;
 
 use crate::{
     bedrock::types::ActorEventID,
-    codec::{var_int::VarInt, var_ulong::VarULong},
     serial::{PacketRead, PacketWrite},
 };
 
@@ -14,11 +13,13 @@ use crate::{
 #[packet(27)]
 pub struct BActorEvent {
     /// Runtime entity ID of the actor experiencing the event.
-    pub target_runtime_id: VarULong,
+    #[serial(varint)]
+    pub target_runtime_id: u64,
     /// Identifier of the specific actor event.
     pub event_id: ActorEventID,
     /// Event-specific integer payload data (e.g. particle color or sound data).
-    pub data: VarInt,
+    #[serial(varint)]
+    pub data: i32,
     /// Optional position where the event should be centered.
     pub fire_at_position: Option<Vector3<f32>>,
 }
@@ -28,13 +29,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_feed_event() {
-        let packet = BActorEvent::read(&mut b"\x019\x80\x80\x90\x11\0".as_slice()).unwrap();
+    fn feed_event_round_trips_signed_data_and_runtime_id() {
+        let bytes = b"\x019\x80\x80\x90\x11\0";
+        let packet = BActorEvent::read(&mut bytes.as_slice()).unwrap();
 
-        assert_eq!(packet.target_runtime_id, VarULong(1));
+        assert_eq!(packet.target_runtime_id, 1);
         assert_eq!(packet.event_id, ActorEventID::Feed);
-        assert_eq!(packet.data, VarInt(17_956_864));
+        assert_eq!(packet.data, 17_956_864);
         assert_eq!(packet.fire_at_position, None);
+        let mut encoded = Vec::new();
+        packet.write(&mut encoded).unwrap();
+        assert_eq!(encoded, bytes);
     }
 
     #[test]

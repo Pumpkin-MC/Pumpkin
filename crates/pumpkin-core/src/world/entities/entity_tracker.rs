@@ -671,7 +671,7 @@ impl TrackedEntity {
         self.send_to_tracking_players_bedrock(
             &CMoveActorDelta {
                 move_data: MoveActorDeltaData {
-                    entity_runtime_id: VarULong(self.entity_id as u64),
+                    entity_runtime_id: self.entity_id as u64,
                     flags,
                     x: pos.x as f32,
                     y: pos.y as f32,
@@ -679,7 +679,7 @@ impl TrackedEntity {
                     pitch: rot[0],
                     yaw: rot[1],
                     head_yaw: rot[2],
-                    tick: VarULong(1),
+                    tick: 1,
                 },
             },
             world,
@@ -1166,7 +1166,7 @@ impl TrackedEntity {
             }
             ClientPlatform::Bedrock(client) => {
                 for link in vehicle.bedrock_actor_links() {
-                    let rider = link.rider_unique_id.0;
+                    let rider = link.rider_unique_id;
                     if rider_side && rider != i64::from(self.entity_id) {
                         continue;
                     }
@@ -1418,7 +1418,7 @@ impl TrackedEntity {
                     data,
                     &living.active_effects,
                     |active, primary| {
-                        let stale = Some(BedrockUpdate::Effect(packet.effect_id.0));
+                        let stale = Some(BedrockUpdate::Effect(packet.effect_id));
                         let Some(current) = active.get(effect.effect_type) else {
                             return stale;
                         };
@@ -1431,7 +1431,7 @@ impl TrackedEntity {
                             && let Some(data) = primary
                         {
                             let mut refreshed = packet;
-                            refreshed.effect_duration_ticks = VarInt(current.duration);
+                            refreshed.effect_duration_ticks = current.duration;
                             let Ok(bytes) = client.serialize_packet(&refreshed) else {
                                 return stale;
                             };
@@ -2285,7 +2285,7 @@ mod tests {
             BedrockClient::write_raw_packet(
                 &CMoveActorDelta {
                     move_data: MoveActorDeltaData {
-                        entity_runtime_id: VarULong(id),
+                        entity_runtime_id: id,
                         flags: MOVE_ACTOR_DELTA_FLAG_HAS_X,
                         x: 1.,
                         y: 0.,
@@ -2293,7 +2293,7 @@ mod tests {
                         pitch: 0,
                         yaw: 0,
                         head_yaw: 0,
-                        tick: VarULong(1),
+                        tick: 1,
                     },
                 },
                 &mut data,

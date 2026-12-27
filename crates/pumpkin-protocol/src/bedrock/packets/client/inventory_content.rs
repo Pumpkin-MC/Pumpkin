@@ -4,7 +4,6 @@ use pumpkin_macros::packet;
 
 use crate::{
     bedrock::network_item::{FullContainerName, NetworkItemStackDescriptor},
-    codec::var_uint::VarUInt,
     serial::PacketWrite,
 };
 
@@ -15,7 +14,8 @@ use crate::{
 #[packet(49)]
 pub struct CInventoryContent {
     /// Window ID of the container being populated.
-    pub container_id: VarUInt,
+    #[serial(varint)]
+    pub container_id: u32,
     /// Array of item stacks filling every slot of the container.
     pub slots: Vec<NetworkItemStackDescriptor>,
     /// Full container name descriptor with dynamic session ID.

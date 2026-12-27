@@ -1714,7 +1714,7 @@ impl Server {
             world.broadcast_editioned(
                 &CChangeDifficulty::new(new_difficulty as u8, locked),
                 &pumpkin_protocol::bedrock::packets::client::CSetDifficulty {
-                    difficulty: (new_difficulty as u32).into(),
+                    difficulty: new_difficulty as u32,
                 },
             );
         }
@@ -1732,7 +1732,7 @@ impl Server {
             world.broadcast_editioned(
                 &CChangeDifficulty::new(difficulty as u8, locked),
                 &pumpkin_protocol::bedrock::packets::client::CSetDifficulty {
-                    difficulty: (difficulty as u32).into(),
+                    difficulty: difficulty as u32,
                 },
             );
         }

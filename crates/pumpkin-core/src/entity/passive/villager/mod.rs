@@ -1200,7 +1200,7 @@ impl VillagerEntity {
         offers: &[pumpkin_protocol::java::client::play::MerchantOffer],
         villager_data: VillagerData,
     ) {
-        use pumpkin_protocol::{bedrock::packets::client::CUpdateTrade, codec::var_long::VarLong};
+        use pumpkin_protocol::bedrock::packets::client::CUpdateTrade;
 
         let java = CMerchantOffers::new(
             VarInt(i32::from(sync_id)),
@@ -1213,10 +1213,10 @@ impl VillagerEntity {
         let bedrock = CUpdateTrade {
             container_id: sync_id,
             r#type: 15,
-            size: VarInt(0),
-            trader_tier: VarInt(villager_data.level.0.saturating_sub(1)),
-            entity_unique_id: VarLong(i64::from(self.get_entity().entity_id)),
-            last_trading_player: VarLong(i64::from(player.entity_id())),
+            size: 0,
+            trader_tier: villager_data.level.0.saturating_sub(1),
+            entity_unique_id: i64::from(self.get_entity().entity_id),
+            last_trading_player: i64::from(player.entity_id()),
             display_name: ScreenHandlerFactory::get_display_name(self).to_pretty_console(),
             use_new_trade_screen: true,
             using_economy_trade: true,

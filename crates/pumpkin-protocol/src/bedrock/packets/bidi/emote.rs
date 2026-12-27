@@ -1,7 +1,5 @@
 // Last verified for v2259
 
-use crate::codec::var_uint::VarUInt;
-use crate::codec::var_ulong::VarULong;
 use crate::serial::{PacketRead, PacketReadSlice, PacketWrite};
 use pumpkin_macros::packet;
 use std::borrow::Cow;
@@ -16,15 +14,37 @@ pub const EMOTE_FLAG_MUTE_CHAT: u8 = 1 << 1;
 #[packet(138)]
 pub struct BEmote<'a> {
     /// Runtime entity ID of the emoting player.
-    pub actor_runtime_id: VarULong,
+    #[serial(varint)]
+    pub actor_runtime_id: u64,
     /// UUID identifier string of the emote piece being performed.
     pub emote_id: Cow<'a, str>,
     /// Duration of the emote animation in ticks.
-    pub emote_length_ticks: VarUInt,
+    #[serial(varint)]
+    pub emote_length_ticks: u32,
     /// Xbox Live User ID of the player.
     pub xuid: Cow<'a, str>,
     /// Platform ID string of the player.
     pub platform_id: Cow<'a, str>,
     /// Bitflags modifying emote playback behavior (e.g. mute chat).
     pub flags: u8,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emote_varints_match_for_stream_and_slice_readers() {
+        let bytes = b"\x80\x80\x80\x80\x10\x01a\xac\x02\x00\x00\x01";
+        for packet in [
+            BEmote::read(&mut bytes.as_slice()).unwrap(),
+            BEmote::read_slice(&mut bytes.as_slice()).unwrap(),
+        ] {
+            assert_eq!(packet.actor_runtime_id, 1u64 << 32);
+            assert_eq!(packet.emote_length_ticks, 300);
+            let mut encoded = Vec::new();
+            packet.write(&mut encoded).unwrap();
+            assert_eq!(encoded, bytes);
+        }
+    }
 }

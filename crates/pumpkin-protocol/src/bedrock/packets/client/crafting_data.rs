@@ -205,10 +205,10 @@ mod tests {
 
     fn sample_dynamic_recipes(dynamic_net_id: u32) -> Vec<BedrockRecipe> {
         let output_item = |stack_size| NetworkItemDescriptor {
-            id: VarInt(323),
+            id: 323,
             stack_size,
-            aux_value: VarUInt(0),
-            block_runtime_id: VarInt(0),
+            aux_value: 0,
+            block_runtime_id: 0,
             nbt_data: pumpkin_nbt::Nbt::default(),
             place_on_blocks: Vec::new(),
             destroy_blocks: Vec::new(),
@@ -217,16 +217,16 @@ mod tests {
         vec![
             BedrockRecipe::Shaped(BedrockShapedRecipe {
                 recipe_id: "pumpkin:test_shaped".to_string(),
-                width: VarInt(1),
-                height: VarInt(1),
+                width: 1,
+                height: 1,
                 input: vec![ItemDescriptorCount::tag("minecraft:planks".to_string())],
                 output: vec![output_item(2)],
                 uuid: Uuid::from_u128(1),
                 block: "crafting_table".to_string(),
-                priority: VarInt(1),
+                priority: 1,
                 assume_symmetry: true,
                 unlock_requirement: Some(RecipeUnlockRequirement::ALWAYS_UNLOCKED),
-                recipe_network_id: VarUInt(dynamic_net_id),
+                recipe_network_id: dynamic_net_id,
             }),
             BedrockRecipe::Shapeless(BedrockShapelessRecipe {
                 recipe_id: "pumpkin:test_shapeless".to_string(),
@@ -234,9 +234,9 @@ mod tests {
                 output: vec![output_item(1)],
                 uuid: Uuid::from_u128(2),
                 block: "crafting_table".to_string(),
-                priority: VarInt(1),
+                priority: 1,
                 unlock_requirement: Some(RecipeUnlockRequirement::ALWAYS_UNLOCKED),
-                recipe_network_id: VarUInt(dynamic_net_id + 1),
+                recipe_network_id: dynamic_net_id + 1,
             }),
         ]
     }

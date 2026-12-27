@@ -189,10 +189,10 @@ pub fn effect_update_packets(
     let be_packet = CMobEffect {
         target_runtime_id: (entity_id as u64).into(),
         event_id: bedrock_event,
-        effect_id: VarInt(effect.effect_type.to_bedrock_id()),
-        effect_amplifier: VarInt(i32::from(effect.amplifier)),
+        effect_id: effect.effect_type.to_bedrock_id(),
+        effect_amplifier: i32::from(effect.amplifier),
         show_particles: effect.show_particles,
-        effect_duration_ticks: VarInt(effect.duration),
+        effect_duration_ticks: effect.duration,
         tick: PlayerInputTick(0),
         ambient: effect.ambient,
     };

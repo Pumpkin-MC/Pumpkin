@@ -2,7 +2,7 @@
 
 use pumpkin_macros::packet;
 
-use crate::{codec::var_int::VarInt, serial::PacketWrite};
+use crate::serial::PacketWrite;
 
 /// Sent by the server to synchronize the day-night cycle time (in ticks) with the client.
 ///
@@ -11,12 +11,13 @@ use crate::{codec::var_int::VarInt, serial::PacketWrite};
 #[packet(10)]
 pub struct CSetTime {
     /// In-game time of day in ticks.
-    pub time: VarInt,
+    #[serial(varint)]
+    pub time: i32,
 }
 
 impl CSetTime {
     #[must_use]
     pub const fn new(time: i32) -> Self {
-        Self { time: VarInt(time) }
+        Self { time }
     }
 }

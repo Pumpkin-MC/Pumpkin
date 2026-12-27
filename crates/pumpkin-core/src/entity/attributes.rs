@@ -245,7 +245,6 @@ pub fn send_attribute_updates_for_living(
         types::AttributeData as BeAttribute,
     };
     use pumpkin_protocol::codec::var_int::VarInt;
-    use pumpkin_protocol::codec::var_ulong::VarULong;
     use pumpkin_protocol::java::client::play::AttributeModifier as JeAttrMod;
     use pumpkin_protocol::java::client::play::CUpdateAttributes as JePacket;
     use pumpkin_protocol::java::client::play::Property as JeProperty;
@@ -324,9 +323,9 @@ pub fn send_attribute_updates_for_living(
         (false, true) => {
             let runtime_id = living.entity.entity_id as u64;
             let be_packet = BePacket {
-                target_runtime_id: VarULong(runtime_id),
+                target_runtime_id: runtime_id,
                 attribute_list: be_attributes,
-                tick: VarULong(0),
+                tick: 0,
             };
             world.broadcast_bedrock_all(&be_packet);
         }
@@ -334,9 +333,9 @@ pub fn send_attribute_updates_for_living(
             let je_packet = JePacket::new(living.entity.entity_id.into(), je_properties);
             let runtime_id = living.entity.entity_id as u64;
             let be_packet = BePacket {
-                target_runtime_id: VarULong(runtime_id),
+                target_runtime_id: runtime_id,
                 attribute_list: be_attributes,
-                tick: VarULong(0),
+                tick: 0,
             };
             world.broadcast_editioned(&je_packet, &be_packet);
         }

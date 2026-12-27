@@ -2,7 +2,6 @@
 
 use crate::{
     bedrock::network_item::{FullContainerName, NetworkItemStackDescriptor},
-    codec::var_uint::VarUInt,
     serial::PacketWrite,
 };
 use pumpkin_macros::packet;
@@ -25,9 +24,11 @@ pub struct CInventorySlot {
     ///
     /// Until more changes to the protocol(/docs) are made to clarify this,
     /// `VarUInt` seems to make more sense.
-    pub container_id: VarUInt,
+    #[serial(varint)]
+    pub container_id: u32,
     /// Slot index within the container.
-    pub slot: VarUInt,
+    #[serial(varint)]
+    pub slot: u32,
     /// Optional full container descriptor.
     pub full_container_name: Option<FullContainerName>,
     /// Optional storage item descriptor.

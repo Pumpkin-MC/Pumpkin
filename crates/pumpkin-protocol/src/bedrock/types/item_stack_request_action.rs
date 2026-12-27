@@ -1,10 +1,8 @@
 use crate::{
-    VarInt,
     bedrock::types::{
         ItemStackRequestSlotInfo, RecipeIngredientData, StackRequestItem,
         legacy_set_item_slot::MAX_COLLECTION_LENGTH,
     },
-    codec::var_uint::VarUInt,
     serial::PacketRead,
 };
 
@@ -54,42 +52,51 @@ pub enum ItemStackRequestAction {
     } = 7,
     BeaconPayment {
         action_type: u8,
-        primary_effect_id: VarInt,
-        secondary_effect_id: VarInt,
+        #[serial(varint)]
+        primary_effect_id: i32,
+        #[serial(varint)]
+        secondary_effect_id: i32,
     } = 8,
     MineBlock {
         action_type: u8,
-        hotbar_slot: VarInt,
-        predicted_durability: VarInt,
+        #[serial(varint)]
+        hotbar_slot: i32,
+        #[serial(varint)]
+        predicted_durability: i32,
         stack_id: i32,
     } = 9,
     CraftRecipe {
         action_type: u8,
-        recipe_id: VarUInt,
+        #[serial(varint)]
+        recipe_id: u32,
         repetitions: u8,
     } = 10,
     CraftRecipeAuto {
         action_type: u8,
-        recipe_id: VarUInt,
+        #[serial(varint)]
+        recipe_id: u32,
         repetitions: u8,
         #[serial(max_items = MAX_COLLECTION_LENGTH)]
         ingredients: Vec<RecipeIngredientData>,
     } = 11,
     CraftCreative {
         action_type: u8,
-        creative_item_id: VarUInt,
+        #[serial(varint)]
+        creative_item_id: u32,
         repetitions: u8,
     } = 12,
     Optional {
         action_type: u8,
-        recipe_id: VarUInt,
+        #[serial(varint)]
+        recipe_id: u32,
         filter_string_index: i32,
     } = 13,
     Grindstone {
         action_type: u8,
         recipe_id: i32,
         repetitions: u8,
-        repair_cost: VarInt,
+        #[serial(varint)]
+        repair_cost: i32,
     } = 14,
     Loom {
         action_type: u8,

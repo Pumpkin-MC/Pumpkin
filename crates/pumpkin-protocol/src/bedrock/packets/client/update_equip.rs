@@ -3,10 +3,7 @@
 use pumpkin_macros::packet;
 use pumpkin_nbt::compound::NbtCompound;
 
-use crate::{
-    codec::{var_int::VarInt, var_long::VarLong},
-    serial::PacketWrite,
-};
+use crate::serial::PacketWrite;
 
 /// Bedrock container type of horse and llama screens.
 pub const HORSE_CONTAINER_TYPE: u8 = 12;
@@ -17,8 +14,10 @@ pub const HORSE_CONTAINER_TYPE: u8 = 12;
 pub struct CUpdateEquip {
     pub container_id: u8,
     pub container_type: u8,
-    pub size: VarInt,
-    pub entity_unique_id: VarLong,
+    #[serial(varint)]
+    pub size: i32,
+    #[serial(varint)]
+    pub entity_unique_id: i64,
     /// Network NBT with a `slots` list describing the equipment slots.
     pub data: NbtCompound,
 }

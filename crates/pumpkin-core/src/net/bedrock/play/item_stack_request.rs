@@ -115,7 +115,7 @@ impl BedrockClient {
                                 result = 1;
                                 break;
                             }
-                            let index = (creative_item_id.0.saturating_sub(1)) as usize;
+                            let index = (creative_item_id.saturating_sub(1)) as usize;
                             if index < pumpkin_data::bedrock_creative::CREATIVE_ENTRIES.len() {
                                 let entry = pumpkin_data::bedrock_creative::CREATIVE_ENTRIES[index];
                                 if let Some(mapping) =
@@ -501,7 +501,7 @@ impl BedrockClient {
                                 result = 1;
                                 break;
                             };
-                                let trade = recipe_id.0.saturating_sub(1) as usize;
+                                let trade = recipe_id.saturating_sub(1) as usize;
                                 if trade >= handler.offers.len() {
                                     result = 1;
                                     break;
@@ -547,7 +547,7 @@ impl BedrockClient {
                                 let recipe_idx =
                                     crate::net::bedrock::recipe::stonecutter_output_for_recipe_id(
                                         server.as_deref().map(|s| s.recipe_manager.as_ref()),
-                                        recipe_id.0,
+                                        recipe_id,
                                     )
                                     .and_then(|(out_id, out_aux)| {
                                         available.iter().position(|r| {
@@ -568,8 +568,8 @@ impl BedrockClient {
                                         })
                                     })
                                     .or_else(|| {
-                                        ((recipe_id.0 as usize) < available.len())
-                                            .then_some(recipe_id.0 as usize)
+                                        ((recipe_id as usize) < available.len())
+                                            .then_some(recipe_id as usize)
                                     });
 
                                 let Some(idx) = recipe_idx else {
@@ -610,10 +610,10 @@ impl BedrockClient {
                             if screen_handler.window_type()
                                 == Some(pumpkin_data::screen::WindowType::Enchantment)
                             {
-                                let button_id = if recipe_id.0 < 3 {
-                                    recipe_id.0 as i32
+                                let button_id = if recipe_id < 3 {
+                                    recipe_id as i32
                                 } else {
-                                    recipe_id.0.saturating_sub(1) as i32
+                                    recipe_id.saturating_sub(1) as i32
                                 };
                                 if (0..3).contains(&button_id)
                                     && screen_handler.on_button_click(player.as_ref(), button_id)
@@ -708,8 +708,8 @@ impl BedrockClient {
                             if beacon_handler.can_use(player.as_ref())
                                 && beacon_handler.update_effects(
                                     player.as_ref(),
-                                    (primary_effect_id.0 > 0).then(|| primary_effect_id.0 - 1),
-                                    (secondary_effect_id.0 > 0).then(|| secondary_effect_id.0 - 1),
+                                    (primary_effect_id > 0).then(|| primary_effect_id - 1),
+                                    (secondary_effect_id > 0).then(|| secondary_effect_id - 1),
                                 )
                             {
                                 record_container_inputs(&*screen_handler, &mut updates);
@@ -719,11 +719,11 @@ impl BedrockClient {
                             }
                         }
                         ItemStackRequestAction::MineBlock { hotbar_slot, .. } => {
-                            if (0..9).contains(&hotbar_slot.0)
+                            if (0..9).contains(&hotbar_slot)
                                 && let Some(screen_slot) = map_bedrock_container_slot(
                                     &*screen_handler,
                                     ContainerName::HotBar,
-                                    hotbar_slot.0 as u8,
+                                    hotbar_slot as u8,
                                 )
                             {
                                 let current_stack = screen_handler.get_behaviour().slots
@@ -735,7 +735,7 @@ impl BedrockClient {
                                         container_name: ContainerName::HotBar,
                                         dynamic_id: None,
                                     },
-                                    hotbar_slot.0 as u8,
+                                    hotbar_slot as u8,
                                     &current_stack,
                                 );
                             }
@@ -816,7 +816,7 @@ impl BedrockClient {
                             item_stack_net_id: update.stack_id,
                             custom_name: String::new(),
                             filtered_custom_name: None,
-                            durability_correction: VarInt(0),
+                            durability_correction: 0,
                         };
 
                         if let Some(info) = container_info {
@@ -873,7 +873,7 @@ impl BedrockClient {
                 .map(NetworkItemStackDescriptor::from)
                 .collect();
             self.try_enqueue_client_packet(&CInventoryContent {
-                container_id: VarUInt(0),
+                container_id: 0,
                 slots,
                 full_container_name: FullContainerName {
                     container_name: ContainerName::Inventory,
@@ -1202,7 +1202,7 @@ pub(crate) struct SlotUpdate {
     pub(crate) container_name: FullContainerName,
     pub(crate) slot_id: u8,
     pub(crate) count: u8,
-    pub(crate) stack_id: VarInt,
+    pub(crate) stack_id: i32,
 }
 
 pub(crate) fn record_update(
@@ -1212,11 +1212,7 @@ pub(crate) fn record_update(
     stack: &ItemStack,
 ) {
     let count = stack.item_count;
-    let stack_id = if stack.is_empty() {
-        VarInt(0)
-    } else {
-        VarInt(stack.uid.get())
-    };
+    let stack_id = if stack.is_empty() { 0 } else { stack.uid.get() };
     if let Some(existing) = updates
         .iter_mut()
         .find(|u| u.container_name == container_name && u.slot_id == slot_id)
@@ -1509,11 +1505,11 @@ mod tests {
 
         record_update(&mut updates, container.clone(), 0, &stack);
         assert_eq!(updates[0].count, 3);
-        assert_eq!(updates[0].stack_id, VarInt(stack.uid.get()));
+        assert_eq!(updates[0].stack_id, stack.uid.get());
 
         record_update(&mut updates, container, 0, ItemStack::EMPTY);
         assert_eq!(updates[0].count, 0);
-        assert_eq!(updates[0].stack_id, VarInt(0));
+        assert_eq!(updates[0].stack_id, 0);
     }
 
     #[tokio::test]

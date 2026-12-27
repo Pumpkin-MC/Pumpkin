@@ -8,7 +8,7 @@ use pumpkin_protocol::java::client::play::{CRemoveMobEffect, CUpdateMobEffect};
 use pumpkin_protocol::{
     BClientPacket, ClientPacket,
     bedrock::{packets::bidi::BActorEvent, types::ActorEventID},
-    codec::{var_int::VarInt, var_ulong::VarULong},
+    codec::var_int::VarInt,
     java::client::play::{CDamageEvent, CEntityStatus},
 };
 use pumpkin_util::math::vector3::Vector3;
@@ -28,9 +28,9 @@ impl World {
             self.send_to_tracking_players_and_self(entity, &je_packet);
         } else {
             let be_packet = BActorEvent {
-                target_runtime_id: VarULong(entity.entity_id as u64),
+                target_runtime_id: entity.entity_id as u64,
                 event_id: bedrock_status,
-                data: VarInt(0),
+                data: 0,
                 fire_at_position: None,
             };
             self.send_to_tracking_players_and_self_editioned(entity, &je_packet, &be_packet);
@@ -75,10 +75,10 @@ impl World {
         let be_packet = pumpkin_protocol::bedrock::packets::client::CMobEffect {
             target_runtime_id: (entity.entity_id as u64).into(),
             event_id: pumpkin_protocol::bedrock::packets::client::mob_effect::Event::Remove,
-            effect_id: VarInt(effect_type.to_bedrock_id()),
-            effect_amplifier: VarInt(0),
+            effect_id: effect_type.to_bedrock_id(),
+            effect_amplifier: 0,
             show_particles: false,
-            effect_duration_ticks: VarInt(0),
+            effect_duration_ticks: 0,
             tick: pumpkin_protocol::bedrock::types::PlayerInputTick(0),
             ambient: false,
         };
@@ -109,10 +109,10 @@ impl World {
         let be_packet = pumpkin_protocol::bedrock::packets::client::CMobEffect {
             target_runtime_id: (entity.entity_id as u64).into(),
             event_id: pumpkin_protocol::bedrock::packets::client::mob_effect::Event::Add,
-            effect_id: VarInt(effect.effect_type.to_bedrock_id()),
-            effect_amplifier: VarInt(i32::from(effect.amplifier)),
+            effect_id: effect.effect_type.to_bedrock_id(),
+            effect_amplifier: i32::from(effect.amplifier),
             show_particles: effect.show_particles,
-            effect_duration_ticks: VarInt(effect.duration),
+            effect_duration_ticks: effect.duration,
             tick: pumpkin_protocol::bedrock::types::PlayerInputTick(0),
             ambient: effect.ambient,
         };

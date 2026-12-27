@@ -14,7 +14,6 @@ pub struct CMoveActorDelta {
 
 #[cfg(test)]
 mod tests {
-    use crate::codec::var_ulong::VarULong;
 
     use super::*;
 
@@ -22,7 +21,7 @@ mod tests {
     fn move_actor_delta_appends_tick_after_flags() {
         let packet = CMoveActorDelta {
             move_data: MoveActorDeltaData {
-                entity_runtime_id: VarULong(1),
+                entity_runtime_id: 1,
                 flags: 0,
                 x: 0.0,
                 y: 0.0,
@@ -30,7 +29,7 @@ mod tests {
                 pitch: 0,
                 yaw: 0,
                 head_yaw: 0,
-                tick: VarULong(300),
+                tick: 300,
             },
         };
         let mut bytes = Vec::new();

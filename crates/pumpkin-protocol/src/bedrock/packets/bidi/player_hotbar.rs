@@ -2,10 +2,7 @@
 
 use pumpkin_macros::packet;
 
-use crate::{
-    codec::var_uint::VarUInt,
-    serial::{PacketRead, PacketWrite},
-};
+use crate::serial::{PacketRead, PacketWrite};
 
 /// Synchronizes the player's selected hotbar slot.
 ///
@@ -14,7 +11,8 @@ use crate::{
 #[packet(48)]
 pub struct BPlayerHotbar {
     /// Zero-based slot index selected in the hotbar.
-    pub selected_slot: VarUInt,
+    #[serial(varint)]
+    pub selected_slot: u32,
     /// Container identifier (usually player inventory).
     pub container_id: u8,
     /// Whether the receiver should select the slot immediately.
@@ -29,7 +27,7 @@ mod tests {
     fn selected_slot_precedes_container_and_selection_flag() {
         let bytes = [7, 0, 1];
         let packet = BPlayerHotbar::read(&mut bytes.as_slice()).unwrap();
-        assert_eq!(packet.selected_slot.0, 7);
+        assert_eq!(packet.selected_slot, 7);
         assert_eq!(packet.container_id, 0);
         assert!(packet.should_select_slot);
 

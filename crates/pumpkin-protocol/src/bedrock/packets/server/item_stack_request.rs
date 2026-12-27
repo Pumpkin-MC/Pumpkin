@@ -71,7 +71,7 @@ mod tests {
         assert_eq!(full_name, "minecraft:stone");
         assert_eq!(aux_value, -1);
         assert_eq!(item.count, 2);
-        assert_eq!(item.block_runtime_id, VarUInt(3));
+        assert_eq!(item.block_runtime_id, 3);
         assert_eq!(item.extra_data, [0xaa, 0xbb]);
     }
 

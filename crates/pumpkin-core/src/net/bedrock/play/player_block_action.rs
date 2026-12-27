@@ -12,7 +12,7 @@ impl BedrockClient {
             player,
             server,
             &SPlayerAction {
-                player_runtime_id: VarULong(0), // Unused
+                player_runtime_id: 0, // Unused
                 action: packet.action,
                 block_position: packet.block_pos,
                 result_pos: BlockPos::ZERO,

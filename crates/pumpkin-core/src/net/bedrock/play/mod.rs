@@ -35,7 +35,7 @@ use pumpkin_protocol::{
             TransactionData,
         },
     },
-    codec::{var_int::VarInt, var_uint::VarUInt, var_ulong::VarULong},
+    codec::var_int::VarInt,
     java::{
         client::play::{
             Animation, CEntityAnimation, CSetSelectedSlot, CSwingArm, CSystemChatMessage,
@@ -67,24 +67,21 @@ use tracing::{debug, info};
 const MIN_PREDICTED_BREAK_PROGRESS: f32 = 0.65;
 
 fn descriptor_to_stack(desc: &NetworkItemDescriptor) -> ItemStack {
-    if desc.id.0 == 0 || desc.stack_size == 0 {
+    if desc.id == 0 || desc.stack_size == 0 {
         ItemStack::EMPTY.clone()
     } else {
-        pumpkin_data::item::JavaToBedrockItemMapping::from_bedrock(
-            desc.id.0 as i16,
-            desc.aux_value.0,
-        )
-        .map_or_else(
-            || {
-                tracing::warn!(
-                    "Failed to map bedrock item id {} and data {} to Java item",
-                    desc.id.0,
-                    desc.aux_value.0
-                );
-                ItemStack::EMPTY.clone()
-            },
-            |mapping| ItemStack::new(desc.stack_size as u8, mapping.java_item),
-        )
+        pumpkin_data::item::JavaToBedrockItemMapping::from_bedrock(desc.id as i16, desc.aux_value)
+            .map_or_else(
+                || {
+                    tracing::warn!(
+                        "Failed to map bedrock item id {} and data {} to Java item",
+                        desc.id,
+                        desc.aux_value
+                    );
+                    ItemStack::EMPTY.clone()
+                },
+                |mapping| ItemStack::new(desc.stack_size as u8, mapping.java_item),
+            )
     }
 }
 
@@ -185,7 +182,7 @@ pub(crate) fn send_bedrock_inventory_slot(
     // Like Geyser, the offhand is always sent as a whole one-item container
     if container_name == ContainerName::Offhand {
         bedrock.try_enqueue_client_packet(&CInventoryContent {
-            container_id: VarUInt(container_id),
+            container_id,
             slots: vec![NetworkItemStackDescriptor::from(stack)],
             full_container_name: FullContainerName {
                 container_name,
@@ -197,8 +194,8 @@ pub(crate) fn send_bedrock_inventory_slot(
     }
 
     bedrock.try_enqueue_client_packet(&CInventorySlot {
-        container_id: VarUInt(container_id),
-        slot: VarUInt(slot),
+        container_id,
+        slot,
         full_container_name: Some(FullContainerName {
             container_name,
             dynamic_id: None,

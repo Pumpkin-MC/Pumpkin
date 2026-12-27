@@ -2,7 +2,7 @@
 
 use pumpkin_macros::packet;
 
-use crate::{codec::var_int::VarInt, serial::PacketWrite};
+use crate::serial::PacketWrite;
 
 /// Sent by the server to update container property data (e.g. furnace burn/cook progress or brewing stand timers).
 ///
@@ -13,9 +13,11 @@ pub struct CContainerSetData {
     /// Window ID assigned to the open container session.
     pub container_id: u8,
     /// Property key identifier within the container.
-    pub id: VarInt,
+    #[serial(varint)]
+    pub id: i32,
     /// Updated value for the property.
-    pub value: VarInt,
+    #[serial(varint)]
+    pub value: i32,
 }
 
 impl CContainerSetData {
@@ -33,8 +35,8 @@ impl CContainerSetData {
     pub const fn new(container_id: u8, id: i32, value: i32) -> Self {
         Self {
             container_id,
-            id: VarInt(id),
-            value: VarInt(value),
+            id,
+            value,
         }
     }
 }

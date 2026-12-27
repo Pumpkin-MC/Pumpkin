@@ -1,6 +1,6 @@
 // Last verified for v2259
 
-use crate::{codec::var_int::VarInt, serial::PacketWrite};
+use crate::serial::PacketWrite;
 use pumpkin_macros::packet;
 
 /// Configures and displays a scoreboard objective in a specific UI slot.
@@ -18,5 +18,6 @@ pub struct CSetDisplayObjective {
     /// Objective criteria string (e.g. `dummy`).
     pub criteria_name: String,
     /// Ordering direction for scores (0: ascending, 1: descending).
-    pub sort_order: VarInt,
+    #[serial(varint)]
+    pub sort_order: i32,
 }

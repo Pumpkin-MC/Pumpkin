@@ -1915,9 +1915,9 @@ impl BedrockClient {
             SPacketViolationWarning::PACKET_ID => {
                 let warning = SPacketViolationWarning::read(reader)?;
                 warn!(
-                    violation_type = warning.violation_type.0,
-                    violation_severity = warning.violation_severity.0,
-                    violation_packet_id = warning.violation_packet_id.0,
+                    violation_type = warning.violation_type,
+                    violation_severity = warning.violation_severity,
+                    violation_packet_id = warning.violation_packet_id,
                     violation_context = %warning.violation_context,
                     "Bedrock client rejected a server packet"
                 );

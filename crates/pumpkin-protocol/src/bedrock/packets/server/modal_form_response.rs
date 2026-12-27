@@ -1,6 +1,5 @@
 // Last verified for v2259
 
-use crate::codec::var_uint::VarUInt;
 use crate::serial::{PacketRead, PacketReadSlice};
 use pumpkin_macros::packet;
 use std::borrow::Cow;
@@ -10,7 +9,8 @@ use std::borrow::Cow;
 #[packet(101)]
 pub struct SModalFormResponse<'a> {
     /// Form ID corresponding to the request sent by the server.
-    pub form_id: VarUInt,
+    #[serial(varint)]
+    pub form_id: u32,
     /// JSON encoded form response data (inputs, selected buttons), or None if cancelled.
     #[serial(max_length = 1_048_576)]
     pub json_response: Option<Cow<'a, str>>,

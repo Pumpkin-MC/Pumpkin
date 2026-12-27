@@ -5,9 +5,7 @@ use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 
 use crate::{
     bedrock::types::{ItemStackRequest, PlayerBlockAction, PlayerInventoryAction},
-    codec::{
-        bitset::Bitset, var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong,
-    },
+    codec::bitset::Bitset,
     serial::PacketRead,
 };
 
@@ -28,17 +26,21 @@ pub struct SPlayerAuthInput {
     /// Bitset of active input flags for the current tick.
     pub input_data: Bitset<66>,
     /// Input device mode used by the client (mouse, touch, gamepad).
-    pub input_mode: VarUInt,
+    #[serial(varint)]
+    pub input_mode: u32,
     /// Client play mode (screen, VR, etc.).
-    pub play_mode: VarUInt,
+    #[serial(varint)]
+    pub play_mode: u32,
     /// Touch or crosshair interaction model.
-    pub interaction_model: VarInt,
+    #[serial(varint)]
+    pub interaction_model: i32,
     /// Pitch angle when an interaction occurred.
     pub interact_pitch: f32,
     /// Yaw angle when an interaction occurred.
     pub interact_yaw: f32,
     /// Client world simulation tick number.
-    pub tick: VarULong,
+    #[serial(varint)]
+    pub tick: u64,
     /// Positional delta since the previous input tick.
     pub delta: Vector3<f32>,
     /// Optional item use action performed during this tick.
@@ -51,7 +53,8 @@ pub struct SPlayerAuthInput {
     /// Predicted vehicle rotation if riding an entity.
     pub vehicle_rotation: Option<Vector2<f32>>,
     /// Unique entity ID of the ridden vehicle.
-    pub vehicle_unique_id: Option<VarLong>,
+    #[serial(varint)]
+    pub vehicle_unique_id: Option<i64>,
     /// Analog movement stick input values.
     pub analog_move: Vector2<f32>,
     /// Camera orientation vector for camera-relative movement.
@@ -65,7 +68,10 @@ mod tests {
     use std::io::ErrorKind;
 
     use super::*;
-    use crate::serial::PacketWrite;
+    use crate::{
+        codec::{var_int::VarInt, var_uint::VarUInt, var_ulong::VarULong},
+        serial::PacketWrite,
+    };
 
     fn auth_input_prefix() -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -102,7 +108,7 @@ mod tests {
         assert!(reader.is_empty());
         assert!(packet.input_data.get(48usize));
         assert!(packet.input_data.get(65usize));
-        assert_eq!(packet.interaction_model, VarInt(-1));
+        assert_eq!(packet.interaction_model, -1);
     }
 
     fn auth_input_with_block_actions(count: u32) -> Vec<u8> {
@@ -137,20 +143,20 @@ mod tests {
         let mut reader = bytes.as_slice();
         let packet = SPlayerAuthInput::read(&mut reader).unwrap();
         assert!(reader.is_empty());
-        assert_eq!(packet.input_mode, VarUInt(1));
-        assert_eq!(packet.play_mode, VarUInt(2));
-        assert_eq!(packet.interaction_model, VarInt(-2));
+        assert_eq!(packet.input_mode, 1);
+        assert_eq!(packet.play_mode, 2);
+        assert_eq!(packet.interaction_model, -2);
         assert_eq!([packet.interact_pitch, packet.interact_yaw], [1.0, 2.0]);
-        assert_eq!(packet.tick, VarULong(300));
+        assert_eq!(packet.tick, 300);
         assert_eq!(packet.delta, Vector3::new(3.0, 4.0, 5.0));
         assert!(packet.item_interaction.is_none());
         assert!(packet.item_stack_request.is_none());
         let actions = packet.block_actions.unwrap();
         assert_eq!(actions.len(), 100);
         assert_eq!(actions[99].block_pos.0, Vector3::new(1, 2, -3));
-        assert_eq!(actions[99].face, VarInt(1));
+        assert_eq!(actions[99].face, 1);
         assert_eq!(packet.vehicle_rotation, Some(Vector2::new(6.0, 7.0)));
-        assert_eq!(packet.vehicle_unique_id, Some(VarLong(-5)));
+        assert_eq!(packet.vehicle_unique_id, Some(-5));
         assert_eq!(packet.analog_move, Vector2::new(8.0, 9.0));
         assert_eq!(packet.camera_orientation, Vector3::new(10.0, 11.0, 12.0));
         assert_eq!(packet.raw_move, Vector2::new(13.0, 14.0));

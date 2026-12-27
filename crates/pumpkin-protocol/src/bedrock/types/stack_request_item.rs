@@ -1,10 +1,11 @@
-use crate::{codec::var_uint::VarUInt, serial::PacketRead};
+use crate::serial::PacketRead;
 
 #[derive(Debug, PacketRead)]
 pub struct StackRequestItem {
     pub descriptor: ItemDescriptorData,
     pub count: u16,
-    pub block_runtime_id: VarUInt,
+    #[serial(varint)]
+    pub block_runtime_id: u32,
     #[serial(max_items = 1_048_576)]
     pub extra_data: Vec<u8>,
 }

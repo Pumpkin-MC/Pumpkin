@@ -133,7 +133,7 @@ use pumpkin_protocol::{
             Experiments, GamePublishSetting, LevelSettings,
         },
     },
-    codec::{var_int::VarInt, var_uint::VarUInt, var_ulong::VarULong},
+    codec::var_int::VarInt,
     java::{
         self,
         client::play::{
@@ -2657,8 +2657,8 @@ impl World {
             seed: self.level.seed.0,
             spawn_biome_type: 0,
             custom_biome_name: String::new(),
-            dimension: VarInt(bedrock_dimension_id(&self.dimension)),
-            generator_type: VarInt(1),
+            dimension: bedrock_dimension_id(&self.dimension),
+            generator_type: 1,
             world_gamemode: server
                 .defaultgamemode
                 .lock()
@@ -2666,19 +2666,19 @@ impl World {
                 .gamemode
                 .into(),
             hardcore: base_config.hardcore,
-            difficulty: VarInt(level_info.difficulty as i32),
+            difficulty: level_info.difficulty as i32,
             spawn_position: BlockPos::new(
                 level_info.spawn_x,
                 level_info.spawn_y,
                 level_info.spawn_z,
             ),
             has_achievements_disabled: false,
-            editor_world_type: VarInt(0),
+            editor_world_type: 0,
             is_created_in_editor: false,
             is_exported_from_editor: false,
             editor_level_migration_version: 0,
-            day_cycle_stop_time: VarInt(-1),
-            education_edition_offer: VarUInt(0),
+            day_cycle_stop_time: -1,
+            education_edition_offer: 0,
             has_education_features_enabled: false,
             education_product_id: String::new(),
             rain_level,
@@ -2725,7 +2725,7 @@ impl World {
             override_force_experimental_gameplay: None,
             chat_restriction_level: 0,
             disable_player_interactions: false,
-            server_editor_connection_policy: VarInt(0),
+            server_editor_connection_policy: 0,
             allow_anonymous_block_drops_in_editor_worlds: false,
         };
         drop(level_info);
@@ -2752,11 +2752,11 @@ impl World {
             is_trial: false,
             // Vanilla rewind window so a tick-tagged `SetActorMotion` can replay a jump
             movement_settings: SyncedPlayerMovementSettings {
-                rewind_history_size: VarInt(40),
+                rewind_history_size: 40,
                 server_authoritative_block_breaking: true,
             },
             level_current_time: self.get_world_age() as _,
-            enchantment_seed: VarInt(0),
+            enchantment_seed: 0,
             block_properties: DATA_DRIVEN_BLOCKS
                 .get_or_init(|| {
                     let data = include_bytes!("../../../../assets/bedrock/data_driven_blocks.nbt");
@@ -2815,11 +2815,11 @@ impl World {
                     item_name: b.registry_key.into(),
                     item_id: b.id,
                     is_component_based: b.component_based,
-                    item_version: VarInt::from(match b.version {
+                    item_version: match b.version {
                         BedrockItemVersion::Legacy => 0,
                         BedrockItemVersion::DataDriven => 1,
                         BedrockItemVersion::None => 2,
-                    }),
+                    },
                     component_data: b.definition_components.into(),
                 })
                 .collect::<Vec<_>>(),
@@ -2842,10 +2842,10 @@ impl World {
                     };
                     let icon_item = if g.icon_item_id != 0 {
                         NetworkItemDescriptor {
-                            id: VarInt::from(g.icon_item_id),
+                            id: i32::from(g.icon_item_id),
                             stack_size: 1,
-                            aux_value: VarUInt(g.icon_item_aux_value),
-                            block_runtime_id: VarInt(0),
+                            aux_value: g.icon_item_aux_value,
+                            block_runtime_id: 0,
                             nbt_data: pumpkin_nbt::Nbt::default(),
                             place_on_blocks: Vec::new(),
                             destroy_blocks: Vec::new(),
@@ -2867,18 +2867,18 @@ impl World {
                 .iter()
                 .enumerate()
                 .map(|(i, e)| CreativeItemEntryPayload {
-                    id: VarUInt((i + 1) as u32),
+                    id: (i + 1) as u32,
                     item: NetworkItemDescriptor {
-                        id: VarInt::from(e.item_id),
+                        id: i32::from(e.item_id),
                         stack_size: 1,
-                        aux_value: VarUInt(e.item_aux_value),
-                        block_runtime_id: VarInt(0),
+                        aux_value: e.item_aux_value,
+                        block_runtime_id: 0,
                         nbt_data: pumpkin_nbt::Nbt::default(),
                         place_on_blocks: Vec::new(),
                         destroy_blocks: Vec::new(),
                         shield_blocking_tick: 0,
                     },
-                    group_index: VarUInt(e.group_index),
+                    group_index: e.group_index,
                 })
                 .collect::<Vec<_>>();
 
@@ -2928,7 +2928,7 @@ impl World {
 
         client
             .enqueue_client_packet(&CUpdateAttributes {
-                target_runtime_id: VarULong(runtime_id),
+                target_runtime_id: runtime_id,
                 attribute_list: vec![
                     AttributeData {
                         min_value: 0.0,
@@ -2991,7 +2991,7 @@ impl World {
                         modifiers: Vec::new(),
                     },
                 ],
-                tick: VarULong(0),
+                tick: 0,
             })
             .await;
 
@@ -4882,13 +4882,13 @@ impl World {
 
         if let Some((event_id, data)) = bedrock_event {
             let be_packet = CLevelEvent {
-                event_id: VarInt(event_id as i32),
+                event_id: event_id as i32,
                 position: Vector3::new(
                     location.0.x as f32,
                     location.0.y as f32,
                     location.0.z as f32,
                 ),
-                data: VarInt(data),
+                data,
             };
 
             if let Some(player) = self.get_player_by_uuid(from.entity_uuid)
@@ -5668,9 +5668,9 @@ impl World {
                 broken_state_id.as_u16().into(),
             );
             let be_packet = CLevelEvent {
-                event_id: VarInt(LevelEvent::ParticlesDestroyBlock as i32),
+                event_id: LevelEvent::ParticlesDestroyBlock as i32,
                 position: position.to_centered_f64().to_f32_lossy(),
-                data: VarInt(BlockState::to_be_network_id(broken_state_id) as i32),
+                data: BlockState::to_be_network_id(broken_state_id) as i32,
             };
             self.broadcast_to_chunk_bedrock(position.chunk_position(), &be_packet);
         }
@@ -5787,9 +5787,9 @@ impl World {
                 false,
             );
             let be_packet = CLevelEvent {
-                event_id: VarInt(LevelEvent::ParticlesDestroyBlock as i32),
+                event_id: LevelEvent::ParticlesDestroyBlock as i32,
                 position: position.to_centered_f64().to_f32_lossy(),
-                data: VarInt(BlockState::to_be_network_id(broken_state_id) as i32),
+                data: BlockState::to_be_network_id(broken_state_id) as i32,
             };
             self.broadcast_to_chunk_editioned(position.chunk_position(), &je_packet, &be_packet);
         }

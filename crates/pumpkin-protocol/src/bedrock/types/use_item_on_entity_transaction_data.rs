@@ -1,12 +1,10 @@
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::{
-    VarInt,
     bedrock::{
         network_item::NetworkItemDescriptor,
         types::{HandSlot, InventoryAction, MAX_INVENTORY_ACTIONS},
     },
-    codec::var_ulong::VarULong,
     serial::PacketRead,
 };
 
@@ -14,9 +12,12 @@ use crate::{
 pub struct UseItemOnEntityTransactionData {
     #[serial(max_items = MAX_INVENTORY_ACTIONS)]
     pub actions: Vec<InventoryAction>,
-    pub target_entity_runtime_id: VarULong,
-    pub action_type: VarInt,
-    pub hot_bar_slot: VarInt,
+    #[serial(varint)]
+    pub target_entity_runtime_id: u64,
+    #[serial(varint)]
+    pub action_type: i32,
+    #[serial(varint)]
+    pub hot_bar_slot: i32,
     pub hand: HandSlot,
     pub item_in_hand: NetworkItemDescriptor,
     pub player_position: Vector3<f32>,

@@ -5,7 +5,6 @@ use pumpkin_util::math::vector3::Vector3;
 
 use crate::{
     bedrock::types::RespawnState,
-    codec::var_ulong::VarULong,
     serial::{PacketRead, PacketWrite},
 };
 
@@ -18,7 +17,8 @@ pub struct BRespawn {
     /// Stage of the respawn lifecycle.
     pub state: RespawnState,
     /// Runtime entity ID of the respawning player.
-    pub player_runtime_id: VarULong,
+    #[serial(varint)]
+    pub player_runtime_id: u64,
 }
 
 #[cfg(test)]
@@ -31,7 +31,7 @@ mod tests {
         let packet = BRespawn {
             position: Vector3::new(1.5, 64.0, -2.25),
             state: RespawnState::ReadyToSpawn,
-            player_runtime_id: VarULong(42),
+            player_runtime_id: 42,
         };
         let mut encoded = Vec::new();
         packet.write(&mut encoded).unwrap();
@@ -39,6 +39,6 @@ mod tests {
         let decoded = BRespawn::read(&mut encoded.as_slice()).unwrap();
         assert_eq!(decoded.position, packet.position);
         assert_eq!(decoded.state, packet.state);
-        assert_eq!(decoded.player_runtime_id.0, packet.player_runtime_id.0);
+        assert_eq!(decoded.player_runtime_id, packet.player_runtime_id);
     }
 }

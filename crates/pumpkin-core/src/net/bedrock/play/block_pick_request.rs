@@ -63,7 +63,7 @@ impl BedrockClient {
         player.client.try_enqueue_packet_editioned(
             &CSetSelectedSlot::new(player.inventory.get_selected_slot() as i8),
             &BPlayerHotbar {
-                selected_slot: VarUInt(player.inventory.get_selected_slot() as u32),
+                selected_slot: player.inventory.get_selected_slot() as u32,
                 container_id: 0,
                 should_select_slot: true,
             },
@@ -91,7 +91,7 @@ impl BedrockClient {
             .map(NetworkItemStackDescriptor::from)
             .collect();
         self.try_enqueue_client_packet(&CInventoryContent {
-            container_id: VarUInt(0),
+            container_id: 0,
             slots,
             full_container_name: FullContainerName {
                 container_name: ContainerName::Inventory,

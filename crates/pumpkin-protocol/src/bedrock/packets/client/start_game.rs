@@ -5,7 +5,6 @@ use crate::{
         ActorRuntimeID, ActorUniqueID, BlockProperty, GameType, LevelSettings, NetworkPermissions,
         ServerJoinInformation, ServerTelemetryData, SyncedPlayerMovementSettings,
     },
-    codec::var_int::VarInt,
     serial::PacketWrite,
 };
 use pumpkin_macros::packet;
@@ -46,7 +45,8 @@ pub struct CStartGame {
     /// Current in-game world time in ticks.
     pub level_current_time: u64,
     /// Player's enchanting seed for deterministic enchanting tables.
-    pub enchantment_seed: VarInt,
+    #[serial(varint)]
+    pub enchantment_seed: i32,
     /// Custom block property definitions registered on the server.
     pub block_properties: Vec<BlockProperty>,
 

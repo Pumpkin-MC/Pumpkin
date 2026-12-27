@@ -36,7 +36,7 @@ impl BedrockClient {
         let mut updates = Vec::new();
         let result = 0u8;
 
-        if packet.transaction_data.actions().is_empty() && packet.legacy_request_id.0 != 0 {
+        if packet.transaction_data.actions().is_empty() && packet.legacy_request_id != 0 {
             let mut player_screen_handler = player
                 .player_screen_handler
                 .lock()
@@ -145,7 +145,7 @@ impl BedrockClient {
                 .map(NetworkItemStackDescriptor::from)
                 .collect();
             self.try_enqueue_client_packet(&CInventoryContent {
-                container_id: VarUInt(0),
+                container_id: 0,
                 slots,
                 full_container_name: FullContainerName {
                     container_name: ContainerName::Inventory,
@@ -190,7 +190,7 @@ impl BedrockClient {
                     return;
                 }
 
-                if data.action_type.0 == 0 {
+                if data.action_type == 0 {
                     // Click block
                     let client_stack = descriptor_to_stack(&data.item_in_hand);
 
@@ -367,7 +367,7 @@ impl BedrockClient {
                             }
                         }
                     }
-                } else if data.action_type.0 == 1 {
+                } else if data.action_type == 1 {
                     // Click air / Use item
                     let client_stack = descriptor_to_stack(&data.item_in_hand);
 
@@ -489,7 +489,7 @@ impl BedrockClient {
                 }
             }
             TransactionData::UseItemOnEntity(data) => {
-                let action = match data.action_type.0 {
+                let action = match data.action_type {
                     // Bedrock does not distinguish an entity hit position here. ItemInteract is
                     // therefore exposed as the general Interact action rather than InteractAt.
                     0 | 2 => ActionType::Interact,
@@ -499,10 +499,10 @@ impl BedrockClient {
                         return;
                     }
                 };
-                let Ok(target_runtime_id) = i32::try_from(data.target_entity_runtime_id.0) else {
+                let Ok(target_runtime_id) = i32::try_from(data.target_entity_runtime_id) else {
                     tracing::warn!(
                         "invalid UseItemOnEntity target runtime ID {}",
-                        data.target_entity_runtime_id.0
+                        data.target_entity_runtime_id
                     );
                     return;
                 };
@@ -591,7 +591,7 @@ impl BedrockClient {
             }
         }
 
-        if packet.legacy_request_id.0 != 0 {
+        if packet.legacy_request_id != 0 {
             use pumpkin_protocol::bedrock::{
                 packets::client::item_stack_response::CItemStackResponse,
                 types::{
@@ -616,7 +616,7 @@ impl BedrockClient {
                         item_stack_net_id: update.stack_id,
                         custom_name: String::new(),
                         filtered_custom_name: None,
-                        durability_correction: VarInt(0),
+                        durability_correction: 0,
                     };
 
                     if let Some(info) = container_info {

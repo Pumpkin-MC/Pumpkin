@@ -7,7 +7,6 @@ use crate::{
         enum_as_str::EnumAsStr,
         types::{ActorSwingSource, AnimateAction},
     },
-    codec::var_ulong::VarULong,
     serial::{PacketRead, PacketWrite},
 };
 
@@ -18,7 +17,8 @@ pub struct BAnimate {
     /// Type of animation to display.
     pub action: AnimateAction,
     /// Runtime entity ID of the target actor.
-    pub target_actor_runtime_id: VarULong,
+    #[serial(varint)]
+    pub target_actor_runtime_id: u64,
     /// Floating point payload (used for rowing animation angles).
     pub data: f32,
     /// Source context that triggered an arm swing.
@@ -35,7 +35,7 @@ mod tests {
     fn animate_uses_cereal_swing_source_encoding() {
         let packet = BAnimate {
             action: AnimateAction::SwingArm,
-            target_actor_runtime_id: VarULong(42),
+            target_actor_runtime_id: 42,
             data: 0.0,
             swing_source: Some(ActorSwingSource::Attack.into()),
             hand: 0,
@@ -47,7 +47,7 @@ mod tests {
 
         let decoded = BAnimate::read(&mut encoded.as_slice()).unwrap();
         assert_eq!(decoded.action, AnimateAction::SwingArm);
-        assert_eq!(decoded.target_actor_runtime_id, VarULong(42));
+        assert_eq!(decoded.target_actor_runtime_id, 42);
         assert_eq!(decoded.data, 0.0);
         assert_eq!(decoded.swing_source, Some(ActorSwingSource::Attack.into()));
         assert_eq!(decoded.hand, 0);
@@ -57,7 +57,7 @@ mod tests {
     fn animate_omits_absent_swing_source_value() {
         let packet = BAnimate {
             action: AnimateAction::NoAction,
-            target_actor_runtime_id: VarULong(1),
+            target_actor_runtime_id: 1,
             data: 0.0,
             swing_source: None,
             hand: 0,

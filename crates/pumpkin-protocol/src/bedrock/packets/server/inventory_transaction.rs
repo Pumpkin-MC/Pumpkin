@@ -6,7 +6,6 @@ use crate::{
     bedrock::types::{
         LegacySetItemSlot, TransactionData, legacy_set_item_slot::MAX_COLLECTION_LENGTH,
     },
-    codec::var_int::VarInt,
     serial::PacketRead,
 };
 
@@ -20,7 +19,8 @@ pub const WINDOW_ID_UI: i32 = 124;
 #[packet(30)]
 pub struct SInventoryTransaction {
     /// Legacy transaction request ID used for rollback tracking.
-    pub legacy_request_id: VarInt,
+    #[serial(varint)]
+    pub legacy_request_id: i32,
     /// Legacy slot modification entries.
     #[serial(max_items = MAX_COLLECTION_LENGTH)]
     pub legacy_set_item_slots: Option<Vec<LegacySetItemSlot>>,
@@ -48,9 +48,9 @@ mod tests {
             panic!("expected use-item transaction");
         };
 
-        assert_eq!(data.action_type.0, 0);
+        assert_eq!(data.action_type, 0);
         assert_eq!(data.hand, HandSlot::Offhand);
-        assert_eq!(data.item_in_hand.id.0, 0);
+        assert_eq!(data.item_in_hand.id, 0);
         assert_eq!(data.block_face, 3);
         assert!(reader.is_empty());
     }
@@ -73,15 +73,15 @@ mod tests {
         };
 
         assert_eq!(data.actions.len(), 1);
-        assert_eq!(data.actions[0].old_item.id.0, 58);
-        assert_eq!(data.actions[0].new_item.id.0, 0);
-        assert_eq!(data.action_type.0, 0);
+        assert_eq!(data.actions[0].old_item.id, 58);
+        assert_eq!(data.actions[0].new_item.id, 0);
+        assert_eq!(data.action_type, 0);
         assert_eq!(data.block_face, 1);
-        assert_eq!(data.hot_bar_slot.0, 2);
+        assert_eq!(data.hot_bar_slot, 2);
         assert_eq!(data.hand, HandSlot::Mainhand);
-        assert_eq!(data.item_in_hand.id.0, 58);
+        assert_eq!(data.item_in_hand.id, 58);
         assert_eq!(data.item_in_hand.stack_size, 1);
-        assert_eq!(data.item_in_hand.block_runtime_id.0, 11_517);
+        assert_eq!(data.item_in_hand.block_runtime_id, 11_517);
         assert!(reader.is_empty());
     }
 }

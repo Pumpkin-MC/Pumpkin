@@ -1,9 +1,7 @@
 use pumpkin_util::math::position::BlockPos;
 
 use crate::{
-    VarInt,
     bedrock::types::{Experiments, GamePublishSetting, GameRule, GameType},
-    codec::var_uint::VarUInt,
     serial::PacketWrite,
 };
 
@@ -16,21 +14,27 @@ pub struct LevelSettings {
     // https://mojang.github.io/bedrock-protocol-docs/html/SpawnSettings.html
     pub spawn_biome_type: i16,
     pub custom_biome_name: String,
-    pub dimension: VarInt,
+    #[serial(varint)]
+    pub dimension: i32,
 
     // Level Settings
-    pub generator_type: VarInt,
+    #[serial(varint)]
+    pub generator_type: i32,
     pub world_gamemode: GameType,
     pub hardcore: bool,
-    pub difficulty: VarInt,
+    #[serial(varint)]
+    pub difficulty: i32,
     pub spawn_position: BlockPos,
     pub has_achievements_disabled: bool,
-    pub editor_world_type: VarInt,
+    #[serial(varint)]
+    pub editor_world_type: i32,
     pub is_created_in_editor: bool,
     pub is_exported_from_editor: bool,
     pub editor_level_migration_version: u8,
-    pub day_cycle_stop_time: VarInt,
-    pub education_edition_offer: VarUInt,
+    #[serial(varint)]
+    pub day_cycle_stop_time: i32,
+    #[serial(varint)]
+    pub education_edition_offer: u32,
     pub has_education_features_enabled: bool,
     pub education_product_id: String,
     pub rain_level: f32,
@@ -71,6 +75,7 @@ pub struct LevelSettings {
     pub override_force_experimental_gameplay: Option<bool>,
     pub chat_restriction_level: i8,
     pub disable_player_interactions: bool,
-    pub server_editor_connection_policy: VarInt,
+    #[serial(varint)]
+    pub server_editor_connection_policy: i32,
     pub allow_anonymous_block_drops_in_editor_worlds: bool,
 }

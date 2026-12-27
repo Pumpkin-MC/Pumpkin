@@ -2,7 +2,7 @@
 
 use pumpkin_macros::packet;
 
-use crate::{bedrock::types::ActorUniqueID, codec::var_int::VarInt, serial::PacketWrite};
+use crate::{bedrock::types::ActorUniqueID, serial::PacketWrite};
 
 /// Sent by the server to synchronize the selected stonecutter recipe index to the client.
 ///
@@ -15,5 +15,6 @@ pub struct CStonecutterSetRecipe {
     /// Container ID of the stonecutter.
     pub container_id: u8,
     /// Selected recipe index.
-    pub recipe_index: VarInt,
+    #[serial(varint)]
+    pub recipe_index: i32,
 }

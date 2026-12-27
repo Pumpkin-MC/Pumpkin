@@ -29,8 +29,8 @@ impl BedrockClient {
             return;
         };
 
-        if packet.recipe_index.0 >= 0 {
-            stonecutter.set_selected_recipe(packet.recipe_index.0 as u8);
+        if packet.recipe_index >= 0 {
+            stonecutter.set_selected_recipe(packet.recipe_index as u8);
         } else {
             stonecutter.set_selected_recipe(u8::MAX);
         }

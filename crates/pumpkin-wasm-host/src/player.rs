@@ -4718,7 +4718,7 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
             };
 
             let packet = CModalFormRequest {
-                form_id: pumpkin_protocol::codec::var_uint::VarUInt(form_id),
+                form_id,
                 form_ui_json: form_json.to_string(),
             };
             in_active_context(accessor, client.send_packet(&packet)).await?;

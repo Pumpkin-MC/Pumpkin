@@ -39,9 +39,7 @@ mod scoreboard_tests {
     use pumpkin_protocol::bedrock::packets::client::set_display_objective::CSetDisplayObjective;
     use pumpkin_protocol::bedrock::packets::client::set_score::CSetScore;
     use pumpkin_protocol::bedrock::packets::server::set_local_player_as_initialized::SSetLocalPlayerAsInitialized;
-    use pumpkin_protocol::codec::{
-        var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong,
-    };
+    use pumpkin_protocol::codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt};
     use pumpkin_protocol::packet::Packet;
     use pumpkin_protocol::serial::PacketRead;
     use pumpkin_util::GameMode;
@@ -392,9 +390,7 @@ mod scoreboard_tests {
 
         client.handle_set_local_player_as_initialized(
             &player,
-            &SSetLocalPlayerAsInitialized {
-                player_id: VarULong(0),
-            },
+            &SSetLocalPlayerAsInitialized { player_id: 0 },
         );
         let display = queue.try_recv()?;
         let mut payload = display.data.as_ref();

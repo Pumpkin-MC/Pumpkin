@@ -2,7 +2,7 @@
 
 use pumpkin_macros::packet;
 
-use crate::{codec::var_int::VarInt, serial::PacketRead};
+use crate::serial::PacketRead;
 
 /// Sent by the client to report malformed or unexpected packets received from the server.
 #[derive(Debug, PacketRead)]
@@ -10,12 +10,15 @@ use crate::{codec::var_int::VarInt, serial::PacketRead};
 pub struct SPacketViolationWarning {
     // TODO: enum PacketViolationType
     /// Violation category (e.g. unknown packet or malformed payload).
-    pub violation_type: VarInt,
+    #[serial(varint)]
+    pub violation_type: i32,
     // TODO: enum PacketViolationSeverity
     /// Severity level of the violation (warning vs fatal).
-    pub violation_severity: VarInt,
+    #[serial(varint)]
+    pub violation_severity: i32,
     /// Packet ID that triggered the violation.
-    pub violation_packet_id: VarInt,
+    #[serial(varint)]
+    pub violation_packet_id: i32,
     /// Diagnostic description of the violation context.
     pub violation_context: String,
 }

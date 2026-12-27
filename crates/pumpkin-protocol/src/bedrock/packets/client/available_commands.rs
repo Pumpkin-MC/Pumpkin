@@ -2,7 +2,6 @@
 
 use crate::{
     bedrock::{enum_as_str::EnumAsStr, types::CommandPermissionLevel},
-    codec::var_uint::VarUInt,
     serial::PacketWrite,
 };
 use pumpkin_macros::packet;
@@ -62,9 +61,11 @@ pub struct ChainedSubcommandData {
 #[derive(PacketWrite)]
 pub struct ChainedSubcommandRelationship {
     /// Index into the `ChainedSubcommandValues` flat list.
-    pub index: VarUInt,
+    #[serial(varint)]
+    pub index: u32,
     /// Argument type flags (basic types only, no `ARG_FLAG`_* modifiers).
-    pub value: VarUInt,
+    #[serial(varint)]
+    pub value: u32,
 }
 
 /// Metadata, permissions, aliases, and argument overloads for a single registered command.

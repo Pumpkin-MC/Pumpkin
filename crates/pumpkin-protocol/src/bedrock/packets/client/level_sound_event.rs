@@ -3,7 +3,7 @@
 use pumpkin_macros::packet;
 use pumpkin_util::math::vector3::Vector3;
 
-use crate::{codec::var_int::VarInt, serial::PacketWrite};
+use crate::serial::PacketWrite;
 
 /// Plays a sound effect at a designated world position or associated with an actor.
 ///
@@ -16,7 +16,8 @@ pub struct CLevelSoundEvent {
     /// World coordinates where the sound source is located.
     pub position: Vector3<f32>,
     /// Auxiliary integer parameter used by specific sound effects.
-    pub data: VarInt,
+    #[serial(varint)]
+    pub data: i32,
     /// Identifier of the entity generating the sound (e.g. `minecraft:skeleton`).
     pub actor_identifier: String,
     /// Whether the sound pitch/variant should reflect a juvenile mob variant.
@@ -40,7 +41,7 @@ mod tests {
         let packet = CLevelSoundEvent {
             sound_event: "test".into(),
             position: Vector3::new(1.0, 2.0, 3.0),
-            data: VarInt(-1),
+            data: -1,
             actor_identifier: "actor".into(),
             is_baby: true,
             is_global: false,

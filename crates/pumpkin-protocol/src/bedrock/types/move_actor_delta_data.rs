@@ -4,7 +4,7 @@ use crate::{codec::var_ulong::VarULong, serial::PacketWrite};
 
 pub struct MoveActorDeltaData {
     /// Runtime entity ID of the moving actor.
-    pub entity_runtime_id: VarULong,
+    pub entity_runtime_id: u64,
     /// Bitmask specifying which coordinates, angles, and flags are present in the payload.
     pub flags: u16,
     /// Delta or absolute X coordinate.
@@ -20,12 +20,12 @@ pub struct MoveActorDeltaData {
     /// Head yaw angle encoded as an 8-bit rotation value.
     pub head_yaw: u8,
     /// Server world simulation tick number.
-    pub tick: VarULong,
+    pub tick: u64,
 }
 
 impl PacketWrite for MoveActorDeltaData {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        self.entity_runtime_id.write(writer)?;
+        VarULong(self.entity_runtime_id).write(writer)?;
         let has_x = self.flags & MOVE_ACTOR_DELTA_FLAG_HAS_X != 0;
         has_x.write(writer)?;
         if has_x {
@@ -60,7 +60,7 @@ impl PacketWrite for MoveActorDeltaData {
         (self.flags & MOVE_ACTOR_DELTA_FLAG_FORCE_MOVE != 0).write(writer)?;
         (self.flags & MOVE_ACTOR_DELTA_FLAG_FORCE_MOVE_LOCAL_ENTITY != 0).write(writer)?;
         (self.flags & MOVE_ACTOR_DELTA_FLAG_FORCE_COMPLETION != 0).write(writer)?;
-        self.tick.write(writer)?;
+        VarULong(self.tick).write(writer)?;
         Ok(())
     }
 }

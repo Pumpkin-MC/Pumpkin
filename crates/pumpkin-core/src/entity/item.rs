@@ -14,8 +14,6 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::packets::client::CAddItemActor;
 use pumpkin_protocol::bedrock::{packets::bidi::BActorEvent, types::ActorEventID};
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
-use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::codec::var_ulong::VarULong;
 use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
 use pumpkin_util::math::atomic_f32::AtomicF32;
 use pumpkin_util::math::position::BlockPos;
@@ -454,9 +452,9 @@ impl ItemEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .item_count;
         let packet = BActorEvent {
-            target_runtime_id: VarULong(self.entity.entity_id as u64),
+            target_runtime_id: self.entity.entity_id as u64,
             event_id: ActorEventID::UpdateStackSize,
-            data: VarInt(i32::from(count)),
+            data: i32::from(count),
             fire_at_position: None,
         };
         self.entity

@@ -4,7 +4,6 @@ use pumpkin_macros::packet;
 use pumpkin_util::math::position::BlockPos;
 
 use crate::{
-    VarInt,
     bedrock::types::{ServerSoundHandle, SoundAttachOptions},
     serial::PacketWrite,
 };
@@ -19,7 +18,8 @@ pub struct CPlaySound {
     pub position: BlockPos,
     pub volume: f32,
     pub pitch: f32,
-    pub loop_count: VarInt,
+    #[serial(varint)]
+    pub loop_count: i32,
     pub bypass_listener_range_check: bool,
     pub server_sound_handle: Option<ServerSoundHandle>,
     pub playback_position_seconds: Option<f32>,

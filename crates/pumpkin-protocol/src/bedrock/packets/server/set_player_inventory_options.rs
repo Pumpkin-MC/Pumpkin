@@ -1,6 +1,6 @@
 // Last verified for v2259
 
-use crate::{codec::var_int::VarInt, serial::PacketRead};
+use crate::serial::PacketRead;
 use pumpkin_macros::packet;
 
 /// Sent by the client to sync inventory UI layout options and selected crafting tabs.
@@ -9,18 +9,22 @@ use pumpkin_macros::packet;
 pub struct SSetPlayerInventoryOptions {
     // TODO: enum InventoryLeftTabIndex
     /// Selected left inventory category tab.
-    pub left_inventory_tab: VarInt,
+    #[serial(varint)]
+    pub left_inventory_tab: i32,
     // TODO: enum InventoryRightTabIndex
     /// Selected right inventory category tab.
-    pub right_inventory_tab: VarInt,
+    #[serial(varint)]
+    pub right_inventory_tab: i32,
 
     /// Whether recipe filtering (craftable only) is toggled on.
     pub filtering: bool,
 
     // TODO: enum InventoryLayout
     /// Layout style of the inventory grid.
-    pub layout_inv: VarInt,
+    #[serial(varint)]
+    pub layout_inv: i32,
     // TODO: enum InventoryLayout
     /// Layout style of the crafting section.
-    pub layout_craft: VarInt,
+    #[serial(varint)]
+    pub layout_craft: i32,
 }

@@ -1,4 +1,4 @@
-use crate::{VarInt, serial::PacketWrite};
+use crate::serial::PacketWrite;
 
 /// Registration data for a single item type in the network item registry.
 #[derive(PacketWrite)]
@@ -12,7 +12,8 @@ pub struct ItemData {
 
     // TODO: ItemVersion enum
     /// Format version of the item schema.
-    pub item_version: VarInt,
+    #[serial(varint)]
+    pub item_version: i32,
 
     // Normally would be `Nbt`, but for simplicity elsewhere, this is preserialized (via `Nbt::write_bedrock`)
     /// Pre-serialized Bedrock NBT compound representing the item components.

@@ -10,7 +10,6 @@ use pumpkin_protocol::bedrock::{
     packets::{bidi::BActorEvent, client::CTakeItemActor},
     types::{ActorEventID, AnimateAction, MetadataValue, SyncedActorDataList},
 };
-use pumpkin_protocol::codec::var_ulong::VarULong;
 use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
 use pumpkin_util::Hand;
@@ -2334,7 +2333,7 @@ impl LivingEntity {
             pumpkin_protocol::java::client::play::CSwingArm::new(entity_id.into(), false);
         let be_packet = pumpkin_protocol::bedrock::packets::bidi::BAnimate {
             action: AnimateAction::SwingArm,
-            target_actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(entity_id as u64),
+            target_actor_runtime_id: entity_id as u64,
             data: 0.0,
             swing_source: None,
             hand: 0,
@@ -2350,7 +2349,7 @@ impl LivingEntity {
         let je_packet = CSwingArm::new(entity_id.into(), true);
         let be_packet = pumpkin_protocol::bedrock::packets::bidi::BAnimate {
             action: AnimateAction::SwingArm,
-            target_actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(entity_id as u64),
+            target_actor_runtime_id: entity_id as u64,
             data: 0.0,
             swing_source: None,
             hand: 1,
@@ -4999,9 +4998,9 @@ impl LivingEntity {
                 (src.z - tgt.z).atan2(src.x - tgt.x).to_degrees() as f32 - self.entity.yaw.load()
             });
             let hurt_event = BActorEvent {
-                target_runtime_id: VarULong(entity_id as u64),
+                target_runtime_id: entity_id as u64,
                 event_id: ActorEventID::Hurt,
-                data: VarInt(0),
+                data: 0,
                 fire_at_position: None,
             };
             let hurt_animation = CHurtAnimation::new(entity_id.into(), hurt_yaw);

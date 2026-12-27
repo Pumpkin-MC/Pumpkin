@@ -16,12 +16,9 @@ pub struct CItemStackResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        bedrock::{
-            network_item::{ContainerName, FullContainerName},
-            types::{ItemStackResponseContainerInfo, ItemStackResponseSlotInfo},
-        },
-        codec::var_int::VarInt,
+    use crate::bedrock::{
+        network_item::{ContainerName, FullContainerName},
+        types::{ItemStackResponseContainerInfo, ItemStackResponseSlotInfo},
     };
 
     #[test]
@@ -30,7 +27,7 @@ mod tests {
             responses: vec![
                 ItemStackResponseInfo {
                     result: 0,
-                    client_request_id: VarInt(-1),
+                    client_request_id: -1,
                     containers: Some(vec![ItemStackResponseContainerInfo {
                         full_container_name: FullContainerName {
                             container_name: ContainerName::HotBar,
@@ -40,16 +37,16 @@ mod tests {
                             requested_slot: 3,
                             slot: 4,
                             amount: 5,
-                            item_stack_net_id: VarInt(6),
+                            item_stack_net_id: 6,
                             custom_name: "a".to_string(),
                             filtered_custom_name: None,
-                            durability_correction: VarInt(-2),
+                            durability_correction: -2,
                         }],
                     }]),
                 },
                 ItemStackResponseInfo {
                     result: 1,
-                    client_request_id: VarInt(-3),
+                    client_request_id: -3,
                     containers: None,
                 },
             ],
@@ -70,10 +67,10 @@ mod tests {
             requested_slot: 0,
             slot: 0,
             amount: 1,
-            item_stack_net_id: VarInt(1),
+            item_stack_net_id: 1,
             custom_name: String::new(),
             filtered_custom_name: None,
-            durability_correction: VarInt(32768),
+            durability_correction: 32768,
         };
         assert!(slot.write(&mut Vec::new()).is_err());
     }

@@ -1,5 +1,4 @@
 use crate::{
-    VarInt,
     bedrock::types::{ItemStackRequestAction, legacy_set_item_slot::MAX_COLLECTION_LENGTH},
     serial::PacketRead,
 };
@@ -8,7 +7,8 @@ use crate::{
 #[derive(Debug, PacketRead)]
 pub struct ItemStackRequest {
     /// Client-assigned sequence ID identifying this request for response correlation.
-    pub request_id: VarInt,
+    #[serial(varint)]
+    pub request_id: i32,
     /// Ordered actions that modify inventory slots (take, place, swap, craft, etc.).
     #[serial(min_items = 1, max_items = 100)]
     pub actions: Vec<ItemStackRequestAction>,

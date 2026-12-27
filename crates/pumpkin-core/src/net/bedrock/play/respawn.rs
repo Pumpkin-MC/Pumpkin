@@ -15,7 +15,7 @@ impl BedrockClient {
         self.try_enqueue_client_packet(&BRespawn {
             position: player.bedrock_pos().to_f32_lossy(),
             state: RespawnState::ReadyToSpawn,
-            player_runtime_id: VarULong(player.entity_id() as u64),
+            player_runtime_id: player.entity_id() as u64,
         });
     }
 }

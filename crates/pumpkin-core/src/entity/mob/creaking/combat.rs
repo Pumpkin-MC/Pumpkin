@@ -8,12 +8,9 @@ use pumpkin_data::entity_status::EntityStatus;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
-use pumpkin_protocol::{
-    bedrock::{
-        packets::client::level_event::CLevelEvent,
-        types::{ActorEventID, LevelEvent},
-    },
-    codec::var_int::VarInt,
+use pumpkin_protocol::bedrock::{
+    packets::client::level_event::CLevelEvent,
+    types::{ActorEventID, LevelEvent},
 };
 use pumpkin_util::math::vector3::Vector3;
 use uuid::Uuid;
@@ -258,9 +255,9 @@ impl CreakingEntity {
         world.send_to_tracking_players_bedrock(
             entity,
             &CLevelEvent {
-                event_id: VarInt(LevelEvent::ParticlesCreakingCrumble as i32),
+                event_id: LevelEvent::ParticlesCreakingCrumble as i32,
                 position: position.to_f32_lossy(),
-                data: VarInt(0),
+                data: 0,
             },
         );
         self.bedrock_sound("death");

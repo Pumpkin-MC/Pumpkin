@@ -8,7 +8,7 @@ impl BedrockClient {
         player: &Arc<Player>,
         packet: &BPlayerHotbar,
     ) {
-        let slot = packet.selected_slot.0;
+        let slot = packet.selected_slot;
         if slot >= 9 {
             return;
         }
@@ -27,7 +27,7 @@ mod tests {
         let bytes = [3u8, 0, 1];
         let mut cursor = Cursor::new(&bytes[..]);
         let packet = BPlayerHotbar::read(&mut cursor).expect("failed to decode BPlayerHotbar");
-        assert_eq!(packet.selected_slot.0, 3);
+        assert_eq!(packet.selected_slot, 3);
         assert_eq!(packet.container_id, 0);
         assert!(packet.should_select_slot);
     }
