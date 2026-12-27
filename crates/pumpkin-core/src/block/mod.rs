@@ -378,6 +378,18 @@ pub struct OnPlaceArgs<'a> {
     pub place_context: &'a BlockPlaceContext,
 }
 
+impl OnPlaceArgs<'_> {
+    fn replaces_water_source(&self) -> bool {
+        if matches!(self.replacing, BlockIsReplacing::Other) {
+            let (fluid, state) = pumpkin_data::fluid::Fluid::fluid_state_of(
+                self.world.get_block_state_id(self.position),
+            );
+            return *fluid == pumpkin_data::fluid::Fluid::WATER && state.is_source;
+        }
+        self.replacing.water_source()
+    }
+}
+
 pub struct RandomTickArgs<'a> {
     pub world: &'a Arc<World>,
     pub block: &'a Block,
@@ -664,17 +676,12 @@ pub(crate) fn drop_rolled_loot(
         return;
     }
 
-    let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
-        pumpkin_data::Enchantment::from_name("silk_touch")
-            .is_some_and(|e| tool.get_enchantment_level(e) > 0)
-    });
-
-    if experience
-        && !has_silk_touch
-        && let Some(experience) = &block.experience
-    {
+    if experience && let Some(experience) = &block.experience {
         let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
-        let amount = experience.experience.get(&mut random);
+        let base = experience.experience.get(&mut random);
+        let amount = params.tool.as_ref().map_or(base, |tool| {
+            crate::enchantment::helper::EnchantmentHelper::modify_block_experience(tool, base)
+        });
         pop_experience(world, pos, pos.to_f64(), amount);
     }
 }

@@ -39,9 +39,10 @@ impl BlockBehaviour for RespawnAnchorBlock {
             props.to_state_id(args.block),
             BlockFlags::NOTIFY_ALL,
         );
-        args.world.emit_game_event(
-            pumpkin_data::game_event::GameEvent::BlockChange.name(),
-            args.position.to_centered_f64(),
+        args.world.block_change_event(
+            Some(args.player.as_ref()),
+            args.position,
+            props.to_state_id(args.block).to_state(),
         );
 
         args.item_stack

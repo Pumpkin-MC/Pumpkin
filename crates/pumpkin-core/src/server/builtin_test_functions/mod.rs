@@ -44,6 +44,7 @@ mod redstone_observer;
 mod redstone_parity;
 mod redstone_wire_and_power;
 mod scaffolding;
+mod sculk_catalyst;
 mod sculk_shrieker;
 mod sheep_shearing;
 mod sign_authorization;
@@ -99,6 +100,7 @@ static REGISTER_BUILTIN_TEST_FUNCTIONS: Once = Once::new();
 )]
 pub fn ensure_builtin_test_functions_registered() {
     REGISTER_BUILTIN_TEST_FUNCTIONS.call_once(|| {
+        register_test_function("pumpkin:sculk_catalyst", sculk_catalyst::test_sculk_catalyst);
         register_test_function("pumpkin:shrieker_preserves_placed_state", sculk_shrieker::test_shrieker_preserves_placed_state);
         register_test_function("pumpkin:shrieker_vibration_and_duration", sculk_shrieker::test_shrieker_vibration_and_duration);
         register_test_function("pumpkin:allay_interaction", allay_interaction::test_allay_interaction);
