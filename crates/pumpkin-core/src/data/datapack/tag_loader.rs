@@ -14,34 +14,40 @@ use pumpkin_data::loaded_tags::ResolvedTag;
 use pumpkin_data::poi_type::PoiType;
 use pumpkin_data::potion::Potion;
 use pumpkin_data::tag::{RegistryKey, get_latest_map};
+use pumpkin_util::identifier::{Identifier, IdentifierError};
 use serde::Deserialize;
 use tracing::error;
 
 use super::dynamic_registry_manager::DynamicRegistryManager;
 
 /// One entry of a tag file (vanilla `TagEntry`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "TagFileEntry")]
 struct TagEntry {
+    /// The full id.
     id: String,
     tag: bool,
     required: bool,
 }
 
 impl TagEntry {
-    fn new(id: &str, required: bool) -> Self {
-        let (id, tag) = id.strip_prefix('#').map_or((id, false), |id| (id, true));
+    /// From vanilla's `TagEntry.toString` form, as the built-in tags keep their entries.
+    fn from_built_in(text: &str) -> Self {
+        let (id, required) = text
+            .strip_suffix('?')
+            .map_or((text, true), |id| (id, false));
+        let (id, tag) = split_tag(id);
         Self {
-            id: full_id(id),
+            id: id.to_owned(),
             tag,
             required,
         }
     }
+}
 
-    /// From vanilla's `TagEntry.toString` form, as the built-in tags keep their entries.
-    fn parse(text: &str) -> Self {
-        text.strip_suffix('?')
-            .map_or_else(|| Self::new(text, true), |id| Self::new(id, false))
-    }
+/// `id` without `#`, and whether it had one.
+fn split_tag(id: &str) -> (&str, bool) {
+    id.strip_prefix('#').map_or((id, false), |id| (id, true))
 }
 
 impl fmt::Display for TagEntry {
@@ -57,17 +63,9 @@ impl fmt::Display for TagEntry {
     }
 }
 
-fn full_id(id: &str) -> String {
-    if id.contains(':') {
-        id.to_owned()
-    } else {
-        format!("minecraft:{id}")
-    }
-}
-
 #[derive(Deserialize)]
 struct TagFile {
-    values: Vec<TagFileEntry>,
+    values: Vec<TagEntry>,
     #[serde(default)]
     replace: bool,
 }
@@ -87,12 +85,20 @@ const fn required_by_default() -> bool {
     true
 }
 
-impl From<TagFileEntry> for TagEntry {
-    fn from(entry: TagFileEntry) -> Self {
-        match entry {
-            TagFileEntry::Id(id) => Self::new(&id, true),
-            TagFileEntry::Full { id, required } => Self::new(&id, required),
-        }
+impl TryFrom<TagFileEntry> for TagEntry {
+    type Error = IdentifierError;
+
+    fn try_from(entry: TagFileEntry) -> Result<Self, IdentifierError> {
+        let (id, required) = match entry {
+            TagFileEntry::Id(id) => (id, true),
+            TagFileEntry::Full { id, required } => (id, required),
+        };
+        let (id, tag) = split_tag(&id);
+        Ok(Self {
+            id: Identifier::parse(id)?.to_string(),
+            tag,
+            required,
+        })
     }
 }
 
@@ -108,6 +114,7 @@ impl fmt::Display for EntryWithSource {
 }
 
 /// A tag file of a pack.
+#[derive(Default)]
 struct PackTagFile {
     tag: String,
     replace: bool,
@@ -209,19 +216,35 @@ fn read_tag_dir(
         }) else {
             continue;
         };
-        let tag = format!("{namespace}:{name}");
-        let file = super::read_json_file(&path)
+        let tag = match Identifier::new(namespace.to_owned(), name) {
+            Ok(tag) => tag.to_string(),
+            Err(e) => {
+                error!("Ignoring {} in data pack {source}: {e}", path.display());
+                continue;
+            }
+        };
+        let json = super::read_json_file(&path)
             .map_err(|e| e.to_string())
             .and_then(|content| {
-                serde_json::from_str::<TagFile>(&content).map_err(|e| e.to_string())
+                serde_json::from_str::<serde_json::Value>(&content).map_err(|e| e.to_string())
             });
+        let file = json.and_then(|json| {
+            TagFile::deserialize(json).map_err(|e| {
+                // Vanilla has the tag by now, only without this file's entries.
+                files.push(PackTagFile {
+                    tag: tag.clone(),
+                    ..PackTagFile::default()
+                });
+                e.to_string()
+            })
+        });
         match file {
             Ok(file) => {
                 let entries = file
                     .values
                     .into_iter()
                     .map(|entry| EntryWithSource {
-                        entry: entry.into(),
+                        entry,
                         source: source.to_owned(),
                     })
                     .collect();
@@ -250,7 +273,7 @@ fn built_in_builders(registry: RegistryKey) -> HashMap<String, Vec<EntryWithSour
                 .built_in_entries()
                 .iter()
                 .map(|entry| EntryWithSource {
-                    entry: TagEntry::parse(entry),
+                    entry: TagEntry::from_built_in(entry),
                     source: "vanilla".to_owned(),
                 })
                 .collect();
@@ -457,7 +480,7 @@ mod tests {
         entries
             .iter()
             .map(|e| EntryWithSource {
-                entry: TagEntry::parse(e),
+                entry: TagEntry::from_built_in(e),
                 source: source.to_owned(),
             })
             .collect()
@@ -546,6 +569,53 @@ mod tests {
         let logs = &block_tags["minecraft:logs"].ids;
         assert!(logs.contains(&stone));
         assert!(!logs.contains(&BlockId::OAK_LOG.as_u16()));
+    }
+
+    #[test]
+    fn an_invalid_id_leaves_out_the_whole_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (tag, invalid) in [
+            ("logs_that_burn", r#""minecraft:InvalidBlock""#),
+            ("custom", r##"{"id": "#Test:logs", "required": false}"##),
+        ] {
+            let json = format!(r#"{{"replace": true, "values": ["stone", {invalid}]}}"#);
+            pack_file(dir.path(), "block", tag, &json);
+        }
+        pack_file(dir.path(), "block", "no_json", "{");
+        pack_file(dir.path(), "block", "Invalid", r#"{"values": ["stone"]}"#);
+        let mut packs = PackTags::default();
+        assert_eq!(packs.load_dir("minecraft", dir.path(), "test"), 0);
+        let tags = packs.resolve(&DynamicRegistryManager::default());
+        let block_tags = &tags[&RegistryKey::Block];
+        let logs = get_latest_map(RegistryKey::Block)
+            .values()
+            .find(|tag| tag.name() == "minecraft:logs_that_burn")
+            .expect("built-in tag");
+        assert_eq!(
+            block_tags["minecraft:logs_that_burn"].ids,
+            logs.built_in_ids()
+        );
+        // Vanilla has the tag before it reads the entries.
+        assert!(block_tags["minecraft:custom"].ids.is_empty());
+        assert!(!block_tags.contains_key("minecraft:no_json"));
+        assert!(!block_tags.contains_key("minecraft:Invalid"));
+    }
+
+    #[test]
+    fn an_empty_namespace_is_minecraft() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        pack_file(
+            dir.path(),
+            "block",
+            "custom",
+            r##"{"values": [":stone", {"id": "#:logs"}]}"##,
+        );
+        let mut packs = PackTags::default();
+        packs.load_dir("test", dir.path(), "test");
+        let tags = packs.resolve(&DynamicRegistryManager::default());
+        let custom = &tags[&RegistryKey::Block]["test:custom"].ids;
+        assert!(custom.contains(&BlockId::STONE.as_u16()));
+        assert!(custom.contains(&BlockId::OAK_LOG.as_u16()));
     }
 
     #[test]

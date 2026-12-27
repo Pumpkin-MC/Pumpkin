@@ -330,10 +330,10 @@ fn replace(tags: HashMap<RegistryKey, BTreeMap<String, ResolvedTag>>) {
 /// `tag` without `#`, with `minecraft:` when it names no namespace.
 fn full_id(tag: &str) -> Cow<'_, str> {
     let tag = tag.strip_prefix('#').unwrap_or(tag);
-    if tag.contains(':') {
-        Cow::Borrowed(tag)
-    } else {
-        Cow::Owned(format!("minecraft:{tag}"))
+    match tag.split_once(':') {
+        Some(("", path)) => Cow::Owned(format!("minecraft:{path}")),
+        Some(_) => Cow::Borrowed(tag),
+        None => Cow::Owned(format!("minecraft:{tag}")),
     }
 }
 
@@ -464,10 +464,12 @@ mod tests {
             ids(RegistryKey::Instrument, "test:added").as_deref(),
             Some(rest)
         );
-        assert!(
-            values(RegistryKey::Instrument, "regular_goat_horns")
-                .is_some_and(|names| names.iter().eq(["changed"]))
-        );
+        for tag in ["regular_goat_horns", "#:regular_goat_horns"] {
+            assert!(
+                values(RegistryKey::Instrument, tag)
+                    .is_some_and(|names| names.iter().eq(["changed"]))
+            );
+        }
         for (registry, tag, changed) in [
             (RegistryKey::Instrument, regular.name(), true),
             (RegistryKey::Instrument, screaming.name(), true),
