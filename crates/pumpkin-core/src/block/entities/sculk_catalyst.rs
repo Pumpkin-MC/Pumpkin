@@ -312,30 +312,24 @@ impl SculkLevel for CatalystLevel<'_> {
         }
     }
 
-    fn sculk_spread(&mut self, pos: BlockPos, state: &'static BlockState) -> bool {
+    fn sculk_spread(&mut self, pos: BlockPos, state: &'static BlockState) -> Option<BlockStateId> {
         if !self.1.is_current(self.0) {
-            return false;
+            return None;
         }
-        let Some(old) = self.sculk_get(pos) else {
-            return false;
-        };
+        let old = self.sculk_get(pos)?;
         let event = BlockSpreadEvent::new(self.1.position, pos, self.0.clone(), state.id);
-        let Some(event) = self
+        let event = self
             .0
-            .fire_block_event(&pos, Block::from_state_id(old), event)
-        else {
-            return false;
-        };
-        if !self.1.is_current(self.0)
-            || self
-                .0
-                .set_block_state_if(&pos, event.new_state_id, BlockFlags::NOTIFY_ALL, |id| {
-                    id == old
-                })
-                .is_none()
-            || event.new_state_id != state.id
-        {
-            return false;
+            .fire_block_event(&pos, Block::from_state_id(old), event)?;
+        if !self.1.is_current(self.0) || event.new_state_id == old {
+            return None;
+        }
+        self.0
+            .set_block_state_if(&pos, event.new_state_id, BlockFlags::NOTIFY_ALL, |id| {
+                id == old
+            })?;
+        if event.new_state_id != state.id {
+            return Some(event.new_state_id);
         }
         match state.id.to_block_id() {
             BlockId::SCULK => push_entities_up(self.0, old.to_state(), state, &pos),
@@ -347,7 +341,7 @@ impl SculkLevel for CatalystLevel<'_> {
             }
             _ => {}
         }
-        true
+        Some(state.id)
     }
 
     fn sculk_spread_sound(&self, pos: BlockPos) {
@@ -559,6 +553,65 @@ mod tests {
         protected.tick(&world);
         assert!(listener.1.load(Ordering::Relaxed));
         assert_eq!(world.get_block(&pos.down()), &Block::STONE);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn substituted_support_spends_charge_without_converting_another_face() {
+        use crate::plugin::{BoxFuture, EventPriority, EventRwHandler};
+        use crate::server::Server;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_world::generation::feature::features::sculk::vein::VeinRules;
+
+        struct ReplaceSculk;
+        impl EventRwHandler<BlockSpreadEvent> for ReplaceSculk {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut BlockSpreadEvent,
+            ) -> BoxFuture<'a, ()> {
+                if event.new_state_id == Block::SCULK.default_state.id {
+                    event.new_state_id = Block::GOLD_BLOCK.default_state.id;
+                }
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let server = TestServer::new();
+        server.plugin_manager.register_blocking(
+            Arc::new(ReplaceSculk),
+            EventPriority::Normal,
+            None,
+        );
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        let mut vein = Block::SCULK_VEIN.default_state.id;
+        for face in [BlockDirection::Down, BlockDirection::Up] {
+            world.set_block_state(
+                &pos.offset(face.to_offset()),
+                Block::STONE.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            vein = VeinRules::with_face(vein, face, true);
+        }
+        world.set_block_state(&pos, vein, BlockFlags::NOTIFY_ALL);
+        let catalyst = Arc::new(SculkCatalystBlockEntity::new(pos.north()));
+        world.set_block_state(
+            &catalyst.position,
+            Block::SCULK_CATALYST.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.add_block_entity(catalyst.clone());
+        catalyst.spreader().add_cursors(pos, 1);
+        catalyst.tick(&world);
+
+        let supports = [world.get_block(&pos.down()), world.get_block(&pos.up())];
+        assert!(supports.contains(&&Block::GOLD_BLOCK));
+        assert!(supports.contains(&&Block::STONE));
+        assert!(catalyst.spreader().cursors().is_empty());
     }
 
     #[tokio::test]

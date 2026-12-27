@@ -169,9 +169,12 @@ impl VeinRules {
             if !replaceable(support_id) {
                 continue;
             }
-            // Place sculk at the support position.
-            if !level.sculk_spread(support_pos, Block::SCULK.default_state) {
+            let Some(placed) = level.sculk_spread(support_pos, Block::SCULK.default_state) else {
                 continue;
+            };
+            // A plugin substitution spends the charge without spreading veins from a non-sculk block.
+            if placed != Block::SCULK.default_state.id {
+                return true;
             }
             level.sculk_spread_sound(support_pos);
             // Spread veins from the new sculk block first, then discharge
@@ -245,7 +248,7 @@ impl VeinRules {
         if level.sculk_is_water_source(pos) {
             new_state = Self::with_waterlogged(new_state, true);
         }
-        level.sculk_spread(pos, new_state.to_state())
+        level.sculk_spread(pos, new_state.to_state()) == Some(new_state)
     }
 
     /// Checks whether the vein has a replaceable substrate to grow on.
@@ -371,7 +374,7 @@ impl VeinRules {
                     let old_state = level.sculk_get(target_pos);
                     if let Some(placed) =
                         Self::get_state_for_placement(level, target_pos, target_face, old_state)
-                        && level.sculk_spread(target_pos, placed)
+                        && level.sculk_spread(target_pos, placed) == Some(placed.id)
                     {
                         level.sculk_mark_vein(target_pos);
                         any = true;
