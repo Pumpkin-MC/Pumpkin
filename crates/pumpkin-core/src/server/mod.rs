@@ -23,6 +23,7 @@ use crate::{
     world::map::MapManager,
 };
 use arc_swap::ArcSwap;
+use bytes::Bytes;
 use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
@@ -1076,11 +1077,19 @@ impl Server {
             .datapack_manager
             .execute_function(server, &source, "#minecraft:load");
 
-        if let Ok(data) = self.recipe_manager.encoded_recipe_book_add(true) {
-            for player in self.get_all_players() {
-                if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
-                    java_client.try_enqueue_packet(data.clone());
-                }
+        let mut encoded_recipes: Option<Bytes> = None;
+        for player in self.get_all_players() {
+            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
+                let data = if let Some(data) = &encoded_recipes {
+                    data.clone()
+                } else {
+                    let Ok(data) = self.recipe_manager.encoded_recipe_book_add(true) else {
+                        break;
+                    };
+                    encoded_recipes = Some(data.clone());
+                    data
+                };
+                java_client.try_enqueue_packet(data);
             }
         }
     }

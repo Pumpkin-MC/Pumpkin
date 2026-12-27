@@ -9,6 +9,7 @@ use pumpkin_protocol::ser::WritingError;
 use crate::net::java::JavaClient;
 
 struct RecipeManagerState {
+    revision: u64,
     dynamic_recipes: Vec<DynamicRecipe>,
     cached_recipe_book_add_replace: Option<Bytes>,
     cached_recipe_book_add_append: Option<Bytes>,
@@ -17,6 +18,7 @@ struct RecipeManagerState {
 impl RecipeManagerState {
     const fn new() -> Self {
         Self {
+            revision: 0,
             dynamic_recipes: Vec::new(),
             cached_recipe_book_add_replace: None,
             cached_recipe_book_add_append: None,
@@ -24,6 +26,7 @@ impl RecipeManagerState {
     }
 
     fn invalidate_packet_cache(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         self.cached_recipe_book_add_replace = None;
         self.cached_recipe_book_add_append = None;
     }
@@ -61,8 +64,8 @@ impl RecipeManager {
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.dynamic_recipes.extend(new_recipes);
         state.invalidate_packet_cache();
+        state.dynamic_recipes.extend(new_recipes);
     }
 
     pub fn set_recipes(&self, new_recipes: Vec<DynamicRecipe>) {
@@ -107,7 +110,7 @@ impl RecipeManager {
         &self,
         replace: bool,
     ) -> Result<(Bytes, usize), WritingError> {
-        {
+        let (snapshot_revision, snapshot_recipes) = {
             let state = self
                 .state
                 .read()
@@ -120,28 +123,24 @@ impl RecipeManager {
             if let Some(bytes) = cached {
                 return Ok((bytes.clone(), state.dynamic_recipes.len()));
             }
-        }
+            (state.revision, state.dynamic_recipes.clone())
+        };
+
+        let packet = CRecipeBookAdd::new(replace, &snapshot_recipes);
+        let encoded = JavaClient::encode_packet(&packet)?;
+        let count = snapshot_recipes.len();
 
         let mut state = self
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let cached = if replace {
-            &state.cached_recipe_book_add_replace
-        } else {
-            &state.cached_recipe_book_add_append
-        };
-        if let Some(bytes) = cached {
-            return Ok((bytes.clone(), state.dynamic_recipes.len()));
-        }
-
-        let packet = CRecipeBookAdd::new(replace, &state.dynamic_recipes);
-        let encoded = JavaClient::encode_packet(&packet)?;
-        let count = state.dynamic_recipes.len();
-        if replace {
-            state.cached_recipe_book_add_replace = Some(encoded.clone());
-        } else {
-            state.cached_recipe_book_add_append = Some(encoded.clone());
+        if state.revision == snapshot_revision {
+            let slot = if replace {
+                &mut state.cached_recipe_book_add_replace
+            } else {
+                &mut state.cached_recipe_book_add_append
+            };
+            return Ok((slot.get_or_insert(encoded).clone(), count));
         }
         Ok((encoded, count))
     }
@@ -224,14 +223,17 @@ mod tests {
         assert_eq!(after_extend, expected_after_extend);
         assert_ne!(after_extend, before_extend);
 
+        let before_set = manager.encoded_recipe_book_add(true).unwrap();
         manager.set_recipes(vec![r2.clone()]);
         let after_set = manager.encoded_recipe_book_add(true).unwrap();
         let expected_after_set =
             JavaClient::encode_packet(&CRecipeBookAdd::new(true, &[r2])).unwrap();
         assert_eq!(after_set, expected_after_set);
+        assert_ne!(after_set, before_set);
 
         manager.clear();
         let after_clear = manager.encoded_recipe_book_add(true).unwrap();
         assert_eq!(after_clear, baseline);
+        assert_ne!(after_clear, after_set);
     }
 }
