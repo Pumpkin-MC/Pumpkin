@@ -2,7 +2,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use pumpkin_data::block_properties::{SnowLikeProperties, WaterLikeProperties};
-use pumpkin_data::data_component_impl::{BlockEntityDataImpl, BlockStateImpl, CanPlaceOnImpl};
+use pumpkin_data::data_component_impl::{
+    BlockEntityDataImpl, BlockStateImpl, CanPlaceOnImpl, ContainerImpl, ContainerLootImpl,
+};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
@@ -115,6 +117,7 @@ impl BlockRegistry {
         if let (Some(mut entity), Some(stack)) = (placement.entity, stack)
             && world.is_registered_block_entity(&entity)
         {
+            let mut replaced = false;
             if let Some(data) =
                 stack.get_data_component::<pumpkin_data::data_component_impl::BlockEntityDataImpl>()
                 && let Some(expected) = block_entity_path(entity.resource_location())
@@ -140,10 +143,11 @@ impl BlockRegistry {
                         }
                     }
                     if let Some(reloaded) = crate::block::entities::block_entity_from_nbt(&nbt) {
-                        if !world.replace_block_entity(&entity, reloaded.clone()) {
+                        if !world.replace_block_entity_before_updates(&entity, reloaded.clone()) {
                             return true;
                         }
                         entity = reloaded;
+                        replaced = true;
                     }
                 }
             }
@@ -158,6 +162,19 @@ impl BlockRegistry {
                     );
                 }
                 entity.set_changed(world);
+                // The initial snapshot predates item components. Pots already sync in set_changed.
+                let pot = state.to_block() == &Block::DECORATED_POT;
+                let contents = stack
+                    .get_data_component::<ContainerImpl>()
+                    .is_some_and(|container| !container.items.is_empty())
+                    || (stack.get_data_component::<ContainerLootImpl>().is_some()
+                        && entity.has_loot_table());
+                if contents && !pot {
+                    world.sync_block_entity(&entity);
+                }
+                if replaced || pot || contents {
+                    world.notify_input_comparators(position, Some(&entity));
+                }
             }
         }
         true

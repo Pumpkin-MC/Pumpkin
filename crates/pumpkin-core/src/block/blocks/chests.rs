@@ -308,17 +308,34 @@ fn get_chest_comparator_output(args: &GetComparatorOutputArgs<'_>) -> Option<u8>
     let other_pos = connected_half(args.world, args.block, args.position, chest_props);
 
     // Vanilla passes `ignoreBeingBlocked = false`, so a blocked half reads zero.
-    if is_chest_blocked(args.world, args.position)
-        || other_pos.is_some_and(|other_pos| is_chest_blocked(args.world, &other_pos))
-    {
+    let blocked = || {
+        is_chest_blocked(args.world, args.position)
+            || other_pos.is_some_and(|pos| is_chest_blocked(args.world, &pos))
+    };
+    if blocked() {
         return Some(0);
     }
 
-    // Vanilla reads every slot through `getItem`, which unpacks pending loot first.
-    let second_chest =
-        other_pos.and_then(|other_pos| args.world.get_existing_block_entity(&other_pos));
-    for entity in std::iter::once(&first_chest).chain(&second_chest) {
-        unpack_loot_table(args.world, entity, None);
+    // Vanilla reads every slot through getItem, which unpacks pending loot first.
+    let second_chest = other_pos.and_then(|pos| args.world.get_existing_block_entity(&pos));
+    for chest in std::iter::once(&first_chest)
+        .chain(&second_chest)
+        .filter(|chest| chest.has_loot_table())
+    {
+        args.world.track_chest_read(
+            args.block.id,
+            &first_chest,
+            other_pos,
+            second_chest.as_ref(),
+        );
+        unpack_loot_table(args.world, chest, None);
+        // A listener can disconnect or obstruct either half before the next slot read.
+        if !args.world.comparator_input_is_current(args.position) {
+            return None;
+        }
+        if blocked() {
+            return Some(0);
+        }
     }
 
     let first_inventory = first_chest.get_inventory()?;
@@ -401,8 +418,8 @@ fn get_chest_screen_handler_factory(
         }
     }
     // A state change such as waterlogging can invalidate the menu but leave the pair intact.
-    if rebuilt.is_some() && other_pos.is_some() {
-        args.world.refresh_input_comparators(args.position);
+    if rebuilt.is_some() {
+        args.world.refresh_rebuilt_input(&first);
     }
     if states_changed() || !same_pair() {
         return None;

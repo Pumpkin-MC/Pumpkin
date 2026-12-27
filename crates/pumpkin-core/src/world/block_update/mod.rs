@@ -29,23 +29,21 @@ impl World {
         replaced_block_state_id: BlockStateId,
         block_state_id: BlockStateId,
         flags: BlockFlags,
-        rebuilt_chest: bool,
+        rebuilt_input: Option<&Arc<dyn crate::block::entities::BlockEntity>>,
     ) {
         let old_block = Block::from_state_id(replaced_block_state_id);
         let new_block = Block::from_state_id(block_state_id);
         if flags.contains(BlockFlags::NOTIFY_NEIGHBORS) {
             self.update_neighbors_at(position, old_block, None);
             if block_state_id.has_analog_output_signal() {
-                if rebuilt_chest {
-                    self.for_each_input_comparator(position, block_state_id, |target| {
-                        self.update_neighbor(target, new_block);
-                    });
+                if let Some(entity) = rebuilt_input {
+                    self.notify_input_comparators(position, Some(entity));
                 } else {
                     self.update_neighbour_for_output_signal(position, new_block);
                 }
             }
-        } else if rebuilt_chest && flags.contains(BlockFlags::NOTIFY_LISTENERS) {
-            self.refresh_rebuilt_chest(position);
+        } else if let Some(entity) = rebuilt_input {
+            self.refresh_rebuilt_input(entity);
         }
 
         // Vanilla `Level.setBlock`: no shape updates past the update limit.
@@ -108,34 +106,65 @@ impl World {
         source_position: &BlockPos,
         source_block: &Block,
         include_fluid: bool,
-        restored: Option<&Arc<dyn crate::block::entities::BlockEntity>>,
+        comparator: Option<&updater::ComparatorReader>,
     ) {
-        let (block, state_id) = self.get_block_and_state_id(position);
+        let (block, mut state_id) = self.get_block_and_state_id(position);
         let fluid = include_fluid.then(|| Fluid::of_block_state(state_id));
 
         // Build the event only for listeners; this runs for every neighbor update.
         if updater::physics_listeners()
             && let Some(server) = self.server.upgrade()
         {
+            let ordinary_input = (block == &Block::COMPARATOR && comparator.is_none())
+                .then(|| updater::AnalogInput::capture(self, *position, state_id));
             let event = server.plugin_manager.fire_blocking(
                 &server,
                 BlockPhysicsEvent::new(self.clone(), *position, *source_position),
             );
             if event.cancelled
-                || restored.is_some_and(|owner| !self.is_registered_block_entity(owner))
+                || comparator.is_some_and(|reader| !reader.update.is_current(position))
             {
                 return;
+            }
+            // A listener can change the mode before the gate begins its calculation.
+            if block == &Block::COMPARATOR {
+                let Some(current) = self
+                    .get_block_state_id_if_loaded(position)
+                    .filter(|state| state.to_block() == block)
+                else {
+                    return;
+                };
+                if comparator
+                    .map(|reader| &reader.input)
+                    .or(ordinary_input.as_ref())
+                    .is_some_and(|input| !input.is_current(self, *position, current))
+                {
+                    return;
+                }
+                state_id = current;
             }
         }
 
         if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(block.id) {
-            pumpkin_block.on_neighbor_update(OnNeighborUpdateArgs {
-                world: self,
-                block,
-                position,
-                source_block,
-                notify: false,
-            });
+            let notify = || {
+                pumpkin_block.on_neighbor_update(OnNeighborUpdateArgs {
+                    world: self,
+                    block,
+                    position,
+                    source_block,
+                    notify: false,
+                });
+            };
+            if block == &Block::COMPARATOR {
+                self.with_comparator_reader(
+                    *position,
+                    state_id,
+                    comparator.map(|reader| &reader.update),
+                    notify,
+                );
+            } else {
+                notify();
+            }
         }
 
         if let Some(fluid) = fluid
@@ -150,7 +179,19 @@ impl World {
         pos: &BlockPos,
         changed_block: &Block,
     ) {
-        self.for_each_comparator(pos, |target| self.update_neighbor(target, changed_block));
+        // A live block entity can be replaced during the first reader's event.
+        // Block replacement also calls this with the outgoing block.
+        if changed_block.has_block_entity()
+            && let Some(state) = self.get_block_state_id_if_loaded(pos)
+            && state.to_block() == changed_block
+        {
+            // Resolve saved data before the first reader captures its owner. Without
+            // readers, leave the record dormant. Never create an empty replacement.
+            let owner = std::cell::LazyCell::new(|| self.get_existing_block_entity(pos));
+            updater::update_comparators(self, *pos, None, changed_block.id, || owner.as_ref());
+        } else {
+            self.for_each_comparator(pos, |target| self.update_neighbor(target, changed_block));
+        }
     }
 
     pub fn update_from_neighbor_shapes(

@@ -160,10 +160,6 @@ impl BlockEntity for DecoratedPotBlockEntity {
     fn set_changed(&self, world: &Arc<World>) {
         if let Some(entity) = world.get_block_entity(&self.position) {
             world.update_block_entity(&entity);
-            world.update_neighbour_for_output_signal(
-                &self.position,
-                &pumpkin_data::Block::DECORATED_POT,
-            );
         }
     }
 

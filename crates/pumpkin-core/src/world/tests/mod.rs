@@ -1059,9 +1059,115 @@ fn tick_comparator(world: &Arc<super::World>, side: &BlockPos) -> bool {
     ComparatorLikeProperties::from_state_id(world.get_block_state_id(side)).powered
 }
 
-struct RemoveOnComparator(BlockPos, Mutex<Vec<BlockPos>>);
+#[derive(Clone, Copy)]
+enum ComparatorAction {
+    ChangeMode,
+    Remove,
+    Replace,
+    CancelWest,
+    Flush,
+    PendingOnly,
+    Reinstall,
+    RemoveAgain,
+    Lookup,
+    LookupCancelWest,
+    Silent,
+    SilentCancelWest,
+    ConcurrentLookup,
+    ConcurrentCancelWest,
+}
 
-impl EventRwHandler<BlockPhysicsEvent> for RemoveOnComparator {
+impl ComparatorAction {
+    fn concurrent(self) -> bool {
+        matches!(self, Self::ConcurrentLookup | Self::ConcurrentCancelWest)
+    }
+
+    fn rebuilds_during_removal(self) -> bool {
+        matches!(
+            self,
+            Self::Reinstall
+                | Self::RemoveAgain
+                | Self::Lookup
+                | Self::LookupCancelWest
+                | Self::Silent
+                | Self::SilentCancelWest
+        )
+    }
+
+    fn cancels_west(self) -> bool {
+        matches!(
+            self,
+            Self::ConcurrentCancelWest
+                | Self::CancelWest
+                | Self::RemoveAgain
+                | Self::Flush
+                | Self::LookupCancelWest
+                | Self::SilentCancelWest
+        )
+    }
+}
+
+// The outgoing entity runs its removal callback after detachment, before physics.
+struct RebuildOnRemoval(BlockPos);
+
+impl crate::block::entities::BlockEntity for RebuildOnRemoval {
+    fn write_nbt(&self, _: &mut NbtCompound) {}
+    fn from_nbt(_: &NbtCompound, pos: BlockPos) -> Self {
+        Self(pos)
+    }
+    fn resource_location(&self) -> &'static str {
+        "minecraft:barrel"
+    }
+    fn get_position(&self) -> BlockPos {
+        self.0
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn set_removed(&self, world: &super::World) {
+        let runtime = tokio::runtime::Handle::current();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _guard = runtime.enter();
+                    assert!(world.get_live_block_entity(&self.0).is_none());
+                    assert!(world.get_block_entity(&self.0).is_some());
+                })
+                .join()
+                .unwrap();
+        });
+    }
+}
+
+fn toggle_missing_barrel(world: &Arc<super::World>, pos: BlockPos) {
+    assert!(world.get_live_block_entity(&pos).is_none());
+    let mut props = pumpkin_data::block_properties::BarrelLikeProperties::from_state_id(
+        world.get_block_state_id(&pos),
+    );
+    props.open = !props.open;
+    world.set_block_state(
+        &pos,
+        props.to_state_id(&Block::BARREL),
+        BlockFlags::UPDATE_KNOWN_SHAPE,
+    );
+}
+
+fn switch_reader_to_subtract(world: &Arc<super::World>, pos: BlockPos) {
+    use pumpkin_data::block_properties::{ComparatorLikeProperties, ModeComparator};
+    let mut props = ComparatorLikeProperties::from_state_id(world.get_block_state_id(&pos));
+    assert!(props.powered);
+    assert_eq!(props.mode, ModeComparator::Compare);
+    props.mode = ModeComparator::Subtract;
+    world.set_block_state(
+        &pos,
+        props.to_state_id(&Block::COMPARATOR),
+        BlockFlags::UPDATE_KNOWN_SHAPE,
+    );
+}
+
+struct ChangeOnComparator(BlockPos, Mutex<Vec<BlockPos>>, ComparatorAction);
+
+impl EventRwHandler<BlockPhysicsEvent> for ChangeOnComparator {
     fn handle<'a>(
         &'a self,
         _: &'a Arc<Server>,
@@ -1077,13 +1183,91 @@ impl EventRwHandler<BlockPhysicsEvent> for RemoveOnComparator {
                 let new = crate::block::entities::block_entity_from_nbt(&nbt).unwrap();
                 assert!(world.restore_block_entity(Some(&old), &new, &nbt));
             } else if event.block_pos == pos.east() || event.block_pos == pos.west().west() {
-                let remove = {
+                let count = {
                     let mut targets = self.1.lock().unwrap();
                     targets.push(event.block_pos);
-                    targets.len() == 3 // First notification of the second restore.
+                    targets.len()
                 };
-                if remove {
-                    world.remove_block_entity(&pos);
+                let install = || {
+                    let tag = block_record("minecraft:barrel", pos);
+                    world.add_block_entity(
+                        crate::block::entities::block_entity_from_nbt(&tag).unwrap(),
+                    );
+                };
+                if count > 3
+                    && matches!(self.2, ComparatorAction::ChangeMode)
+                    && event.block_pos == pos.east()
+                {
+                    switch_reader_to_subtract(world, event.block_pos);
+                }
+                if self.2.concurrent() {
+                    if count > 2
+                        && matches!(self.2, ComparatorAction::ConcurrentCancelWest)
+                        && event.block_pos == pos.west().west()
+                    {
+                        event.cancelled = true;
+                    }
+                    return;
+                }
+                if count == 3 {
+                    // First notification of the second restore, with both readers powered.
+                    if matches!(self.2, ComparatorAction::Replace) {
+                        install();
+                    } else {
+                        if matches!(self.2, ComparatorAction::PendingOnly) {
+                            // Leave just the serialized record, as before lazy activation.
+                            world
+                                .block_entities
+                                .get_mut(&pos.chunk_position())
+                                .unwrap()
+                                .remove(&pos)
+                                .unwrap();
+                            world.untrack_ticking_block_entity(pos.chunk_position(), &pos);
+                        }
+                        world.remove_block_entity(&pos);
+                    }
+                } else if count == 4
+                    && matches!(
+                        self.2,
+                        ComparatorAction::Silent | ComparatorAction::SilentCancelWest
+                    )
+                {
+                    toggle_missing_barrel(world, pos);
+                } else if count == 4
+                    && matches!(
+                        self.2,
+                        ComparatorAction::Lookup | ComparatorAction::LookupCancelWest
+                    )
+                {
+                    assert!(world.get_live_block_entity(&pos).is_none());
+                    assert!(world.get_block_entity(&pos).is_some());
+                } else if count == 4 && matches!(self.2, ComparatorAction::Replace) {
+                    let owner = world.get_live_block_entity(&pos).unwrap();
+                    assert!(!owner.is_comparator_dirty());
+                    world.add_block_entity(owner);
+                } else if count == 4
+                    && matches!(
+                        self.2,
+                        ComparatorAction::Reinstall | ComparatorAction::RemoveAgain
+                    )
+                {
+                    assert!(world.get_live_block_entity(&pos).is_none());
+                    install();
+                    if matches!(self.2, ComparatorAction::RemoveAgain) {
+                        world.remove_block_entity(&pos);
+                    }
+                } else if ((count > 3
+                    && matches!(
+                        self.2,
+                        ComparatorAction::CancelWest
+                            | ComparatorAction::Flush
+                            | ComparatorAction::LookupCancelWest
+                            | ComparatorAction::SilentCancelWest
+                    ))
+                    || (matches!(count, 5 | 6) && matches!(self.2, ComparatorAction::RemoveAgain)))
+                    && event.block_pos == pos.west().west()
+                {
+                    event.cancelled = true;
                 }
             }
         })
@@ -1091,8 +1275,388 @@ impl EventRwHandler<BlockPhysicsEvent> for RemoveOnComparator {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_removal_uses_updated_comparator_mode() -> Result<(), Box<dyn std::error::Error>> {
+    check_comparator_change(ComparatorAction::ChangeMode).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restore_stops_comparator_updates_after_removal() -> Result<(), Box<dyn std::error::Error>>
 {
+    check_comparator_change(ComparatorAction::Remove).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_refreshes_clean_replacement() -> Result<(), Box<dyn std::error::Error>> {
+    check_comparator_change(ComparatorAction::Replace).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_allows_cancelling_one_removal_reader() -> Result<(), Box<dyn std::error::Error>> {
+    check_comparator_change(ComparatorAction::CancelWest).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_removal_notifies_for_pending_only_input() -> Result<(), Box<dyn std::error::Error>>
+{
+    check_comparator_change(ComparatorAction::PendingOnly).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_rechecks_removal_after_reinstallation() -> Result<(), Box<dyn std::error::Error>> {
+    check_comparator_change(ComparatorAction::Reinstall).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_discards_first_removal_after_a_second_removal()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_comparator_change(ComparatorAction::RemoveAgain).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_cancellation_survives_dirty_flush() -> Result<(), Box<dyn std::error::Error>> {
+    check_comparator_change(ComparatorAction::Flush).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_barrel_lookup_refreshes_both_readers() -> Result<(), Box<dyn std::error::Error>> {
+    check_comparator_change(ComparatorAction::Lookup).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_barrel_lookup_respects_cancellation() -> Result<(), Box<dyn std::error::Error>> {
+    check_comparator_change(ComparatorAction::LookupCancelWest).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_concurrent_barrel_lookup() -> Result<(), Box<dyn std::error::Error>> {
+    check_comparator_change(ComparatorAction::ConcurrentLookup).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_concurrent_barrel_lookup_cancelled() -> Result<(), Box<dyn std::error::Error>> {
+    check_comparator_change(ComparatorAction::ConcurrentCancelWest).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_silent_barrel_change_during_removal() -> Result<(), Box<dyn std::error::Error>> {
+    check_comparator_change(ComparatorAction::Silent).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_saved_barrel_on_output_update() -> Result<(), Box<dyn std::error::Error>> {
+    check_saved_barrel_readers(false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_saved_barrel_respects_cancelled_reader() -> Result<(), Box<dyn std::error::Error>>
+{
+    check_saved_barrel_readers(true).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_vacant_barrel_neighbor_lookup_respects_cancellation()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_vacant_barrel_lookup(false, true, None).await?;
+    check_vacant_barrel_lookup(false, false, None).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_vacant_barrel_output_lookup_respects_cancellation()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_vacant_barrel_lookup(true, true, None).await?;
+    check_vacant_barrel_lookup(true, false, None).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RebuildPoint {
+    Registration,
+    Validation,
+}
+
+thread_local! {
+    static REBUILD_POINT: std::cell::Cell<Option<RebuildPoint>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn rebuild_at(world: &Arc<super::World>, input: BlockPos, point: RebuildPoint) {
+    if REBUILD_POINT.get() == Some(point) {
+        REBUILD_POINT.set(None);
+        // Complete the competing lookup between the two observations without sleeps.
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| assert!(world.get_block_entity(&input).is_some()))
+                .join()
+                .unwrap();
+        });
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_vacant_barrel_concurrent_neighbor_lookup() -> Result<(), Box<dyn std::error::Error>>
+{
+    check_vacant_barrel_lookup(false, false, Some(RebuildPoint::Registration)).await?;
+    check_vacant_barrel_lookup(false, true, Some(RebuildPoint::Registration)).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_vacant_barrel_concurrent_output_lookup() -> Result<(), Box<dyn std::error::Error>>
+{
+    check_vacant_barrel_lookup(true, false, Some(RebuildPoint::Registration)).await?;
+    check_vacant_barrel_lookup(true, true, Some(RebuildPoint::Registration)).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_vacant_barrel_concurrent_validation() -> Result<(), Box<dyn std::error::Error>> {
+    check_vacant_barrel_lookup(true, false, Some(RebuildPoint::Validation)).await?;
+    check_vacant_barrel_lookup(true, true, Some(RebuildPoint::Validation)).await
+}
+
+async fn check_vacant_barrel_lookup(
+    output_update: bool,
+    cancel: bool,
+    concurrent: Option<RebuildPoint>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Lookup(BlockPos, AtomicUsize, bool);
+    impl EventRwHandler<BlockPhysicsEvent> for Lookup {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPhysicsEvent,
+        ) -> BoxFuture<'a, ()> {
+            if event.block_pos == self.0.west() && self.1.fetch_add(1, Ordering::Relaxed) == 0 {
+                assert!(event.world.get_block_entity(&self.0).is_some());
+                event.cancelled = self.2;
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let pos = BlockPos::new(8, 64, 8);
+    let chunk = load_ticking_test_chunk(&world, pos).await;
+    world.set_block_state(&pos, Block::BARREL.default_state.id, BlockFlags::NOTIFY_ALL);
+    let reader = pos.west();
+    add_comparator_reader(&world, reader, HorizontalFacing::East);
+    world.remove_block_entity(&pos);
+    assert!(world.comparator_updates.is_empty());
+    assert!(world.get_existing_block_entity(&pos).is_none());
+    assert!(pending_record(&chunk, pos).is_none());
+    world.set_block_state(
+        &reader.down(),
+        Block::AIR.default_state.id,
+        BlockFlags::UPDATE_KNOWN_SHAPE,
+    );
+    assert_eq!(world.get_block(&reader), &Block::COMPARATOR);
+    let handler = Arc::new(Lookup(pos, AtomicUsize::new(0), cancel));
+    server.plugin_manager.register_blocking(
+        handler.clone(),
+        crate::plugin::EventPriority::Normal,
+        None,
+    );
+    REBUILD_POINT.set(concurrent);
+    if output_update {
+        world.update_neighbour_for_output_signal(&pos, &Block::BARREL);
+    } else {
+        world.update_neighbor(&reader, &Block::BARREL);
+    }
+    assert!(REBUILD_POINT.take().is_none());
+    assert_eq!(handler.1.load(Ordering::Relaxed), 1);
+    assert!(world.get_live_block_entity(&pos).is_some());
+    assert_eq!(
+        world.get_block(&reader),
+        if cancel {
+            &Block::COMPARATOR
+        } else {
+            &Block::AIR
+        }
+    );
+    assert!(comparator_batch(&world, &chunk).is_empty());
+    assert!(world.comparator_updates.is_empty());
+    server.shutdown().await;
+    Ok(())
+}
+
+fn save_pending_inventory(
+    world: &Arc<super::World>,
+    chunk: &ChunkData,
+    pos: BlockPos,
+) -> NbtCompound {
+    let entity = world.get_live_block_entity(&pos).unwrap();
+    entity
+        .clone()
+        .get_inventory()
+        .unwrap()
+        .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+    world.sync_block_entity(&entity);
+    let saved = pending_record(chunk, pos).unwrap();
+    world
+        .block_entities
+        .get_mut(&pos.chunk_position())
+        .unwrap()
+        .remove(&pos)
+        .unwrap();
+    world.untrack_ticking_block_entity(pos.chunk_position(), &pos);
+    assert!(world.get_live_block_entity(&pos).is_none());
+    saved
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_saved_side_readers() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let pos = BlockPos::new(8, 64, 8);
+    let (chunk, _) = loot_readers(&world, pos, LootCase::SideSingle).await?;
+    add_comparator_reader(&world, pos.north(), HorizontalFacing::South);
+    let saved = save_pending_inventory(&world, &chunk, pos);
+    let side = pos.west().north();
+    let barrel = world.get_live_block_entity(&side).unwrap();
+    let tag = block_record("minecraft:barrel", side);
+    let new = crate::block::entities::block_entity_from_nbt(&tag).unwrap();
+    assert!(world.restore_block_entity(Some(&barrel), &new, &tag));
+    let due = comparator_batch(&world, &chunk);
+    assert_eq!(due.len(), 2);
+    for reader in [pos.west(), pos.north()] {
+        assert!(due.contains(&reader));
+        assert!(tick_comparator(&world, &reader));
+    }
+    assert_eq!(pending_record(&chunk, pos), Some(saved));
+    assert!(world.comparator_updates.is_empty());
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_saved_lookup_during_physics() -> Result<(), Box<dyn std::error::Error>> {
+    struct Lookup(BlockPos);
+    impl EventRwHandler<BlockPhysicsEvent> for Lookup {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPhysicsEvent,
+        ) -> BoxFuture<'a, ()> {
+            assert!(event.world.get_existing_block_entity(&self.0).is_some());
+            Box::pin(std::future::ready(()))
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let pos = BlockPos::new(8, 64, 8);
+    let (chunk, _) = loot_readers(&world, pos, LootCase::SideSingle).await?;
+    let saved = save_pending_inventory(&world, &chunk, pos);
+    server.plugin_manager.register_blocking(
+        Arc::new(Lookup(pos)),
+        crate::plugin::EventPriority::Normal,
+        None,
+    );
+    world.update_neighbor(&pos.west(), &Block::BARREL);
+    assert_eq!(comparator_batch(&world, &chunk), [pos.west()]);
+    assert!(tick_comparator(&world, &pos.west()));
+    assert_eq!(pending_record(&chunk, pos), Some(saved));
+    assert!(world.comparator_updates.is_empty());
+    server.shutdown().await;
+    Ok(())
+}
+
+async fn check_saved_barrel_readers(cancel_west: bool) -> Result<(), Box<dyn std::error::Error>> {
+    struct CancelReader(BlockPos);
+
+    impl EventRwHandler<BlockPhysicsEvent> for CancelReader {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPhysicsEvent,
+        ) -> BoxFuture<'a, ()> {
+            if event.block_pos == self.0 {
+                event.cancelled = true;
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let pos = BlockPos::new(8, 64, 8);
+    let chunk = load_ticking_test_chunk(&world, pos).await;
+    let flags = BlockFlags::NOTIFY_ALL;
+    world.set_block_state(&pos, Block::BARREL.default_state.id, flags);
+    for side in [pos.east(), pos.west()] {
+        world.set_block_state(&side, Block::STONE.default_state.id, flags);
+    }
+    let east = pos.east().east();
+    let west = pos.west().west();
+    add_comparator_reader(&world, east, HorizontalFacing::West);
+    add_comparator_reader(&world, west, HorizontalFacing::East);
+    let saved = save_pending_inventory(&world, &chunk, pos);
+    if cancel_west {
+        server.plugin_manager.register_blocking(
+            Arc::new(CancelReader(west)),
+            crate::plugin::EventPriority::Normal,
+            None,
+        );
+    }
+    assert!(world.get_live_block_entity(&pos).is_none());
+    world.update_neighbour_for_output_signal(&pos, &Block::BARREL);
+    let due = comparator_batch(&world, &chunk);
+    assert_eq!(due.len(), if cancel_west { 1 } else { 2 });
+    assert!(due.contains(&east));
+    assert_eq!(due.contains(&west), !cancel_west);
+    for side in due {
+        assert!(tick_comparator(&world, &side));
+    }
+    assert_eq!(pending_record(&chunk, pos), Some(saved));
+    assert!(world.comparator_updates.is_empty());
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_silent_barrel_change_respects_cancellation()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_comparator_change(ComparatorAction::SilentCancelWest).await
+}
+
+fn apply_barrel_change(
+    world: &Arc<super::World>,
+    chunk: &ChunkData,
+    pos: BlockPos,
+    action: ComparatorAction,
+) -> bool {
+    let concurrent = action.concurrent();
+    if concurrent {
+        world
+            .block_entities
+            .get_mut(&pos.chunk_position())
+            .unwrap()
+            .insert(pos, Arc::new(RebuildOnRemoval(pos)));
+        world.remove_block_entity(&pos);
+        assert!(world.comparator_updates.is_empty());
+        assert_eq!(pending_record(chunk, pos), world.get_block_entity_nbt(&pos));
+        assert!(
+            world
+                .get_live_block_entity(&pos)
+                .unwrap()
+                .get_inventory()
+                .unwrap()
+                .get_stack(0)
+                .is_empty()
+        );
+    } else if matches!(action, ComparatorAction::Flush) {
+        let barrel = world.get_live_block_entity(&pos).unwrap();
+        assert!(barrel.is_comparator_dirty());
+        world.flush_block_entities(vec![barrel]);
+    } else {
+        world.update_neighbor(&pos.north(), &Block::BARREL);
+    }
+    concurrent
+}
+
+async fn check_comparator_change(
+    action: ComparatorAction,
+) -> Result<(), Box<dyn std::error::Error>> {
     use pumpkin_data::{
         block_properties::{ComparatorLikeProperties, HorizontalFacing},
         dimension::Dimension,
@@ -1109,30 +1673,10 @@ async fn restore_stops_comparator_updates_after_removal() -> Result<(), Box<dyn 
         BlockFlags::NOTIFY_ALL,
     );
     let downstream = pos.east().east();
-    for (side, facing) in [
-        (pos.east(), HorizontalFacing::West),
-        (downstream, HorizontalFacing::West),
-        (pos.west().west(), HorizontalFacing::East),
-    ] {
-        world.set_block_state(
-            &side.down(),
-            Block::STONE.default_state.id,
-            BlockFlags::NOTIFY_ALL,
-        );
-        let mut props = ComparatorLikeProperties::from_state_id(Block::COMPARATOR.default_state.id);
-        props.facing = facing;
-        world.set_block_state(
-            &side,
-            props.to_state_id(&Block::COMPARATOR),
-            BlockFlags::NOTIFY_ALL,
-        );
-        assert_eq!(
-            world.get_block_state_id(&side),
-            props.to_state_id(&Block::COMPARATOR)
-        );
-        assert!(!world.is_block_tick_scheduled(&side, &Block::COMPARATOR));
-    }
-    let handler = Arc::new(RemoveOnComparator(pos, Mutex::default()));
+    add_comparator_reader(&world, pos.east(), HorizontalFacing::West);
+    add_comparator_reader(&world, downstream, HorizontalFacing::West);
+    add_comparator_reader(&world, pos.west().west(), HorizontalFacing::East);
+    let handler = Arc::new(ChangeOnComparator(pos, Mutex::default(), action));
     server.plugin_manager.register_blocking(
         handler.clone(),
         crate::plugin::EventPriority::Normal,
@@ -1156,18 +1700,1209 @@ async fn restore_stops_comparator_updates_after_removal() -> Result<(), Box<dyn 
     }
     assert_eq!(advance(), [downstream]);
     assert!(tick_comparator(&world, &downstream));
-    world.update_neighbor(&pos.north(), &Block::BARREL);
-    assert_eq!(handler.1.lock().unwrap().len(), 3);
-    assert!(world.get_live_block_entity(&pos).is_none());
+    let concurrent = apply_barrel_change(&world, &chunk, pos, action);
+    let replaced = concurrent
+        || matches!(action, ComparatorAction::Replace)
+        || action.rebuilds_during_removal() && !matches!(action, ComparatorAction::RemoveAgain);
+    let cancelled = action.cancels_west();
+    if matches!(action, ComparatorAction::ChangeMode) {
+        assert_eq!(
+            ComparatorLikeProperties::from_state_id(world.get_block_state_id(&pos.east())).mode,
+            pumpkin_data::block_properties::ModeComparator::Subtract
+        );
+    }
     let due = advance();
-    assert_eq!(due.len(), 2);
+    assert_eq!(due.len(), if cancelled { 1 } else { 2 });
     for side in &sides {
-        assert!(due.contains(side));
-        assert!(!tick_comparator(&world, side));
+        if cancelled && *side == pos.west().west() {
+            assert!(
+                ComparatorLikeProperties::from_state_id(world.get_block_state_id(side)).powered
+            );
+        } else {
+            assert!(due.contains(side));
+            assert!(!tick_comparator(&world, side));
+        }
     }
     assert_eq!(advance(), [downstream]);
     assert!(!tick_comparator(&world, &downstream));
-    assert!(world.get_live_block_entity(&pos).is_none());
+    assert_eq!(world.get_live_block_entity(&pos).is_some(), replaced);
+    assert_eq!(pending_record(&chunk, pos).is_some(), replaced);
+    let events = handler.1.lock().unwrap().clone();
+    assert_eq!(
+        events.len(),
+        if concurrent {
+            4
+        } else if action.rebuilds_during_removal() {
+            6
+        } else {
+            5
+        }
+    );
+    for side in sides {
+        assert!(events[events.len() - 2..].contains(&side));
+    }
+    server.shutdown().await;
+    Ok(())
+}
+
+async fn powered_chest_readers(
+    world: &Arc<super::World>,
+    pos: BlockPos,
+) -> Result<(Arc<ChunkData>, [BlockPos; 2]), Box<dyn std::error::Error>> {
+    use crate::block::blocks::redstone::{
+        abstract_redstone_gate::RedstoneGateBlock, comparator::ComparatorBlock,
+    };
+    use crate::block::entities::BlockEntity;
+    let chunk = load_ticking_test_chunk(world, pos).await;
+    let chest = pair_reloaded_chest(world, pos)?;
+    let readers = [pos.west(), pos.east().east()];
+    add_comparator_reader(world, readers[0], HorizontalFacing::East);
+    add_comparator_reader(world, readers[1], HorizontalFacing::West);
+    let inventory = chest.get_inventory().unwrap();
+    for slot in 0..inventory.size() {
+        inventory.set_stack(slot, ItemStack::new(64, &Item::DIAMOND));
+    }
+    for reader in readers {
+        assert!(tick_comparator(world, &reader));
+        assert_eq!(ComparatorBlock.get_output_level(world, reader), 8);
+    }
+    Ok((chunk, readers))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_uses_mode_changed_during_loot() -> Result<(), Box<dyn std::error::Error>> {
+    check_reader_change_during_loot(switch_reader_to_subtract).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_clears_output_when_unpowered_during_loot()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_reader_change_during_loot(|world, pos| {
+        use pumpkin_data::block_properties::ComparatorLikeProperties;
+        let mut props = ComparatorLikeProperties::from_state_id(world.get_block_state_id(&pos));
+        assert!(props.powered);
+        props.powered = false;
+        world.set_block_state(
+            &pos,
+            props.to_state_id(&Block::COMPARATOR),
+            BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+    })
+    .await
+}
+
+async fn check_reader_change_during_loot(
+    change: fn(&Arc<super::World>, BlockPos),
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::block::blocks::redstone::{
+        abstract_redstone_gate::RedstoneGateBlock, comparator::ComparatorBlock,
+    };
+    use crate::plugin::{EventPriority, api::events::world::loot_generate::LootGenerateEvent};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ChangeReader(BlockPos, AtomicUsize, fn(&Arc<super::World>, BlockPos));
+
+    impl EventRwHandler<LootGenerateEvent> for ChangeReader {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut LootGenerateEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                assert_eq!(self.1.fetch_add(1, Ordering::Relaxed), 0);
+                event.cancelled = true;
+                let world =
+                    server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+                (self.2)(&world, self.0);
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let pos = BlockPos::new(8, 64, 8);
+    let (chunk, readers) = powered_chest_readers(&world, pos).await?;
+    let handler = Arc::new(ChangeReader(readers[0], AtomicUsize::new(0), change));
+    server
+        .plugin_manager
+        .register_blocking(handler.clone(), EventPriority::Normal, None);
+    let packed = trigger_loot_read(&world, pos, LootCase::PoweredPair);
+    world.flush_block_entities(vec![packed]);
+    assert_eq!(handler.1.load(Ordering::Relaxed), 1);
+    let due = comparator_batch(&world, &chunk);
+    assert_eq!(due.len(), 2);
+    for reader in readers {
+        assert!(due.contains(&reader));
+        assert!(!tick_comparator(&world, &reader));
+        assert_eq!(ComparatorBlock.get_output_level(&world, reader), 0);
+    }
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_readers_follow_replacement_and_removal()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::block::blocks::redstone::{
+        abstract_redstone_gate::RedstoneGateBlock, comparator::ComparatorBlock,
+    };
+    use crate::block::entities::BlockEntity;
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let pos = BlockPos::new(8, 64, 8);
+    let (chunk, readers) = powered_chest_readers(&world, pos).await?;
+    let old = world.get_live_block_entity(&pos.east()).unwrap();
+    let new = Arc::new(crate::block::entities::chest::ChestBlockEntity::new(
+        pos.east(),
+    ));
+    let inventory = new.clone().get_inventory().unwrap();
+    for slot in 0..4 {
+        inventory.set_stack(slot, ItemStack::new(64, &Item::DIAMOND));
+    }
+    assert!(world.replace_block_entity(&old, new));
+    let due = comparator_batch(&world, &chunk);
+    for reader in readers {
+        assert!(due.contains(&reader));
+        tick_comparator(&world, &reader);
+        assert_eq!(ComparatorBlock.get_output_level(&world, reader), 9);
+    }
+    world.remove_block_entity(&pos.east());
+    let due = comparator_batch(&world, &chunk);
+    assert!(readers.iter().all(|reader| due.contains(reader)));
+    assert!(tick_comparator(&world, &readers[0]));
+    assert!(!tick_comparator(&world, &readers[1]));
+    assert_eq!(ComparatorBlock.get_output_level(&world, readers[0]), 15);
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_populated_chest_does_not_repeat_cancelled_update_on_flush()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::block::blocks::redstone::{
+        abstract_redstone_gate::RedstoneGateBlock, comparator::ComparatorBlock,
+    };
+    use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CancelFirst(BlockPos, AtomicUsize);
+
+    impl EventRwHandler<BlockPhysicsEvent> for CancelFirst {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPhysicsEvent,
+        ) -> BoxFuture<'a, ()> {
+            if event.block_pos == self.0 {
+                event.cancelled = self.1.fetch_add(1, Ordering::Relaxed) == 0;
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let pos = BlockPos::new(8, 64, 8);
+    let (chunk, [west, east]) = powered_chest_readers(&world, pos).await?;
+    let handler = Arc::new(CancelFirst(east, AtomicUsize::new(0)));
+    server.plugin_manager.register_blocking(
+        handler.clone(),
+        crate::plugin::EventPriority::Normal,
+        None,
+    );
+    let old = world.get_live_block_entity(&pos.east()).unwrap();
+    let new = Arc::new(ChestBlockEntity::new(pos.east()));
+    let inventory = new.clone().get_inventory().unwrap();
+    for slot in 0..4 {
+        inventory.set_stack(slot, ItemStack::new(64, &Item::DIAMOND));
+    }
+    assert!(new.is_comparator_dirty());
+    assert!(world.replace_block_entity(&old, new.clone()));
+    assert!(new.is_dirty());
+    assert_eq!(handler.1.load(Ordering::Relaxed), 1);
+    world.flush_block_entities(vec![new.clone()]);
+    assert_eq!(handler.1.load(Ordering::Relaxed), 1);
+    assert_eq!(comparator_batch(&world, &chunk), [west]);
+    assert!(tick_comparator(&world, &west));
+    assert_eq!(ComparatorBlock.get_output_level(&world, west), 9);
+    assert_eq!(ComparatorBlock.get_output_level(&world, east), 8);
+
+    inventory.set_stack(4, ItemStack::new(64, &Item::DIAMOND));
+    world.flush_block_entities(vec![new]);
+    assert_eq!(handler.1.load(Ordering::Relaxed), 2);
+    assert_eq!(comparator_batch(&world, &chunk), [east]);
+    assert!(tick_comparator(&world, &east));
+    assert_eq!(ComparatorBlock.get_output_level(&world, east), 9);
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn component_only_barrel_persists_and_notifies_each_reader_once()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_data::data_component_impl::{BlockEntityDataImpl, ContainerImpl};
+    use pumpkin_util::{GameMode, Hand, PermissionLvl};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CancelEast(BlockPos, AtomicUsize);
+
+    impl EventRwHandler<BlockPhysicsEvent> for CancelEast {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPhysicsEvent,
+        ) -> BoxFuture<'a, ()> {
+            if event.block_pos == self.0.east()
+                && event
+                    .world
+                    .get_live_block_entity(&self.0)
+                    .and_then(crate::block::entities::BlockEntity::get_inventory)
+                    .is_some_and(|inventory| inventory.get_stack(0).item_count == 32)
+            {
+                event.cancelled = self.1.fetch_add(1, Ordering::Relaxed) == 0;
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let pos = BlockPos::new(8, 64, 8);
+    let chunk = load_ticking_test_chunk(&world, pos).await;
+    world.set_block_state(
+        &pos.south(),
+        Block::STONE.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    add_comparator_reader(&world, pos.east(), HorizontalFacing::West);
+    add_comparator_reader(&world, pos.west(), HorizontalFacing::East);
+    let player = server
+        .spawn_simulated_player(
+            &world,
+            "BarrelPlacer",
+            pos.north().north().to_f64(),
+            GameMode::Survival,
+        )
+        .await?;
+    player.set_permission_level(PermissionLvl::Four)?;
+    let handler = Arc::new(CancelEast(pos, AtomicUsize::new(0)));
+    server.plugin_manager.register_blocking(
+        handler.clone(),
+        crate::plugin::EventPriority::Normal,
+        None,
+    );
+    let mut item = ItemStack::new(1, &Item::BARREL);
+    item.set_data_component(ContainerImpl {
+        items: vec![(0, ItemStack::new(32, &Item::DIAMOND))],
+    });
+    assert!(item.get_data_component::<BlockEntityDataImpl>().is_none());
+    player
+        .player()
+        .inventory()
+        .set_stack_in_hand(Hand::Right, item);
+    player.use_block_face(
+        &pos.south(),
+        pumpkin_data::BlockDirection::North,
+        Hand::Right,
+    )?;
+    let barrel = world.get_live_block_entity(&pos).ok_or("missing barrel")?;
+    assert_eq!(
+        barrel
+            .clone()
+            .get_inventory()
+            .unwrap()
+            .get_stack(0)
+            .item_count,
+        32
+    );
+    let mut saved = [ItemStack::EMPTY.clone()];
+    pumpkin_inventory::sync_read_items_from_nbt(&pending_record(&chunk, pos).unwrap(), &mut saved);
+    assert_eq!(
+        (saved[0].get_item(), saved[0].item_count),
+        (&Item::DIAMOND, 32)
+    );
+    assert_eq!(handler.1.load(Ordering::Relaxed), 1);
+    world.flush_block_entities(vec![barrel]);
+    assert_eq!(handler.1.load(Ordering::Relaxed), 1);
+    assert_eq!(comparator_batch(&world, &chunk), [pos.west()]);
+    assert!(tick_comparator(&world, &pos.west()));
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_rechecks_owner_after_loot_callback() -> Result<(), Box<dyn std::error::Error>>
+{
+    check_loot_replacement(LootCase::PoweredPair).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_keeps_cancelled_replacement_packed() -> Result<(), Box<dyn std::error::Error>>
+{
+    check_loot_replacement(LootCase::PackedSingle).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_strict_template_stops_stale_readers()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_loot_replacement(LootCase::TemplateSingle).await?;
+    check_loot_replacement(LootCase::TemplatePair).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_keeps_second_half_packed_after_replacement()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_loot_replacement(LootCase::PackedPair).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_side_trigger_keeps_replacement_packed()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_loot_replacement(LootCase::SideSingle).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_side_trigger_keeps_other_half_packed()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_loot_replacement(LootCase::SidePair).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_neighbor_keeps_cancelled_loot() -> Result<(), Box<dyn std::error::Error>> {
+    check_loot_replacement(LootCase::NeighborSingle).await?;
+    check_loot_replacement(LootCase::NeighborPair).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_concurrent_replacement_keeps_cancelled_loot()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_loot_replacement(LootCase::ConcurrentSingle).await?;
+    check_loot_replacement(LootCase::ConcurrentPair).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_concurrent_fill_keeps_vacant_half_packed()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_loot_replacement(LootCase::FillVacancy).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_reinstalled_half_invalidates_concurrent_read()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_loot_replacement(LootCase::ReinstallHalf).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_stops_reading_when_comparator_is_removed()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_disconnected_chest(ChestInterruption::RemoveReader).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_stops_reading_through_removed_stone()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_disconnected_chest(ChestInterruption::RemoveStone).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_stops_reading_when_first_half_is_blocked()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_disconnected_chest(ChestInterruption::BlockFirst).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_stops_reading_when_second_half_is_blocked()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_disconnected_chest(ChestInterruption::BlockSecond).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_scheduled_tick_preserves_reader_removal()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_disconnected_chest(ChestInterruption::RemoveDuringTick).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_strict_template_preserves_reader_removal()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_disconnected_chest(ChestInterruption::RemoveDuringTemplate).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_player_placement_preserves_reader_removal()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_disconnected_chest(ChestInterruption::RemoveDuringPlacement).await
+}
+
+async fn player_place_reader(
+    server: &Arc<Server>,
+    world: &Arc<super::World>,
+    reader: BlockPos,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let player = server
+        .spawn_simulated_player(
+            world,
+            "GatePlacer",
+            reader.north().north().to_f64(),
+            pumpkin_util::GameMode::Survival,
+        )
+        .await?;
+    world.block_registry.player_placed(
+        world,
+        &Block::COMPARATOR,
+        world.get_block_state_id(&reader),
+        &reader,
+        pumpkin_data::BlockDirection::Up,
+        player.player(),
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_player_placement_schedules_powered_reader_in_one_tick()
+-> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let pos = BlockPos::new(8, 64, 8);
+    let chunk = load_ticking_test_chunk(&world, pos).await;
+    world.set_block_state(&pos, Block::CHEST.default_state.id, BlockFlags::NOTIFY_ALL);
+    let reader = pos.west();
+    add_comparator_reader(&world, reader, HorizontalFacing::East);
+    world
+        .get_live_block_entity(&pos)
+        .unwrap()
+        .get_inventory()
+        .unwrap()
+        .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+    player_place_reader(&server, &world, reader).await?;
+    let active = std::iter::once(Vector2::new(chunk.x, chunk.z)).collect();
+    let mut ticks = pumpkin_world::level::TickData::default();
+    world.level.get_tick_data(&mut ticks, &active, 0);
+    assert_eq!(ticks.block_ticks.len(), 1);
+    assert_eq!(ticks.block_ticks[0].position, reader);
+    assert!(tick_comparator(&world, &reader));
+    server.shutdown().await;
+    Ok(())
+}
+
+enum ChestInterruption {
+    RemoveDuringTemplate,
+    RemoveDuringPlacement,
+    RemoveDuringTick,
+    RemoveReader,
+    RemoveStone,
+    BlockFirst,
+    BlockSecond,
+}
+
+async fn check_disconnected_chest(
+    action: ChestInterruption,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::plugin::{EventPriority, api::events::world::loot_generate::LootGenerateEvent};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct DisconnectInput(BlockPos, AtomicUsize, pumpkin_data::BlockStateId);
+
+    impl EventRwHandler<LootGenerateEvent> for DisconnectInput {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut LootGenerateEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.1.fetch_add(1, Ordering::Relaxed) == 0 {
+                    event.cancelled = true;
+                    let world = server
+                        .get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+                    world.set_block_state(&self.0, self.2, BlockFlags::UPDATE_KNOWN_SHAPE);
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let pos = BlockPos::new(8, 64, 8);
+    let chunk = load_ticking_test_chunk(&world, pos).await;
+    pair_reloaded_chest(&world, pos)?;
+    let reader = if matches!(action, ChestInterruption::RemoveStone) {
+        world.set_block_state(
+            &pos.west(),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        pos.west().west()
+    } else {
+        pos.west()
+    };
+    add_comparator_reader(&world, reader, HorizontalFacing::East);
+    pack_chest_for_read(&world, pos.east());
+    pack_chest_for_read(&world, pos);
+    let (changed, state) = match action {
+        ChestInterruption::RemoveDuringTemplate
+        | ChestInterruption::RemoveDuringPlacement
+        | ChestInterruption::RemoveDuringTick
+        | ChestInterruption::RemoveReader
+        | ChestInterruption::RemoveStone => (pos.west(), Block::AIR.default_state.id),
+        ChestInterruption::BlockFirst => (pos.up(), Block::STONE.default_state.id),
+        ChestInterruption::BlockSecond => (pos.east().up(), Block::STONE.default_state.id),
+    };
+    let handler = Arc::new(DisconnectInput(changed, AtomicUsize::new(0), state));
+    server
+        .plugin_manager
+        .register_blocking(handler.clone(), EventPriority::Normal, None);
+    if matches!(action, ChestInterruption::RemoveDuringTemplate) {
+        use pumpkin_world::generation::structure::template::BlockPlacer;
+
+        let mut placer = super::block_placer::WorldBlockPlacer::new(&world);
+        let mut tag = block_record("minecraft:chest", pos);
+        tag.put_string("LootTable", "minecraft:blocks/dirt".into());
+        placer.set_block_with_nbt(&pos.0, world.get_block_state(&pos), tag);
+        placer.finalize();
+        assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+    } else if matches!(action, ChestInterruption::RemoveDuringPlacement) {
+        player_place_reader(&server, &world, reader).await?;
+        assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+    } else if matches!(action, ChestInterruption::RemoveDuringTick) {
+        tick_comparator(&world, &reader);
+    } else {
+        world.update_neighbor(&reader, &Block::BARREL);
+    }
+    let first = world.get_live_block_entity(&pos).unwrap();
+    let second = world.get_live_block_entity(&pos.east()).unwrap();
+    world.flush_block_entities(vec![first, second.clone()]);
+    assert_eq!(world.get_block_state_id(&changed), state);
+    assert_eq!(handler.1.load(Ordering::Relaxed), 1);
+    assert!(second.has_loot_table());
+    assert!(
+        pending_record(&chunk, pos.east())
+            .unwrap()
+            .get_string("LootTable")
+            .is_some()
+    );
+    assert!(comparator_batch(&world, &chunk).is_empty());
+    assert!(world.comparator_updates.is_empty());
+    server.shutdown().await;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum LootCase {
+    TemplateSingle,
+    TemplatePair,
+    PoweredPair,
+    PackedSingle,
+    PackedPair,
+    SideSingle,
+    SidePair,
+    NeighborSingle,
+    NeighborPair,
+    ConcurrentSingle,
+    ConcurrentPair,
+    FillVacancy,
+    ReinstallHalf,
+}
+
+impl LootCase {
+    fn changes_other_half(self) -> bool {
+        matches!(self, Self::FillVacancy | Self::ReinstallHalf)
+    }
+
+    fn replacement(self, pos: BlockPos) -> Arc<dyn crate::block::entities::BlockEntity> {
+        use crate::block::entities::chest::ChestBlockEntity;
+        if matches!(self, Self::PoweredPair) {
+            Arc::new(ChestBlockEntity::new(pos))
+        } else {
+            packed_chest(if self.changes_other_half() {
+                pos.east()
+            } else {
+                pos
+            })
+        }
+    }
+
+    fn template(self) -> bool {
+        matches!(self, Self::TemplateSingle | Self::TemplatePair)
+    }
+
+    fn expected_events(self) -> usize {
+        if matches!(self, Self::ReinstallHalf) {
+            3
+        } else {
+            2
+        }
+    }
+
+    fn packed_pair(self) -> bool {
+        matches!(
+            self,
+            Self::PackedPair
+                | Self::TemplatePair
+                | Self::SidePair
+                | Self::NeighborPair
+                | Self::ConcurrentPair
+                | Self::FillVacancy
+                | Self::ReinstallHalf
+        )
+    }
+
+    fn side_trigger(self) -> bool {
+        matches!(
+            self,
+            Self::SideSingle | Self::SidePair | Self::ConcurrentSingle | Self::ConcurrentPair
+        )
+    }
+}
+
+fn trigger_loot_read(
+    world: &Arc<super::World>,
+    pos: BlockPos,
+    case: LootCase,
+) -> Arc<dyn crate::block::entities::BlockEntity> {
+    let old = world.get_live_block_entity(&pos).unwrap();
+    let mut tag = block_record("minecraft:chest", pos);
+    tag.put_string("LootTable", "minecraft:blocks/dirt".into());
+    if case.template() {
+        use pumpkin_world::generation::structure::template::BlockPlacer;
+        let mut placer = super::block_placer::WorldBlockPlacer::new(world);
+        placer.set_block_with_nbt(&pos.0, world.get_block_state(&pos), tag);
+        let side = pos.west().north();
+        placer.set_block_with_nbt(
+            &side.0,
+            Block::BARREL.default_state,
+            block_record("minecraft:barrel", side),
+        );
+        let packed = world.get_live_block_entity(&pos).unwrap();
+        placer.finalize();
+        return packed;
+    }
+    let packed = crate::block::entities::block_entity_from_nbt(&tag).unwrap();
+    if matches!(
+        case,
+        LootCase::NeighborSingle
+            | LootCase::NeighborPair
+            | LootCase::FillVacancy
+            | LootCase::ReinstallHalf
+    ) {
+        assert!(world.replace_block_entity_before_updates(&old, packed.clone()));
+        world.update_neighbor(&pos.west(), &Block::BARREL);
+    } else if case.side_trigger() {
+        assert!(world.replace_block_entity_before_updates(&old, packed.clone()));
+        let side = pos.west().north();
+        let barrel = world.get_live_block_entity(&side).unwrap();
+        let nbt = block_record("minecraft:barrel", side);
+        let new = crate::block::entities::block_entity_from_nbt(&nbt).unwrap();
+        assert!(world.restore_block_entity(Some(&barrel), &new, &nbt));
+    } else {
+        assert!(world.restore_block_entity(Some(&old), &packed, &tag));
+    }
+    packed
+}
+
+fn packed_chest(pos: BlockPos) -> Arc<dyn crate::block::entities::BlockEntity> {
+    let mut tag = block_record("minecraft:chest", pos);
+    tag.put_string("LootTable", "minecraft:blocks/dirt".into());
+    crate::block::entities::block_entity_from_nbt(&tag).unwrap()
+}
+
+fn pack_chest_for_read(world: &Arc<super::World>, pos: BlockPos) {
+    let old = world.get_live_block_entity(&pos).unwrap();
+    assert!(world.replace_block_entity_before_updates(&old, packed_chest(pos)));
+}
+
+async fn loot_readers(
+    world: &Arc<super::World>,
+    pos: BlockPos,
+    case: LootCase,
+) -> Result<(Arc<ChunkData>, Option<[BlockPos; 2]>), Box<dyn std::error::Error>> {
+    if matches!(case, LootCase::PoweredPair) {
+        let (chunk, readers) = powered_chest_readers(world, pos).await?;
+        return Ok((chunk, Some(readers)));
+    }
+    let chunk = load_ticking_test_chunk(world, pos).await;
+    if case.packed_pair() {
+        pair_reloaded_chest(world, pos)?;
+    } else {
+        world.set_block_state(&pos, Block::CHEST.default_state.id, BlockFlags::NOTIFY_ALL);
+    }
+    if case.side_trigger() {
+        world.set_block_state(
+            &pos.west().north(),
+            Block::BARREL.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+    }
+    add_comparator_reader(world, pos.west(), HorizontalFacing::East);
+    if case.template() {
+        let east = if case.packed_pair() {
+            pos.east().east()
+        } else {
+            pos.east()
+        };
+        add_comparator_reader(world, east, HorizontalFacing::West);
+    }
+    if matches!(case, LootCase::FillVacancy) {
+        world.remove_block_entity(&pos.east());
+        assert!(world.get_existing_block_entity(&pos.east()).is_none());
+    } else if case.packed_pair() {
+        pack_chest_for_read(world, pos.east());
+    }
+    Ok((chunk, None))
+}
+
+fn flush_loot_replacement(
+    world: &Arc<super::World>,
+    pos: BlockPos,
+    packed: Arc<dyn crate::block::entities::BlockEntity>,
+    case: LootCase,
+) {
+    let mut entities = vec![packed];
+    if case.changes_other_half() {
+        assert!(!world.is_block_tick_scheduled(&pos.west(), &Block::COMPARATOR));
+    } else {
+        entities.push(world.get_live_block_entity(&pos).unwrap());
+    }
+    if case.packed_pair() {
+        entities.push(world.get_live_block_entity(&pos.east()).unwrap());
+    }
+    world.flush_block_entities(entities);
+    if case.packed_pair() {
+        assert!(
+            world
+                .get_live_block_entity(&pos.east())
+                .unwrap()
+                .has_loot_table()
+        );
+    }
+}
+
+fn replace_other_half(
+    world: &super::World,
+    replacement: &Arc<dyn crate::block::entities::BlockEntity>,
+) {
+    if let Some(original) = world.get_live_block_entity(&replacement.get_position()) {
+        assert!(original.has_loot_table());
+        assert!(world.replace_block_entity(&original, replacement.clone()));
+        assert!(world.replace_block_entity(replacement, original));
+    } else {
+        world.add_block_entity(replacement.clone());
+    }
+}
+
+fn replace_during_loot(concurrent: bool, replace: impl FnOnce() + Send) {
+    if concurrent {
+        let runtime = tokio::runtime::Handle::current();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || {
+                    let _guard = runtime.enter();
+                    replace();
+                })
+                .join()
+                .unwrap();
+        });
+    } else {
+        replace();
+    }
+}
+
+fn verify_loot_flush(world: &Arc<super::World>, chunk: &ChunkData, pos: BlockPos, case: LootCase) {
+    let packed = trigger_loot_read(world, pos, case);
+    let changed_other_half = case.changes_other_half();
+    assert_eq!(
+        world.is_registered_block_entity(&packed),
+        changed_other_half
+    );
+    flush_loot_replacement(world, pos, packed, case);
+    if case.template() {
+        assert!(
+            pending_record(chunk, pos)
+                .unwrap()
+                .get_string("LootTable")
+                .is_some()
+        );
+    }
+    if changed_other_half {
+        assert!(
+            pending_record(chunk, pos)
+                .unwrap()
+                .get_string("LootTable")
+                .is_none()
+        );
+        assert!(
+            pending_record(chunk, pos.east())
+                .unwrap()
+                .get_string("LootTable")
+                .is_some()
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SideReplacement {
+    BarrelPhysics,
+    NeighborPhysics,
+    SiblingLoot,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_side_physics_preserves_cancelled_loot()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_side_replacement(SideReplacement::BarrelPhysics).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_neighbor_physics_preserves_cancelled_loot()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_side_replacement(SideReplacement::NeighborPhysics).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_side_sibling_preserves_cancelled_loot()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_side_replacement(SideReplacement::SiblingLoot).await
+}
+
+async fn check_side_replacement(case: SideReplacement) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::plugin::{EventPriority, api::events::world::loot_generate::LootGenerateEvent};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ReplaceInput {
+        pos: BlockPos,
+        sibling: bool,
+        physics: AtomicUsize,
+        rolls: AtomicUsize,
+    }
+
+    impl ReplaceInput {
+        fn replace(&self, world: &super::World) {
+            let old = world.get_live_block_entity(&self.pos).unwrap();
+            assert!(world.replace_block_entity(&old, packed_chest(self.pos)));
+        }
+    }
+
+    impl EventRwHandler<BlockPhysicsEvent> for ReplaceInput {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPhysicsEvent,
+        ) -> BoxFuture<'a, ()> {
+            if self.physics.fetch_add(1, Ordering::Relaxed) == 0 {
+                if !self.sibling {
+                    self.replace(&event.world);
+                }
+            } else {
+                // Cancel only the replacement's events, allowing the original barrel's siblings.
+                event.cancelled =
+                    self.physics.load(Ordering::Relaxed) <= if self.sibling { 3 } else { 2 };
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    impl EventRwHandler<LootGenerateEvent> for ReplaceInput {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut LootGenerateEvent,
+        ) -> BoxFuture<'a, ()> {
+            if self.rolls.fetch_add(1, Ordering::Relaxed) == 0 && self.sibling {
+                event.cancelled = true;
+                self.replace(
+                    &server
+                        .get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD),
+                );
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let pos = BlockPos::new(8, 64, 8);
+    let (chunk, _) = loot_readers(&world, pos, LootCase::SideSingle).await?;
+    let sibling = matches!(case, SideReplacement::SiblingLoot);
+    if sibling {
+        add_comparator_reader(&world, pos.north(), HorizontalFacing::South);
+    }
+    let handler = Arc::new(ReplaceInput {
+        pos,
+        sibling,
+        physics: AtomicUsize::new(0),
+        rolls: AtomicUsize::new(0),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<LootGenerateEvent, _>(handler.clone(), EventPriority::Normal, None);
+    server
+        .plugin_manager
+        .register_blocking::<BlockPhysicsEvent, _>(handler.clone(), EventPriority::Normal, None);
+    let original = trigger_loot_read(
+        &world,
+        pos,
+        if matches!(case, SideReplacement::NeighborPhysics) {
+            LootCase::NeighborSingle
+        } else {
+            LootCase::SideSingle
+        },
+    );
+    flush_loot_replacement(&world, pos, original, LootCase::SideSingle);
+    assert_eq!(handler.rolls.load(Ordering::Relaxed), usize::from(sibling));
+    assert!(handler.physics.load(Ordering::Relaxed) >= if sibling { 3 } else { 2 });
+    assert!(
+        pending_record(&chunk, pos)
+            .unwrap()
+            .get_string("LootTable")
+            .is_some()
+    );
+    assert!(world.get_live_block_entity(&pos).unwrap().has_loot_table());
+    assert!(comparator_batch(&world, &chunk).is_empty());
+    assert!(world.comparator_updates.is_empty());
+    server.shutdown().await;
+    Ok(())
+}
+
+async fn check_loot_replacement(case: LootCase) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::block::blocks::redstone::{
+        abstract_redstone_gate::RedstoneGateBlock, comparator::ComparatorBlock,
+    };
+    use crate::plugin::{EventPriority, api::events::world::loot_generate::LootGenerateEvent};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ReplaceOnLoot {
+        case: LootCase,
+        concurrent: bool,
+        pos: BlockPos,
+        physics: AtomicUsize,
+        rolls: AtomicUsize,
+        replacement: Arc<dyn crate::block::entities::BlockEntity>,
+    }
+
+    impl EventRwHandler<LootGenerateEvent> for ReplaceOnLoot {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut LootGenerateEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let world =
+                    server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+                if self.rolls.fetch_add(1, Ordering::Relaxed) != 0 {
+                    return;
+                }
+                assert_eq!(
+                    self.physics.load(Ordering::Relaxed),
+                    usize::from(!self.case.template())
+                );
+                let old = world.get_live_block_entity(&self.pos).unwrap();
+                assert!(old.has_loot_table());
+                event.cancelled = true;
+                replace_during_loot(self.concurrent, || {
+                    if self.replacement.get_position() == self.pos {
+                        assert!(world.replace_block_entity(&old, self.replacement.clone()));
+                    } else {
+                        replace_other_half(&world, &self.replacement);
+                    }
+                });
+            })
+        }
+    }
+
+    impl EventRwHandler<BlockPhysicsEvent> for ReplaceOnLoot {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPhysicsEvent,
+        ) -> BoxFuture<'a, ()> {
+            if self.case.template() {
+                self.physics.fetch_add(1, Ordering::Relaxed);
+                event.cancelled = true;
+            } else if event.block_pos == self.pos.west() {
+                event.cancelled = self.physics.fetch_add(1, Ordering::Relaxed) >= 1;
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let pos = BlockPos::new(8, 64, 8);
+    let (chunk, powered_readers) = loot_readers(&world, pos, case).await?;
+    let handler = Arc::new(ReplaceOnLoot {
+        case,
+        concurrent: case.changes_other_half()
+            || matches!(case, LootCase::ConcurrentSingle | LootCase::ConcurrentPair),
+        pos,
+        physics: AtomicUsize::new(0),
+        rolls: AtomicUsize::new(0),
+        replacement: case.replacement(pos),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<LootGenerateEvent, _>(handler.clone(), EventPriority::Normal, None);
+    server
+        .plugin_manager
+        .register_blocking::<BlockPhysicsEvent, _>(handler.clone(), EventPriority::Normal, None);
+    verify_loot_flush(&world, &chunk, pos, case);
+    assert_eq!(handler.rolls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        handler.physics.load(Ordering::Relaxed),
+        case.expected_events()
+    );
+    assert!(world.comparator_updates.is_empty());
+    if let Some([west, east]) = powered_readers {
+        assert_eq!(comparator_batch(&world, &chunk), [east]);
+        assert!(!tick_comparator(&world, &east));
+        assert_eq!(ComparatorBlock.get_output_level(&world, west), 8);
+        assert_eq!(ComparatorBlock.get_output_level(&world, east), 0);
+    } else {
+        assert!(handler.replacement.has_loot_table());
+        assert!(comparator_batch(&world, &chunk).is_empty());
+    }
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_lookup_respects_cancelled_rebuild() -> Result<(), Box<dyn std::error::Error>>
+{
+    check_reentrant_chest_lookup(false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_chest_lookup_notifies_opposite_reader() -> Result<(), Box<dyn std::error::Error>> {
+    check_reentrant_chest_lookup(true).await
+}
+
+async fn check_reentrant_chest_lookup(allow_east: bool) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::block::blocks::redstone::{
+        abstract_redstone_gate::RedstoneGateBlock, comparator::ComparatorBlock,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct RebuildOnRemoval {
+        pos: BlockPos,
+        allow_east: bool,
+        events: AtomicUsize,
+    }
+
+    impl EventRwHandler<BlockPhysicsEvent> for RebuildOnRemoval {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPhysicsEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let east = self.pos.east().east();
+                if event.block_pos != self.pos.west() && event.block_pos != east {
+                    return;
+                }
+                if self.events.fetch_add(1, Ordering::Relaxed) == 0 {
+                    assert!(event.world.get_live_block_entity(&self.pos).is_none());
+                    assert!(event.world.get_block_entity(&self.pos).is_some());
+                    event.cancelled = true;
+                } else {
+                    event.cancelled = !self.allow_east || event.block_pos != east;
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let pos = BlockPos::new(8, 64, 8);
+    let (chunk, [west, east]) = powered_chest_readers(&world, pos).await?;
+    let handler = Arc::new(RebuildOnRemoval {
+        pos,
+        allow_east,
+        events: AtomicUsize::new(0),
+    });
+    server.plugin_manager.register_blocking(
+        handler.clone(),
+        crate::plugin::EventPriority::Normal,
+        None,
+    );
+    world.remove_block_entity(&pos);
+    assert!(pending_record(&chunk, pos).is_some());
+    let due = comparator_batch(&world, &chunk);
+    if allow_east {
+        assert_eq!(due, [east]);
+        assert!(!tick_comparator(&world, &east));
+    } else {
+        assert!(due.is_empty(), "unexpected comparator ticks: {due:?}");
+    }
+    assert_eq!(handler.events.load(Ordering::Relaxed), 3);
+    assert_eq!(ComparatorBlock.get_output_level(&world, west), 8);
+    assert_eq!(
+        ComparatorBlock.get_output_level(&world, east),
+        if allow_east { 0 } else { 8 }
+    );
+    server.shutdown().await;
+    Ok(())
+}
+
+struct ReplaceOtherHalf(BlockPos, std::sync::atomic::AtomicBool);
+
+impl EventRwHandler<BlockPhysicsEvent> for ReplaceOtherHalf {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut BlockPhysicsEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
+            if event.block_pos != self.0.west() {
+                return;
+            }
+            if self.1.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                event.cancelled = true;
+                return;
+            }
+            let other = self.0.east();
+            let old = event.world.get_live_block_entity(&other).unwrap();
+            let new = Arc::new(ChestBlockEntity::new(other));
+            let inventory = new.clone().get_inventory().unwrap();
+            for slot in 0..4 {
+                inventory.set_stack(slot, ItemStack::new(64, &Item::DIAMOND));
+            }
+            assert!(event.world.replace_block_entity(&old, new));
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_cancellation_survives_other_half_replacement()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::block::blocks::redstone::{
+        abstract_redstone_gate::RedstoneGateBlock, comparator::ComparatorBlock,
+    };
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let pos = BlockPos::new(8, 64, 8);
+    let (chunk, readers) = powered_chest_readers(&world, pos).await?;
+    server.plugin_manager.register_blocking(
+        Arc::new(ReplaceOtherHalf(pos, false.into())),
+        crate::plugin::EventPriority::Normal,
+        None,
+    );
+    let old = world.get_live_block_entity(&pos).unwrap();
+    let nbt = world.get_block_entity_nbt(&pos).unwrap();
+    let new = crate::block::entities::block_entity_from_nbt(&nbt).unwrap();
+    assert!(world.restore_block_entity(Some(&old), &new, &nbt));
+    assert_eq!(comparator_batch(&world, &chunk), [readers[1]]);
+    assert!(tick_comparator(&world, &readers[1]));
+    assert_eq!(ComparatorBlock.get_output_level(&world, readers[0]), 8);
+    assert_eq!(ComparatorBlock.get_output_level(&world, readers[1]), 9);
     server.shutdown().await;
     Ok(())
 }
@@ -1358,7 +3093,7 @@ async fn strict_template_refreshes_tagged_inputs_over_stone()
     let capture =
         |at| capture_structure_template_from_world(&world, at, Vector3::new(1, 1, 1), "test", &[]);
     let reader = pos.west();
-    add_chest_reader(&world, reader, HorizontalFacing::East);
+    add_comparator_reader(&world, reader, HorizontalFacing::East);
     let settings = StructurePlacementSettings {
         strict: true,
         ..Default::default()
@@ -1424,7 +3159,7 @@ async fn check_strict_inventory_replacement(
         template.palettes[0] =
             pumpkin_world::generation::structure::template::Palette::new(vec![cell]);
     }
-    add_chest_reader(&world, reader, facing);
+    add_comparator_reader(&world, reader, facing);
     let inventory = world
         .get_block_entity(&pos)
         .unwrap()
@@ -2590,7 +4325,7 @@ async fn weathering_rebuilt_copper_chest_refreshes_the_opposite_reader()
         BlockFlags::UPDATE_KNOWN_SHAPE,
     );
     world.remove_block_entity(&right);
-    add_chest_reader(&world, reader, HorizontalFacing::East);
+    add_comparator_reader(&world, reader, HorizontalFacing::East);
     let inventory = world
         .get_live_block_entity(&left)
         .unwrap()
@@ -2747,7 +4482,7 @@ async fn replaced_placement_preserves_command_block_settings()
     Ok(())
 }
 
-fn add_chest_reader(world: &Arc<super::World>, reader: BlockPos, facing: HorizontalFacing) {
+fn add_comparator_reader(world: &Arc<super::World>, reader: BlockPos, facing: HorizontalFacing) {
     let flags = BlockFlags::NOTIFY_ALL;
     world.set_block_state(&reader.down(), Block::STONE.default_state.id, flags);
     let mut props =
@@ -2807,7 +4542,7 @@ async fn paired_chest_rejects_detached_hopper_input() -> Result<(), Box<dyn std:
     let other = pos.east();
     load_test_chunk(&world, pos);
     let chest = pair_reloaded_chest(&world, pos)?;
-    add_chest_reader(&world, other.east(), HorizontalFacing::West);
+    add_comparator_reader(&world, other.east(), HorizontalFacing::West);
     world.remove_block_entity(&other);
     *chest.loot_table.lock().unwrap() = Some("minecraft:blocks/dirt".into());
     server.plugin_manager.register_blocking(
@@ -2879,7 +4614,7 @@ async fn paired_chest_updates_after_unpack() -> Result<(), Box<dyn std::error::E
     }
 
     waterlog(other);
-    add_chest_reader(&world, other.east(), HorizontalFacing::West);
+    add_comparator_reader(&world, other.east(), HorizontalFacing::West);
     assert!(menu().is_none());
     drop(server.plugin_manager.unregister_handlers("waterlog"));
     assert!(world.is_block_tick_scheduled(&other.east(), &Block::COMPARATOR));
@@ -3008,7 +4743,7 @@ async fn chest_placement_pairs_after_reload_and_refreshes_both_comparator_inputs
     let partner = load_test_chunk(&world, neighbor);
     let chest = pair_reloaded_chest(&world, position)?;
     let reader = position.west();
-    add_chest_reader(&world, reader, HorizontalFacing::East);
+    add_comparator_reader(&world, reader, HorizontalFacing::East);
     let other = world.get_live_block_entity(&neighbor).unwrap();
     let inventory = other.get_inventory().unwrap();
     inventory.set_stack(0, ItemStack::new(64, &Item::DIAMOND));
@@ -3087,7 +4822,7 @@ async fn chest_placement_pairs_after_reload_and_refreshes_both_comparator_inputs
     world.set_block_state(&neighbor, dry, BlockFlags::NOTIFY_ALL);
     check_pair();
 
-    add_chest_reader(&world, neighbor.east(), HorizontalFacing::West);
+    add_comparator_reader(&world, neighbor.east(), HorizontalFacing::West);
     let reload = Arc::new(ReloadChestOnPhysics(neighbor, false.into()));
     server.plugin_manager.register_blocking(
         reload.clone(),

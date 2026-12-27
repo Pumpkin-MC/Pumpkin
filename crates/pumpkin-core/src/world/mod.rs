@@ -309,15 +309,46 @@ enum BlockEntityWrite {
     Template(Option<NbtCompound>),
 }
 
+pub(crate) enum RebuiltInput {
+    PairedChest,
+    PendingRemoval,
+}
+
 enum BlockEntityMode<'a> {
     Existing,
     Immediate {
-        rebuilt_chest: &'a mut Option<BlockStateId>,
+        rebuilt_input: &'a mut Option<RebuiltInput>,
     },
     Activate {
         from_template: bool,
-        rebuilt_chest: &'a mut Option<BlockStateId>,
+        rebuilt_input: &'a mut Option<RebuiltInput>,
     },
+}
+
+impl BlockEntityMode<'_> {
+    fn record_rebuilt_input(
+        self,
+        state: BlockStateId,
+        update: Option<&block_update::updater::ComparatorUpdate>,
+        entity: &Arc<dyn BlockEntity>,
+    ) {
+        use pumpkin_data::block_properties::{ChestLikeProperties, ChestType};
+        let replacing_removal = update.is_some_and(|update| update.record_rebuild(entity));
+        // Both halves expose the combined inventory even when only one was rebuilt.
+        let paired = matches!(
+            block_entity_type_name(state),
+            Some("chest" | "trapped_chest")
+        ) && ChestLikeProperties::from_state_id(state).r#type != ChestType::Single;
+        if let Self::Immediate { rebuilt_input } | Self::Activate { rebuilt_input, .. } = self
+            && (paired || replacing_removal)
+        {
+            *rebuilt_input = Some(if replacing_removal {
+                RebuiltInput::PendingRemoval
+            } else {
+                RebuiltInput::PairedChest
+            });
+        }
+    }
 }
 
 pub(crate) struct BlockPlacement {
@@ -326,7 +357,7 @@ pub(crate) struct BlockPlacement {
 }
 
 struct BlockStateChange {
-    rebuilt_chest: bool,
+    rebuilt_input: bool,
     previous: BlockStateId,
     outgoing_entity: Option<Arc<dyn BlockEntity>>,
     placed_entity: Option<Arc<dyn BlockEntity>>,
@@ -337,6 +368,7 @@ enum BlockEntityRegistration<'a> {
     Add,
     Vacant,
     Replace(&'a Arc<dyn BlockEntity>),
+    Reload(&'a Arc<dyn BlockEntity>),
     Restore {
         previous: Option<&'a Arc<dyn BlockEntity>>,
         nbt: &'a NbtCompound,
@@ -355,12 +387,24 @@ impl<'a> BlockEntityRegistration<'a> {
         match self {
             Self::Add => true,
             Self::Replace(previous)
+            | Self::Reload(previous)
             | Self::Restore {
                 previous: Some(previous),
                 ..
             } => current.is_some_and(|live| Arc::ptr_eq(live, previous)),
             Self::Vacant | Self::Restore { previous: None, .. } => current.is_none(),
         }
+    }
+
+    // Reload and restore finish their own updates. Re-registering the same
+    // owner from a physics listener must not restart the cascade.
+    fn notifies_comparators(
+        self,
+        current: Option<&Arc<dyn BlockEntity>>,
+        entity: &Arc<dyn BlockEntity>,
+    ) -> bool {
+        matches!(self, Self::Add | Self::Replace(_))
+            && current.is_none_or(|old| !Arc::ptr_eq(old, entity))
     }
 
     const fn replaces_restored_owner(self) -> bool {
@@ -545,6 +589,9 @@ pub struct World {
     /// active chunks instead of scanning every loaded block entity each tick.
     pub block_entities:
         DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
+    /// Only inputs with outstanding comparator callbacks have an entry.
+    comparator_updates:
+        DashMap<BlockPos, Weak<block_update::updater::ComparatorUpdate>, FxBuildHasher>,
     /// Subset of `block_entities` where `BlockEntity::is_ticking()` is true.
     ticking_block_entities:
         DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
@@ -724,6 +771,7 @@ impl World {
             server,
             command_block_edit_lock: std::sync::Mutex::new(()),
             block_entities: DashMap::default(),
+            comparator_updates: DashMap::default(),
             ticking_block_entities: DashMap::default(),
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
@@ -5090,7 +5138,7 @@ impl World {
         let change = self
             .write_block_state_if(position, block_state_id, flags, |_| true)
             .unwrap_or(BlockStateChange {
-                rebuilt_chest: false,
+                rebuilt_input: false,
                 previous: Block::AIR.default_state.id,
                 outgoing_entity: None,
                 placed_entity: None,
@@ -5190,7 +5238,7 @@ impl World {
         }
         for &(pos, previous) in cells {
             if previous != air && self.get_block_state_id_if_loaded(&pos) == Some(air) {
-                self.update_block_neighbors(&pos, previous, air, flags, false);
+                self.update_block_neighbors(&pos, previous, air, flags, None);
             }
         }
         true
@@ -5271,7 +5319,8 @@ impl World {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
-        let mut rebuilt_chest = None;
+        let mut rebuilt_input = None;
+        let from_template = matches!(write, BlockEntityWrite::Template(_));
         // Conditions and activation must not dispatch callbacks while the POI lock is held.
         let incoming =
             PoiType::from_state_id(block_state_id.as_u16()).map(|kind| (kind, lock_poi()));
@@ -5290,7 +5339,6 @@ impl World {
                             return false;
                         }
                         let activate = !matches!(write, BlockEntityWrite::IfChanged);
-                        let from_template = matches!(write, BlockEntityWrite::Template(_));
                         if let BlockEntityWrite::Template(nbt) = write {
                             // Even an identical state may replace the inventory. Install the
                             // record before activation and before any close listener can run.
@@ -5326,7 +5374,7 @@ impl World {
                                 block_state_id,
                                 BlockEntityMode::Activate {
                                     from_template,
-                                    rebuilt_chest: &mut rebuilt_chest,
+                                    rebuilt_input: &mut rebuilt_input,
                                 },
                             );
                         }
@@ -5338,7 +5386,13 @@ impl World {
                     chunk.mark_dirty(true);
                 }
                 Some(BlockStateChange {
-                    rebuilt_chest: rebuilt_chest.is_some(),
+                    // A silent state write still owes readers the earlier removal.
+                    // Strict templates finalize their own comparator updates separately.
+                    rebuilt_input: match rebuilt_input {
+                        Some(RebuiltInput::PendingRemoval) => !from_template,
+                        Some(RebuiltInput::PairedChest) => flags.intersects(BlockFlags::NOTIFY_ALL),
+                        None => false,
+                    },
                     previous: replaced_block_state_id,
                     outgoing_entity,
                     placed_entity,
@@ -5373,8 +5427,10 @@ impl World {
     ) -> BlockStateId {
         let replaced_block_state_id = change.previous;
         if !flags.contains(BlockFlags::FORCE_STATE) && replaced_block_state_id == block_state_id {
-            if change.rebuilt_chest && flags.intersects(BlockFlags::NOTIFY_ALL) {
-                self.refresh_rebuilt_chest(position);
+            if change.rebuilt_input
+                && let Some(entity) = &change.placed_entity
+            {
+                self.refresh_rebuilt_input(entity);
             }
             return block_state_id;
         }
@@ -5410,7 +5466,7 @@ impl World {
                     replaced_block_state_id,
                     current,
                     flags,
-                    false,
+                    None,
                 );
                 self.update_block_lighting(position, replaced_block_state_id, current);
                 if flags.contains(BlockFlags::NOTIFY_NEIGHBORS) || block_moved {
@@ -5463,12 +5519,14 @@ impl World {
                 replaced_block_state_id,
                 block_state_id,
                 flags,
-                change.rebuilt_chest
-                    && (!is_new_block
-                        || should_changed_state_keep_block_entity(
-                            replaced_block_state_id,
-                            block_state_id,
-                        )),
+                change.placed_entity.as_ref().filter(|_| {
+                    change.rebuilt_input
+                        && (!is_new_block
+                            || should_changed_state_keep_block_entity(
+                                replaced_block_state_id,
+                                block_state_id,
+                            ))
+                }),
             );
         }
 
@@ -6389,7 +6447,13 @@ impl World {
             let pos = be.get_position();
             // The chunk may have unloaded since the entity was collected.
             if let Some(state_id) = self.get_block_state_id_if_loaded(&pos) {
-                self.update_neighbour_for_output_signal(&pos, state_id.to_block());
+                block_update::updater::update_comparators(
+                    self,
+                    pos,
+                    None,
+                    state_id.to_block().id,
+                    || Some(be),
+                );
             }
         }
         entities.retain(|be| be.is_dirty());
@@ -6480,7 +6544,7 @@ impl World {
         let changed = before != after;
 
         reloaded.set_world(Arc::downgrade(self));
-        if !self.replace_block_entity(existing, reloaded.clone()) {
+        if !self.replace_block_entity_before_updates(existing, reloaded.clone()) {
             return None;
         }
         if !self.is_registered_block_entity(&reloaded) {
@@ -6494,7 +6558,7 @@ impl World {
         let current_state_id = self.get_block_state_id(&pos);
         self.send_block_updated(&pos, current_state_id, current_state_id);
         if current_state_id.has_analog_output_signal() {
-            self.notify_restored_comparators(&reloaded);
+            self.notify_input_comparators(&pos, Some(&reloaded));
         }
 
         Some(changed)
@@ -6551,6 +6615,12 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(block_pos)
             .cloned()
+    }
+
+    fn registered_world(&self) -> Option<Arc<Self>> {
+        self.weak_self()?
+            .upgrade()
+            .filter(|world| std::ptr::eq(self, world.as_ref()))
     }
 
     fn weak_self(&self) -> Option<Weak<Self>> {
@@ -6620,22 +6690,20 @@ impl World {
         &self,
         block_pos: &BlockPos,
     ) -> BlockEntityLookup {
-        let mut rebuilt_chest = None;
+        let mut rebuilt_input = None;
         let result = self.lookup_block_entity(
             block_pos,
             BlockEntityMode::Immediate {
-                rebuilt_chest: &mut rebuilt_chest,
+                rebuilt_input: &mut rebuilt_input,
             },
         );
-        // A loaded half need not be ticking, so invalidate the pair after releasing the chunk locks.
-        if let Some(state) = rebuilt_chest
-            && self.connected_chest(block_pos, state).is_some()
+        // Dispatch only after releasing the chunk locks.
+        if rebuilt_input.is_some()
+            && let BlockEntityLookup::Loaded(Some(entity)) = &result
         {
-            self.refresh_input_comparators(block_pos);
-            // Reading a comparator can unpack loot and dispatch synchronous plugin callbacks.
-            if let BlockEntityLookup::Loaded(Some(entity)) = &result
-                && !self.is_registered_block_entity(entity)
-            {
+            self.refresh_rebuilt_input(entity);
+            // Physics or loot callbacks can replace the rebuilt entity before lookup returns.
+            if !self.is_registered_block_entity(entity) {
                 return BlockEntityLookup::Loaded(
                     self.get_existing_block_entity(block_pos).filter(|current| {
                         current.resource_location() == entity.resource_location()
@@ -6650,12 +6718,12 @@ impl World {
     pub(crate) fn chest_for_menu(
         &self,
         pos: &BlockPos,
-        rebuilt: &mut Option<BlockStateId>,
+        rebuilt: &mut Option<RebuiltInput>,
     ) -> Option<Arc<dyn BlockEntity>> {
         match self.lookup_block_entity(
             pos,
             BlockEntityMode::Immediate {
-                rebuilt_chest: rebuilt,
+                rebuilt_input: rebuilt,
             },
         ) {
             BlockEntityLookup::Loaded(entity) => entity,
@@ -6743,6 +6811,13 @@ impl World {
             .pending_block_entities
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A removal can finish as soon as the new owner becomes visible. Capture
+        // its notification before taking the live map lock or installing the owner.
+        let update = if create_if_missing && block_state.has_analog_output_signal() {
+            self.pending_comparator_update(block_pos)
+        } else {
+            None
+        };
         let mut entries = self.block_entities.entry(chunk_pos);
         if let Entry::Occupied(entries) = &mut entries
             && let Some(entity) = entries.get().get(block_pos)
@@ -6794,12 +6869,7 @@ impl World {
                         block_state,
                         *block_pos,
                     )?;
-                    if let BlockEntityMode::Immediate { rebuilt_chest }
-                    | BlockEntityMode::Activate { rebuilt_chest, .. } = mode
-                        && matches!(expected_name, "chest" | "trapped_chest")
-                    {
-                        *rebuilt_chest = Some(block_state);
-                    }
+                    mode.record_rebuilt_input(block_state, update.as_deref(), &entity);
                     pending.insert(*block_pos, block_entity_nbt(entity.as_ref()));
                     chunk.mark_dirty(true);
                     entity
@@ -6972,6 +7042,15 @@ impl World {
         self.register_block_entity(entity, BlockEntityRegistration::Replace(previous))
     }
 
+    /// The caller finishes applying components or NBT before notifying comparators.
+    pub(crate) fn replace_block_entity_before_updates(
+        &self,
+        previous: &Arc<dyn BlockEntity>,
+        entity: Arc<dyn BlockEntity>,
+    ) -> bool {
+        self.register_block_entity(entity, BlockEntityRegistration::Reload(previous))
+    }
+
     /// Restores an entity reconstructed from `nbt` while the position has the expected owner.
     /// Installs the raw pending record before updating clients and comparators.
     /// Returns `false` if the position is unavailable, the block is incompatible, or the owner differs before installation.
@@ -6991,23 +7070,45 @@ impl World {
         {
             return false;
         }
-        self.notify_restored_comparators(entity);
+        self.notify_input_comparators(&position, Some(entity));
         true
     }
 
-    fn notify_restored_comparators(self: &Arc<Self>, entity: &Arc<dyn BlockEntity>) {
-        let position = entity.get_position();
-        if self.is_registered_block_entity(entity) {
-            let state = self.get_block_state_id(&position);
-            self.for_each_input_comparator(&position, state, |target| {
-                block_update::updater::update_restored_comparator(
-                    self,
-                    target,
-                    state.to_block(),
-                    entity,
-                );
-            });
+    pub(crate) fn notify_input_comparators(
+        &self,
+        position: &BlockPos,
+        owner: Option<&Arc<dyn BlockEntity>>,
+    ) {
+        let Some(state) = self.get_block_state_id_if_loaded(position) else {
+            return;
+        };
+        if !state.has_analog_output_signal() {
+            return;
         }
+        // This notification covers inventory changes made before installation.
+        // Consume only the signal flag, before a listener can dirty the inventory again.
+        if let Some(entity) = owner {
+            if !self.is_registered_block_entity(entity) {
+                return;
+            }
+            entity.clear_comparator_dirty();
+        }
+        let Some(world) = self.registered_world() else {
+            // Standalone worlds have no server or plugin dispatcher.
+            if self.server.upgrade().is_none()
+                && self.matches_block_entity_owner(position, state, owner)
+            {
+                self.refresh_input_comparators(position);
+            }
+            return;
+        };
+        block_update::updater::update_comparators(
+            &world,
+            *position,
+            self.connected_chest(position, state),
+            state.to_block().id,
+            || owner,
+        );
     }
 
     fn register_block_entity(
@@ -7032,6 +7133,7 @@ impl World {
             .cloned()
             .unwrap_or_else(|| block_entity_nbt(entity.as_ref()));
         let registered_entity = entity.clone();
+        let mut notify_comparators = false;
         let installed = self
             .level
             .read_chunk_sync(&chunk_pos, |chunk| {
@@ -7082,6 +7184,7 @@ impl World {
                             }
                             pending.insert(position, nbt);
                         }
+                        notify_comparators = registration.notifies_comparators(current, &entity);
                         let mut live = entries.or_default();
                         live.insert(position, entity);
                         self.track_ticking_block_entity(
@@ -7108,6 +7211,9 @@ impl World {
                 self.close_container_screens_at(&position);
             }
             self.broadcast_block_entity(&registered_entity);
+            if notify_comparators {
+                self.notify_input_comparators(&position, Some(&registered_entity));
+            }
         }
         installed
     }
@@ -7128,10 +7234,15 @@ impl World {
         });
     }
 
-    fn detach_block_entity(
+    fn detach_block_entity(&self, chunk: &ChunkData, position: &BlockPos) {
+        self.detach_block_entity_with(chunk, position, || {});
+    }
+
+    fn detach_block_entity_with(
         &self,
         chunk: &ChunkData,
         position: &BlockPos,
+        register_removal: impl FnOnce(),
     ) -> (Option<Arc<dyn BlockEntity>>, bool) {
         let chunk_pos = position.chunk_position();
         let mut pending = chunk
@@ -7149,6 +7260,11 @@ impl World {
             chunk.mark_dirty(true);
         }
         drop(entities);
+        // Reconstruction takes the pending lock before installing a new owner.
+        // Register here, but defer reader discovery and physics until after unlock.
+        if removed_live.is_some() || removed_pending {
+            register_removal();
+        }
         self.moving_blocks.untrack(position);
         drop(pending);
         self.block_entities
@@ -7156,15 +7272,41 @@ impl World {
         (removed_live, removed_pending)
     }
 
-    fn refresh_rebuilt_chest(&self, position: &BlockPos) {
-        if let Some(state) = self.get_block_state_id_if_loaded(position)
-            && self.connected_chest(position, state).is_some()
-        {
-            self.refresh_input_comparators(position);
-        }
+    pub(crate) fn refresh_rebuilt_input(&self, entity: &Arc<dyn BlockEntity>) {
+        self.notify_input_comparators(&entity.get_position(), Some(entity));
     }
 
-    pub(crate) fn refresh_input_comparators(&self, position: &BlockPos) {
+    fn refresh_template_comparators(&self, entities: impl Iterator<Item = Arc<dyn BlockEntity>>) {
+        let Some(world) = self.registered_world() else {
+            if self.server.upgrade().is_none() {
+                for entity in entities {
+                    self.refresh_input_comparators(&entity.get_position());
+                }
+            }
+            return;
+        };
+        // Strict placement skips neighbor physics. Capture all readers before the first
+        // loot callback so a replacement can invalidate the rest of the template batch.
+        let mut readers = Vec::new();
+        for entity in entities {
+            let pos = entity.get_position();
+            if let Some(state) = self.get_block_state_id_if_loaded(&pos)
+                && state.has_analog_output_signal()
+            {
+                block_update::updater::collect_comparator_readers(
+                    &world,
+                    pos,
+                    self.connected_chest(&pos, state),
+                    state.to_block().id,
+                    || Some(&entity),
+                    &mut readers,
+                );
+            }
+        }
+        block_update::updater::refresh_template_readers(&world, readers);
+    }
+
+    fn refresh_input_comparators(&self, position: &BlockPos) {
         if let Some(input) = self.get_block_state_id_if_loaded(position)
             && input.has_analog_output_signal()
         {
@@ -7185,11 +7327,37 @@ impl World {
     }
 
     pub fn remove_block_entity(&self, position: &BlockPos) {
+        use block_update::updater::{ComparatorOwner, ComparatorUpdate};
         let chunk_pos = position.chunk_position();
+        let input = self
+            .get_block_state_id_if_loaded(position)
+            .filter(|state| state.has_analog_output_signal())
+            .and_then(|state| {
+                Some((
+                    self.registered_world()?,
+                    state.to_block().id,
+                    self.connected_chest(position, state),
+                ))
+            });
+        let mut notifications = Vec::new();
         let (live, pending) = self
             .level
             .read_chunk_sync(&chunk_pos, |chunk| {
-                self.detach_block_entity(chunk, position)
+                self.detach_block_entity_with(chunk, position, || {
+                    if let Some((world, block, other)) = &input {
+                        for read_from in std::iter::once(*position).chain(*other) {
+                            if let Some(update) = ComparatorUpdate::begin(
+                                world,
+                                *position,
+                                read_from,
+                                *block,
+                                ComparatorOwner::Removed,
+                            ) {
+                                notifications.push(update);
+                            }
+                        }
+                    }
+                })
             })
             .unwrap_or_else(|| {
                 let mut removed = None;
@@ -7204,11 +7372,16 @@ impl World {
                 self.moving_blocks.untrack(position);
                 (removed, false)
             });
-        if live.is_some() || pending {
-            self.refresh_input_comparators(position);
+        if live.is_none() && !pending {
+            return;
         }
         if let Some(entity) = live {
             entity.set_removed(self);
+        }
+        if input.is_some() {
+            ComparatorUpdate::dispatch_removal(&notifications);
+        } else {
+            self.notify_input_comparators(position, None);
         }
     }
 
@@ -7291,14 +7464,14 @@ impl World {
                 if !is_valid_position(pos) {
                     continue;
                 }
-                let mut rebuilt_chest = None;
+                let mut rebuilt_input = None;
                 let previous = self.get_live_block_entity(&pos);
                 let current = self.get_block_entity_in_chunk(
                     chunk,
                     &pos,
                     BlockEntityMode::Activate {
                         from_template: false,
-                        rebuilt_chest: &mut rebuilt_chest,
+                        rebuilt_input: &mut rebuilt_input,
                     },
                 );
                 if let Some(old) = previous {
@@ -7308,7 +7481,7 @@ impl World {
                     detached.push((pos, old));
                 }
                 if let Some(entity) = current {
-                    migrated.push((entity, rebuilt_chest.is_some()));
+                    migrated.push((entity, rebuilt_input.is_some()));
                 }
             }
             if checked_legacy {
@@ -7323,9 +7496,9 @@ impl World {
             self.close_container_screens_at(&pos);
         }
         // Promotion preserves the persisted record and its custom data.
-        for (entity, rebuilt_chest) in migrated {
-            if rebuilt_chest && self.is_registered_block_entity(&entity) {
-                self.refresh_rebuilt_chest(&entity.get_position());
+        for (entity, rebuilt_input) in migrated {
+            if rebuilt_input {
+                self.refresh_rebuilt_input(&entity);
             }
             self.broadcast_block_entity(&entity);
         }

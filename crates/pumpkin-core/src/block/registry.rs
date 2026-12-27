@@ -1313,6 +1313,131 @@ mod tests {
     use pumpkin_data::tag::{self, Taggable};
     use pumpkin_data::{Block, BlockId};
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decorated_pot_placement_respects_comparator_cancellation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        check_pot_notification(true).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decorated_pot_reload_respects_comparator_cancellation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        check_pot_notification(false).await
+    }
+
+    use crate::plugin::{
+        BoxFuture, EventRwHandler, api::events::block::block_physics::BlockPhysicsEvent,
+    };
+    use crate::server::Server;
+    use pumpkin_util::math::position::BlockPos;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct CancelFirstPotUpdate(BlockPos, AtomicUsize);
+
+    impl EventRwHandler<BlockPhysicsEvent> for CancelFirstPotUpdate {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPhysicsEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                // Ignore placement physics before the pot receives its item.
+                if event.block_pos == self.0.east()
+                    && event
+                        .world
+                        .get_live_block_entity(&self.0)
+                        .and_then(crate::block::entities::BlockEntity::get_inventory)
+                        .is_some_and(|inventory| inventory.get_stack(0).item_count == 32)
+                {
+                    event.cancelled = self.1.fetch_add(1, Ordering::Relaxed) == 0;
+                }
+            })
+        }
+    }
+
+    async fn check_pot_notification(place: bool) -> Result<(), Box<dyn std::error::Error>> {
+        use super::BlockRegistry;
+        use crate::plugin::EventPriority;
+        use pumpkin_data::{
+            block_properties::{ComparatorLikeProperties, HorizontalFacing},
+            data_component_impl::{BlockEntityDataImpl, ContainerImpl},
+            dimension::Dimension,
+            item::Item,
+            item_stack::ItemStack,
+        };
+        use pumpkin_nbt::compound::NbtCompound;
+        use pumpkin_util::math::position::BlockPos;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        let chunk = ChunkData::empty_sync(0, 0);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), chunk.clone());
+        let entities = world.level.get_entity_chunk(pos.chunk_position()).await;
+        world.activate_entity_chunk(&entities);
+        let reader = pos.east();
+        let flags = BlockFlags::NOTIFY_ALL;
+        world.set_block_state(&reader.down(), Block::STONE.default_state.id, flags);
+        let mut props = ComparatorLikeProperties::default(&Block::COMPARATOR);
+        props.facing = HorizontalFacing::West;
+        world.set_block_state(&reader, props.to_state_id(&Block::COMPARATOR), flags);
+        let state = Block::DECORATED_POT.default_state.id;
+        if !place {
+            world.set_block_state(&pos, state, flags);
+        }
+        assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+        let handler = Arc::new(CancelFirstPotUpdate(pos, AtomicUsize::new(0)));
+        server
+            .plugin_manager
+            .register_blocking(handler.clone(), EventPriority::Normal, None);
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("id", "minecraft:decorated_pot".to_owned());
+        let contents = ItemStack::new(32, &Item::DIAMOND);
+        if place {
+            let mut item = ItemStack::new(1, &Item::DECORATED_POT);
+            item.set_data_component(BlockEntityDataImpl { nbt });
+            item.set_data_component(ContainerImpl {
+                items: vec![(0, contents)],
+            });
+            assert!(BlockRegistry::place_block_with_item_data(
+                &world,
+                &pos,
+                state,
+                Block::AIR.default_state.id,
+                Some(&item),
+                false
+            ));
+        } else {
+            nbt.put_compound("item", contents.to_nbt().unwrap());
+            assert_eq!(world.load_block_entity_nbt(pos, &nbt), Some(true));
+        }
+        assert_eq!(handler.1.load(Ordering::Relaxed), 1);
+        assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+        assert!(
+            chunk
+                .pending_block_entities
+                .lock()
+                .unwrap()
+                .get(&pos)
+                .and_then(|tag| tag.get_compound("item"))
+                .is_some()
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
     fn barrel_item() -> pumpkin_data::item_stack::ItemStack {
         use pumpkin_data::{
             data_component_impl::{BlockEntityDataImpl, CustomNameImpl},

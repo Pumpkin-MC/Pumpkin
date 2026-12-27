@@ -90,14 +90,13 @@ impl<'a> WorldBlockPlacer<'a> {
     pub fn finalize(&self) {
         // StructureTemplate calls setChanged for tagged cells after placement.
         // A callback or a later cell may already have replaced this entity.
-        for update in &self.comparator_updates {
-            let Some(entity) = update.upgrade() else {
-                continue;
-            };
-            if !self.world.is_registered_block_entity(&entity) {
-                continue;
-            }
-            self.world.refresh_input_comparators(&entity.get_position());
+        if !self.comparator_updates.is_empty() {
+            self.world.refresh_template_comparators(
+                self.comparator_updates
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .filter(|entity| self.world.is_registered_block_entity(entity)),
+            );
         }
         if let Some(world) = self.world.weak_self().and_then(|weak| weak.upgrade()) {
             for (nbt, finalize) in &self.structure_entity_nbts {

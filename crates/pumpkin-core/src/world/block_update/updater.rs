@@ -27,10 +27,181 @@ const MAX_CHAINED_UPDATES: usize = 1_000_000;
 /// Vanilla `Block.UPDATE_LIMIT`: how deep shape updates may cause further shape updates.
 pub const UPDATE_LIMIT: u16 = 512;
 
+// Only an actual removal needs a fresh notification if lookup rebuilds the entity.
+pub(in crate::world) enum ComparatorOwner {
+    Present(Arc<dyn BlockEntity>),
+    Vacant(std::sync::OnceLock<Arc<dyn BlockEntity>>),
+    Removed,
+}
+
+impl ComparatorOwner {
+    fn observed(owner: Option<&Arc<dyn BlockEntity>>) -> Self {
+        owner
+            .cloned()
+            .map_or_else(|| Self::Vacant(std::sync::OnceLock::new()), Self::Present)
+    }
+
+    fn entity(&self) -> Option<&Arc<dyn BlockEntity>> {
+        match self {
+            Self::Present(entity) => Some(entity),
+            Self::Vacant(rebuilt) => rebuilt.get(),
+            Self::Removed => None,
+        }
+    }
+}
+
+/// Readers share one notification. A second removal can leave the same input
+/// vacant again while the first removal's physics event is still running.
+pub(in crate::world) struct ComparatorUpdate {
+    world: Arc<World>,
+    input: BlockPos,
+    read_from: BlockPos,
+    block: BlockId,
+    owner: ComparatorOwner,
+}
+
+impl ComparatorUpdate {
+    /// A default lookup fills a passive vacancy without invalidating the
+    /// allowed event. An actual removal needs its own rebuild notification.
+    pub(in crate::world) fn record_rebuild(&self, entity: &Arc<dyn BlockEntity>) -> bool {
+        match &self.owner {
+            ComparatorOwner::Removed => true,
+            ComparatorOwner::Vacant(rebuilt) => {
+                let _ = rebuilt.set(entity.clone());
+                false
+            }
+            ComparatorOwner::Present(_) => false,
+        }
+    }
+
+    fn matches_owner(
+        world: &World,
+        input: &BlockPos,
+        owner: Option<&Arc<dyn BlockEntity>>,
+    ) -> bool {
+        match (world.get_live_block_entity(input), owner) {
+            (Some(current), Some(expected)) => Arc::ptr_eq(&current, expected),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    pub(in crate::world) fn begin(
+        world: &Arc<World>,
+        input: BlockPos,
+        read_from: BlockPos,
+        block: BlockId,
+        owner: ComparatorOwner,
+    ) -> Option<Arc<Self>> {
+        let entry = world.comparator_updates.entry(read_from);
+        if !Self::matches_owner(world, &input, owner.entity()) {
+            return None;
+        }
+        let update = Arc::new(Self {
+            world: world.clone(),
+            input,
+            read_from,
+            block,
+            owner,
+        });
+        entry.insert(Arc::downgrade(&update));
+        Some(update)
+    }
+
+    /// Share the input's current identity without superseding other readers.
+    /// A neighbor update may be the first reader, with no pending notification.
+    fn observe(
+        world: &Arc<World>,
+        input: BlockPos,
+        owner: Option<&Arc<dyn BlockEntity>>,
+        block: BlockId,
+    ) -> Arc<Self> {
+        let mut current = world.comparator_updates.entry(input).or_default();
+        if let Some(update) = current.upgrade() {
+            return update;
+        }
+        let update = Arc::new(Self {
+            world: world.clone(),
+            input,
+            read_from: input,
+            block,
+            owner: ComparatorOwner::observed(owner),
+        });
+        *current = Arc::downgrade(&update);
+        update
+    }
+
+    fn is_latest(&self) -> bool {
+        self.world
+            .comparator_updates
+            .get(&self.read_from)
+            .is_some_and(|current| std::ptr::eq(current.as_ptr(), self))
+    }
+
+    pub(in crate::world) fn dispatch_removal(notifications: &[Arc<Self>]) {
+        let Some(first) = notifications.first() else {
+            return;
+        };
+        let mut updates = Vec::new();
+        for update in notifications {
+            first
+                .world
+                .for_each_comparator(&update.read_from, |target| {
+                    if let Some(reader) = ComparatorReader::capture(*target, update.clone()) {
+                        updates.push(UpdateKind::Comparator(reader));
+                    }
+                });
+        }
+        if !updates.is_empty() {
+            submit(&first.world, updates.into_iter());
+        }
+    }
+
+    fn owner_is_current(&self) -> bool {
+        // Reconstruction binds the vacancy before publishing the live entity.
+        // Read in the opposite order so a newly visible owner always has a binding.
+        let current = self.world.get_live_block_entity(&self.input);
+        #[cfg(test)]
+        crate::world::tests::rebuild_at(
+            &self.world,
+            self.input,
+            crate::world::tests::RebuildPoint::Validation,
+        );
+        let Some(entity) = current else {
+            return !matches!(self.owner, ComparatorOwner::Present(_));
+        };
+        self.owner
+            .entity()
+            .is_some_and(|expected| Arc::ptr_eq(&entity, expected))
+    }
+
+    pub(super) fn is_current(&self, target: &BlockPos) -> bool {
+        self.world
+            .get_block_state_id_if_loaded(&self.input)
+            .is_some_and(|state| state.to_block().id == self.block)
+            && self.owner_is_current()
+            && self
+                .world
+                .get_block_state_id_if_loaded(target)
+                .is_some_and(|state| state.to_block() == &Block::COMPARATOR)
+            && self.is_latest()
+    }
+}
+
+impl Drop for ComparatorUpdate {
+    fn drop(&mut self) {
+        self.world
+            .comparator_updates
+            .remove_if(&self.read_from, |_, current| {
+                std::ptr::eq(current.as_ptr(), self)
+            });
+    }
+}
+
 /// Positions derived from a direction aren't stored, to keep the queue small.
 #[derive(Clone)]
 enum UpdateKind {
-    RestoredComparator(Box<(BlockPos, BlockId, Arc<dyn BlockEntity>)>),
+    Comparator(Arc<ComparatorReader>),
     Neighbor {
         source_position: BlockPos,
         /// Direction from the source to the updated block; `None` updates the source itself.
@@ -51,7 +222,7 @@ enum UpdateKind {
 impl UpdateKind {
     fn position(&self) -> BlockPos {
         match *self {
-            Self::RestoredComparator(ref update) => update.0,
+            Self::Comparator(ref reader) => reader.target,
             Self::Neighbor {
                 source_position,
                 direction,
@@ -85,10 +256,82 @@ struct QueuedUpdate {
 // Two entries per cache line.
 const _: () = assert!(size_of::<QueuedUpdate>() <= 32);
 
+struct ChestRead {
+    reader: Option<Arc<dyn BlockEntity>>,
+    identity: Arc<ComparatorUpdate>,
+    first: Arc<dyn BlockEntity>,
+    other_pos: Option<BlockPos>,
+    second: Option<Arc<dyn BlockEntity>>,
+}
+
+impl ChestRead {
+    fn is_current(&self, world: &World) -> bool {
+        let pos = self.first.get_position();
+        if self
+            .reader
+            .as_ref()
+            .is_some_and(|reader| !world.is_registered_block_entity(reader))
+            || !self.identity.is_latest()
+            || !world.is_registered_block_entity(&self.first)
+            || world
+                .get_block_state_id_if_loaded(&pos)
+                .and_then(|state| world.connected_chest(&pos, state))
+                != self.other_pos
+        {
+            return false;
+        }
+        // A connected half without an entity can be filled during the first roll.
+        self.other_pos.is_none_or(|other| {
+            ComparatorUpdate::matches_owner(world, &other, self.second.as_ref())
+        })
+    }
+}
+
+struct ActiveComparator {
+    target: BlockPos,
+    state: BlockStateId,
+    world: Arc<World>,
+    update: Option<Arc<ComparatorUpdate>>,
+    input: Option<BlockPos>,
+    chest: Option<ChestRead>,
+    superseded: bool,
+}
+
+impl ActiveComparator {
+    fn current_state(&self) -> Option<BlockStateId> {
+        use crate::block::blocks::redstone::comparator::ComparatorBlock;
+        use pumpkin_data::block_properties::ComparatorLikeProperties;
+        if self.superseded
+            || self
+                .update
+                .as_ref()
+                .is_some_and(|update| !update.is_current(&self.target))
+            || self.chest.as_ref().is_some_and(|chest| {
+                !chest.is_current(&self.world)
+                    || ComparatorBlock::analog_input(&self.world, self.target, self.state)
+                        != Some(chest.first.get_position())
+            })
+        {
+            return None;
+        }
+        let current = self.world.get_block_state_id_if_loaded(&self.target)?;
+        if current == self.state {
+            return Some(current);
+        }
+        // Facing selects the input. Mode and powered state can change during the read.
+        if current.to_block() != &Block::COMPARATOR {
+            return None;
+        }
+        let facing = ComparatorLikeProperties::from_state_id(self.state).facing;
+        (ComparatorLikeProperties::from_state_id(current).facing == facing).then_some(current)
+    }
+}
+
 struct UpdateStack<W> {
     worlds: Vec<W>,
     remaining: Vec<QueuedUpdate>,
     staged: Vec<QueuedUpdate>,
+    active_comparator: Option<ActiveComparator>,
     submitted: usize,
     limit: usize,
     gave_up: bool,
@@ -101,6 +344,7 @@ impl<W: Clone + SameWorld> UpdateStack<W> {
             worlds: Vec::new(),
             remaining: Vec::new(),
             staged: Vec::new(),
+            active_comparator: None,
             submitted: 0,
             limit,
             gave_up: false,
@@ -141,6 +385,16 @@ impl<W: Clone + SameWorld> UpdateStack<W> {
                 }
                 return;
             }
+            // A side neighbor can trigger a read of a different inventory. Only
+            // a new notification for that input and reader supersedes the read.
+            if let UpdateKind::Comparator(reader) = &kind
+                && let Some(active) = &mut self.active_comparator
+                && active.target == reader.target
+                && active.input == Some(reader.update.read_from)
+                && Arc::ptr_eq(&active.world, &reader.update.world)
+            {
+                active.superseded = true;
+            }
             self.submitted += 1;
             self.staged.push(QueuedUpdate { world, kind });
         }
@@ -179,6 +433,16 @@ struct PhysicsListeners {
     /// The map `listening` was read from; held so its address can't be reused.
     seen: Option<Arc<HandlerMap>>,
     listening: bool,
+}
+
+// A direct comparator tick can start a neighbor cascade inside its loot callback.
+// Restore the outer calculation even if that cascade unwinds.
+struct ReaderGuard(Option<ActiveComparator>);
+
+impl Drop for ReaderGuard {
+    fn drop(&mut self) {
+        PENDING_UPDATES.with_borrow_mut(|stack| stack.active_comparator = self.0.take());
+    }
 }
 
 struct CascadeGuard;
@@ -245,20 +509,162 @@ pub(super) fn update_neighbors_at(
     );
 }
 
-pub(in crate::world) fn update_restored_comparator(
+fn with_observed_owner(
     world: &Arc<World>,
-    position: &BlockPos,
-    source_block: &Block,
-    owner: &Arc<dyn BlockEntity>,
-) {
-    submit(
+    input: BlockPos,
+    owner: Option<&Arc<dyn BlockEntity>>,
+    register: impl FnOnce(Option<&Arc<dyn BlockEntity>>) -> Option<Arc<ComparatorUpdate>>,
+) -> Option<Arc<ComparatorUpdate>> {
+    if owner.is_some() {
+        return register(owner);
+    }
+    #[cfg(test)]
+    crate::world::tests::rebuild_at(
         world,
-        std::iter::once(UpdateKind::RestoredComparator(Box::new((
-            *position,
-            source_block.id,
-            owner.clone(),
-        )))),
+        input,
+        crate::world::tests::RebuildPoint::Registration,
     );
+
+    // Default reconstruction takes the pending-record lock before looking for
+    // readers. Recheck a vacancy and register under that same lock so either
+    // we see the rebuilt entity or reconstruction sees our notification.
+    world
+        .level
+        .read_chunk_sync(&input.chunk_position(), |chunk| {
+            let _pending = chunk
+                .pending_block_entities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            register(world.get_live_block_entity(&input).as_ref())
+        })
+        .flatten()
+}
+
+/// Register both halves before dispatch. A callback on either half can
+/// supersede the entire pair, including readers that have not run yet.
+pub(in crate::world) fn collect_comparator_readers<'a>(
+    world: &Arc<World>,
+    input: BlockPos,
+    other: Option<BlockPos>,
+    block: BlockId,
+    owner: impl Fn() -> Option<&'a Arc<dyn BlockEntity>>,
+    readers: &mut Vec<(BlockPos, Arc<ComparatorUpdate>)>,
+) {
+    for read_from in std::iter::once(input).chain(other) {
+        let batch = std::cell::OnceCell::new();
+        world.for_each_comparator(&read_from, |target| {
+            if let Some(update) = batch.get_or_init(|| {
+                with_observed_owner(world, input, owner(), |current| {
+                    ComparatorUpdate::begin(
+                        world,
+                        input,
+                        read_from,
+                        block,
+                        ComparatorOwner::observed(current),
+                    )
+                })
+            }) {
+                readers.push((*target, update.clone()));
+            }
+        });
+    }
+}
+
+/// A side block can trigger a read of a different inventory. Capture it
+/// before physics or a sibling's loot callback can replace it.
+pub(super) struct AnalogInput {
+    position: Option<BlockPos>,
+    identity: Option<Arc<ComparatorUpdate>>,
+}
+
+impl AnalogInput {
+    pub(super) fn capture(world: &Arc<World>, target: BlockPos, state: BlockStateId) -> Self {
+        use crate::block::blocks::redstone::comparator::ComparatorBlock;
+        let position = ComparatorBlock::analog_input(world, target, state);
+        let identity = position.and_then(|pos| {
+            let block = world.get_block_state_id_if_loaded(&pos)?.to_block().id;
+            // Loading a saved inventory during physics must not look like a replacement.
+            let owner = world.get_existing_block_entity(&pos);
+            with_observed_owner(world, pos, owner.as_ref(), |current| {
+                Some(ComparatorUpdate::observe(world, pos, current, block))
+            })
+        });
+        Self { position, identity }
+    }
+
+    pub(super) fn is_current(&self, world: &World, target: BlockPos, state: BlockStateId) -> bool {
+        use crate::block::blocks::redstone::comparator::ComparatorBlock;
+        self.identity
+            .as_ref()
+            .is_none_or(|current| current.is_current(&target))
+            && ComparatorBlock::analog_input(world, target, state) == self.position
+    }
+}
+
+pub(super) struct ComparatorReader {
+    target: BlockPos,
+    pub(super) update: Arc<ComparatorUpdate>,
+    pub(super) input: AnalogInput,
+}
+
+impl ComparatorReader {
+    fn capture(target: BlockPos, update: Arc<ComparatorUpdate>) -> Option<Arc<Self>> {
+        let world = &update.world;
+        let state = world.get_block_state_id_if_loaded(&target)?;
+        if state.to_block() != &Block::COMPARATOR {
+            return None;
+        }
+        let input = AnalogInput::capture(world, target, state);
+        Some(Arc::new(Self {
+            target,
+            update,
+            input,
+        }))
+    }
+
+    fn current_state(&self) -> Option<BlockStateId> {
+        let world = &self.update.world;
+        let state = world.get_block_state_id_if_loaded(&self.target)?;
+        (self.update.is_current(&self.target) && self.input.is_current(world, self.target, state))
+            .then_some(state)
+    }
+}
+
+pub(in crate::world) fn refresh_template_readers(
+    world: &Arc<World>,
+    readers: Vec<(BlockPos, Arc<ComparatorUpdate>)>,
+) {
+    let pending = readers
+        .into_iter()
+        .filter_map(|(target, update)| ComparatorReader::capture(target, update))
+        .collect::<Vec<_>>();
+    for reader in pending {
+        if let Some(state) = reader.current_state() {
+            world.with_comparator_reader(reader.target, state, Some(&reader.update), || {
+                world.refresh_comparator(&reader.target);
+            });
+        }
+    }
+}
+
+pub(in crate::world) fn update_comparators<'a>(
+    world: &Arc<World>,
+    input: BlockPos,
+    other: Option<BlockPos>,
+    block: BlockId,
+    owner: impl Fn() -> Option<&'a Arc<dyn BlockEntity>>,
+) {
+    let mut readers = Vec::new();
+    collect_comparator_readers(world, input, other, block, owner, &mut readers);
+    let updates = readers
+        .into_iter()
+        .filter_map(|(target, update)| {
+            ComparatorReader::capture(target, update).map(UpdateKind::Comparator)
+        })
+        .collect::<Vec<_>>();
+    if !updates.is_empty() {
+        submit(world, updates.into_iter());
+    }
 }
 
 pub(super) fn update_neighbor(world: &Arc<World>, position: &BlockPos, source_block: &Block) {
@@ -337,17 +743,130 @@ fn run_cascade(root: &Arc<World>) {
     }
 }
 
+impl World {
+    pub(in crate::world) fn pending_comparator_update(
+        &self,
+        position: &BlockPos,
+    ) -> Option<Arc<ComparatorUpdate>> {
+        self.comparator_updates
+            .get(position)
+            .and_then(|pending| pending.upgrade())
+            .filter(|update| update.input == *position)
+    }
+
+    pub(crate) fn read_comparator_power(
+        self: &Arc<Self>,
+        target: BlockPos,
+        state: BlockStateId,
+        read: impl FnOnce() -> u8,
+    ) -> Option<(u8, BlockStateId)> {
+        self.with_comparator_reader(target, state, None, || {
+            let power = read();
+            Some((power, self.comparator_reader_state(&target, state)?))
+        })
+    }
+
+    pub(super) fn with_comparator_reader<R>(
+        self: &Arc<Self>,
+        target: BlockPos,
+        state: BlockStateId,
+        update: Option<&Arc<ComparatorUpdate>>,
+        read: impl FnOnce() -> R,
+    ) -> R {
+        let _guard = ReaderGuard(PENDING_UPDATES.with_borrow_mut(|stack| {
+            stack.active_comparator.replace(ActiveComparator {
+                target,
+                state,
+                world: self.clone(),
+                update: update.cloned(),
+                input: None,
+                chest: None,
+                superseded: false,
+            })
+        }));
+        read()
+    }
+
+    /// A loot callback may replace either half on another thread, outside this cascade.
+    pub(crate) fn track_chest_read(
+        &self,
+        block: BlockId,
+        first: &Arc<dyn BlockEntity>,
+        other_pos: Option<BlockPos>,
+        second: Option<&Arc<dyn BlockEntity>>,
+    ) {
+        PENDING_UPDATES.with_borrow_mut(|stack| {
+            if let Some(active) = &mut stack.active_comparator
+                && active.input == Some(first.get_position())
+                && std::ptr::eq(self, active.world.as_ref())
+                && active.chest.is_none()
+            {
+                active.chest = Some(ChestRead {
+                    reader: self.get_live_block_entity(&active.target),
+                    identity: ComparatorUpdate::observe(
+                        &active.world,
+                        first.get_position(),
+                        Some(first),
+                        block,
+                    ),
+                    first: first.clone(),
+                    other_pos,
+                    second: second.cloned(),
+                });
+            }
+        });
+    }
+
+    pub(crate) fn track_comparator_input(&self, target: &BlockPos, input: BlockPos) {
+        PENDING_UPDATES.with_borrow_mut(|stack| {
+            if let Some(active) = &mut stack.active_comparator
+                && active.target == *target
+                && std::ptr::eq(self, active.world.as_ref())
+            {
+                active.input.get_or_insert(input);
+            }
+        });
+    }
+
+    /// Return the surviving reader's state after a loot callback. Reads outside
+    /// neighbor dispatch keep the state supplied by their caller.
+    pub(crate) fn comparator_reader_state(
+        &self,
+        target: &BlockPos,
+        state: BlockStateId,
+    ) -> Option<BlockStateId> {
+        PENDING_UPDATES.with_borrow(|stack| {
+            stack
+                .active_comparator
+                .as_ref()
+                .filter(|active| {
+                    active.target == *target && std::ptr::eq(self, active.world.as_ref())
+                })
+                .map_or(Some(state), ActiveComparator::current_state)
+        })
+    }
+
+    pub(crate) fn comparator_input_is_current(&self, input: &BlockPos) -> bool {
+        PENDING_UPDATES.with_borrow(|stack| {
+            stack.active_comparator.as_ref().is_none_or(|active| {
+                active.input != Some(*input)
+                    || !std::ptr::eq(self, active.world.as_ref())
+                    || active.current_state().is_some()
+            })
+        })
+    }
+}
+
 fn execute(world: &Arc<World>, kind: UpdateKind) {
     match kind {
-        UpdateKind::RestoredComparator(update) => {
-            let (position, source_block, owner) = *update;
-            if world.is_registered_block_entity(&owner) {
+        UpdateKind::Comparator(reader) => {
+            if reader.current_state().is_some() {
                 world.execute_neighbor_update(
-                    &position,
-                    &position,
-                    source_block.to_block(),
+                    &reader.target,
+                    &reader.target,
+                    reader.update.block.to_block(),
                     false,
-                    Some(&owner),
+                    Some(&reader),
                 );
             }
         }
