@@ -4,6 +4,7 @@ use pumpkin_util::math::position::BlockPos;
 /// An event that occurs when a trial spawner spawns an entity.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct TrialSpawnerSpawnEvent {
     /// Spawned entity ID.
     pub entity_id: i32,

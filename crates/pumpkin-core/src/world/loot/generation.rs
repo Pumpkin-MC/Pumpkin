@@ -897,7 +897,7 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
                         }
                         let enc =
                             candidates[self.rng.next_bounded_i32(candidates.len() as i32) as usize];
-                        let level = 1 + self.rng.next_bounded_i32(enc.max_level.max(1));
+                        let level = self.between(1, enc.max_level);
                         apply_loot_enchantment(&mut stack, enc, level, false);
                     }
                     LootFunctionKind::EnchantWithLevels { levels, options } => {

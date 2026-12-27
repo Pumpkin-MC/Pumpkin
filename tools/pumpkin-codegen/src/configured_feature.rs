@@ -830,10 +830,16 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
         "minecraft:lake" => {
             let fluid = value_to_block_state_provider(&config["fluid"]);
             let barrier = value_to_block_state_provider(&config["barrier"]);
+            let can_place = value_to_block_predicate(&config["can_place_feature"]);
+            let replace_inside = value_to_block_predicate(&config["can_replace_with_air_or_fluid"]);
+            let replace_barrier = value_to_block_predicate(&config["can_replace_with_barrier"]);
             quote! {
                 ConfiguredFeature::Lake(crate::generation::feature::features::lake::LakeFeature {
                     fluid: #fluid,
                     barrier: #barrier,
+                    can_place_feature: #can_place,
+                    can_replace_with_air_or_fluid: #replace_inside,
+                    can_replace_with_barrier: #replace_barrier,
                 })
             }
         }
@@ -1079,9 +1085,11 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
         }
         "minecraft:sequence" => {
             let features = config["features"].as_array().unwrap();
-            // Both 26.4 sculk sequences begin with a patch followed by a simple
-            // block or overlay. Other sequences still depend on unsupported features.
-            if config["features"][0]["feature"]["type"] != "minecraft:sculk_patch" {
+            // Other sequences still depend on unsupported features.
+            if !matches!(
+                config["features"][0]["feature"]["type"].as_str(),
+                Some("minecraft:sculk_patch" | "minecraft:lake")
+            ) {
                 return quote! { ConfiguredFeature::NoOp };
             }
             let children = features.iter().map(value_to_placed_feature_wrapper);
