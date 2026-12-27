@@ -10,7 +10,7 @@ if [ ! -e "$env_file" ]; then
         temp_file=$(mktemp "$stack_dir/.env.XXXXXX")
         trap 'rm -f "$temp_file"' EXIT
         password=$(openssl rand -hex 24)
-        printf 'GRAFANA_ADMIN_PASSWORD=%s\n' "$password" > "$temp_file"
+        printf 'GRAFANA_ADMIN_PASSWORD=%s\nGRAFANA_COOKIE_SECURE=false\n' "$password" > "$temp_file"
 
         # Publish the complete file without replacing a password from another launch.
         if ln "$temp_file" "$env_file" 2>/dev/null; then
