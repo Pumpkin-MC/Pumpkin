@@ -796,7 +796,7 @@ impl Mob for FoxEntity {
             if !mouth.is_empty() && self.can_eat(&mouth) {
                 if ticks > MIN_TICKS_BEFORE_EAT {
                     let world = entity.world.load();
-                    living.consume_food_and_effects(self, &mouth);
+                    living.consume_food_and_effects(self, &mouth, None);
                     let remaining =
                         LivingEntity::apply_use_remainder(&mouth, mouth.clone(), false, |extra| {
                             world.drop_stack(&entity.block_pos.load(), extra);
