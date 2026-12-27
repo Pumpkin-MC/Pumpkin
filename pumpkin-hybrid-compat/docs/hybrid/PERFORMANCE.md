@@ -493,38 +493,39 @@ Cada fila es una sola partida. La CPU se repite con un margen de alrededor de un
 
 Los 13 segundos de CPU que quedan no están explicados del todo. Una parte es deliberada: los acuíferos y las reglas de superficie siguen a vanilla donde el oficial se aparta. Otra es la integración de funciones pequeñas entre crates, que cambia sin LTO. Falta repetir la comparación con el perfil de publicación.
 
-## Memoria con Cobblemon (26-12-2026)
+## Memoria con Cobblemon (27-12-2026)
 
-Cobblemon crea objetos en cada tick que nada libera. El área permanente de su módulo se llenaba a los pocos minutos con un jugador conectado. Ahora se recorre cuando ha crecido 192 MiB, y lo que nada alcanza vuelve a usarse:
+Cobblemon crea objetos en cada tick que nada libera. El área permanente de su módulo se llenaba a los pocos minutos con un jugador conectado. Ahora se recorre cuando ha crecido 96 MiB, y lo que nada alcanza vuelve a usarse:
 
 - Las raíces son toda la memoria escribible del proceso, los registros y las pilas, sin declararlas. Una palabra que parece un objeto lo retiene. Por eso las tablas del host que no deben retener guardan sus palabras invertidas.
-- Los objetos no se mueven. Los huecos se reparten por tamaños y se prefieren los que tienen sitio de sobra.
+- Los objetos no se mueven. Los huecos se reparten por tamaños. Con el servidor listo, los objetos pequeños usan los de 256 bytes en adelante.
 - Un objeto del servidor vive mientras el módulo conserve su envoltorio, y con él lo que ese objeto guarde del módulo.
 - `PUMPKIN_AOT_POISON=1` escribe basura en lo liberado. `PUMPKIN_AOT_TRACE_PATHS` dice qué camino retiene un tipo.
 
 Partida de 20 minutos con un jugador que viaja, al terminar (perfil `perf`; tres partidas con los cambios):
 
-| | Primera versión | Ahora |
-|---|---|---|
-| Memoria del proceso en los últimos 4 minutos | 1796–1917 MiB | 1261–1660 MiB |
-| CPU | 759 s | 728–758 s |
-| Módulo bloqueado | 502 s | 465–485 s |
-| Cada limpieza, al final | 0,62–0,88 s | 0,36–0,44 s |
+| | Primera versión | 26-12 (cada 192 MiB) | Ahora (cada 96 MiB, plantillas ligeras) | Cada 32 MiB |
+|---|---|---|---|---|
+| Memoria del proceso al final | 1796–1917 MiB | 1134–1660, media 1384 MiB | 1086–1271, media 1169 MiB | 1006–1116, media 1050 MiB |
+| Recogidas durante el juego | – | unas 13 | 28 | 96 |
+| Pausa media | 0,62–0,88 s | 0,37 s | 0,42 s | 0,40 s |
+
+Se usa 96 MiB: recoger cada 32 MiB ahorra unos 120 MiB, pero para el módulo tres veces más a menudo. La memoria se mide en los últimos minutos y cada columna es una sola partida, salvo la primera.
 
 Lo que cambió:
 
 - **Raíces en paralelo.** Entre dos y cuatro hilos leen la memoria del proceso mientras el módulo está parado.
-- **Umbral al cargar.** El área se recorre cada 64 MiB hasta que el servidor está listo, y cada 192 MiB después.
+- **Umbral al cargar.** El área se recorre cada 64 MiB hasta que el servidor está listo, y cada 96 MiB después.
 - **Entidades descargadas.** Pumpkin suelta una entidad al descargar su chunk y el mod no se enteraba: sus recuerdos encadenaban Pokémon antiguos. `Entities.unloaded` la marca como descargada y borra sus recuerdos al final del tick.
 - **`ResourceKey` única.** Como en Java. Antes la tabla de objetos del servidor llegaba a 393 000 sitios al preparar las apariciones; ahora son unos 50 000.
 - **Huecos de la tabla.** Un sitio libre se marcaba igual que `Object::Inert`, y quien pedía el objeto inerte compartido podía quedarse con un sitio que después ocupaba otro objeto. Ahora tiene marca propia (`VACANT`). Con `PUMPKIN_AOT_TRACE`, leer uno escribe `STALE constant`.
-- **Plantillas de estructuras.** El parche [`template-shared-states`](experiments/template-shared-states.patch) comparte cada estado entre los bloques de una plantilla: de unos 200 a unos 146 MB.
+- **Plantillas de estructuras.** El parche [`template-shared-states`](experiments/template-shared-states.patch) comparte cada estado entre los bloques de una plantilla: de unos 200 a unos 146 MB. [`template-shared-nbt`](experiments/template-shared-nbt.patch) comparte también los datos de sus entidades de bloque entre `palettes` y `blocks`.
 - **Reservas de glibc.** Cuatro como máximo (`M_ARENA_MAX`).
 
 El objetivo es menos de 1 GB. Lo que falta:
 
-- El área llega a 804–863 MiB, con unos 400–460 en memoria y unos 160 vivos: un objeto grande necesita un hueco entero y los huecos de 128 a 512 bytes casi no se reutilizan.
-- Las plantillas guardan sus bloques dos veces (`palettes` y `blocks`).
+- El área acaba con unos 418 MiB en memoria y unos 199 vivos: los huecos de 128 bytes no se reutilizan durante el juego.
+- La pausa: la mitad es leer la memoria del proceso y la otra mitad seguir los objetos.
 - La primera compilación de Cobblemon necesita unos 4 GB. Va en un proceso aparte, que termina antes de abrir el mundo.
 
 La recolección solo existe en Linux x86-64.

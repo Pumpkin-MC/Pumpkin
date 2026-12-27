@@ -24,28 +24,24 @@ public final class PoiManager {
         BlockPos center,
         int radius,
         Occupancy occupancy) {
-        return within(pois, types, center, radius).stream().filter(wanted);
+        return getInRange(pois, types, center, radius, occupancy).map(PoiRecord::getPos).filter(wanted);
     }
 
-    /** A record is its position. */
-    @SuppressWarnings("unchecked")
     public static Stream<PoiRecord> getInRange(
         net.minecraft.world.entity.ai.village.poi.PoiManager pois,
         Predicate<Holder<PoiType>> types,
         BlockPos center,
         int radius,
         Occupancy occupancy) {
-        return ((List<PoiRecord>) (Object) within(pois, types, center, radius)).stream();
-    }
-
-    private static List<BlockPos> within(Object pois, Predicate<Holder<PoiType>> types, BlockPos center, int radius) {
-        List<BlockPos> found = new ArrayList<>();
+        List<PoiRecord> found = new ArrayList<>();
         for (Holder<PoiType> type : HostLevel.poiTypes()) {
             if (types.test(type)) {
-                found.addAll(HostLevel.pois(pois, type, states(type.value()), center, radius));
+                for (BlockPos pos : HostLevel.pois(pois, type, states(type.value()), center, radius)) {
+                    found.add(new PoiRecord(pos, type, null));
+                }
             }
         }
-        return found;
+        return found.stream();
     }
 
     private static Object[] states(PoiType type) {

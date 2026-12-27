@@ -3892,7 +3892,7 @@ const PERMANENT_ARENA: &str = "pumpkin_aot_permanent_arena";
 const ARENA_REFILL: i32 = 24;
 const PERMANENT_MARK: i32 = exceptions::ARENA_HEADER;
 const PERMANENT_STORED: i32 = exceptions::ARENA_HEADER + 16;
-const PERMANENT_HEADER: usize = 19 * 8;
+const PERMANENT_HEADER: usize = 20 * 8;
 /// The last refusal site a traced module reached.
 pub(super) const REFUSAL_SITE: &str = "pumpkin_aot_refusal_site";
 /// With `PUMPKIN_AOT_TRACE`, the first `<clinit>` that threw in a call: `SITE n * 256 +` the
@@ -4065,6 +4065,7 @@ fn array_test(
         }
         b.switch_to_block(primitive);
         if is_cast {
+            emitter.cast_failed(b, object)?;
             throw(b, status, result, CLASS_CAST);
         } else {
             let no = b.ins().iconst(types::I32, 0);
@@ -4078,6 +4079,7 @@ fn array_test(
         b.ins().brif(member, fitting, &[], wrong, &[]);
         b.switch_to_block(wrong);
         if is_cast {
+            emitter.cast_failed(b, object)?;
             throw(b, status, result, CLASS_CAST);
         } else {
             let no = b.ins().iconst(types::I32, 0);
@@ -4104,6 +4106,7 @@ fn array_test(
     b.ins().brif(fits, fitting, &[], wrong, &[]);
     b.switch_to_block(wrong);
     if is_cast {
+        emitter.cast_failed(b, object)?;
         throw(b, status, result, CLASS_CAST);
     } else {
         let no = b.ins().iconst(types::I32, 0);
@@ -4477,9 +4480,6 @@ fn static_store_barrier(
 fn throw(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind, code: i64) {
     let code = if code == exceptions::UNSUPPORTED {
         unsupported_code()
-    } else if code == CLASS_CAST && std::env::var_os("PUMPKIN_AOT_TRACE_CASTS").is_some() {
-        // Only on request: a catch of the cast sees another status.
-        traced(code)
     } else {
         code
     };
@@ -4722,6 +4722,7 @@ impl Emitter<'_> {
             let right = b.create_block();
             b.ins().brif(other, wrong, &[], right, &[]);
             b.switch_to_block(wrong);
+            self.cast_failed(&mut b, argument)?;
             throw(&mut b, status, result, CLASS_CAST);
             b.switch_to_block(right);
             values.push(b.ins().load(
@@ -5919,6 +5920,7 @@ impl Emitter<'_> {
                         if std::env::var_os("PUMPKIN_AOT_TRACE_CASTS").is_some() {
                             self.mark_refusal(&mut b, &candidate, opcode)?;
                         }
+                        self.cast_failed(&mut b, object)?;
                         throw(&mut b, status, candidate.result, CLASS_CAST);
                         b.switch_to_block(ok);
                         b.ins().jump(done, &[object.into()]);
@@ -6866,6 +6868,21 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// With `PUMPKIN_AOT_TRACE_CASTS`, a cast that fails prints what `object` is and the code
+    /// that led to it (`CAST`), with the last site marked (`mark_refusal`).
+    fn cast_failed(&mut self, b: &mut FunctionBuilder<'_>, object: Value) -> Result<()> {
+        if std::env::var_os("PUMPKIN_AOT_TRACE_CASTS").is_none() {
+            return Ok(());
+        }
+        let mut signature = self.module.make_signature();
+        signature.params.extend([AbiParam::new(types::I64); 2]);
+        let failed = self.module.declare_function("pumpkin_cast_failed", Linkage::Import, &signature)?;
+        let failed = self.module.declare_func_in_func(failed, b.func);
+        let site = b.ins().iconst(types::I64, self.refusal_sites);
+        b.ins().call(failed, &[object, site]);
+        Ok(())
+    }
+
     /// Whether the class `id` is one of `family`, as an `I8`: of a few by comparing, of more by
     /// looking its bit up, so a test costs the same for a class as for an interface thousands
     /// implement.
@@ -7658,7 +7675,7 @@ const SAVED_DATA_MODELS: [&[u8]; 3] = [
 ];
 /// The codecs of Minecraft's own types and Netty's buffer, for the mods of a version whose
 /// `StreamCodec` is a library of the group (`mixins::minecraft_codecs`).
-const CODEC_MODELS: [&[u8]; 78] = [
+const CODEC_MODELS: [&[u8]; 79] = [
     include_bytes!("jdk/codecs/BeehiveBlockEntity.class"),
     include_bytes!("jdk/codecs/EntityType.class"),
     include_bytes!("jdk/codecs/MultifaceBlock.class"),
@@ -7670,6 +7687,7 @@ const CODEC_MODELS: [&[u8]; 78] = [
     include_bytes!("jdk/codecs/StructureManager.class"),
     include_bytes!("jdk/codecs/ChunkAccess.class"),
     include_bytes!("jdk/codecs/PoiManager.class"),
+    include_bytes!("jdk/codecs/PoiRecord.class"),
     include_bytes!("jdk/codecs/HolderSet_Named.class"),
     include_bytes!("jdk/codecs/Ingredient.class"),
     include_bytes!("jdk/codecs/Inventory.class"),

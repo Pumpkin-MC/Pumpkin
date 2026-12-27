@@ -431,7 +431,7 @@ fn processed(
                 template_pos: block.pos,
                 pos: Vector3::new(at.x + position.x, at.y + position.y, at.z + position.z),
                 state,
-                nbt: block.nbt.clone(),
+                nbt: block.nbt.as_deref().cloned(),
             })
         })
         .collect();

@@ -3,7 +3,9 @@
  * decimal of one or two digits. The C library rounds printf correctly, so trying 1, 2, ...
  * significant digits with "%.*e" until strtod reads the value back finds that decimal. */
 
+#define _GNU_SOURCE /* pthread_getattr_np */
 #include <math.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -738,17 +740,16 @@ double pumpkin_fdlibm_log(double x) {
  * run being tracked (`general_heap.rs`): where its current block starts (0 when none), whether
  * all it made stays, the older objects it stored into (`roots`; a value with its low bit set
  * went to a static) and the blocks it filled; then the free holes, `hole`, the part no object
- * used yet, `stored` and the bytes taken since the last collection. The holes are in `BINS` buffers [words, count, room], by the power of
- * two in their size. */
+ * used yet, `stored`, the bytes taken since the last collection and the first bin a small object's
+ * block comes from while it has any. The holes are in `BINS` buffers [words, count, room], by the
+ * power of two in their size. */
 enum {
     NEXT, END, THROWN, REFILL, MARK, ESCAPED, STORED, ROOTS, ROOT_COUNT, ROOT_ROOM, RANGES,
-    RANGE_COUNT, RANGE_ROOM, HOLES, HOLE, FRONT, FRONT_END, SEEN, TAKEN
+    RANGE_COUNT, RANGE_ROOM, HOLES, HOLE, FRONT, FRONT_END, SEEN, TAKEN, FIRST_BIN
 };
 enum { BLOCK = 1 << 20, LARGE = 4096, SEEN_WORDS = 1024, MOST_ROOTS = 1 << 20 };
-/* The words a search looks at in each bin, the smallest hole (`LEAST_HOLE`) and the first bin a
- * small object's block comes from while it has any: the smallest that serves a few of them, so the
- * larger ones stay whole for the large objects. */
-enum { SEARCHED = 32, LEAST_HOLE = 128, BINS = 40, ROOMY = 9 };
+/* The words a search looks at in each bin and the smallest hole. */
+enum { SEARCHED = 32, LEAST_HOLE = 128, BINS = 40 };
 
 /* Room for `add` more words in the buffer [words, count, room], or null. What it leaves is
  * zeroed: a collection would take an old address there for one in use. */
@@ -828,8 +829,9 @@ static int take_hole(int64_t *a, int64_t size, int first, int64_t *start, int64_
  * block. */
 static int64_t refill(int64_t *a, int64_t size) {
     int64_t left = a[FRONT_END] - a[FRONT], at, start = 0, end = 0;
-    int found = (size <= LARGE && take_hole(a, size, ROOMY, &start, &end)) ||
-                take_hole(a, size, bin_of(size), &start, &end);
+    int bin = bin_of(size);
+    int found = (size <= LARGE && a[FIRST_BIN] > bin && take_hole(a, size, (int)a[FIRST_BIN], &start, &end)) ||
+                take_hole(a, size, bin, &start, &end);
     if (!found && a[END] == a[FRONT]) {
         int64_t more = (a[NEXT] + size - a[END] + BLOCK - 1) & -(int64_t)BLOCK;
         if (more > left) return 0;
@@ -897,6 +899,7 @@ void pumpkin_arena_reserve(int64_t *a, int64_t bytes) {
     a[REFILL] = (int64_t)(intptr_t)refill;
     a[STORED] = (int64_t)(intptr_t)stored;
     a[HOLE] = (int64_t)(intptr_t)hole;
+    a[FIRST_BIN] = bin_of(LEAST_HOLE);
 }
 
 /* `bytes`, a multiple of 8, of the arena, or 0. */
@@ -1250,6 +1253,33 @@ enum {
     STATUS_UNSUPPORTED = 11,
     STATUS_NUMBER_FORMAT = 17
 };
+
+/* A failed cast under PUMPKIN_AOT_TRACE_CASTS: the object's first words and the addresses of the
+ * module's code the stack holds, as offsets into the library, the latest call first. */
+extern __attribute__((visibility("hidden"))) char __ehdr_start, etext;
+void pumpkin_cast_failed(int64_t object, int64_t site) {
+    static int left = 2000;
+    if (left <= 0) return;
+    left--;
+    pthread_attr_t thread;
+    void *lowest;
+    size_t size;
+    if (pthread_getattr_np(pthread_self(), &thread)) return;
+    pthread_attr_getstack(&thread, &lowest, &size);
+    pthread_attr_destroy(&thread);
+    const volatile uintptr_t *top = (void *)((char *)lowest + size);
+    char text[2048];
+    int at = snprintf(text, sizeof text, "CAST SITE %lld %#llx", (long long)site, (unsigned long long)object);
+    for (int i = 0; i < 5; i++)
+        at += snprintf(text + at, sizeof text - (size_t)at, " %#llx", (unsigned long long)ptr(object)[i]);
+    at += snprintf(text + at, sizeof text - (size_t)at, " desde");
+    const volatile uintptr_t *stack = __builtin_frame_address(0);
+    uintptr_t base = (uintptr_t)&__ehdr_start, end = (uintptr_t)&etext;
+    for (int i = 0; i < 2048 && stack + i < top && at < (int)sizeof text - 24; i++)
+        if (stack[i] > base && stack[i] < end)
+            at += snprintf(text + at, sizeof text - (size_t)at, " %llx", (unsigned long long)(stack[i] - base));
+    fprintf(stderr, "%s\n", text);
+}
 
 /* The module's last refusal site (see `REFUSAL_SITE`): the runtime's own refusals store the
  * negated line of this file, so a traced run can name them too. Module data is unaligned. */

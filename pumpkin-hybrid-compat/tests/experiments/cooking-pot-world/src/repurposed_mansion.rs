@@ -328,7 +328,7 @@ impl StructurePieceBase for MansionPiece {
                     template_pos: block.pos,
                     pos: Vector3::new(self.position.x + at.x, self.position.y + at.y, self.position.z + at.z),
                     state,
-                    nbt: block.nbt.clone(),
+                    nbt: block.nbt.as_deref().cloned(),
                 })
             })
             .collect();

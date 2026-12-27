@@ -56,6 +56,11 @@ impl Drop for ModEntity {
     }
 }
 
+/// The objects of the entities the server dropped and the module does not know of yet.
+pub(super) fn leaving() -> Vec<i64> {
+    UNLOADED.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
 /// Tells the module of the entities the server dropped since the last tick.
 pub(super) fn ticked() {
     static TRACED: LazyLock<bool> = LazyLock::new(|| std::env::var_os("PUMPKIN_AOT_TRACE_ARENA").is_some());
@@ -65,15 +70,21 @@ pub(super) fn ticked() {
         let removed = live.iter().filter(|entity| entity.entity.is_removed()).count();
         eprintln!("ENTITIES {} of the module, {removed} of them removed", live.len());
     }
-    let mut gone = std::mem::take(&mut *UNLOADED.lock().unwrap_or_else(PoisonError::into_inner));
-    for word in &mut gone {
-        if of_word(*word).is_none() {
-            passing(|| helper("unloaded", OBJECT_TO_VOID, &[*word]));
+    // They stay in the list, where the collector looks, until the module was told.
+    let mut gone = leaving();
+    for &word in &gone {
+        if of_word(word).is_none() {
+            passing(|| helper("unloaded", OBJECT_TO_VOID, &[word]));
         }
-        // The collector must not take what the list leaves behind for an object in use.
-        // SAFETY: a plain word of the list; volatile so that the write is not left out.
+    }
+    let mut unloaded = UNLOADED.lock().unwrap_or_else(PoisonError::into_inner);
+    let told = gone.len();
+    // Nor must it take what the lists leave behind for an object in use.
+    for word in unloaded[..told].iter_mut().chain(&mut gone) {
+        // SAFETY: a plain word of a list; volatile so that the write is not left out.
         unsafe { std::ptr::write_volatile(word, 0) };
     }
+    unloaded.drain(..told);
 }
 
 /// Whether the engine's packets about this entity must not go.

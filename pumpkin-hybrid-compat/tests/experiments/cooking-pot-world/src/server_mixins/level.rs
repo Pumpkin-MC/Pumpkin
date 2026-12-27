@@ -744,8 +744,6 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
             },
             _ => return None,
         }),
-        // `pumpkin.codecs.PoiManager` gives a record as its position.
-        ("PoiRecord", "getPos", Some(&Object::Pos(x, y, z))) => Some(Some(add(Object::Pos(x, y, z)))),
         ("WorldgenRandom", "seedSlimeChunk", None) => {
             let seed = pumpkin_util::random::seed_slime_chunk(
                 arguments[0] as i32,

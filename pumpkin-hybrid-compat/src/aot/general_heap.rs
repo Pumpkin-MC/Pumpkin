@@ -5,6 +5,8 @@
 
 use super::general::Shape;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
 
 /// The words of the permanent arena's header, as `general_runtime.c` names them.
 pub(super) const NEXT: usize = 0;
@@ -19,6 +21,7 @@ pub(super) const FRONT: usize = 15;
 pub(super) const FRONT_END: usize = 16;
 pub(super) const SEEN: usize = 17;
 pub(super) const TAKEN: usize = 18;
+pub(super) const FIRST_BIN: usize = 19;
 pub(super) const SEEN_WORDS: usize = 1024;
 
 /// Zeroes free space of the arena; the whole pages of one of `large` bytes go back to the
@@ -306,7 +309,7 @@ pub(super) struct Weak {
     range: (usize, usize),
     filter: Vec<u64>,
     /// By inverted address, the module's words the object holds, inverted; taken once met.
-    held: HashMap<usize, Vec<i64>>,
+    held: Mutex<HashMap<usize, Vec<i64>>>,
 }
 
 impl Weak {
@@ -319,7 +322,15 @@ impl Weak {
         self.range = (self.range.0.min(!inverted), self.range.1.max(!inverted));
         let bit = !inverted / 16 % Self::BITS;
         self.filter[bit / 64] |= 1 << (bit % 64);
-        self.held.insert(inverted, held);
+        self.held.get_mut().unwrap_or_else(PoisonError::into_inner).insert(inverted, held);
+    }
+
+    /// The module's words the object of the wrapper at `at` holds, the first time.
+    fn meet(&self, at: usize) -> Vec<i64> {
+        if !self.may_have(at) {
+            return Vec::new();
+        }
+        self.held.lock().unwrap_or_else(PoisonError::into_inner).remove(&!at).unwrap_or_default()
     }
 
     fn may_have(&self, at: usize) -> bool {
@@ -329,7 +340,7 @@ impl Weak {
 
     /// Whether nothing led to the wrapper of this inverted address.
     pub fn unmet(&self, inverted: usize) -> bool {
-        self.held.contains_key(&inverted)
+        self.held.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&inverted)
     }
 }
 
@@ -337,16 +348,8 @@ pub(super) struct Live<'a> {
     pub weak: Weak,
     shapes: &'a Shapes,
     arena: (usize, usize),
-    bits: Vec<u64>,
-    left: Vec<usize>,
-    /// The last words found, with the address of the object each was in: they wait here while
-    /// the processor brings their bit and header, which are nowhere near each other.
-    coming: [(usize, usize); COMING],
-    next: usize,
-    /// The objects marked and the words read in them.
-    pub looked: (usize, usize),
-    /// What led to each object, an address of the process for the first, when asked for.
-    pub parents: Option<HashMap<usize, usize>>,
+    bits: Vec<AtomicU64>,
+    pub reached: Reached,
     /// Where this thread's stack is in use, for a collection inside a call: the module's code
     /// may hold there only an address inside an object, whose start `starts` tells.
     inside: Option<(usize, usize)>,
@@ -355,13 +358,90 @@ pub(super) struct Live<'a> {
     pub strange: usize,
 }
 
+/// What a thread reached and did not look into yet.
+#[derive(Default)]
+pub(super) struct Reached {
+    left: Vec<usize>,
+    /// The last words found, with the address of the object each was in: they wait here while
+    /// the processor brings their bit and header, which are nowhere near each other.
+    coming: Coming,
+    next: usize,
+    /// The objects marked and the words read in them.
+    pub looked: (usize, usize),
+    /// What led to each object, an address of the process for the first, when asked for.
+    pub parents: Option<HashMap<usize, usize>>,
+}
+
+struct Coming([(usize, usize); COMING]);
+
+impl Default for Coming {
+    fn default() -> Self {
+        Self([(0, 0); COMING])
+    }
+}
+
 const COMING: usize = 64;
+
+/// The objects some threads leave to those that ran out of them.
+struct Shared {
+    /// The parts left, how many threads still look, and what stopped one.
+    parts: Mutex<(Vec<Vec<usize>>, usize, Option<(usize, usize)>)>,
+    changed: Condvar,
+    /// How many wait for a part.
+    waiting: AtomicUsize,
+}
+
+impl Shared {
+    /// Leaves half of `left` when a thread waits for some.
+    fn share(&self, left: &mut Vec<usize>) {
+        if left.len() < 2 || self.waiting.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        let mut parts = self.parts.lock().unwrap_or_else(PoisonError::into_inner);
+        if parts.0.len() < self.waiting.load(Ordering::Relaxed) {
+            // The oldest, which lead to more.
+            let rest = left.split_off(left.len() / 2);
+            parts.0.push(std::mem::replace(left, rest));
+            self.changed.notify_one();
+        }
+    }
+
+    /// Another part, once some thread leaves one; `None` when none looks any more.
+    fn take(&self) -> Option<Vec<usize>> {
+        let mut parts = self.parts.lock().unwrap_or_else(PoisonError::into_inner);
+        parts.1 -= 1;
+        self.waiting.fetch_add(1, Ordering::Relaxed);
+        loop {
+            if parts.2.is_some() || parts.0.is_empty() && parts.1 == 0 {
+                self.changed.notify_all();
+                return None;
+            }
+            if let Some(part) = parts.0.pop() {
+                parts.1 += 1;
+                self.waiting.fetch_sub(1, Ordering::Relaxed);
+                return Some(part);
+            }
+            parts = self.changed.wait(parts).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Stops every thread at its next part.
+    fn stop(&self, why: (usize, usize)) {
+        self.parts.lock().unwrap_or_else(PoisonError::into_inner).2.get_or_insert(why);
+        self.changed.notify_all();
+    }
+}
+
+/// How many threads share a collection: the module waits for it.
+fn helpers() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get).clamp(2, 4)
+}
 
 impl<'a> Live<'a> {
     /// # Safety
     /// `arena` must be the module's live memory, aligned, and no other thread may write it.
     pub unsafe fn new(shapes: &'a Shapes, arena: (usize, usize)) -> Self {
-        Self { weak: Weak::default(), shapes, arena, bits: vec![0; (arena.1 - arena.0) / 512 + 1], left: Vec::new(), coming: [(0, 0); COMING], next: 0, looked: (0, 0), parents: None, inside: None, starts: Vec::new(), strange: 0 }
+        Self { weak: Weak::default(), shapes, arena, bits: std::iter::repeat_with(AtomicU64::default).take((arena.1 - arena.0) / 512 + 1).collect(), reached: Reached::default(), inside: None, starts: Vec::new(), strange: 0 }
     }
 
     /// Takes the words of the stack from the address `from` up as ones into the middle of an
@@ -407,13 +487,11 @@ impl<'a> Live<'a> {
 
     /// Reaches what `word`, in the object at `from` or outside the arena, may point to, a few
     /// words later.
-    fn reach(&mut self, word: i64, from: usize) -> Result<(), (usize, usize)> {
+    fn reach(&self, reached: &mut Reached, word: i64, from: usize) -> Result<(), (usize, usize)> {
         let at = word as usize;
         if at < self.arena.0 || at >= self.arena.1 || at % 8 != 0 {
-            if self.weak.may_have(at) {
-                for word in self.weak.held.remove(&!at).unwrap_or_default() {
-                    self.reach(!word, at)?;
-                }
+            for word in self.weak.meet(at) {
+                self.reach(reached, !word, at)?;
             }
             return Ok(());
         }
@@ -424,28 +502,32 @@ impl<'a> Live<'a> {
             _mm_prefetch::<_MM_HINT_T0>(at as *const i8);
             _mm_prefetch::<_MM_HINT_T0>(self.bits.as_ptr().add((at - self.arena.0) / 512).cast());
         }
-        let (at, from) = std::mem::replace(&mut self.coming[self.next], (at, from));
-        self.next = (self.next + 1) % COMING;
-        self.arrive(at, from)
+        let (at, from) = std::mem::replace(&mut reached.coming.0[reached.next], (at, from));
+        reached.next = (reached.next + 1) % COMING;
+        self.arrive(reached, at, from)
     }
 
     /// Marks the object at `at`, 0 for none. An object that leads to one of no known class stops
     /// the collection, with both addresses; elsewhere such a word is an old value or a number.
-    fn arrive(&mut self, at: usize, from: usize) -> Result<(), (usize, usize)> {
+    fn arrive(&self, reached: &mut Reached, at: usize, from: usize) -> Result<(), (usize, usize)> {
         if at == 0 {
             return Ok(());
         }
         let index = (at - self.arena.0) / 8;
-        if self.bits[index / 64] >> (index % 64) & 1 != 0 {
+        let (bits, bit) = (&self.bits[index / 64], 1 << (index % 64));
+        if bits.load(Ordering::Relaxed) & bit != 0 {
             return Ok(());
         }
         let header = self.read(at);
         match self.shapes.extent(header).filter(|_| self.shapes.names_a_class(header)) {
             Some((bytes, _)) if bytes <= self.arena.1 - at => {
-                self.bits[index / 64] |= 1 << (index % 64);
-                self.left.push(at);
-                self.looked.0 += 1;
-                if let Some(parents) = &mut self.parents {
+                // Another thread may have come first.
+                if bits.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
+                    return Ok(());
+                }
+                reached.left.push(at);
+                reached.looked.0 += 1;
+                if let Some(parents) = &mut reached.parents {
                     parents.insert(at, from);
                 }
                 Ok(())
@@ -478,47 +560,89 @@ impl<'a> Live<'a> {
 
     /// Reaches from words outside the arena.
     pub fn roots(&mut self, chosen: &[(usize, i64)]) {
+        let mut reached = std::mem::take(&mut self.reached);
         for &(from, word) in chosen {
-            let _ = self.reach(word, from);
+            let _ = self.reach(&mut reached, word, from);
             if self.inside.is_some_and(|(low, high)| (low..high).contains(&from)) {
                 // Also one right after its end, where a loop over it stops.
                 for at in [word as usize, (word as usize).wrapping_sub(1)] {
                     if let Some(object) = self.start_of(at) {
-                        let _ = self.reach(object as i64, from);
+                        let _ = self.reach(&mut reached, object as i64, from);
                     }
                 }
             }
         }
+        self.reached = reached;
     }
 
     /// Reaches what the object at `at` leads to.
-    fn scan(&mut self, at: usize) -> Result<(), (usize, usize)> {
+    fn scan(&self, reached: &mut Reached, at: usize) -> Result<(), (usize, usize)> {
         let Some((bytes, true)) = self.shapes.extent(self.read(at)) else { return Ok(()) };
-        self.looked.1 += bytes / 8;
+        reached.looked.1 += bytes / 8;
         for word in (at + 8..at + bytes).step_by(8) {
-            self.reach(self.read(word), at)?;
+            self.reach(reached, self.read(word), at)?;
         }
         Ok(())
     }
 
-    /// Reaches all that the reached objects lead to.
+    /// Reaches all that the reached objects lead to, a few threads sharing them.
     pub fn follow(&mut self) -> Result<(), (usize, usize)> {
+        let mut first = std::mem::take(&mut self.reached);
+        // One alone finds the shortest ways.
+        let others = if first.parents.is_some() { 0 } else { helpers() - 1 };
+        let shared =
+            Shared { parts: Mutex::new((Vec::new(), others + 1, None)), changed: Condvar::new(), waiting: AtomicUsize::new(0) };
+        let live = &*self;
+        let looked: Vec<(usize, usize)> = std::thread::scope(|scope| {
+            let others: Vec<_> = (0..others)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut reached = Reached::default();
+                        live.follow_with(&mut reached, &shared);
+                        reached.looked
+                    })
+                })
+                .collect();
+            live.follow_with(&mut first, &shared);
+            others.into_iter().map(|other| other.join().expect("a scan does not panic")).collect()
+        });
+        for (objects, words) in looked {
+            first.looked = (first.looked.0 + objects, first.looked.1 + words);
+        }
+        self.reached = first;
+        shared.parts.into_inner().unwrap_or_else(PoisonError::into_inner).2.map_or(Ok(()), Err)
+    }
+
+    /// One thread's part of `follow`, until none has any left.
+    fn follow_with(&self, reached: &mut Reached, shared: &Shared) {
         loop {
-            if self.parents.is_some() {
+            if let Err(why) = self.follow_own(reached, shared) {
+                return shared.stop(why);
+            }
+            let Some(part) = shared.take() else { return };
+            reached.left = part;
+        }
+    }
+
+    /// Reaches all that `reached` leads to but what it shares.
+    fn follow_own(&self, reached: &mut Reached, shared: &Shared) -> Result<(), (usize, usize)> {
+        loop {
+            if reached.parents.is_some() {
                 // Level by level, so each way noted is a shortest one.
-                for at in std::mem::take(&mut self.left) {
-                    self.scan(at)?;
+                for at in std::mem::take(&mut reached.left) {
+                    self.scan(reached, at)?;
                 }
             } else {
-                while let Some(at) = self.left.pop() {
-                    self.scan(at)?;
+                while let Some(at) = reached.left.pop() {
+                    self.scan(reached, at)?;
+                    shared.share(&mut reached.left);
                 }
             }
             for slot in 0..COMING {
-                let (at, from) = std::mem::take(&mut self.coming[slot]);
-                self.arrive(at, from)?;
+                let (at, from) = std::mem::take(&mut reached.coming.0[slot]);
+                self.arrive(reached, at, from)?;
             }
-            if self.left.is_empty() {
+            if reached.left.is_empty() {
                 return Ok(());
             }
         }
@@ -527,7 +651,8 @@ impl<'a> Live<'a> {
     /// The marked objects of each kind (a class, or any array of an element) and their bytes.
     pub fn kinds(&self) -> HashMap<i64, (usize, usize)> {
         let mut kinds: HashMap<i64, (usize, usize)> = HashMap::new();
-        for (index, &bits) in self.bits.iter().enumerate() {
+        for (index, bits) in self.bits.iter().enumerate() {
+            let bits = bits.load(Ordering::Relaxed);
             for bit in (0..64).filter(|bit| bits >> bit & 1 != 0) {
                 let header = self.read(self.arena.0 + (index * 64 + bit) * 8);
                 let kind = kinds.entry(if header >> 32 == 0 { header } else { header >> 32 << 32 }).or_default();
@@ -541,8 +666,8 @@ impl<'a> Live<'a> {
     /// Gives each free space, in order, to `free`, and tells the objects' bytes.
     pub fn sweep(&self, mut free: impl FnMut(usize, usize)) -> usize {
         let (mut from, mut objects) = (self.arena.0, 0);
-        for (index, &bits) in self.bits.iter().enumerate() {
-            let mut bits = bits;
+        for (index, bits) in self.bits.iter().enumerate() {
+            let mut bits = bits.load(Ordering::Relaxed);
             while bits != 0 {
                 let at = self.arena.0 + (index * 64 + bits.trailing_zeros() as usize) * 8;
                 bits &= bits - 1;
@@ -574,7 +699,6 @@ pub(super) fn process_words<T: Default + Send>(
     visit: impl Fn(&mut T, usize, &[i64]) + Sync,
 ) -> std::io::Result<(usize, Vec<T>)> {
     use std::os::unix::fs::FileExt;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     const PAGES: usize = 256;
     let (memory, pages) = (std::fs::File::open("/proc/self/mem")?, std::fs::File::open("/proc/self/pagemap")?);
     let mut found = T::default();
@@ -658,9 +782,8 @@ pub(super) fn process_words<T: Default + Send>(
         }
         Ok((read, found))
     };
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).clamp(2, 4);
     let looked: std::io::Result<Vec<(usize, T)>> = std::thread::scope(|scope| {
-        let others: Vec<_> = (0..threads).map(|_| scope.spawn(look)).collect();
+        let others: Vec<_> = (0..helpers()).map(|_| scope.spawn(look)).collect();
         others.into_iter().map(|other| other.join().expect("a scan does not panic")).collect()
     });
     let looked = looked?;
@@ -743,6 +866,49 @@ mod tests {
         // From a node a map dropped it is only old.
         memory[20..23].copy_from_slice(&[2, at(3), 0]);
         assert_eq!(collect(&[at(20)]), Ok((24, vec![(0, 20), (23, 32)])));
+    }
+
+    /// Several threads find what one alone finds, server objects' words included.
+    #[test]
+    fn a_collection_shared_by_threads_finds_the_same() {
+        const OBJECTS: usize = 200_000;
+        let shapes = Shapes(vec![(0, Shape::Plain), (32, Shape::Plain)]);
+        let mut memory = vec![0_i64; OBJECTS * 4];
+        let base = memory.as_ptr() as usize;
+        // A long list, with random objects at its sides, of which some are reached by no one.
+        let mut seed = 7_usize;
+        for at in 0..OBJECTS {
+            let mut any = || {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                (base + (seed >> 33) % OBJECTS * 32) as i64
+            };
+            let next = if at % 1000 == 999 { 0 } else { (base + at * 32 + 32) as i64 };
+            memory[at * 4..at * 4 + 4].copy_from_slice(&[1, if at % 8 == 0 { any() } else { 0 }, next, if at % 64 == 0 { any() } else { 0 }]);
+        }
+        let wrapper = [0_i64; 3];
+        memory[5 * 4 + 1] = wrapper.as_ptr() as i64;
+        let collect = |alone: bool| {
+            // SAFETY: `memory`, which nothing writes meanwhile.
+            let mut live = unsafe { Live::new(&shapes, (base, base + OBJECTS * 32)) };
+            live.weak.insert(!(wrapper.as_ptr() as usize), vec![!((base + 777_500 / 5 * 32) as i64)]);
+            live.reached.parents = alone.then(HashMap::new);
+            look_at(&mut live, 8, &[base as i64]);
+            live.follow().unwrap();
+            let mut free = Vec::new();
+            let bytes = live.sweep(|from, to| free.push((from, to)));
+            (bytes, live.reached.looked, live.weak.unmet(!(wrapper.as_ptr() as usize)), free)
+        };
+        let alone = collect(true);
+        assert!(alone.0 > OBJECTS * 16 && !alone.3.is_empty() && !alone.2, "{} {}", alone.0, alone.3.len());
+        for _ in 0..10 {
+            assert_eq!(collect(false), alone);
+        }
+        // What stops one stops all.
+        memory[4 * 4] = 50;
+        // SAFETY: as above.
+        let mut live = unsafe { Live::new(&shapes, (base, base + OBJECTS * 32)) };
+        look_at(&mut live, 8, &[base as i64]);
+        assert_eq!(live.follow(), Err((base + 4 * 32, base + 3 * 32)));
     }
 
     /// What a server object holds stays while something leads to its wrapper, a server object that
@@ -897,12 +1063,12 @@ mod tests {
             .status()
             .unwrap();
         assert!(built.success());
-        // SAFETY: the library is the module's runtime, whose routines take a header of 19 words.
+        // SAFETY: the library is the module's runtime, whose routines take a header of 20 words.
         unsafe {
             let library = libloading::Library::new(&library).unwrap();
             let reserve: libloading::Symbol<'_, unsafe extern "C" fn(*mut i64, i64)> =
                 library.get(b"pumpkin_arena_reserve").unwrap();
-            let mut header = [0_i64; TAKEN + 1];
+            let mut header = [0_i64; FIRST_BIN + 1];
             let a = header.as_mut_ptr();
             reserve(a, 64 << 20);
             let refill: extern "C" fn(*mut i64, i64) -> i64 = std::mem::transmute(*a.add(3));
@@ -937,6 +1103,11 @@ mod tests {
             assert_eq!(holes(), [60_000, 60_520, 15_000, 30_000]);
             // Nothing has room for it: it goes after all others.
             assert_eq!(refill(a, 50_000), front);
+            // A small one takes the smallest hole, or the smallest from the bin it is told.
+            hole(a, at(50_200), at(50_400));
+            assert_eq!(refill(a, 48), at(50_200));
+            *a.add(FIRST_BIN) = 9;
+            assert_eq!(refill(a, 48), at(60_000));
         }
         std::fs::remove_dir_all(&directory).unwrap();
     }

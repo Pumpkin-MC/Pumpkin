@@ -178,6 +178,9 @@ pub struct Droppable {
     pub hide: fn() -> Vec<(u64, Vec<i64>)>,
     /// Restores all of them but these, which go.
     pub restore: fn(&[u64]),
+    /// The module's words other threads may have moved during the scan, asked for after it: each
+    /// stays where it was until it is here.
+    pub leaving: fn() -> Vec<i64>,
 }
 
 pub static DROPPABLE: OnceLock<Droppable> = OnceLock::new();
@@ -196,9 +199,15 @@ const ARENA_WORDS: usize = (super::general::ARENA_BYTES / 8) as usize;
 /// among all it made to load it.
 static COLLECT_AFTER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(64 << 20);
 
+/// The first bin of holes (by the power of two in their size) a small object's block comes from
+/// after a collection: all while loading, when what stays for good is made; then those that
+/// serve a few objects each, as a run asks for its blocks one by one.
+static FIRST_BIN: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(7);
+
 /// The server started: from now on a pause costs more than the space.
 pub fn started() {
-    COLLECT_AFTER.store(192 << 20, std::sync::atomic::Ordering::Relaxed);
+    COLLECT_AFTER.store(96 << 20, std::sync::atomic::Ordering::Relaxed);
+    FIRST_BIN.store(8, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The first module with host slots the server loads; each later one (a Bukkit plugin module
@@ -1777,7 +1786,7 @@ impl GeneralModule {
         // The server's objects only the module may still use; restored however this ends.
         let mut droppable = Hidden::new(self.runtime, &mut live.weak);
         let traced = std::env::var("PUMPKIN_AOT_TRACE_PATHS").ok();
-        live.parents = traced.as_ref().map(|_| std::collections::HashMap::new());
+        live.reached.parents = traced.as_ref().map(|_| std::collections::HashMap::new());
         let looked = heap::with_registers_stored(|| {
             if inside {
                 // From below this frame, which holds the registers.
@@ -1788,6 +1797,8 @@ impl GeneralModule {
         let looked = match looked {
             Ok((looked, chosen)) => {
                 chosen.iter().for_each(|chosen| live.roots(chosen));
+                let leaving = DROPPABLE.get().map(|droppable| (droppable.leaving)()).unwrap_or_default();
+                live.roots(&leaving.into_iter().map(|word| (0, word)).collect::<Vec<_>>());
                 looked
             }
             Err(error) => {
@@ -1808,11 +1819,11 @@ impl GeneralModule {
             if std::env::var_os("PUMPKIN_AOT_TRACE_ARENA").is_some() {
                 // Again, noting what led to each: the way from the process's memory to it.
                 let mut live = unsafe { heap::Live::new(&self.shapes, (base, front)) };
-                live.parents = Some(std::collections::HashMap::new());
+                live.reached.parents = Some(std::collections::HashMap::new());
                 let chosen = heap::process_words(&skip, header as usize, |chosen: &mut Vec<_>, start, words| live.choose(chosen, start, words));
                 chosen.iter().flat_map(|(_, chosen)| chosen).for_each(|chosen| live.roots(chosen));
                 let _ = live.follow();
-                let parents = live.parents.unwrap_or_default();
+                let parents = live.reached.parents.unwrap_or_default();
                 let mut at = from;
                 for _ in 0..40 {
                     if !(base..front).contains(&at) {
@@ -1838,7 +1849,7 @@ impl GeneralModule {
         }
         droppable.drop_unmet(&live.weak);
         let followed = started.elapsed();
-        if let Some((traced, parents)) = traced.as_deref().zip(live.parents.take()) {
+        if let Some((traced, parents)) = traced.as_deref().zip(live.reached.parents.take()) {
             self.trace_paths(traced, &parents);
         }
         let poison = std::env::var_os("PUMPKIN_AOT_POISON").is_some();
@@ -1865,6 +1876,15 @@ impl GeneralModule {
             for at in [heap::NEXT, 1, heap::FRONT] {
                 words.add(at).write_unaligned(end as i64);
             }
+            words.add(heap::FIRST_BIN).write_unaligned(FIRST_BIN.load(std::sync::atomic::Ordering::Relaxed));
+        }
+        // The lowest ones on top, to be taken first: what stays gathers there, and the pages after
+        // it go back to the system.
+        // SAFETY: the header's bins, of as many pairs of words.
+        for [words, count, _] in unsafe { std::slice::from_raw_parts(read(heap::HOLES) as *const [i64; 3], heap::BINS) } {
+            if *count != 0 {
+                unsafe { std::slice::from_raw_parts_mut(*words as *mut [i64; 2], *count as usize / 2) }.reverse();
+            }
         }
         taken(0);
         if std::env::var_os("PUMPKIN_AOT_TRACE_ARENA").is_some() {
@@ -1878,8 +1898,8 @@ impl GeneralModule {
                 (end - base) >> 20,
                 self.free_holes().0,
                 looked >> 20,
-                live.looked.0,
-                live.looked.1,
+                live.reached.looked.0,
+                live.reached.looked.1,
                 live.strange
             );
             eprintln!(

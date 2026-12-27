@@ -851,6 +851,7 @@ impl Emitter<'_> {
             let next = b.create_block();
             b.ins().brif(fails, fail, &[], next, &[]);
             b.switch_to_block(fail);
+            self.cast_failed(b, object)?;
             super::throw(b, status, result, super::CLASS_CAST);
             b.switch_to_block(next);
             stack.push(object);

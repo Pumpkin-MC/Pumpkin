@@ -1501,7 +1501,7 @@ fn reclaimable<R>(module: &GeneralModule, calls: impl FnOnce() -> R) -> Result<R
     }
     let _ = pumpkin_hybrid_compat::aot::general_runtime::HOLDS.set(held_words);
     let _ = pumpkin_hybrid_compat::aot::general_runtime::DROPPABLE
-        .set(pumpkin_hybrid_compat::aot::general_runtime::Droppable { hide: hide_futures, restore: restore_futures });
+        .set(pumpkin_hybrid_compat::aot::general_runtime::Droppable { hide: hide_futures, restore: restore_futures, leaving: living::leaving });
     let _end = End(RUN.get() == 0);
     if RUN.get() == 0 {
         RUN.set(RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
