@@ -56,14 +56,6 @@ pub fn read_data_dir<T: DeserializeOwned>(dir: &str) -> BTreeMap<String, T> {
         .collect()
 }
 
-/// Lists the ids of every JSON file below a vanilla datapack directory.
-pub fn data_ids(dir: &str) -> Vec<String> {
-    files_in(&data_path(dir), "json")
-        .into_iter()
-        .map(|file| file.id)
-        .collect()
-}
-
 fn parse_json_file<T: DeserializeOwned>(path: &Path) -> T {
     serde_json::from_slice(&read_file(path))
         .unwrap_or_else(|error| panic!("failed to parse {}: {error}", path.display()))

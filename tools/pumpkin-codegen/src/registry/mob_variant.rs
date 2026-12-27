@@ -1,7 +1,7 @@
 use crate::assets::read_data_dir;
 use crate::names;
 use crate::registry::registry_enum::{RegistryEnum, SpawnCondition};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -99,12 +99,20 @@ impl SoundVariantJson {
 
 fn build_sound_variant(registry: &str, enum_name: &str) -> TokenStream {
     let variants: BTreeMap<String, SoundVariantJson> = read_data_dir(registry);
-    for variant in variants.values() {
-        for sound in variant.adult().keys().chain(variant.baby().keys()) {
-            assert!(
-                SOUNDS.contains(&&**sound),
-                "unknown {registry} sound {sound}"
-            );
+    let sounds: BTreeSet<&str> = variants
+        .values()
+        .flat_map(|variant| variant.adult().keys().chain(variant.baby().keys()))
+        .map(String::as_str)
+        .collect();
+    for sound in &sounds {
+        assert!(SOUNDS.contains(sound), "unknown {registry} sound {sound}");
+        for (name, variant) in &variants {
+            for (age, group) in [("adult", variant.adult()), ("baby", variant.baby())] {
+                assert!(
+                    group.contains_key(*sound),
+                    "{registry}/{name} has no {age} {sound}"
+                );
+            }
         }
     }
 
@@ -112,13 +120,7 @@ fn build_sound_variant(registry: &str, enum_name: &str) -> TokenStream {
         .repr_u8()
         .indexed()
         .default_entry("classic");
-    for sound in SOUNDS {
-        if !variants
-            .values()
-            .any(|variant| variant.adult().contains_key(sound))
-        {
-            continue;
-        }
+    for sound in SOUNDS.into_iter().filter(|sound| sounds.contains(sound)) {
         registry_enum = registry_enum.method(sound_method(sound, &variants));
     }
     registry_enum.build()

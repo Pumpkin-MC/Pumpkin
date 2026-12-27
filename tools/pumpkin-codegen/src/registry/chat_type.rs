@@ -6,7 +6,7 @@ use proc_macro2::TokenStream;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
-struct ChatTypeJson {
+pub struct ChatTypeJson {
     chat: ChatFormatJson,
 }
 
@@ -15,8 +15,15 @@ struct ChatFormatJson {
     translation_key: String,
 }
 
+/// Reads the chat types, also for the ids in `message_type.rs`.
+pub fn load() -> BTreeMap<String, ChatTypeJson> {
+    let chat_types = read_data_dir("chat_type");
+    assert!(!chat_types.is_empty(), "the chat type registry is empty");
+    chat_types
+}
+
 pub fn build() -> TokenStream {
-    let chat_types: BTreeMap<String, ChatTypeJson> = read_data_dir("chat_type");
+    let chat_types = load();
     RegistryEnum::new("ChatType", "chat type", &chat_types)
         .str_getter(
             "asset_id",
