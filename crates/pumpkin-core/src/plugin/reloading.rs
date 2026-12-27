@@ -185,18 +185,9 @@ impl PluginManager {
 
     /// Replace the plugin loaded from `path` with the file's current contents.
     pub(super) async fn hot_reload(self: &Arc<Self>, server: &Arc<Server>, path: &Path) {
-        // We need to find if this plugin is already loaded to unload it first
-        let plugin_name = {
-            let plugins = self
-                .plugins
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // The watcher spells the path as the directory scan does
-            plugins
-                .iter()
-                .find(|p| p.path == path)
-                .map(|p| p.metadata.name.clone())
-        };
+        // We need to find if this plugin is already loaded to unload it first. The watcher
+        // spells the path as the directory scan does
+        let plugin_name = self.loaded_from(path).map(|(name, _)| name);
 
         // Its unload takes them along, the new copy's loaders bring them back
         let children = match &plugin_name {
@@ -233,60 +224,83 @@ impl PluginManager {
                 if !matches!(task.await, Ok(Ok(()))) {
                     return;
                 }
-                // Owners come first, but a child may depend on one found after it. Those go
-                // again for as long as a pass still loads something
-                let mut pending = children;
-                loop {
-                    let mut loaded = false;
-                    let mut blocked = Vec::new();
-                    for (child, child_path) in pending {
-                        let mut failure = None;
-                        if !self.is_plugin_loaded(&child) {
-                            match self.try_load_plugin(server, &child_path).await {
-                                // Counts under any name, the new file may declare another one
-                                Ok(_) => {
-                                    loaded = true;
-                                    continue;
-                                }
-                                Err(e @ ManagerError::DependencyError(_)) => {
-                                    blocked.push((child, child_path, e));
-                                    continue;
-                                }
-                                Err(e) => failure = Some(e),
-                            }
-                        }
-                        // The new loader's retry of waiting files may have taken it first. A
-                        // blocked child can depend on it all the same
-                        if self.wait_for_initialization(&child).await.is_ok()
-                            && self.is_plugin_active(&child)
-                        {
-                            loaded = true;
-                        } else if let Some(e) = failure {
-                            error!("Failed to reload plugin {child} after its loader's owner: {e}");
-                        }
-                    }
-                    // A retry may have taken a blocked child too, after its check. Checked once
-                    // all waits are over: one can become active during the wait for another
-                    for (child, _, _) in &blocked {
-                        self.wait_for_initialization(child).await.ok();
-                    }
-                    let checked = blocked.len();
-                    blocked.retain(|(child, _, _)| !self.is_plugin_active(child));
-                    loaded |= blocked.len() < checked;
-                    if !loaded || blocked.is_empty() {
-                        for (child, _, e) in blocked {
-                            error!("Failed to reload plugin {child} after its loader's owner: {e}");
-                        }
-                        break;
-                    }
-                    pending = blocked
-                        .into_iter()
-                        .map(|(child, child_path, _)| (child, child_path))
-                        .collect();
-                }
+                self.reload_children(server, children).await;
             }
             Ok(_) => {}
         }
+    }
+
+    /// Loads `children`, name and file, again after their loader's owner was reloaded.
+    async fn reload_children(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        children: Vec<(String, PathBuf)>,
+    ) {
+        // Owners come first, but a child may depend on one found after it. Those go again for
+        // as long as a pass still loads something
+        let mut pending = children;
+        // Files the new loader's retry of waiting files took first
+        let mut taken = Vec::new();
+        loop {
+            let mut loaded = false;
+            let mut blocked = Vec::new();
+            // By file: the new one may declare another name
+            for (child, path) in pending {
+                if self.is_path_resident(&path) {
+                    taken.push(path);
+                    continue;
+                }
+                match self.try_load_plugin(server, &path).await {
+                    Ok(_) => loaded = true,
+                    // Without a loader too: the child that brings it may still be loading
+                    Err(
+                        e @ (ManagerError::DependencyError(_) | ManagerError::PluginNotFound(_)),
+                    ) => blocked.push((child, path, e)),
+                    Err(_) if self.is_path_resident(&path) => taken.push(path),
+                    Err(e) => {
+                        error!("Failed to reload plugin {child} after its loader's owner: {e}");
+                    }
+                }
+            }
+            // Only once nothing else loads, so a child that hangs holds up no other one
+            if !loaded || blocked.is_empty() {
+                // Those blocked too, the retry may have taken them after their check
+                for path in taken.iter().chain(blocked.iter().map(|(_, path, _)| path)) {
+                    if let Some((name, _)) = self.loaded_from(path) {
+                        self.wait_for_initialization(&name).await.ok();
+                    }
+                }
+                let is_active =
+                    |path: &Path| self.loaded_from(path).is_some_and(|(_, active)| active);
+                loaded |= taken.iter().any(|path| is_active(path));
+                taken.clear();
+                let checked = blocked.len();
+                blocked.retain(|(_, path, _)| !is_active(path));
+                loaded |= blocked.len() < checked;
+                if !loaded || blocked.is_empty() {
+                    for (child, _, e) in blocked {
+                        error!("Failed to reload plugin {child} after its loader's owner: {e}");
+                    }
+                    return;
+                }
+            }
+            pending = blocked
+                .into_iter()
+                .map(|(child, path, _)| (child, path))
+                .collect();
+        }
+    }
+
+    /// Name of the plugin loaded from `path` and whether it is active.
+    fn loaded_from(&self, path: &Path) -> Option<(String, bool)> {
+        let plugins = self
+            .plugins
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        plugins
+            .iter()
+            .find(|p| p.path == path)
+            .map(|p| (p.metadata.name.clone(), p.is_active))
     }
 
     /// Active plugins loaded through `owner`'s loaders, or through theirs, owners first.
