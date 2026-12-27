@@ -1337,7 +1337,8 @@ impl LivingEntity {
         removed
     }
 
-    /// Sets the base value, inserting the attribute if needed. `false` when a plugin cancels.
+    /// Sets the base value, inserting the attribute if needed. `false` when a plugin cancels,
+    /// or a listener set another value meanwhile, which then stays.
     pub fn set_attribute_base(
         &self,
         attribute: &Attributes,
@@ -1365,10 +1366,15 @@ impl LivingEntity {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(inst) = map.get_mut(&attribute.id) {
-            if inst.base_value.to_bits() != new_base.to_bits() {
-                inst.base_value = new_base;
-                inst.mark_dirty();
+            let current = inst.base_value.to_bits();
+            if current == new_base.to_bits() {
+                return true;
             }
+            if current != old.to_bits() {
+                return false;
+            }
+            inst.base_value = new_base;
+            inst.mark_dirty();
         } else {
             let ai = AttributeInstance::new(new_base);
             ai.mark_dirty();
@@ -2745,6 +2751,47 @@ mod tests {
         let change = [ItemStack::EMPTY, &item];
         let asked = off_hand_taken_by_a_listener(AttributeAction::AddModifier, 6.0, change).await?;
         assert_eq!(asked, 1);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_base_value_a_listener_sets_wins_over_the_change_it_is_asked_about() -> TestResult {
+        use std::sync::atomic::AtomicBool;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = Arc::new(test_support::living(&world, &EntityType::PIG));
+        let armed = Arc::new(AtomicBool::new(true));
+        let (inner, listening) = (living.clone(), armed.clone());
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                if listening.swap(false, Ordering::Relaxed) {
+                    assert!(inner.set_attribute_base(
+                        event.attribute,
+                        30.0,
+                        AttributeCause::Plugin
+                    ));
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        // The second attribute is one a pig lacks, so the listener creates it.
+        for attribute in [&Attributes::MAX_HEALTH, &Attributes::ATTACK_DAMAGE] {
+            let set = |value| living.set_attribute_base(attribute, value, AttributeCause::Command);
+            let base = || living.get_attribute_base(attribute).to_bits();
+            armed.store(true, Ordering::Relaxed);
+            assert!(!set(20.0));
+            assert_eq!(base(), 30.0f64.to_bits());
+            // Asked again without the listener, or for the value it sets, it succeeds.
+            assert!(set(20.0));
+            assert_eq!(base(), 20.0f64.to_bits());
+            armed.store(true, Ordering::Relaxed);
+            assert!(set(30.0));
+            assert_eq!(base(), 30.0f64.to_bits());
+        }
+        server.shutdown().await;
         Ok(())
     }
 }
