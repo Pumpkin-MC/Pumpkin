@@ -77,16 +77,19 @@ impl PlacementSource {
         self.in_hand(player) && current.uid == self.stack.uid && current.are_equal(&self.stack)
     }
 
-    // Runs inside the conditional block write. Do not send packets or run callbacks here.
-    fn commit(&self, player: &Player) -> bool {
-        if self.stack.is_empty() || !self.in_hand(player) {
+    // Called with the destination locked. Only read atomic player state under the slot lock.
+    pub(super) fn commit(&self, player: &Player) -> bool {
+        if self.stack.is_empty() || self.mode == GameMode::Spectator {
             return false;
         }
         let mut remainder = self.stack.clone();
         remainder.decrement_unless_creative(self.mode, 1);
-        player
-            .inventory()
-            .replace_slot_if_same(self.slot, &self.stack, remainder)
+        player.inventory().update_slot_with(self.slot, |current| {
+            (current.uid == self.stack.uid
+                && current.are_equal(&self.stack)
+                && self.in_hand(player))
+            .then_some(remainder)
+        })
     }
 
     pub fn sync(&self, player: &Player) {

@@ -4,13 +4,13 @@ use std::sync::{Arc, Weak};
 use pumpkin_data::{
     Block, BlockDirection, data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack,
 };
-use pumpkin_inventory::Inventory;
-use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_util::{GameMode, Hand, PermissionLvl};
 use pumpkin_world::world::BlockFlags;
 
-use crate::block::{BlockHitResult, BlockPlaceContext, registry::BlockActionResult};
+use crate::block::{
+    BlockHitResult, BlockPlaceContext, placement::PlacementSource, registry::BlockActionResult,
+};
 use crate::entity::{
     EntityBase,
     player::{ClientMove, ClientMoveOutcome, Player},
@@ -218,31 +218,36 @@ impl SimulatedPlayer {
             .upgrade()
             .ok_or_else(|| "Server stopped".to_string())?;
         let block = world.get_block(position);
+        let original_pot = if block == &Block::DECORATED_POT {
+            world.get_block_entity(position)
+        } else {
+            None
+        };
         let cursor_pos = Vector3::new(0.5, 0.5, 0.5);
         let hit = BlockHitResult {
             face: &face,
             cursor_pos: &cursor_pos,
         };
-        let inventory = self.player.inventory();
-        let (slot, slot_index) = match hand {
-            Hand::Right => (
-                EquipmentSlot::MAIN_HAND,
-                inventory.get_selected_slot() as usize,
-            ),
-            Hand::Left => (EquipmentSlot::OFF_HAND, PlayerInventory::OFF_HAND_SLOT),
-        };
-        let mut held = inventory.get_stack(slot_index);
-        let before = held.clone();
-        let result = server.block_registry.use_with_item(
-            block,
-            &self.player,
-            position,
-            &hit,
-            &mut held,
-            &slot,
-            &server,
-            &world,
-        );
+        let source = PlacementSource::capture(&self.player, hand);
+        let slot = crate::entity::hand_equipment_slot(hand);
+        let mut held = source.stack.clone();
+        let result = server
+            .block_registry
+            .use_with_item_at(
+                crate::block::UseWithItemArgs {
+                    block,
+                    player: &self.player,
+                    position,
+                    hit: &hit,
+                    item_stack: &mut held,
+                    equipment_slot: &slot,
+                    server: &server,
+                    world: &world,
+                },
+                &source,
+                original_pot.as_ref(),
+            )
+            .ok_or_else(|| format!("Block use was not handled at {position:?}"))?;
         let result = if matches!(result, BlockActionResult::PassToDefaultBlockAction) {
             server
                 .block_registry
@@ -254,7 +259,7 @@ impl SimulatedPlayer {
         let in_world = || Arc::ptr_eq(&self.player.world(), &world);
         let handled = if result.consumes_action() {
             true
-        } else if held.is_empty() || !in_world() {
+        } else if held.is_empty() || !in_world() || !source.is_current(&self.player) {
             false
         } else {
             let item_result = server.item_registry.use_on_block_with_hand(
@@ -276,24 +281,27 @@ impl SimulatedPlayer {
                     clicked_face: face,
                     cursor_pos,
                 };
-                let placed = server
-                    .block_registry
-                    .place_block(&self.player, placed_block, &server, &place_context, &held)
-                    .map_err(|error| format!("Block placement at {position:?} failed: {error:?}"))?
-                    .is_some();
-                if placed && self.gamemode() != GameMode::Creative {
-                    held.decrement(1);
+                if !source.is_current(&self.player) || !held.are_equal(&source.stack) {
+                    return Err(format!("Block placement source changed at {position:?}"));
                 }
-                placed
-            } else {
-                item_result.consumes_action()
+                return server
+                    .block_registry
+                    .place_block_from(
+                        &self.player,
+                        placed_block,
+                        &server,
+                        &place_context,
+                        &source.stack,
+                        Some(&source),
+                    )
+                    .map_err(|error| format!("Block placement at {position:?} failed: {error:?}"))?
+                    .map(|_| ())
+                    .ok_or_else(|| format!("Block use was not handled at {position:?}"));
             }
+            item_result.consumes_action()
         };
-        if let Some(stack) =
-            Player::used_hand_stack(&inventory.get_stack(slot_index), &before, &held)
-        {
-            inventory.set_stack(slot_index, stack);
-        }
+        self.player
+            .commit_used_hand_stack(source.slot, &source.stack, &held);
         if handled {
             Ok(())
         } else {

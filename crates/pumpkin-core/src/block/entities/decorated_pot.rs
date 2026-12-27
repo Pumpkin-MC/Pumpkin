@@ -14,6 +14,12 @@ use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BEFORE_POT_SLOT_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 pub struct DecoratedPotBlockEntity {
     pub position: BlockPos,
     pub decorations: Mutex<PotDecorationsImpl>,
@@ -401,6 +407,10 @@ impl Inventory for DecoratedPotBlockEntity {
             && !self.is_live(&world)
         {
             return false;
+        }
+        #[cfg(test)]
+        if let Some(before_lock) = BEFORE_POT_SLOT_LOCK.take() {
+            before_lock();
         }
         pumpkin_inventory::update_locked_stack(&self.items, slot, update)
     }

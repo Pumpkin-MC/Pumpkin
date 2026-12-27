@@ -44,7 +44,7 @@ impl BedrockClient {
     ) {
         tracing::debug!("handle_inventory_action: packet={:?}", packet);
         let inventory = player.inventory();
-        let placement = if let TransactionData::UseItem(data) = &packet.transaction_data
+        let block_use = if let TransactionData::UseItem(data) = &packet.transaction_data
             && data.action_type.0 == 0
         {
             // The selected slot may already have changed since this prediction.
@@ -55,15 +55,11 @@ impl BedrockClient {
                 (HandSlot::Mainhand, _) => PlacementSource::capture(player, Hand::Right),
                 (HandSlot::Offhand, _) => PlacementSource::capture(player, Hand::Left),
             };
-            let claimed = descriptor_to_stack(&data.item_in_hand);
-            let is_block = [&source.stack, &claimed]
-                .into_iter()
-                .any(|stack| !stack.is_empty() && Block::from_item_id(stack.item.id).is_some());
-            is_block.then_some(source)
+            Some(source)
         } else {
             None
         };
-        let protected_slot = placement.as_ref().and_then(|source| {
+        let protected_slot = block_use.as_ref().and_then(|source| {
             if source.slot == PlayerInventory::OFF_HAND_SLOT {
                 map_bedrock_slot_to_screen_handler(WINDOW_ID_OFF_HAND, OFF_HAND_BEDROCK_SLOT)
             } else {
@@ -212,6 +208,14 @@ impl BedrockClient {
                     return;
                 };
 
+                let reject_use = |source: &PlacementSource| {
+                    if data.client_prediction == 1 {
+                        player.sync_block_state(&world, data.block_position);
+                        player
+                            .sync_block_state(&world, data.block_position.offset(face.to_offset()));
+                    }
+                    source.sync(player);
+                };
                 if player.gamemode.load() == GameMode::Spectator {
                     if let Some(factory) = server.block_registry.get_screen_handler_factory(
                         block,
@@ -222,123 +226,91 @@ impl BedrockClient {
                     ) {
                         player.open_handled_screen(factory.as_ref(), Some(data.block_position));
                     }
-                    if let Some(source) = &placement {
-                        source.sync(player);
+                    if let Some(source) = &block_use {
+                        reject_use(source);
                     }
                     break 'use_item;
                 }
 
-                if data.action_type.0 == 0 {
+                if let Some(source) = &block_use {
+                    let original_pot = if block == &Block::DECORATED_POT {
+                        world.get_block_entity(&data.block_position)
+                    } else {
+                        None
+                    };
                     // Click block
                     let client_stack = descriptor_to_stack(&data.item_in_hand);
 
-                    let reject_placement = |source: &PlacementSource| {
-                        if data.client_prediction == 1 {
-                            player.sync_block_state(&world, data.block_position);
-                            player.sync_block_state(
-                                &world,
-                                data.block_position.offset(face.to_offset()),
+                    let hand = match data.hand {
+                        HandSlot::Mainhand => Hand::Right,
+                        HandSlot::Offhand => Hand::Left,
+                    };
+                    let equipment_slot = crate::entity::hand_equipment_slot(hand);
+                    if !source.is_current(player)
+                        || source.stack.is_empty() != client_stack.is_empty()
+                        || (!source.stack.is_empty()
+                            && client_stack.item.id != source.stack.item.id)
+                        || network_id.is_some_and(|id| id != source.stack.uid)
+                        || (data.hand == HandSlot::Mainhand
+                            && usize::try_from(data.hot_bar_slot.0).ok() != Some(source.slot))
+                    {
+                        reject_use(source);
+                        break 'use_item;
+                    }
+                    let mut held_item = source.stack.clone();
+                    let Some(result) = server.block_registry.use_with_item_at(
+                        crate::block::UseWithItemArgs {
+                            block,
+                            player,
+                            position: &data.block_position,
+                            hit: &BlockHitResult {
+                                face: &face,
+                                cursor_pos: &data.click_position,
+                            },
+                            item_stack: &mut held_item,
+                            equipment_slot: &equipment_slot,
+                            server: &server,
+                            world: &world,
+                        },
+                        source,
+                        original_pot.as_ref(),
+                    ) else {
+                        reject_use(source);
+                        break 'use_item;
+                    };
+
+                    let finish_use = |after: &ItemStack| {
+                        // Transferring a tool leaves its item at zero count. Only breakage clears it.
+                        if source.stack.is_damageable()
+                            && after.item == &Item::AIR
+                            && Player::used_hand_stack(
+                                &inventory.get_slot(source.slot),
+                                &source.stack,
+                                after,
+                            )
+                            .is_some_and(|stack| stack.is_empty())
+                        {
+                            player.increment_stat(
+                                pumpkin_data::statistic::StatisticCategory::Broken,
+                                i32::from(source.stack.item.id),
+                                1,
+                            );
+                            player.world().send_entity_status(
+                                player.get_entity(),
+                                crate::entity::equipment_break_status(&equipment_slot),
+                                ActorEventID::None,
                             );
                         }
+                        player.commit_used_hand_stack(source.slot, &source.stack, after);
                         source.sync(player);
                     };
-                    let (hand, equipment_slot) =
-                        if placement.is_some() && data.hand == HandSlot::Offhand {
-                            (Hand::Left, EquipmentSlot::OFF_HAND)
-                        } else {
-                            (Hand::Right, EquipmentSlot::MAIN_HAND)
-                        };
-                    let mut held_item = if let Some(source) = &placement {
-                        if !source.is_current(player)
-                            || source.stack.is_empty()
-                            || client_stack.item.id != source.stack.item.id
-                            || network_id.is_some_and(|id| id != source.stack.uid)
-                            || (data.hand == HandSlot::Mainhand
-                                && usize::try_from(data.hot_bar_slot.0).ok() != Some(source.slot))
-                        {
-                            reject_placement(source);
-                            break 'use_item;
-                        }
-                        source.stack.clone()
-                    } else {
-                        let held = inventory.held_item();
-                        if !client_stack.is_empty()
-                            && (held.is_empty() || held.item.id != client_stack.item.id)
-                        {
-                            client_stack
-                        } else {
-                            held
-                        }
-                    };
-
-                    let before_use = held_item.clone();
-                    let result = server.block_registry.use_with_item(
-                        block,
-                        player,
-                        &data.block_position,
-                        &BlockHitResult {
-                            face: &face,
-                            cursor_pos: &data.click_position,
-                        },
-                        &mut held_item,
-                        &equipment_slot,
-                        &server,
-                        &world,
-                    );
-
                     if result.consumes_action() {
-                        if let Some(source) = &placement {
-                            if !held_item.are_equal(&source.stack) {
-                                let _ = inventory.replace_slot_if_same(
-                                    source.slot,
-                                    &source.stack,
-                                    held_item,
-                                );
-                            }
-                            source.sync(player);
-                            break 'use_item;
-                        }
-                        let inventory = player.inventory();
-                        let selected = inventory.get_selected_slot() as usize;
-                        let used = || {
-                            Player::used_hand_stack(
-                                &inventory.get_stack(selected),
-                                &before_use,
-                                &held_item,
-                            )
-                        };
-                        if let Some(used_stack) = used() {
-                            if before_use.is_damageable()
-                                && used_stack.is_empty()
-                                && held_item.item == &Item::AIR
-                            {
-                                player.increment_stat(
-                                    pumpkin_data::statistic::StatisticCategory::Broken,
-                                    i32::from(before_use.item.id),
-                                    1,
-                                );
-                                player.world().send_entity_status(
-                                    player.get_entity(),
-                                    crate::entity::equipment_break_status(
-                                        &EquipmentSlot::MAIN_HAND,
-                                    ),
-                                    ActorEventID::None,
-                                );
-                            }
-                            // the Broken statistic event may change the slot
-                            if let Some(used_stack) = used() {
-                                inventory.set_stack(selected, used_stack.clone());
-                                player.sync_hand_slot(selected, used_stack);
-                            }
-                        }
-                        return;
+                        finish_use(&held_item);
+                        break 'use_item;
                     }
 
                     let can_continue = || {
-                        placement.as_ref().is_none_or(|source| {
-                            source.is_current(player)
-                                && world.get_block(&data.block_position) == block
-                        })
+                        source.is_current(player) && world.get_block(&data.block_position) == block
                     };
                     if matches!(result, BlockActionResult::PassToDefaultBlockAction)
                         && hand == Hand::Right
@@ -360,28 +332,22 @@ impl BedrockClient {
                         );
 
                         if result.consumes_action() {
-                            if let Some(source) = &placement {
-                                source.sync(player);
-                            }
+                            source.sync(player);
                             break 'use_item;
                         }
                     }
 
-                    if let Some(source) = &placement
-                        && !can_continue()
-                    {
-                        reject_placement(source);
+                    if !can_continue() {
+                        reject_use(source);
                         break 'use_item;
                     }
-                    let server_held = inventory.get_stack_in_hand(hand);
+                    let server_held = &source.stack;
                     if !server_held.is_empty()
                         && server_held.item.has_tag(&tag::Item::MINECRAFT_BOATS)
                     {
                         // Bedrock sends ClickBlock (not ClickAir) when placing a boat on a block.
                         if Arc::ptr_eq(&world, &player.world()) {
-                            server
-                                .item_registry
-                                .on_use(&server_held, player, Hand::Right);
+                            server.item_registry.on_use(server_held, player, hand);
                         }
                     } else {
                         let mut stack = held_item;
@@ -392,22 +358,14 @@ impl BedrockClient {
                                 .should_record_use_on(stack.item, || block)
                         {
                             crate::item::record_item_use(player, stack.item);
-                            if let Some(source) = &placement
-                                && !can_continue()
-                            {
-                                reject_placement(source);
+                            if !can_continue() {
+                                reject_use(source);
                                 break 'use_item;
                             }
-                            stack = inventory.get_stack_in_hand(hand);
+                            stack = source.stack.clone();
                         }
                         // A statistic handler may have moved the player to another world.
                         if !stack.is_empty() && Arc::ptr_eq(&world, &player.world()) {
-                            let item_id = stack.item.id;
-                            let before = stack.clone();
-                            let slot_index = player.inventory().get_selected_slot() as usize;
-                            // TODO: reject unloaded target (get_block_state_id_if_loaded), teleport may unload it
-                            // block handlers may change it
-                            let block = world.get_block(&data.block_position);
                             let item_result = server.item_registry.use_on_block_with_hand(
                                 &mut stack,
                                 player,
@@ -419,66 +377,33 @@ impl BedrockClient {
                                 hand,
                             );
 
-                            if let Some(source) = &placement {
-                                if should_try_block_placement(&item_result)
-                                    && can_continue()
-                                    && stack.are_equal(&source.stack)
-                                    && let Some(placed_block) = Block::from_item_id(stack.item.id)
-                                {
-                                    let place_context = crate::block::BlockPlaceContext {
-                                        clicked_pos: data.block_position,
-                                        clicked_face: face,
-                                        cursor_pos: data.click_position,
-                                    };
-                                    let placement_result = server.block_registry.place_block_from(
-                                        player,
-                                        placed_block,
-                                        &server,
-                                        &place_context,
-                                        &source.stack,
-                                        Some(source),
-                                    );
-                                    if !matches!(placement_result, Ok(Some(_))) {
-                                        reject_placement(source);
-                                        break 'use_item;
-                                    }
-                                } else if !item_result.consumes_action() {
-                                    reject_placement(source);
-                                    break 'use_item;
-                                } else if !stack.are_equal(&before) {
-                                    let _ =
-                                        inventory.replace_slot_if_same(source.slot, &before, stack);
+                            if should_try_block_placement(&item_result)
+                                && can_continue()
+                                && stack.are_equal(&source.stack)
+                                && let Some(placed_block) = Block::from_item_id(stack.item.id)
+                            {
+                                let place_context = crate::block::BlockPlaceContext {
+                                    clicked_pos: data.block_position,
+                                    clicked_face: face,
+                                    cursor_pos: data.click_position,
+                                };
+                                let placement_result = server.block_registry.place_block_from(
+                                    player,
+                                    placed_block,
+                                    &server,
+                                    &place_context,
+                                    &source.stack,
+                                    Some(source),
+                                );
+                                if matches!(placement_result, Ok(Some(_))) {
+                                    source.sync(player);
+                                } else {
+                                    reject_use(source);
                                 }
-                                source.sync(player);
-                                break 'use_item;
-                            }
-                            let inventory = player.inventory();
-                            let used = || {
-                                Player::used_hand_stack(
-                                    &inventory.get_stack(slot_index),
-                                    &before,
-                                    &stack,
-                                )
-                            };
-                            if let Some(used_stack) = used() {
-                                if before.is_damageable() && used_stack.is_empty() {
-                                    player.increment_stat(
-                                        pumpkin_data::statistic::StatisticCategory::Broken,
-                                        item_id as i32,
-                                        1,
-                                    );
-                                    player.world().send_entity_status(
-                                        player.get_entity(),
-                                        crate::entity::equipment_break_status(
-                                            &EquipmentSlot::MAIN_HAND,
-                                        ),
-                                        ActorEventID::None,
-                                    );
-                                }
-                                // the Broken statistic event may change the slot
-                                if let Some(used_stack) = used() {
-                                    inventory.set_stack(slot_index, used_stack);
-                                }
+                            } else if item_result.consumes_action() {
+                                finish_use(&stack);
+                            } else {
+                                reject_use(source);
                             }
                         }
                     }

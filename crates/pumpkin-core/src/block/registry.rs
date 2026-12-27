@@ -194,7 +194,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::{BlockAccessor, BlockFlags};
 use rustc_hash::FxHashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use super::BlockIsReplacing;
 use super::blocks::plant::crop::gourds::attached_stem::AttachedStemBlock;
@@ -235,6 +235,11 @@ use crate::block::blocks::stonecutter::StonecutterBlock;
 use crate::block::blocks::weathering_copper::{
     CopperGolemStatueBlock, WeatheringCopperBlock, WeatheringCopperGrateBlock,
 };
+
+// Only the built-in pot accepts a captured destination. Custom registrations
+// keep their normal dispatch and the public block behaviour API stays unchanged.
+static DEFAULT_POT: LazyLock<Arc<dyn BlockBehaviour>> =
+    LazyLock::new(|| Arc::new(DecoratedPotBlock));
 
 #[must_use]
 #[expect(clippy::too_many_lines)]
@@ -317,7 +322,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(TNTBlock);
     manager.register(TrialSpawnerBlock);
     manager.register(VaultBlock);
-    manager.register(DecoratedPotBlock);
+    manager.register_inner::<DecoratedPotBlock>(Arc::clone(&DEFAULT_POT), false);
     manager.register(CreakingHeartBlock);
     manager.register(DriedGhastBlock);
     manager.register(FrogspawnBlock);
@@ -568,20 +573,20 @@ impl BlockRegistry {
 
     #[allow(clippy::expect_used)]
     pub fn register<T: BlockBehaviour + BlockMetadata + 'static>(&mut self, block: T) {
-        self.register_inner(block, false);
+        self.register_inner::<T>(Arc::new(block), false);
     }
 
     /// Registers a block behaviour that intentionally replaces a broader tag-based registration
     /// (for example a specific flower or sapling registered after its tag family).
     #[allow(clippy::expect_used)]
     pub fn register_override<T: BlockBehaviour + BlockMetadata + 'static>(&mut self, block: T) {
-        self.register_inner(block, true);
+        self.register_inner::<T>(Arc::new(block), true);
     }
 
     #[allow(clippy::expect_used)]
     fn register_inner<T: BlockBehaviour + BlockMetadata + 'static>(
         &mut self,
-        block: T,
+        block: Arc<dyn BlockBehaviour>,
         allow_override: bool,
     ) {
         let ids = T::ids();
@@ -589,7 +594,7 @@ impl BlockRegistry {
             .ok()
             .filter(|idx| *idx != NO_BEHAVIOUR)
             .expect("Too many block behaviours for the index table");
-        self.behaviours.push(Arc::new(block));
+        self.behaviours.push(block);
         #[cfg(test)]
         {
             self.behaviour_names.push(std::any::type_name::<T>());
@@ -804,6 +809,22 @@ impl BlockRegistry {
             });
         }
         BlockActionResult::Pass
+    }
+
+    /// None means the transfer became stale. Stop without fallback or use credit.
+    pub(crate) fn use_with_item_at(
+        &self,
+        args: UseWithItemArgs<'_>,
+        source: &super::placement::PlacementSource,
+        original_pot: Option<&Arc<dyn super::entities::BlockEntity>>,
+    ) -> Option<BlockActionResult> {
+        let Some(behaviour) = self.get_pumpkin_block(args.block.id) else {
+            return Some(BlockActionResult::Pass);
+        };
+        if args.block == &Block::DECORATED_POT && Arc::ptr_eq(behaviour, &DEFAULT_POT) {
+            return DecoratedPotBlock::use_on_pot(&args, original_pot?, source);
+        }
+        Some(behaviour.use_with_item(args))
     }
 
     #[expect(clippy::too_many_arguments)]

@@ -470,45 +470,35 @@ impl PlayerInventory {
         expected: &ItemStack,
         updated: ItemStack,
     ) -> bool {
-        self.replace_slot_if(slot, updated, |current| current.are_equal(expected))
-    }
-
-    /// Checks the physical stack identity as well as its contents under the slot lock.
-    #[must_use]
-    pub fn replace_slot_if_same(
-        &self,
-        slot: usize,
-        expected: &ItemStack,
-        updated: ItemStack,
-    ) -> bool {
-        self.replace_slot_if(slot, updated, |current| {
-            current.uid == expected.uid && current.are_equal(expected)
+        self.update_slot_with(slot, |current| {
+            current.are_equal(expected).then_some(updated)
         })
     }
 
-    fn replace_slot_if(
+    /// Computes the replacement under the physical slot lock. Return None to keep the stack.
+    /// The closure must not reenter inventory, access the world or dispatch events.
+    pub fn update_slot_with(
         &self,
         slot: usize,
-        updated: ItemStack,
-        matches: impl FnOnce(&ItemStack) -> bool,
+        update: impl FnOnce(&ItemStack) -> Option<ItemStack>,
     ) -> bool {
         if slot < Self::MAIN_SIZE {
             let mut inv = self
                 .main_inventory
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !matches(&inv[slot]) {
+            let Some(updated) = update(&inv[slot]) else {
                 return false;
-            }
+            };
             inv[slot] = updated;
         } else if let Some(slot_type) = self.equipment_slots.get(&slot) {
             let mut equipment = self
                 .entity_equipment
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !matches(&equipment.get(slot_type)) {
+            let Some(updated) = update(&equipment.get(slot_type)) else {
                 return false;
-            }
+            };
             equipment.put(slot_type, updated);
         } else {
             return false;
