@@ -399,7 +399,7 @@ impl PumpkinServer {
         }
 
         #[cfg(feature = "monitoring")]
-        monitoring::start(&server);
+        monitoring::start(&server).await;
 
         Ticker::spawn(server.clone()).map_err(ServerSetupError::TickerSpawn)?;
 
