@@ -1148,9 +1148,11 @@ mod tests {
             String::new(),
         );
         let mut cache = Cache::new(-1, -1, 3);
+
         for chunk_x in -1..=1 {
             for chunk_z in -1..=1 {
                 let mut chunk = ProtoChunk::new(chunk_x, chunk_z, &generator);
+
                 for x in 0..16 {
                     for z in 0..16 {
                         chunk.set_block_state(
@@ -1161,6 +1163,7 @@ mod tests {
                         );
                     }
                 }
+
                 chunk.prime_heightmaps();
                 chunk.snapshot_wg_heightmaps();
                 cache.chunks.push(Chunk::Proto(Box::new(chunk)));
@@ -1169,6 +1172,7 @@ mod tests {
 
         let pos = BlockPos::new(15, 64, 8);
         let mut collector = StructurePiecesCollector::new();
+
         collector.add_piece(Box::new(PoolElementStructurePiece {
             piece: StructurePiece::new(
                 StructurePieceType::Jigsaw,
@@ -1189,7 +1193,9 @@ mod tests {
             liquid_settings: LiquidSettings::ApplyWaterlog,
             projection: JigsawProjection::Rigid,
         }));
+
         let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(42));
+
         collector.generate_in_chunk(&mut cache, &TestBlockRegistry, &mut random, 42);
 
         let has_leaves = |columns: std::ops::Range<i32>| {
@@ -1203,6 +1209,7 @@ mod tests {
                 })
             })
         };
+
         assert!(has_leaves(16..20));
         assert!(!has_leaves(0..5));
     }
