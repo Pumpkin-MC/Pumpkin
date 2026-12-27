@@ -29,8 +29,15 @@ impl JavaClient {
 
         let mut placed = false;
 
+        let hand = Hand::from_packet_id(use_item_on.hand.0);
         if !player.can_interact_with_block_at(&position, 1.0) {
-            // TODO: maybe log?
+            // Correct the predicted item without looking up an out-of-reach block.
+            if let Ok(hand) = hand {
+                let source = PlacementSource::capture(player, hand);
+                if is_placement_item(&source.stack) {
+                    repair_placement_slot(player, source.slot);
+                }
+            }
             return Err(BlockPlacingError::BlockOutOfReach);
         }
 
@@ -38,13 +45,12 @@ impl JavaClient {
             return Err(BlockPlacingError::InvalidBlockFace);
         };
 
-        let Ok(hand) = Hand::from_packet_id(use_item_on.hand.0) else {
+        let Ok(hand) = hand else {
             return Err(BlockPlacingError::InvalidHand);
         };
 
         let source = PlacementSource::capture(player, hand);
-        let placement_item =
-            !source.stack.is_empty() && Block::from_item_id(source.stack.item.id).is_some();
+        let placement_item = is_placement_item(&source.stack);
         let correct_prediction = || {
             if placement_item {
                 repair_placement_slot(player, source.slot);
@@ -447,6 +453,10 @@ fn sync_used_hand_item(
     };
     inventory.set_stack(slot_index, stack.clone());
     player.sync_hand_slot(slot_index, stack);
+}
+
+const fn is_placement_item(stack: &ItemStack) -> bool {
+    !stack.is_empty() && Block::from_item_id(stack.item.id).is_some()
 }
 
 fn repair_placement_slot(player: &Player, slot_index: usize) {

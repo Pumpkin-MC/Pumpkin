@@ -8,7 +8,7 @@ use std::{
 
 use arc_swap::ArcSwap;
 use pumpkin_data::{
-    Block, BlockDirection, BlockId, BlockStateId, block_properties::SnowLikeProperties,
+    Block, BlockDirection, BlockId, BlockState, BlockStateId, block_properties::SnowLikeProperties,
     data_component_impl::CanPlaceOnImpl, dimension::Dimension, item::Item, item_stack::ItemStack,
     packet::CURRENT_MC_VERSION,
 };
@@ -19,7 +19,7 @@ use pumpkin_protocol::{
     bedrock::{
         client::{
             inventory_content::CInventoryContent, inventory_slot::CInventorySlot,
-            item_stack_response::CItemStackResponse,
+            item_stack_response::CItemStackResponse, update_block::CUpdateBlock,
         },
         network_item::{FullContainerName, NetworkItemDescriptor, NetworkItemStackDescriptor},
         server::inventory_transaction::{
@@ -31,7 +31,7 @@ use pumpkin_protocol::{
     codec::var_int::VarInt,
     codec::var_uint::VarUInt,
     java::{
-        client::play::{CAcknowledgeBlockChange, CKeepAlive, CSetContainerSlot},
+        client::play::{CAcknowledgeBlockChange, CBlockUpdate, CKeepAlive, CSetContainerSlot},
         packet_decoder::TCPNetworkDecoder,
         server::play::SUseItemOn,
     },
@@ -307,6 +307,34 @@ impl EventRwHandler<BlockPlaceEvent> for ReplacePlacementTarget {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn out_of_reach_placement_corrects_the_slot_without_reading_the_target() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = placement_world(&server);
+    let (player, peer) = test_support::java_sound_recipient(&server, &world, "DistantBuilder")?;
+    prepare_player(&player);
+    let java = player.client.java().ok_or("Missing Java client")?;
+    let source = ItemStack::new(2, &Item::DIRT);
+    player.inventory().set_held_item(source.clone());
+    let distant = BlockPos::new(128, 63, 8);
+    assert!(world.get_block_state_id_if_loaded(&distant).is_none());
+    let result = java.handle_use_item_on(&player, &use_item_on(distant, Hand::Right), &server);
+    assert!(matches!(
+        result,
+        Err(crate::net::java::play::BlockPlacingError::BlockOutOfReach)
+    ));
+    assert!(world.get_block_state_id_if_loaded(&distant).is_none());
+    let current = player.inventory().held_item();
+    assert_eq!(current.uid, source.uid);
+    assert!(current.are_equal(&source));
+    player.process_inbound_packets();
+    java.try_send_packet(&CKeepAlive::new(73));
+    assert_java_slot_correction(peer, 36, false).await?;
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rejected_java_placement_sends_the_authoritative_source_slot() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
@@ -344,7 +372,7 @@ async fn rejected_java_placement_sends_the_authoritative_source_slot() -> TestRe
         let current = inventory.get_slot(physical_slot);
         assert_eq!(current.uid, source.uid);
         assert_eq!(current.item_count, 2);
-        assert_java_slot_correction(peer, screen_slot).await?;
+        assert_java_slot_correction(peer, screen_slot, true).await?;
     }
     server.shutdown().await;
     Ok(())
@@ -382,8 +410,16 @@ async fn bedrock_placement_reconciles_its_predicted_source() -> TestResult {
 
     let inventory = player.inventory();
     inventory.set_selected_slot(4);
-    for (hand, physical_slot, window, slot, replace_target, legacy_request_id) in [
-        (HandSlot::Mainhand, 4, WINDOW_ID_INVENTORY, 4, true, 0),
+    for (hand, physical_slot, window, slot, replace_target, legacy_request_id, stale_id) in [
+        (
+            HandSlot::Mainhand,
+            4,
+            WINDOW_ID_INVENTORY,
+            4,
+            true,
+            0,
+            false,
+        ),
         (
             HandSlot::Offhand,
             PlayerInventory::OFF_HAND_SLOT,
@@ -391,9 +427,35 @@ async fn bedrock_placement_reconciles_its_predicted_source() -> TestResult {
             0,
             true,
             0,
+            false,
         ),
-        (HandSlot::Mainhand, 4, WINDOW_ID_INVENTORY, 4, false, 0),
-        (HandSlot::Mainhand, 4, WINDOW_ID_INVENTORY, 4, true, 7),
+        (
+            HandSlot::Mainhand,
+            4,
+            WINDOW_ID_INVENTORY,
+            4,
+            false,
+            0,
+            true,
+        ),
+        (
+            HandSlot::Mainhand,
+            4,
+            WINDOW_ID_INVENTORY,
+            4,
+            false,
+            0,
+            false,
+        ),
+        (
+            HandSlot::Mainhand,
+            4,
+            WINDOW_ID_INVENTORY,
+            4,
+            true,
+            7,
+            false,
+        ),
     ] {
         listener.0.store(replace_target, Ordering::Relaxed);
         let source = ItemStack::new(2, &Item::DIRT);
@@ -426,7 +488,7 @@ async fn bedrock_placement_reconciles_its_predicted_source() -> TestResult {
                 }],
             )
         };
-        client.handle_inventory_action(
+        client.handle_inventory_action_with_id(
             &player,
             SInventoryTransaction {
                 legacy_request_id: legacy_request_id.into(),
@@ -442,7 +504,6 @@ async fn bedrock_placement_reconciles_its_predicted_source() -> TestResult {
                     hot_bar_slot: 4.into(),
                     hand,
                     item_in_hand: NetworkItemDescriptor::from(&source),
-                    item_in_hand_network_id: Some(source.uid),
                     player_position: Vector3::new(8.5, 64.0, 7.5),
                     click_position: Vector3::new(0.5, 1.0, 0.5),
                     block_runtime_id: 0u32.into(),
@@ -450,9 +511,16 @@ async fn bedrock_placement_reconciles_its_predicted_source() -> TestResult {
                     client_cooldown_state: 0,
                 }),
             },
+            Some(if stale_id {
+                ItemStack::new(2, &Item::DIRT).uid
+            } else {
+                source.uid
+            }),
         );
 
-        let (expected_block, expected_count) = if replace_target {
+        let (expected_block, expected_count) = if stale_id {
+            (&Block::AIR, 2)
+        } else if replace_target {
             (&Block::COBBLESTONE, 2)
         } else {
             (&Block::DIRT, 1)
@@ -466,6 +534,7 @@ async fn bedrock_placement_reconciles_its_predicted_source() -> TestResult {
             window as u32,
             slot,
             &current,
+            (replace_target || stale_id).then_some(expected_block.default_state.id),
             legacy_request_id,
         )?;
         inventory.set_slot(physical_slot, ItemStack::EMPTY.clone());
@@ -482,8 +551,10 @@ fn assert_bedrock_correction(
     expected_window: u32,
     expected_slot: u32,
     expected: &ItemStack,
+    rejected_target: Option<BlockStateId>,
     legacy_request_id: i32,
 ) -> TestResult {
+    let mut blocks = Vec::new();
     let mut corrections = Vec::new();
     let mut legacy_response = None;
     while let Ok(packet) = packets.try_recv() {
@@ -491,6 +562,15 @@ fn assert_bedrock_correction(
             continue;
         };
         let mut wire = payload.as_ref();
+        if i32::from(id) == CUpdateBlock::PACKET_ID {
+            let position = BlockPos::read(&mut wire)?;
+            let state = VarUInt::read(&mut wire)?.0;
+            let _flags = VarUInt::read(&mut wire)?;
+            if VarUInt::read(&mut wire)?.0 == 0 {
+                blocks.push((position, state));
+            }
+            continue;
+        }
         if i32::from(id) == CItemStackResponse::PACKET_ID {
             assert_eq!(VarUInt::read(&mut wire)?.0, 1);
             assert_eq!(u8::read(&mut wire)?, 0);
@@ -516,6 +596,18 @@ fn assert_bedrock_correction(
         };
         corrections.push((item.id, item.net_id, item.stack_size));
     }
+    if let Some(target) = rejected_target {
+        assert!(
+            blocks.ends_with(&[
+                (
+                    SUPPORT,
+                    BlockState::to_be_network_id(Block::STONE.default_state.id)
+                ),
+                (TARGET, BlockState::to_be_network_id(target)),
+            ]),
+            "{blocks:?}"
+        );
+    }
     assert_eq!(
         corrections,
         [(
@@ -534,9 +626,11 @@ fn assert_bedrock_correction(
 async fn assert_java_slot_correction(
     peer: tokio::io::DuplexStream,
     screen_slot: i16,
+    expect_blocks: bool,
 ) -> TestResult {
     let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
     tokio::time::timeout(Duration::from_secs(5), async {
+        let mut blocks = Vec::new();
         let mut ack = None;
         let mut corrected = false;
         loop {
@@ -548,6 +642,12 @@ async fn assert_java_slot_correction(
             }
             if packet.id == CAcknowledgeBlockChange::to_id(CURRENT_MC_VERSION) {
                 ack = Some(payload.get_var_int()?.0);
+            }
+            if packet.id == CBlockUpdate::to_id(CURRENT_MC_VERSION) {
+                blocks.push((
+                    payload.get_block_pos(&CURRENT_MC_VERSION)?,
+                    payload.get_var_int()?.0,
+                ));
             }
             if packet.id == CSetContainerSlot::to_id(CURRENT_MC_VERSION) {
                 let window = payload.get_container_id(&CURRENT_MC_VERSION)?.0;
@@ -562,6 +662,20 @@ async fn assert_java_slot_correction(
             }
         }
         assert_eq!(ack, Some(17));
+        if expect_blocks {
+            assert!(
+                blocks.ends_with(&[
+                    (SUPPORT, i32::from(Block::STONE.default_state.id.as_u16())),
+                    (
+                        TARGET,
+                        i32::from(Block::COBBLESTONE.default_state.id.as_u16())
+                    ),
+                ]),
+                "{blocks:?}"
+            );
+        } else {
+            assert!(blocks.is_empty());
+        }
         assert!(
             corrected,
             "no inventory correction for screen slot {screen_slot}"

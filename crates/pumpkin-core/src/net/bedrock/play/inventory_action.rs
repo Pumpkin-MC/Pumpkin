@@ -31,8 +31,17 @@ impl BedrockClient {
         player.send_health();
     }
 
-    #[allow(clippy::too_many_lines, clippy::collapsible_if, clippy::unreachable)]
     pub fn handle_inventory_action(&self, player: &Arc<Player>, packet: SInventoryTransaction) {
+        self.handle_inventory_action_with_id(player, packet, None);
+    }
+
+    #[allow(clippy::too_many_lines, clippy::collapsible_if, clippy::unreachable)]
+    pub(crate) fn handle_inventory_action_with_id(
+        &self,
+        player: &Arc<Player>,
+        packet: SInventoryTransaction,
+        network_id: Option<NonZero<i32>>,
+    ) {
         tracing::debug!("handle_inventory_action: packet={:?}", packet);
         let inventory = player.inventory();
         let placement = if let TransactionData::UseItem(data) = &packet.transaction_data
@@ -243,9 +252,7 @@ impl BedrockClient {
                         if !source.is_current(player)
                             || source.stack.is_empty()
                             || client_stack.item.id != source.stack.item.id
-                            || data
-                                .item_in_hand_network_id
-                                .is_some_and(|id| id != source.stack.uid)
+                            || network_id.is_some_and(|id| id != source.stack.uid)
                             || (data.hand == HandSlot::Mainhand
                                 && usize::try_from(data.hot_bar_slot.0).ok() != Some(source.slot))
                         {

@@ -1822,8 +1822,8 @@ impl BedrockClient {
                 self.handle_request_chunk_radius(player, &packet);
             }
             SInventoryTransaction::PACKET_ID => {
-                let packet = SInventoryTransaction::read(reader)?;
-                self.handle_inventory_action(player, packet);
+                let (packet, network_id) = SInventoryTransaction::read_with_network_id(reader)?;
+                self.handle_inventory_action_with_id(player, packet, network_id);
             }
             SItemStackRequest::PACKET_ID => {
                 let packet = SItemStackRequest::read(reader)?;
