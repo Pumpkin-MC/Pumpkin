@@ -186,7 +186,7 @@ impl PortalType {
                 let (exit_portal, portal_ticket) = {
                     // Entities entering together must share one new portal.
                     let mut checked_chunks = dest_world.portal_checked_chunks.lock().await;
-                    match NetherPortal::find_closest_portal_position(
+                    match NetherPortal::find_closest_portal(
                         &dest_world,
                         approximate_exit_pos,
                         to_nether,
@@ -194,7 +194,7 @@ impl PortalType {
                     )
                     .await
                     {
-                        Ok(Some(pos)) => (PortalSearchResult::around(&dest_world, pos)?, Some(pos)),
+                        Ok(Some((pos, portal))) => (portal, Some(pos)),
                         Err(chunk) => {
                             tracing::warn!(
                                 "Could not load chunk {chunk:?} for a Nether portal near {approximate_exit_pos:?}"
