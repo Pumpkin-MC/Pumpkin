@@ -3454,7 +3454,13 @@ impl World {
             }
             let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
             let known = player.known_recipes();
-            let add_packet = CRecipeBookAdd::for_keys(true, &dynamic_recipes, &known);
+            let highlights = player.recipe_book_highlights();
+            let add_packet = CRecipeBookAdd::for_keys_with_highlights(
+                true,
+                &dynamic_recipes,
+                &known,
+                &highlights,
+            );
             if let Ok(data) = java_client.serialize_packet(&add_packet) {
                 java_client.send_packet_now(data).await;
             }

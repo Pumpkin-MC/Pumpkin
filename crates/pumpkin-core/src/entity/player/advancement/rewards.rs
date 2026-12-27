@@ -113,6 +113,67 @@ pub(super) fn grant(
 
 #[cfg(test)]
 #[tokio::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "the advancements guard is dropped before the server shutdown await"
+)]
+async fn matching_advancements_finish_rewards_before_the_next_award()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use pumpkin_data::advancement_definition::AdvancementDefinitions;
+    use pumpkin_data::dimension::Dimension;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "AdvancementOrder")?;
+    let first_id = Identifier::parse("example:a")?;
+    // The command registry resolves vanilla IDs, while the rebound state controls progress.
+    let second_id = Identifier::vanilla_static("story/root");
+    let first = Arc::new(AdvancementDefinition::decode(
+        first_id.clone(),
+        r#"{
+            "criteria": {"tick": {"trigger": "tick"}},
+            "rewards": {"function": "example:revoke_second"}
+        }"#,
+    )?);
+    let second = Arc::new(AdvancementDefinition::decode(
+        second_id.clone(),
+        r#"{"criteria":{"tick":{"trigger":"tick"}}}"#,
+    )?);
+    let mut resources = ResourceSnapshot::from(AdvancementDefinitions::new(
+        [(first_id.clone(), first), (second_id.clone(), second)].into(),
+    ));
+    Arc::make_mut(&mut resources.functions).insert(
+        "example:revoke_second".to_owned(),
+        Arc::from([format!("advancement revoke @s only {second_id}")]),
+    );
+    let mut state = player
+        .advancements
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.set_player(&player);
+    state.rebind(Arc::new(resources));
+    drop(state);
+
+    player.trigger_criterion_event("minecraft:tick", |_| true);
+
+    assert!(
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .progress
+            .map[&second_id]
+            .is_done()
+    );
+    server.stop();
+    server.shutdown().await;
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
 async fn smithing_and_stonecutting_report_selected_recipe_and_original_inputs()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::entity::ai::test_support;

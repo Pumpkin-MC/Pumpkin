@@ -5052,23 +5052,25 @@ impl LivingEntity {
             (amount, true)
         };
         self.last_damage_taken.store(amount);
+        let success = !was_blocked || amount > 0.0;
 
-        // Record the source once the hit is confirmed.
-        *self
-            .last_damage_type
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(damage_type);
-        self.last_damage_attacker.store(
-            cause
-                .or(source)
-                .map_or(0, |attacker| attacker.get_entity().entity_id),
-            Relaxed,
-        );
-        self.last_damage_direct_entity.store(
-            source.map_or(0, |source| source.get_entity().entity_id),
-            Relaxed,
-        );
-        self.last_damage_stamp.store(world.get_world_age(), Relaxed);
+        if success {
+            *self
+                .last_damage_type
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(damage_type);
+            self.last_damage_attacker.store(
+                cause
+                    .or(source)
+                    .map_or(0, |attacker| attacker.get_entity().entity_id),
+                Relaxed,
+            );
+            self.last_damage_direct_entity.store(
+                source.map_or(0, |source| source.get_entity().entity_id),
+                Relaxed,
+            );
+            self.last_damage_stamp.store(world.get_world_age(), Relaxed);
+        }
 
         let Some(server) = world.server.upgrade() else {
             return false;
@@ -5160,7 +5162,6 @@ impl LivingEntity {
             self.on_death(damage_type, source, cause);
         }
 
-        let success = !was_blocked || amount > 0.0;
         dispatch_damage(amount, was_blocked);
 
         success
@@ -6410,16 +6411,43 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "the advancements guard is dropped before the server shutdown await"
+    )]
     async fn shield_block_does_not_send_hurt_animation() -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::ai::test_support;
-        use pumpkin_data::{dimension::Dimension, item::Item, packet::CURRENT_MC_VERSION};
+        use pumpkin_data::{
+            advancement_definition::{AdvancementDefinition, AdvancementDefinitions},
+            dimension::Dimension,
+            item::Item,
+            packet::CURRENT_MC_VERSION,
+        };
         use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
+        use pumpkin_util::identifier::Identifier;
         use tokio::io::BufReader;
 
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, peer) = test_support::java_sound_recipient(&server, &world, "Blocking")?;
+        let advancement_id = Identifier::parse("test:blocked_damage")?;
+        let advancement = Arc::new(AdvancementDefinition::decode(
+            advancement_id.clone(),
+            r#"{"criteria":{"blocked":{"trigger":"entity_hurt_player","conditions":{"damage":{"blocked":true}}}}}"#,
+        )?);
+        let mut state = player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.set_player(&player);
+        state.rebind(Arc::new(
+            AdvancementDefinitions::new(
+                std::iter::once((advancement_id.clone(), advancement)).collect(),
+            )
+            .into(),
+        ));
+        drop(state);
         let shield = ItemStack::new(1, &Item::SHIELD);
         let delay = shield
             .get_data_component::<BlocksAttacksImpl>()
@@ -6445,6 +6473,16 @@ mod tests {
             None,
         ));
         assert_eq!(living.health.load(), health);
+        assert!(living.get_last_damage_source().is_none());
+        assert!(
+            player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .progress
+                .map[&advancement_id]
+                .is_done()
+        );
         let client = player.client.java().ok_or("Missing Java client")?;
         assert!(client.try_send_packet(&CKeepAlive::new(1)));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));

@@ -863,6 +863,7 @@ pub struct Player {
     pub hidden_players: Mutex<std::collections::HashSet<uuid::Uuid>>,
     pub advancements: Arc<Mutex<PlayerAdvancement>>,
     known_recipes: Mutex<BTreeSet<String>>,
+    recipe_book_highlights: Mutex<BTreeSet<String>>,
     pending_kills: tokio::sync::RwLock<PendingKills>,
     disconnecting_simulated: AtomicBool,
     pub enchantment_seed: AtomicI32,
@@ -1114,6 +1115,7 @@ impl Player {
             pending_kills: tokio::sync::RwLock::default(),
             disconnecting_simulated: AtomicBool::new(false),
             known_recipes: Mutex::new(BTreeSet::new()),
+            recipe_book_highlights: Mutex::new(BTreeSet::new()),
             advancements: Arc::new(Mutex::new(
                 server
                     .advancement_manager

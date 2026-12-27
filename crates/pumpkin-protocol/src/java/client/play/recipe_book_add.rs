@@ -53,6 +53,7 @@ pub struct CRecipeBookAdd<'a> {
     pub replace: bool,
     pub dynamic_recipes: &'a [DynamicRecipe],
     keys: Option<&'a BTreeSet<String>>,
+    highlights: Option<&'a BTreeSet<String>>,
 }
 
 impl<'a> CRecipeBookAdd<'a> {
@@ -62,6 +63,7 @@ impl<'a> CRecipeBookAdd<'a> {
             replace,
             dynamic_recipes,
             keys: None,
+            highlights: None,
         }
     }
 
@@ -75,11 +77,33 @@ impl<'a> CRecipeBookAdd<'a> {
             replace,
             dynamic_recipes,
             keys: Some(keys),
+            highlights: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn for_keys_with_highlights(
+        replace: bool,
+        dynamic_recipes: &'a [DynamicRecipe],
+        keys: &'a BTreeSet<String>,
+        highlights: &'a BTreeSet<String>,
+    ) -> Self {
+        Self {
+            replace,
+            dynamic_recipes,
+            keys: Some(keys),
+            highlights: Some(highlights),
         }
     }
 
     fn includes(&self, key: Option<&str>) -> bool {
         key.is_some_and(|key| self.keys.is_none_or(|keys| keys.contains(key)))
+    }
+
+    fn includes_highlight(&self, key: Option<&str>) -> bool {
+        self.highlights.map_or(!self.replace, |highlights| {
+            key.is_some_and(|key| highlights.contains(key))
+        })
     }
 }
 
@@ -357,11 +381,7 @@ fn write_optional_var_int(write: &mut impl Write, value: Option<i32>) -> Result<
     Ok(())
 }
 const fn entry_flags(replace: bool, notification: bool, highlight: bool) -> u8 {
-    if replace {
-        return 0;
-    }
-
-    (if notification {
+    (if notification && !replace {
         ENTRY_FLAG_NOTIFICATION
     } else {
         0
@@ -585,7 +605,6 @@ impl ClientPacket for CRecipeBookAdd<'_> {
         let mut display_id: i32 = 0;
         let mut group_ids: HashMap<Cow<'_, str>, i32> = HashMap::new();
         let mut next_group_id: i32 = 0;
-        let highlight = !self.replace;
 
         // Write crafting recipes
         for (recipe, key) in RECIPES_CRAFTING.iter().zip(CRAFTING_RECIPE_IDS) {
@@ -610,6 +629,7 @@ impl ClientPacket for CRecipeBookAdd<'_> {
                 display_id += 1;
                 continue;
             }
+            let highlight = self.includes_highlight(Some(key));
             let flags = entry_flags(self.replace, notification, highlight);
             let written = write_entry(
                 &mut write,
@@ -661,6 +681,7 @@ impl ClientPacket for CRecipeBookAdd<'_> {
                 display_id += 1;
                 continue;
             }
+            let highlight = self.includes_highlight(Some(cooking_key(recipe)));
             let flags = entry_flags(self.replace, true, highlight);
             write_entry(
                 &mut write,
@@ -683,6 +704,7 @@ impl ClientPacket for CRecipeBookAdd<'_> {
         for recipe in self.dynamic_recipes {
             match recipe {
                 DynamicRecipe::Crafting(crafting) => {
+                    let highlight = self.includes_highlight(recipe.recipe_id());
                     let (group, flags) = match crafting {
                         crate::codec::recipe::OwnedCraftingRecipe::Shaped {
                             group,
@@ -714,6 +736,7 @@ impl ClientPacket for CRecipeBookAdd<'_> {
                     )?;
                 }
                 DynamicRecipe::Cooking(cooking) => {
+                    let highlight = self.includes_highlight(recipe.recipe_id());
                     let (book_category, group, owned_cooking) = match cooking {
                         crate::codec::recipe::OwnedCookingRecipeType::Smelting(r) => (
                             match r.category {
@@ -1121,6 +1144,19 @@ mod tests {
             display_recipe_keys(&[]).nth(display_id),
             Some(Some("minecraft:stick"))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn replace_packet_preserves_explicit_highlights() -> Result<(), Box<dyn std::error::Error>> {
+        let keys = BTreeSet::from(["minecraft:stick".to_owned()]);
+        let mut highlighted = Vec::new();
+        CRecipeBookAdd::for_keys_with_highlights(true, &[], &keys, &keys)
+            .write_packet_data(&mut highlighted, &JavaMinecraftVersion::V_26_4)?;
+        let mut plain = Vec::new();
+        CRecipeBookAdd::for_keys(true, &[], &keys)
+            .write_packet_data(&mut plain, &JavaMinecraftVersion::V_26_4)?;
+        assert_ne!(highlighted, plain);
         Ok(())
     }
 }

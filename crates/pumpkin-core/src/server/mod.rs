@@ -1128,11 +1128,14 @@ impl Server {
                 && let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
             {
                 let known = player.known_recipes();
-                let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::for_keys(
-                    true,
-                    &dynamic_recipes,
-                    &known,
-                );
+                let highlights = player.recipe_book_highlights();
+                let add_packet =
+                    pumpkin_protocol::java::client::play::CRecipeBookAdd::for_keys_with_highlights(
+                        true,
+                        &dynamic_recipes,
+                        &known,
+                        &highlights,
+                    );
                 if let Ok(data) = java_client.serialize_packet(&add_packet) {
                     java_client.try_enqueue_packet(data);
                 }

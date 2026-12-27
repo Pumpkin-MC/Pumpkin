@@ -888,23 +888,17 @@ impl Player {
             return;
         }
 
-        let awards: Vec<_> = {
-            let mut adv = player
-                .advancements
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !std::sync::Arc::ptr_eq(&adv.definitions, &definitions) {
-                return;
-            }
-            matched
-                .into_iter()
-                .map(|listener| {
-                    let award = adv.award_definition(&listener.advancement, &listener.criterion);
-                    (listener, award)
-                })
-                .collect()
-        };
-        for (listener, award) in awards {
+        for listener in matched {
+            let award = {
+                let mut adv = player
+                    .advancements
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !std::sync::Arc::ptr_eq(&adv.definitions, &definitions) {
+                    return;
+                }
+                adv.award_definition(&listener.advancement, &listener.criterion)
+            };
             PlayerAdvancement::finish_definition_award(&player, &listener.advancement, &award);
         }
     }
