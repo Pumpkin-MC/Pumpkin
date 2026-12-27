@@ -95,6 +95,13 @@ impl StructureStartLookup<'_> {
         self.failed.get()
     }
 
+    /// Whether the structure starts in the chunk, if that was already computed.
+    pub fn is_start(&self, key: StructureKeys, chunk_x: i32, chunk_z: i32) -> Option<bool> {
+        let cache = self.cache.0.get()?;
+        let start = cache.get(&(key, chunk_x, chunk_z))?;
+        start.get().map(Option::is_some)
+    }
+
     /// Returns the cached start, running `compute` on the first request.
     pub fn get_or_compute(
         &self,

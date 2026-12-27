@@ -82,14 +82,14 @@ fn a_tag_reload_does_not_move_the_strongholds_of_a_world() -> Result<(), &'stati
 #[test]
 fn locate_skips_strongholds_the_biome_tag_rejects() -> Result<(), &'static str> {
     let _tags = built_in_tags();
+    let vanilla = Arc::new(VanillaGenerator::new(
+        Seed(SEED as u64),
+        Dimension::OVERWORLD,
+    ));
+    let generator = WorldGenerator::Noise(vanilla.clone());
+    // Waits for the ring search, which `find_nearest_structure` reports as pending.
+    vanilla.global_structure_cache.get_stronghold_chunks();
     let locate = || {
-        let vanilla = Arc::new(VanillaGenerator::new(
-            Seed(SEED as u64),
-            Dimension::OVERWORLD,
-        ));
-        let generator = WorldGenerator::Noise(vanilla.clone());
-        // Waits for the ring search, which `find_nearest_structure` reports as pending.
-        vanilla.global_structure_cache.get_stronghold_chunks();
         let placements = [&StructureSet::STRONGHOLDS.placement];
         match find_nearest_structure(BlockPos::new(0, 0, 0), &placements, 100, &generator) {
             StructureSearch::Found(pos) => {
@@ -119,5 +119,12 @@ fn locate_skips_strongholds_the_biome_tag_rejects() -> Result<(), &'static str> 
     let (found, biome) = locate()?;
     assert_ne!(found, nearest);
     assert_ne!(biome, rejected);
+
+    // Without the pack, the chunks there still generate the stronghold.
+    loaded_tags::load(HashMap::new());
+    assert_eq!(locate()?.0, nearest);
+    assert!((-64..64).any(|y| {
+        generator.has_structure_piece_at(nearest.add(4, y, 4), &[StructureKeys::Stronghold])
+    }));
     Ok(())
 }

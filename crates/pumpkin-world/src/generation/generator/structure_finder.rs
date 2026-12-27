@@ -178,6 +178,36 @@ fn search_structure_starts(
 }
 
 impl<'a> super::StructureContext<'a> {
+    /// Whether the ring position `pos` holds a stronghold: only its biome can reject it.
+    /// Caches nothing, so chunks generated after a reload check the tags of that time.
+    fn has_stronghold(
+        &self,
+        pos: BlockPos,
+        biome_sampler: &mut Option<
+            crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler<'a>,
+        >,
+    ) -> bool {
+        use crate::generation::{
+            biome_coords, noise::router::multi_noise_sampler::MultiNoiseSampler,
+            proto_chunk::ProtoChunk,
+        };
+        let key = StructureKeys::Stronghold;
+        self.starts
+            .is_start(key, pos.0.x >> 4, pos.0.z >> 4)
+            .unwrap_or_else(|| {
+                let sampler = biome_sampler.get_or_insert_with(|| {
+                    MultiNoiseSampler::generate(&self.generator.base_router.multi_noise)
+                });
+                let biome = self.biome_supplier.biome(
+                    biome_coords::from_block(pos.0.x),
+                    biome_coords::from_block(pos.0.y),
+                    biome_coords::from_block(pos.0.z),
+                    sampler,
+                );
+                ProtoChunk::structure_biomes(key).contains(&u16::from(biome.id))
+            })
+    }
+
     fn has_start(
         &mut self,
         key: StructureKeys,
@@ -376,12 +406,11 @@ fn find_nearest_concentric(
     let mut candidates: Vec<_> = candidates.collect();
     candidates.sort_by(compare);
     let found = generator
-        .with_structure_context(|mut ctx| {
+        .with_structure_context(|ctx| {
             let mut sampler = None;
-            candidates.into_iter().find(|candidate| {
-                let pos = candidate.pos.chunk_position();
-                ctx.has_start(StructureKeys::Stronghold, pos.x, pos.y, &mut sampler)
-            })
+            candidates
+                .into_iter()
+                .find(|candidate| ctx.has_stronghold(candidate.pos, &mut sampler))
         })
         .flatten();
     ConcentricSearch::Done(found)
