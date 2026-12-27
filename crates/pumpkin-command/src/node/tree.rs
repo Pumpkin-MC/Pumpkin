@@ -41,6 +41,12 @@ pub enum NodeIdClassification {
     Argument(ArgumentNodeId),
 }
 
+#[derive(Clone)]
+struct CommandEntry {
+    id: CommandNodeId,
+    allow_slash_fallback: bool,
+}
+
 /// Represents an entire tree of nodes.
 /// It all starts from the root node, which arise
 /// to children nodes, which arise to their children,
@@ -88,7 +94,7 @@ pub struct Tree<S: CommandSource = DummySource> {
     ids_map: FxHashMap<GlobalNodeId, NodeId>,
 
     /// Cached mappings for each command.
-    command_node_mappings: FxHashMap<String, CommandNodeId>,
+    command_node_mappings: FxHashMap<String, CommandEntry>,
 }
 
 impl<S: CommandSource> Default for Tree<S> {
@@ -187,7 +193,13 @@ impl<S: CommandSource> Tree<S> {
         // This is safe as the node ID now points to a `CommandAttachedNode`.
         let node = CommandNodeId(node.0);
 
-        self.command_node_mappings.insert(name, node);
+        self.command_node_mappings.insert(
+            name,
+            CommandEntry {
+                id: node,
+                allow_slash_fallback: true,
+            },
+        );
         node
     }
 
@@ -277,6 +289,12 @@ impl<S: CommandSource> Tree<S> {
             if !removed.contains(&id) {
                 remap.insert(id, self.alloc());
                 self.nodes.push(node);
+            } else if let AttachedNode::Command(command) = node
+                && let Some(bare) = command.meta.literal.strip_prefix('/')
+                && let Some(entry) = self.command_node_mappings.get_mut(bare)
+            {
+                // Removing /foo must not reroute its callers to a surviving foo.
+                entry.allow_slash_fallback = false;
             }
         }
         let remap_id = |id: &mut NodeId| {
@@ -293,11 +311,11 @@ impl<S: CommandSource> Tree<S> {
             }
         }
         self.ids_map.retain(|_, id| remap_id(id));
-        self.command_node_mappings.retain(|_, id| {
-            let Some(new) = remap.get(&NodeId::from(*id)) else {
+        self.command_node_mappings.retain(|_, entry| {
+            let Some(new) = remap.get(&NodeId::from(entry.id)) else {
                 return false;
             };
-            *id = CommandNodeId(new.0);
+            entry.id = CommandNodeId(new.0);
             true
         });
     }
@@ -469,7 +487,13 @@ impl<S: CommandSource> Tree<S> {
     /// Gets the command node by ID, given its literal.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<CommandNodeId> {
-        self.command_node_mappings.get(name).copied()
+        self.command_node_mappings.get(name).map(|entry| entry.id)
+    }
+
+    pub(super) fn allows_slash_fallback(&self, name: &str) -> bool {
+        self.command_node_mappings
+            .get(name)
+            .is_none_or(|entry| entry.allow_slash_fallback)
     }
 
     /// Returns an iterator to all the nodes of this tree.

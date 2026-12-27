@@ -491,8 +491,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// Handle the execution of a command by a given source (sender),
     /// returning appropriate error messages to it if necessary.
     ///
-    /// If the input starts with one slash (`/`), it is removed
-    /// inside the call itself.
+    /// An exact slash-prefixed name takes precedence over a bare command.
     pub fn handle_command(&self, source: &S, input: &str) {
         let _ = self.try_handle_command(source, input);
     }
@@ -521,22 +520,18 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .ok_or_else(|| Self::unknown_command_error(&parsed.reader))
     }
 
-    fn command_input<'a>(&self, mut input: &'a str) -> &'a str {
-        // If input starts with '/', but the command with that leading slash is NOT
-        // registered, while the stripped command IS registered (or if it's an unknown command
-        // starting with a single slash, e.g. from console input), strip one leading slash.
-        // For double-slash commands like WorldEdit's `//set`, the client sends `/set`, which
-        // matches a registered `/set` or `//set` command and preserves the slash.
-        if let Some(sliced) = input.strip_prefix('/') {
-            let first_token = input.split_whitespace().next().unwrap_or("");
-            let sliced_token = sliced.split_whitespace().next().unwrap_or("");
-            if !self.has_command(first_token)
-                && (self.has_command(sliced_token) || !first_token.starts_with("//"))
-            {
-                input = sliced;
-            }
+    fn command_input<'a>(&self, input: &'a str) -> &'a str {
+        let Some(sliced) = input.strip_prefix('/') else {
+            return input;
+        };
+        let name = Self::command_name(input);
+        let bare = Self::command_name(sliced);
+        if !self.has_command(name)
+            && (!name.starts_with("//") || self.has_command(bare))
+            && self.tree.allows_slash_fallback(bare)
+        {
+            return sliced;
         }
-
         input
     }
 
@@ -1493,6 +1488,29 @@ mod test {
             dispatcher.execute_input("recurse 1 2 4 8 16 32 64 128 256 512", &source),
             Ok(1)
         );
+    }
+
+    #[test]
+    fn retired_slash_commands_do_not_fall_back_to_another_owner() {
+        let mut dispatcher = CommandDispatcher::new();
+        let source = DummySource::dummy();
+        let bare: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(1);
+        let slash: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(2);
+        dispatcher.register_with_aliases(command("paint", "").executes(bare), &["p"]);
+        assert_eq!(dispatcher.try_handle_command(&source, "/paint"), Ok(1));
+        let plugin = || command("//paint", "").with_source("brush").executes(slash);
+        dispatcher.register_with_aliases(plugin(), &["/p"]);
+        assert_eq!(dispatcher.try_handle_command(&source, "/paint"), Ok(2));
+        dispatcher.deactivate_commands_from_source("brush");
+        for input in ["/paint", "//paint", "/p", "//p"] {
+            assert!(dispatcher.validate_command(&source, input).is_err());
+            assert!(dispatcher.try_handle_command(&source, input).is_err());
+        }
+        assert_eq!(dispatcher.try_handle_command(&source, "paint"), Ok(1));
+        dispatcher.register(plugin());
+        assert_eq!(dispatcher.try_handle_command(&source, "/paint"), Ok(2));
+        dispatcher.deactivate_plugin_command_and_aliases("/paint");
+        assert!(dispatcher.try_handle_command(&source, "/paint").is_err());
     }
 
     #[test]

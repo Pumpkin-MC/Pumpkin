@@ -264,7 +264,13 @@ fn build_bedrock_commands_packet(
         let target = node
             .redirect()
             .and_then(|link| tree.resolve(link))
-            .filter(|target| usable.contains_key(target))
+            .filter(|&target| {
+                usable.contains_key(&target)
+                    || (matches!(
+                        tree[target],
+                        AttachedNode::Literal(_) | AttachedNode::Argument(_)
+                    ) && tree.can_use(target, &source))
+            })
             .unwrap_or(id);
         let description = match node {
             AttachedNode::Command(command) => command.meta.description.to_string(),
@@ -277,7 +283,7 @@ fn build_bedrock_commands_packet(
                 parameter_data: Vec::new(),
             });
         }
-        if let Some(index) = usable[&target] {
+        if let Some(&Some(index)) = usable.get(&target) {
             for overload in &commands[index].overloads {
                 // The zero-argument form belongs to the root, not the redirect target.
                 if !overload.parameter_data.is_empty() {
@@ -762,15 +768,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn java_command_packet_omits_denied_nodes_and_remaps_redirects()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (server, denied, _denied_peer) = test_server_and_player()?;
-        let (allowed, _allowed_peer) = test_player(&server)?;
-        server
-            .permission_manager
-            .set_permission(allowed.gameprofile.id, "test:manage", true);
-
+    fn dispatcher_with_redirects() -> Result<CommandDispatcher, &'static str> {
         let mut dispatcher = CommandDispatcher::default();
         let warp = dispatcher.register_with_aliases(
             command("warp", "Warp commands")
@@ -804,7 +802,19 @@ mod tests {
             Some(target)
         );
         dispatcher.tree[only].redirect = Some(Redirection::Local(target));
+        Ok(dispatcher)
+    }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn command_packets_omit_denied_nodes_and_resolve_redirects()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (server, denied, _denied_peer) = test_server_and_player()?;
+        let (allowed, _allowed_peer) = test_player(&server)?;
+        server
+            .permission_manager
+            .set_permission(allowed.gameprofile.id, "test:manage", true);
+
+        let dispatcher = dispatcher_with_redirects()?;
         for (player, permitted) in [(&denied, false), (&allowed, true)] {
             let packet = build_java_commands_packet(player, &server, &dispatcher);
             let root = usize::try_from(packet.root_node_index.0)?;
@@ -861,6 +871,27 @@ mod tests {
             assert_eq!(
                 named_nodes["shortcut"].1,
                 named_nodes.get("set").map(|node| node.0)
+            );
+
+            let bedrock = build_bedrock_commands_packet(player, &server, &dispatcher);
+            let params = |name: &str| {
+                bedrock
+                    .commands
+                    .iter()
+                    .find(|cmd| cmd.name == name)
+                    .map(|cmd| &cmd.overloads[0].parameter_data)
+            };
+            let shortcut = params("shortcut").ok_or("Missing shortcut")?;
+            assert_eq!(
+                shortcut.first().map(|p| p.name.as_str()),
+                permitted.then_some("destination")
+            );
+            assert_eq!(
+                params("only")
+                    .ok_or("Missing redirect")?
+                    .first()
+                    .map(|p| p.name.as_str()),
+                Some("value")
             );
 
             let client = player.client.java().ok_or("No Java client")?;

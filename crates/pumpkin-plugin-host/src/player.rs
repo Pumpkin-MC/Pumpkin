@@ -1522,6 +1522,8 @@ impl Player {
         command: &str,
     ) -> HostResult<Result<i32, CommandFailure>> {
         let server = ctx.require_server()?;
+        // Player input includes the chat slash, so /foo runs foo and //foo runs /foo.
+        let command = command.strip_prefix('/').unwrap_or(command);
         let source = self.0.get_command_source(server);
         Ok(server
             .command_dispatcher
