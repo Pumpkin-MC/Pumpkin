@@ -56,6 +56,7 @@ impl SculkSpreader {
 }
 
 /// Drives sculk spreading for a single patch.
+#[derive(Clone)]
 pub struct SculkSpreader {
     /// Whether this spreader runs during world generation (vs. catalyst-driven).
     is_world_generation: bool,
@@ -150,7 +151,7 @@ impl SculkSpreader {
     /// Adds charge at a position, splitting into multiple cursors if
     /// charge exceeds [`MAX_CHARGE`].
     pub fn add_cursors(&mut self, start_pos: BlockPos, mut charge: i32) {
-        while charge > 0 {
+        while charge > 0 && self.cursors.len() < MAX_CURSORS {
             let current = std::cmp::min(charge, MAX_CHARGE as i32);
             self.add_cursor(ChargeCursor::new(start_pos, current as u16));
             charge -= current;
@@ -158,7 +159,7 @@ impl SculkSpreader {
     }
 
     /// Adds a single cursor, respecting the [`MAX_CURSORS`] limit.
-    fn add_cursor(&mut self, cursor: ChargeCursor) {
+    pub fn add_cursor(&mut self, cursor: ChargeCursor) {
         if self.cursors.len() < MAX_CURSORS {
             self.cursors.push(cursor);
         }
@@ -170,7 +171,6 @@ impl SculkSpreader {
     }
 
     /// Returns a reference to the active cursors (for testing).
-    #[cfg(test)]
     #[must_use]
     pub fn cursors(&self) -> &[ChargeCursor] {
         &self.cursors
@@ -190,7 +190,8 @@ impl SculkSpreader {
 
         let mut processed: Vec<ChargeCursor> = Vec::with_capacity(self.cursors.len());
         // Merge map: position -> index into `processed`.
-        let mut merge_index: HashMap<BlockPos, usize> = HashMap::with_capacity(self.cursors.len());
+        let mut merge_index: HashMap<BlockPos, (usize, u32)> =
+            HashMap::with_capacity(self.cursors.len());
 
         let config = self.config();
         for cursor in self.cursors.drain(..) {
@@ -205,12 +206,15 @@ impl SculkSpreader {
             cursor.update(level, origin_pos, random, config, spread_veins);
 
             if cursor.charge == 0 {
+                level.sculk_charge_event(cursor.pos, 0);
                 continue;
             }
 
             let pos = cursor.pos;
             // Attempt merge with the existing cursor at the same position.
-            if let Some(existing_idx) = merge_index.get(&pos).copied() {
+            if let Some((index, total)) = merge_index.get_mut(&pos) {
+                *total += u32::from(cursor.charge);
+                let existing_idx = *index;
                 let existing_charge = processed[existing_idx].charge;
                 // Merge when not world-gen and the combined charge fits
                 // within MAX_CHARGE.
@@ -233,23 +237,32 @@ impl SculkSpreader {
                 processed.push(cursor);
                 let new_idx = processed.len() - 1;
                 if processed[new_idx].charge < existing_charge {
-                    merge_index.insert(pos, new_idx);
+                    *index = new_idx;
                 }
             } else {
-                merge_index.insert(pos, processed.len());
+                merge_index.insert(pos, (processed.len(), u32::from(cursor.charge)));
                 processed.push(cursor);
             }
         }
 
+        if !config.is_world_generation {
+            for (pos, (index, total)) in merge_index {
+                if let Some(faces) = processed[index].faces {
+                    let particles = (f64::from(total).ln_1p() / f64::from(2.3f32)) as i32 + 1;
+                    level.sculk_charge_event(pos, (particles << 6) | i32::from(faces));
+                }
+            }
+        }
         self.cursors = processed;
     }
 }
 
 /// A single "cursor" — a moving point of sculk charge.
+#[derive(Clone)]
 pub struct ChargeCursor {
     pub pos: BlockPos,
     pub charge: u16,
-    pub update_delay: u8,
+    pub update_delay: i32,
     pub decay_delay: u8,
     /// Optional bitset of faces for this cursor. `None` means same-space
     /// spreading only, `Some(0)` is the empty set and `Some(bits)` holds
@@ -307,11 +320,12 @@ impl ChargeCursor {
             } else {
                 VeinRules::attempt_spread_vein(level, self.pos, current_state, self.faces)
             };
-            // Re-read the state after a successful spread, except for
-            // sculk: only sculk never changes state when spread over.
-            if spread && current_id != BlockId::SCULK {
-                current_state = level.sculk_get(self.pos);
-                current_id = current_state.map_or(BlockId::AIR, BlockStateId::to_block_id);
+            if spread {
+                if current_id != BlockId::SCULK {
+                    current_state = level.sculk_get(self.pos);
+                    current_id = current_state.map_or(BlockId::AIR, BlockStateId::to_block_id);
+                }
+                level.sculk_spread_sound(self.pos);
             }
         }
 
@@ -346,14 +360,7 @@ impl ChargeCursor {
                 VeinRules::on_discharged(level, self.pos);
             }
             self.pos = new_pos;
-
-            // Update faces from the new position's block.
-            if let Some(state) = level.sculk_get(self.pos) {
-                let id = state.to_block_id();
-                if is_sculk_behaviour(id) {
-                    self.faces = Some(Self::available_faces(state, id));
-                }
-            }
+            current_state = level.sculk_get(self.pos);
         } else if config.is_world_generation {
             if current_id == BlockId::SCULK_VEIN {
                 VeinRules::on_discharged(level, self.pos);
@@ -362,9 +369,12 @@ impl ChargeCursor {
             return;
         }
 
-        // Update delays.
-        // The decay delay uses the pre-movement block behaviour:
-        // sculk behaviours reset it to 1, others decrement it.
+        if let Some(state) = current_state
+            && is_sculk_behaviour(state.to_block_id())
+        {
+            self.faces = Some(Self::available_faces(state, state.to_block_id()));
+        }
+        // The decay delay uses the pre-movement block behaviour.
         self.decay_delay =
             Self::update_decay_delay(self.decay_delay, is_sculk_behaviour(current_id));
         self.update_delay = 1; // spread delay is always a single tick
@@ -454,7 +464,12 @@ impl ChargeCursor {
                     random,
                     config.is_world_generation,
                 );
-                level.sculk_set(growth_pos, growth_state);
+                level.sculk_spread(growth_pos, growth_state, &|level| {
+                    level
+                        .sculk_get(pos)
+                        .is_some_and(|s| s.to_block_id() == BlockId::SCULK)
+                        && GrowthRules::can_place_growth(level, pos)
+                });
             }
             // Consume charge (`Math.max(0, charge - xpPerGrowthSpawn)`).
             return charge.saturating_sub(xp_per_growth as u16);

@@ -762,6 +762,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:scoreboard_automatic_criteria" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/scoreboard_automatic_criteria.json"
         )),
+        "pumpkin:sculk_catalyst" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sculk_catalyst.json"
+        )),
         "pumpkin:shearing_tool_loot_and_item_events" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shearing_tool_loot_and_item_events.json"
         )),
@@ -1291,6 +1294,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:referenced_environment",
         "pumpkin:scaffolding_distance_and_collapse",
         "pumpkin:scoreboard_automatic_criteria",
+        "pumpkin:sculk_catalyst",
         "pumpkin:shearing_tool_loot_and_item_events",
         "pumpkin:shelf_reconnects_on_waterlogging",
         "pumpkin:shelf_swaps_hotbar",

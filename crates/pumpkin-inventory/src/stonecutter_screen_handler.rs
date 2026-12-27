@@ -347,10 +347,9 @@ impl ScreenHandler for StonecutterScreenHandler {
         clicked
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
         self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
-        self.drop_inventory(player, self.input_inventory.clone());
+        self.take_close_items(self.input_inventory.as_ref(), self.input_inventory.size())
     }
 }
 

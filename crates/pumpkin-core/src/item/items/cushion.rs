@@ -116,7 +116,7 @@ impl ItemBehaviour for CushionItem {
             0.8,
         );
 
-        world.emit_game_event(GameEvent::EntityPlace.name(), pos);
+        world.game_event(Some(player), GameEvent::EntityPlace, pos);
         item.decrement_unless_creative(player.gamemode.load(), 1);
         cushion.destroy_if_in_fire();
         BlockActionResult::Success
