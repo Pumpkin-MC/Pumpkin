@@ -1701,6 +1701,9 @@ impl World {
             .await;
         let mut preserved = FxHashMap::default();
         if let Some(server) = self.server.upgrade() {
+            server
+                .player_data_storage
+                .protect_world_sources(self, &captured, &mut refused);
             // If a source cannot be read, it too loses its incoming replacements.
             // Recompute until every remaining source can be carried forward.
             loop {
@@ -1833,6 +1836,11 @@ impl World {
                 }
             }
             merge_entity_records(&mut data, live && live_chunks.contains(&pos), records);
+            if let Some(server) = self.server.upgrade() {
+                server
+                    .player_data_storage
+                    .carry_handbacks(self, pos, &mut data);
+            }
             chunk.mark_dirty(true);
             if unloading {
                 // The records are now authoritative, even while the chunk stays cached for I/O.
@@ -5342,14 +5350,20 @@ impl World {
         self.spawn_entity(entity)
     }
 
+    pub(crate) fn try_vehicle_publication(
+        &self,
+    ) -> std::io::Result<tokio::sync::MutexGuard<'_, ()>> {
+        self.dimension_data_save_lock.try_lock().map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::WouldBlock, "Dimension save in progress")
+        })
+    }
+
     pub(crate) async fn prune_vehicle_records(
         &self,
         pos: Vector2<i32>,
         ids: &[Uuid],
     ) -> std::io::Result<()> {
-        let _guard = self.dimension_data_save_lock.try_lock().map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::WouldBlock, "Dimension save in progress")
-        })?;
+        let _guard = self.try_vehicle_publication()?;
         self.prune_vehicle_records_locked(pos, ids).await
     }
 
@@ -5548,6 +5562,34 @@ impl World {
         Ok(())
     }
 
+    async fn reject_vehicle(
+        &self,
+        player: &Player,
+        storage: &crate::data::player_server::ServerPlayerData,
+        ids: &[Uuid],
+    ) -> Result<(), String> {
+        let sources = storage.handback_sources(player.gameprofile.id, ids, None)?;
+        if !sources.is_empty() {
+            let server = self.server.upgrade().ok_or("Missing vehicle server")?;
+            let _guard = self
+                .dimension_data_save_lock
+                .try_lock()
+                .map_err(|_| "Vehicle save in progress")?;
+            self.prune_stale_vehicles(&server, sources).await?;
+        }
+        storage
+            .return_vehicle(player, None, ids)
+            .map_err(|error| error.to_string())
+    }
+
+    fn vehicle_registered(&self, ids: &[Uuid]) -> bool {
+        let registered = self
+            .entity_registrations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ids.iter().any(|id| registered.contains_key(id))
+    }
+
     /// Before admission, transfer an embedded tree back to world storage.
     /// No entity is exposed to gameplay until the replacement is recoverable.
     pub(crate) async fn hand_back_vehicle(
@@ -5562,11 +5604,7 @@ impl World {
         };
         let mut ids = Vec::new();
         vehicle_ids(&tree, &mut ids);
-        let release = |target| {
-            storage
-                .return_vehicle(player, target, &ids)
-                .map_err(|error| error.to_string())
-        };
+        let reject = || self.reject_vehicle(player, storage, &ids);
         // Java leaves the player on foot if addWithUUID rejects an import.
         // Preserve the source without disturbing the current world's claim.
         let mut unique = FxHashSet::default();
@@ -5575,13 +5613,13 @@ impl World {
                 .check_vehicle_owner(player.gameprofile.id, &ids)
                 .is_err()
         {
-            return release(None);
+            return reject().await;
         }
         let Some(attach) = attach else {
-            return release(None);
+            return reject().await;
         };
         let Some(root) = load_entity_from_nbt(&tree, player.position(), self) else {
-            return release(None);
+            return reject().await;
         };
         let nodes = self_and_passengers(&root);
         if !PassengerTree::capture(root.clone()).matches(&tree)
@@ -5590,7 +5628,7 @@ impl World {
                 .iter()
                 .any(|node| node.get_player().is_some() || node.get_entity().is_removed())
         {
-            return release(None);
+            return reject().await;
         }
         // Imports share the server-wide owner index. Reserve the complete
         // graph in every loaded dimension before inspecting registrations.
@@ -5608,31 +5646,27 @@ impl World {
             if !Arc::ptr_eq(world, self)
                 && ids.iter().any(|id| world.get_entity_by_uuid(*id).is_some())
             {
-                return release(None);
+                return reject().await;
             }
         }
         if storage
             .check_vehicle_owner(player.gameprofile.id, &ids)
             .is_err()
         {
-            return release(None);
+            return reject().await;
         }
         let save = self.dimension_data_save_lock.lock().await;
-        {
-            let registered = self
-                .entity_registrations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if ids.iter().any(|id| registered.contains_key(id)) {
-                drop(registered);
-                return release(None);
-            }
+        if self.vehicle_registered(&ids) {
+            drop(save);
+            return reject().await;
         }
         Self::init_returned_vehicle(&nodes);
         storage
             .claim_import(player.gameprofile.id, &ids)
             .map_err(|error| error.to_string())?;
         let pos = root.get_entity().chunk_pos.load();
+        let checkpoint = (self.level.level_folder.dim_folder.clone(), pos);
+        let stale = storage.handback_sources(player.gameprofile.id, &ids, Some(&checkpoint))?;
         if let Err(error) = self
             .level
             .checkpoint_vehicle(pos, |records| {
@@ -5642,12 +5676,16 @@ impl World {
             .await
         {
             if error.is_invalid_chunk_data() {
-                return release(None);
+                drop(save);
+                return reject().await;
             }
             return Err(error.to_string());
         }
         storage.remember_checkpoint(self, pos, &ids);
-        release(Some(attach))?;
+        self.prune_stale_vehicles(&server, stale).await?;
+        storage
+            .return_vehicle(player, Some((attach, checkpoint)), &ids)
+            .map_err(|error| error.to_string())?;
         self.register_returned_vehicle(&nodes);
         drop(save);
         drop(pending);

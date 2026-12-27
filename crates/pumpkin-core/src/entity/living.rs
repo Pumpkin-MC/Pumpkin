@@ -1682,7 +1682,7 @@ impl LivingEntity {
         self.blocking_component().is_some()
     }
 
-    fn blocking_component(
+    pub(super) fn blocking_component(
         &self,
     ) -> Option<(BlocksAttacksImpl, u64, u16, std::num::NonZeroI32, Hand)> {
         let active = self

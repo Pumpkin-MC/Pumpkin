@@ -200,7 +200,8 @@ impl BlockBehaviour for DecoratedPotBlock {
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
         let mut props = DecoratedPotLikeProperties::from_state_id(args.block.default_state.id);
         props.facing = args.player.living_entity.entity.get_horizontal_facing();
-        props.waterlogged = args.replacing.water_source();
+        let (fluid, state) = args.world.get_fluid_and_fluid_state(args.position);
+        props.waterlogged = fluid.matches_type(&Fluid::WATER) && state.is_source;
         props.to_state_id(args.block)
     }
 
@@ -213,7 +214,7 @@ impl BlockBehaviour for DecoratedPotBlock {
             args.world.schedule_fluid_tick(
                 &Fluid::WATER,
                 *args.position,
-                pumpkin_data::fluid::Fluid::WATER.flow.tick_delay,
+                Fluid::WATER.flow.tick_delay,
                 TickPriority::Normal,
             );
         }

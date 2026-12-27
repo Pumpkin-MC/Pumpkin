@@ -7598,6 +7598,72 @@ async fn bedrock_boat_block_click_debits_the_original_slot() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_same_slot_shield_replacement_restarts_use() -> TestResult {
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (player, _packets) = bedrock_rider(&server, &world, "jeb_").await?;
+    player.get_entity().set_sneaking(true);
+    for _ in 0..2 {
+        let shield = ItemStack::new(1, &Item::SHIELD);
+        player.inventory().set_held_item(shield.clone());
+        player.update_bedrock_shield_sneaking();
+        assert_eq!(
+            player
+                .living_entity
+                .item_in_use
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .uid,
+            shield.uid
+        );
+    }
+    player.get_entity().set_sneaking(false);
+    player.update_bedrock_shield_sneaking();
+    assert!(player.living_entity.item_in_use.lock().unwrap().is_none());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_offhand_brush_uses_the_selected_hand() -> TestResult {
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::player::player_inventory::PlayerInventory;
+    use pumpkin_protocol::bedrock::server::inventory_transaction::{HandSlot, TransactionData};
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let _chunk = boat_placement_platform(&world);
+    let (player, _packets) = bedrock_rider(&server, &world, "jeb_").await?;
+    player.get_entity().set_pos(Vector3::new(8.5, 64.0, 8.5));
+    player.get_entity().set_rotation(0.0, 90.0);
+    for main in [&Item::OAK_BOAT, &Item::STICK] {
+        player.inventory().set_held_item(ItemStack::new(1, main));
+        let brush = ItemStack::new(1, &Item::BRUSH);
+        player
+            .inventory()
+            .set_slot(PlayerInventory::OFF_HAND_SLOT, brush.clone());
+        let mut packet = bedrock_use_item_transaction(0, &brush, 0);
+        if let TransactionData::UseItem(data) = &mut packet.transaction_data {
+            data.hand = HandSlot::Offhand;
+        }
+        player
+            .client
+            .bedrock()
+            .unwrap()
+            .handle_inventory_action(&player, packet);
+        assert_eq!(
+            *player.living_entity.active_hand.lock().unwrap(),
+            Some(pumpkin_util::Hand::Left)
+        );
+        player.living_entity.clear_active_hand();
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[expect(
     clippy::too_many_lines,
     reason = "The lever, item and pot share one addressed offhand."

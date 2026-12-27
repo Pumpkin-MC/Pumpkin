@@ -384,7 +384,15 @@ impl PlayerDataStorage {
                     if record == &path {
                         // A healthy primary must not admit a player whose next
                         // save would fail on an unreadable backup.
-                        backup_to_fence(&path)?;
+                        backup_to_fence(&path).map_err(|error| {
+                            io::Error::new(
+                                error.kind(),
+                                format!(
+                                    "Cannot verify backup or ownership marker for {}: {error}",
+                                    path.display()
+                                ),
+                            )
+                        })?;
                     } else if optional_record(&path.with_extension("backup-vehicle"))?.as_deref()
                         == Some(Sha256::digest(&bytes).as_ref())
                     {
@@ -485,6 +493,45 @@ impl PlayerDataStorage {
             generation: order.issued,
             committed: order.committed.clone(),
         })
+    }
+
+    /// Record a competing checkpoint on the existing private generation.
+    /// This does not supersede a pending inventory save. The dimension writer
+    /// keeps that save from capturing its source list until the chunk is staged.
+    pub fn record_vehicle_source(&self, player: Uuid, source: NbtCompound) -> io::Result<()> {
+        use pumpkin_nbt::tag::NbtTag;
+        let order = self
+            .begin_save(player)
+            .ok_or_else(|| io::Error::other("Player saving disabled"))?;
+        let _guard = order.committed.try_lock().map_err(|_| {
+            io::Error::new(io::ErrorKind::WouldBlock, "Player publication in progress")
+        })?;
+        // A failed first logout can reserve a UUID without ever writing a
+        // private tree. A visible player-only rename may still need a sync.
+        let Some(bytes) = optional_record(&order.path)? else {
+            return sync_parent(&order.path);
+        };
+        let mut data =
+            decode_record(&bytes)?.ok_or_else(|| io::Error::other("Unreadable vehicle owner"))?;
+        let Some(NbtTag::Compound(root)) = data.child_tags.get_mut("RootVehicle") else {
+            return sync_parent(&order.path);
+        };
+        if root.get_bool("PumpkinOwned") != Some(true) || root.get_compound("Entity").is_none() {
+            return sync_parent(&order.path);
+        }
+        let source = NbtTag::Compound(source);
+        let mut sources = match root.child_tags.remove("PumpkinRetire") {
+            None => Vec::new(),
+            Some(NbtTag::List(values)) => values,
+            _ => return Err(io::Error::other("Invalid vehicle sources")),
+        };
+        if !sources.contains(&source) {
+            sources.push(source);
+            root.put_list("PumpkinRetire", sources);
+            let bytes = encode_record(data).map_err(io::Error::other)?;
+            crate::chunk::io::write_file_atomically(&order.path, &bytes, true)?;
+        }
+        sync_parent(&order.path)
     }
 
     pub fn save_player_data(&self, uuid: &Uuid, data: NbtCompound) -> Result<(), PlayerDataError> {

@@ -530,6 +530,10 @@ impl AnvilRegion {
         for location in freed {
             used_sectors.set(sector_offset(location), sector_count(location), false);
         }
+        // A later sync failure leaves the replacement header visible.
+        for index in self.staged.keys() {
+            self.invalid_entries.remove(index);
+        }
         self.file_len = self.file_len.max(file_end).max(HEADER_BYTES as u64);
         self.used_sectors = used_sectors;
         self.pending_external_deletes = stale_external;
@@ -723,6 +727,16 @@ impl RegionFile for AnvilRegion {
     }
 
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool> {
+        if let Some(entry) = self.invalid_entries.remove(&index) {
+            let header = self.header_bytes();
+            if let Err(error) = self.file().and_then(|file| write_all_at(file, &header, 0)) {
+                self.invalid_entries.insert(index, entry);
+                return Err(error);
+            }
+            self.staged.remove(&index);
+            self.unsynced = true;
+            return Ok(true);
+        }
         let was_staged = self.staged.remove(&index).is_some();
         let location = self.locations[index];
         if location == 0 {
@@ -1173,5 +1187,34 @@ mod tests {
         let record = chunk.to_record();
         assert_eq!(record.len(), SECTOR_BYTES);
         assert_eq!(&record[..8], &[0, 0, 0, 4, 2, 1, 2, 3]);
+    }
+
+    #[test]
+    fn malformed_entry_retirement() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.mca");
+        let mut header = vec![0; SECTOR_BYTES * 2];
+        for entry in header.as_chunks_mut::<4>().0.iter_mut().take(3) {
+            entry.copy_from_slice(&257u32.to_be_bytes());
+        }
+        std::fs::write(&path, header).unwrap();
+        let open = || AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
+        let mut region = open();
+        assert!(region.read_entity_chunk(0).is_err());
+        region.stage_chunk(
+            0,
+            AnvilRegion::encode_chunk(Bytes::from_static(&[1, 2, 3]), &AnvilChunkConfig::default())
+                .unwrap(),
+        );
+        region.flush(false).unwrap();
+        assert!(region.read_entity_chunk(0).unwrap().is_some());
+        assert!(region.delete_chunk(0).unwrap());
+        assert!(region.delete_chunk(1).unwrap());
+        drop(region);
+        let reopened = open();
+        for i in [0, 1] {
+            assert!(reopened.read_entity_chunk(i).unwrap().is_none());
+        }
+        assert!(reopened.read_entity_chunk(2).is_err());
     }
 }

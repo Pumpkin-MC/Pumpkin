@@ -197,7 +197,7 @@ impl VehicleBlockClick<'_> {
         }
 
         let face = *hit.face;
-        let result = server.item_registry.use_on_block(
+        let result = server.item_registry.use_on_block_with_hand(
             &mut held,
             player,
             data.block_position,
@@ -205,6 +205,7 @@ impl VehicleBlockClick<'_> {
             data.click_position,
             block,
             server,
+            self.hand,
         );
         if should_try_block_placement(&result)
             && let Some(placed_block) = pumpkin_data::Block::from_item_id(held.get_item().id)
@@ -598,14 +599,15 @@ impl BedrockClient {
                         .block_registry
                         .get_pumpkin_block(block.id)
                         .is_some_and(|behaviour| behaviour.requires_physical_item_source());
-                    let check_source = block_commits_source
+                    let hand = match data.hand {
+                        HandSlot::Mainhand => Hand::Right,
+                        HandSlot::Offhand => Hand::Left,
+                    };
+                    let check_source = hand == Hand::Left
+                        || block_commits_source
                         || (!client_stack.is_empty()
                             && pumpkin_data::Block::from_item_id(client_item_id).is_some());
-                    let equipment_slot = if check_source && matches!(data.hand, HandSlot::Offhand) {
-                        EquipmentSlot::OFF_HAND
-                    } else {
-                        EquipmentSlot::MAIN_HAND
-                    };
+                    let equipment_slot = crate::entity::hand_equipment_slot(hand);
                     let Some(slot) = inventory.equipment_slot_index(&equipment_slot) else {
                         return;
                     };
@@ -725,7 +727,7 @@ impl BedrockClient {
                             return;
                         }
                         let block = world.get_block(&data.block_position);
-                        let item_result = server.item_registry.use_on_block(
+                        let item_result = server.item_registry.use_on_block_with_hand(
                             &mut stack,
                             player,
                             data.block_position,
@@ -733,6 +735,7 @@ impl BedrockClient {
                             data.click_position,
                             block,
                             &server,
+                            hand,
                         );
 
                         if should_try_block_placement(&item_result) && source_is_current() {

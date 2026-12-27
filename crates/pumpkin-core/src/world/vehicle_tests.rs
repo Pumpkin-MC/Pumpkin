@@ -105,7 +105,7 @@ pub fn mark_origin_chunk_sent(player: &crate::entity::player::Player) {
         .mark_sent_out_of_band(Vector2::new(0, 0));
 }
 
-pub(super) fn watch_vehicle_chunk(player: &crate::entity::player::Player) -> TestResult {
+pub fn watch_vehicle_chunk(player: &crate::entity::player::Player) -> TestResult {
     use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 
     player.watched_section.store(Cylindrical::new(
@@ -6756,6 +6756,7 @@ async fn java_vehicle_block_corrections_keep_their_origin_after_callbacks() -> T
         Success,
         ItemFailure,
         Veto,
+        OutsideBorder,
         SpawnProtected,
         TransferDuringInteract,
         TransferDuringVeto,
@@ -6900,7 +6901,8 @@ async fn java_vehicle_block_corrections_keep_their_origin_after_callbacks() -> T
         (5, Interaction::TransferDuringVeto),
         (6, Interaction::TransferDuringLegacyCorrection),
         (7, Interaction::StateChangeDuringCorrection),
-        (8, Interaction::SpawnProtected),
+        (8, Interaction::OutsideBorder),
+        (9, Interaction::SpawnProtected),
     ] {
         player.get_entity().set_world(world.clone());
         let cart = ItemStack::new(1, &Item::MINECART);
@@ -6917,6 +6919,13 @@ async fn java_vehicle_block_corrections_keep_their_origin_after_callbacks() -> T
             Block::RAIL.default_state.id
         };
         origin_chunk.set_block_absolute_y(8, 65, 8, initial_state);
+        if interaction == Interaction::OutsideBorder {
+            world
+                .worldborder
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .set_diameter(&world, 3.0, None);
+        }
         let protected = interaction == Interaction::SpawnProtected;
         if protected {
             server
@@ -10885,7 +10894,7 @@ fn riding_flags_of(payload: &[u8], id: i32) -> Option<i64> {
     )
 }
 
-fn flag_word_of(payload: &[u8], id: i32, key: u32) -> Option<i64> {
+pub fn flag_word_of(payload: &[u8], id: i32, key: u32) -> Option<i64> {
     use pumpkin_protocol::{bedrock::client::CSetActorData, codec::var_ulong::VarULong};
     CSetActorData::long_field(
         payload,

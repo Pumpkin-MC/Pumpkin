@@ -100,8 +100,6 @@ impl JavaClient {
                     .color_named(NamedColor::Red),
                     true,
                 );
-            } else {
-                Self::send_vehicle_build_limit_feedback(player, &world, true);
             }
             self.correct_block_use(player, &world, &position, face);
             return Ok(());

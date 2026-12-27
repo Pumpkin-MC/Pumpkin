@@ -45,9 +45,10 @@ struct VehicleLocation {
 }
 
 impl VehicleLocation {
-    const fn mark_stored_with_player(&mut self) {
+    fn mark_stored_with_player(&mut self) {
         self.claimed = true;
         self.stored_with_player = true;
+        self.dormant = None;
     }
 }
 
@@ -321,6 +322,11 @@ impl VehicleWrites {
     }
 }
 
+struct PendingHandback {
+    root: NbtCompound,
+    checkpoint: Option<ChunkLocation>,
+}
+
 /// Helper for managing player data in the server context.
 ///
 /// This struct provides server-wide access to the `PlayerDataStorage` and
@@ -331,6 +337,7 @@ pub struct ServerPlayerData {
     vehicles: Arc<VehicleWrites>,
     unsettled: dashmap::DashMap<Uuid, Arc<Departure>>,
     owned: dashmap::DashMap<Uuid, VehicleLocation>,
+    handbacks: dashmap::DashMap<Uuid, PendingHandback>,
     duplicates: Mutex<std::collections::HashMap<Uuid, std::collections::HashSet<Uuid>>>,
     storage: Arc<PlayerDataStorage>,
     save_interval: Duration,
@@ -425,6 +432,8 @@ pub(crate) fn filter_vehicle_records(records: &mut Vec<NbtCompound>, keep: impl 
 
 impl ServerPlayerData {
     pub(crate) fn index_vehicle_owners(&self) -> std::io::Result<()> {
+        // Even with player saves disabled, exposing an older world copy would
+        // duplicate its cargo when the private save is enabled again.
         // A copied player file must not prevent unrelated players from joining.
         // Resolve whole graphs in stable UUID order, independent of read_dir.
         let mut graphs = std::collections::BTreeMap::new();
@@ -755,17 +764,34 @@ impl ServerPlayerData {
         });
     }
 
+    fn pending_at(
+        &self,
+        id: Uuid,
+        folder: &std::path::Path,
+        pos: pumpkin_util::math::vector2::Vector2<i32>,
+    ) -> bool {
+        !self.handbacks.is_empty()
+            && self.handbacks.iter().any(|pending| {
+                pending
+                    .checkpoint
+                    .as_ref()
+                    .is_some_and(|(path, at)| path == folder && *at == pos)
+                    && ids_of(pending.root.get_compound("Entity")).contains(&id)
+            })
+    }
+
     pub(crate) fn dormant_at(
         &self,
         world: &crate::world::World,
         id: Uuid,
         pos: pumpkin_util::math::vector2::Vector2<i32>,
     ) -> bool {
-        self.owned.get(&id).is_some_and(|slot| {
-            slot.dormant.as_ref().is_some_and(|(path, at)| {
-                *path == world.level.level_folder.dim_folder && *at == pos
+        self.pending_at(id, &world.level.level_folder.dim_folder, pos)
+            || self.owned.get(&id).is_some_and(|slot| {
+                slot.dormant.as_ref().is_some_and(|(path, at)| {
+                    *path == world.level.level_folder.dim_folder && *at == pos
+                })
             })
-        })
     }
 
     pub(crate) fn forget_pruned_record(
@@ -909,6 +935,7 @@ impl ServerPlayerData {
             for location in &entry.records {
                 if ((snapshot.is_some() && !retired) || &location.0 == path)
                     && (retired || !recorded(location))
+                    && !self.pending_at(id, &location.0, location.1)
                     && Some(location) != entry.dormant.as_ref()
                     && Some(location.1) != live
                 {
@@ -929,7 +956,9 @@ impl ServerPlayerData {
                 slot.records.retain(|(folder, _)| folder != path);
                 return !slot.records.is_empty();
             }
-            if let Some(location) = slot.records.iter().find(|(folder, _)| folder == path) {
+            if !slot.stored_with_player
+                && let Some(location) = slot.records.iter().find(|(folder, _)| folder == path)
+            {
                 slot.dormant = Some(location.clone());
             }
             true
@@ -1013,6 +1042,175 @@ impl ServerPlayerData {
         Ok(())
     }
 
+    fn retirement_locations(&self, ids: &[Uuid]) -> std::collections::HashSet<ChunkLocation> {
+        let mut locations = std::collections::HashSet::new();
+        for id in ids {
+            if let Some(slot) = self.owned.get(id) {
+                locations.extend(slot.records.iter().cloned());
+            }
+        }
+        locations
+    }
+
+    // Private ownership can outlive the in-memory chunk index. Save its old
+    // locations with the same generation, before a second checkpoint can exist.
+    fn remember_sources(&self, root: &mut NbtCompound, ids: &[Uuid]) -> std::io::Result<()> {
+        let mut sources = Vec::new();
+        for (path, pos) in self.retirement_locations(ids) {
+            sources.push(NbtTag::Compound(self.source_tag(&path, pos)?));
+        }
+        if !sources.is_empty() {
+            root.put_list("PumpkinRetire", sources);
+        }
+        Ok(())
+    }
+
+    fn source_tag(
+        &self,
+        path: &std::path::Path,
+        pos: pumpkin_util::math::vector2::Vector2<i32>,
+    ) -> std::io::Result<NbtCompound> {
+        let folder = self
+            .storage
+            .get_data_path()
+            .ancestors()
+            .nth(2)
+            .and_then(|base| path.strip_prefix(base).ok())
+            .and_then(std::path::Path::to_str)
+            .ok_or_else(|| std::io::Error::other("Unknown vehicle dimension"))?;
+        let mut source = NbtCompound::new();
+        source.put_string("Dimension", folder.to_owned());
+        source.put_int("X", pos.x);
+        source.put_int("Z", pos.y);
+        Ok(source)
+    }
+
+    pub(crate) fn protect_world_sources(
+        &self,
+        world: &crate::world::World,
+        captured: &rustc_hash::FxHashMap<Uuid, pumpkin_util::math::vector2::Vector2<i32>>,
+        refused: &mut rustc_hash::FxHashSet<pumpkin_util::math::vector2::Vector2<i32>>,
+    ) {
+        let path = &world.level.level_folder.dim_folder;
+        let mut sources = rustc_hash::FxHashSet::default();
+        {
+            let owners = self
+                .vehicles
+                .owners
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (id, pos) in captured {
+                if let Some(owner) = owners.get(id)
+                    && !self.owned.get(id).is_some_and(|slot| {
+                        slot.records
+                            .iter()
+                            .any(|(folder, at)| folder == path && at == pos)
+                    })
+                {
+                    sources.insert((owner.player, *pos));
+                }
+            }
+        }
+        // The player save can fail or roll back after a concurrent world save.
+        // Make its previous primary aware of the source before exposing it.
+        for (player, pos) in sources {
+            if let Err(error) = self
+                .source_tag(path, pos)
+                .and_then(|source| self.storage.record_vehicle_source(player, source))
+            {
+                error!("Cannot preserve vehicle source for {player} at {pos:?}: {error}");
+                refused.insert(pos);
+            }
+        }
+    }
+
+    pub(crate) fn handback_sources(
+        &self,
+        player: Uuid,
+        ids: &[Uuid],
+        destination: Option<&ChunkLocation>,
+    ) -> Result<rustc_hash::FxHashMap<ChunkLocation, Vec<Uuid>>, String> {
+        let owned = {
+            let owners = self
+                .vehicles
+                .owners
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ids.iter()
+                .copied()
+                .filter(|id| owners.get(id).is_some_and(|owner| owner.player == player))
+                .collect::<Vec<_>>()
+        };
+        let mut stale = rustc_hash::FxHashMap::default();
+        if owned.is_empty() {
+            return Ok(stale);
+        }
+        let mut locations = self.retirement_locations(&owned);
+        let data = self
+            .load_data(&player)
+            .map_err(|e| e.to_string())?
+            .ok_or("Missing vehicle owner")?;
+        if let Some(root) = data.get_compound("RootVehicle")
+            && root.get("PumpkinRetire").is_some()
+        {
+            let base = self
+                .storage
+                .get_data_path()
+                .ancestors()
+                .nth(2)
+                .ok_or("Missing level folder")?;
+            for tag in root
+                .get_list("PumpkinRetire")
+                .ok_or("Invalid vehicle sources")?
+            {
+                let source = tag.extract_compound().ok_or("Invalid vehicle source")?;
+                let folder = source
+                    .get_string("Dimension")
+                    .ok_or("Missing source dimension")?;
+                if !std::path::Path::new(folder)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    return Err("Invalid source dimension".into());
+                }
+                // Only matches against loaded world folders, never opens a supplied path.
+                let pos = pumpkin_util::math::vector2::Vector2::new(
+                    source.get_int("X").ok_or("Missing source X")?,
+                    source.get_int("Z").ok_or("Missing source Z")?,
+                );
+                locations.insert((base.join(folder), pos));
+            }
+        }
+        for location in locations {
+            if Some(&location) != destination {
+                stale.insert(location, owned.clone());
+            }
+        }
+        Ok(stale)
+    }
+
+    pub(crate) fn carry_handbacks(
+        &self,
+        world: &crate::world::World,
+        pos: pumpkin_util::math::vector2::Vector2<i32>,
+        records: &mut Vec<NbtCompound>,
+    ) {
+        if self.handbacks.is_empty() {
+            return;
+        }
+        for pending in &self.handbacks {
+            if let Some((folder, at)) = &pending.checkpoint
+                && *at == pos
+                && *folder == world.level.level_folder.dim_folder
+                && let Some(tree) = pending.root.get_compound("Entity")
+            {
+                let ids = ids_of(Some(tree));
+                filter_vehicle_records(records, |id| !ids.contains(&id));
+                records.push(tree.clone());
+            }
+        }
+    }
+
     pub(crate) fn remember_checkpoint(
         &self,
         world: &crate::world::World,
@@ -1044,6 +1242,7 @@ impl ServerPlayerData {
             return Err(std::io::Error::other("Imported vehicle changed").into());
         }
         root.put_bool("PumpkinOwned", true);
+        self.remember_sources(root, ids)?;
         let save = self
             .storage
             .begin_save(player)
@@ -1068,23 +1267,31 @@ impl ServerPlayerData {
     pub(crate) fn return_vehicle(
         &self,
         player: &Player,
-        attach: Option<uuid::Uuid>,
+        target: Option<(uuid::Uuid, ChunkLocation)>,
         ids: &[uuid::Uuid],
     ) -> Result<(), PlayerDataError> {
         let id = player.gameprofile.id;
         let mut data = self
             .load_data(&id)?
             .ok_or_else(|| std::io::Error::other("Missing vehicle owner"))?;
-        if attach.is_none() {
+        let attach = target.as_ref().map(|(attach, _)| *attach);
+        let Some(NbtTag::Compound(root)) = data.child_tags.remove("RootVehicle") else {
+            return Err(std::io::Error::other("Missing vehicle source").into());
+        };
+        if let Some(attach) = attach {
+            let mut link = NbtCompound::new();
+            link.put_uuid("Attach", attach);
+            data.put_compound("RootVehicle", link);
+        } else if self
+            .handbacks
+            .get(&id)
+            .is_none_or(|pending| pending.checkpoint.is_some())
+        {
             self.storage.archive_vehicle(id)?;
             error!(
                 "Archived unsupported vehicle for {id} in {}",
                 self.storage.get_data_path().display()
             );
-            data.child_tags.remove("RootVehicle");
-        } else if let Some(NbtTag::Compound(root)) = data.child_tags.get_mut("RootVehicle") {
-            root.child_tags.remove("Entity");
-            root.child_tags.remove("PumpkinOwned");
         }
         let save = self
             .storage
@@ -1096,9 +1303,28 @@ impl ServerPlayerData {
             result?;
             return Err(std::io::Error::other("Superseded vehicle handback").into());
         }
+        #[cfg(test)]
+        let result = if self
+            .vehicles
+            .fail_sync
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            Err(std::io::Error::other("Injected handback sync failure").into())
+        } else {
+            result
+        };
         if let Err(error) = result {
-            error!("Vehicle handback visible but directory sync failed for {id}: {error}");
+            // Keep the checkpoint hidden and recoverable until a durable retry.
+            self.handbacks.insert(
+                id,
+                PendingHandback {
+                    root,
+                    checkpoint: target.map(|(_, location)| location),
+                },
+            );
+            return Err(error);
         }
+        self.handbacks.remove(&id);
         if attach.is_some() {
             for uuid in ids {
                 let mut slot = self.owned.entry(*uuid).or_default();
@@ -1167,6 +1393,7 @@ impl ServerPlayerData {
             vehicles: Arc::default(),
             unsettled: dashmap::DashMap::new(),
             owned: dashmap::DashMap::new(),
+            handbacks: dashmap::DashMap::new(),
             duplicates: Mutex::default(),
             storage: Arc::new(PlayerDataStorage::new(data_path, enabled)),
             save_interval,
@@ -1352,6 +1579,8 @@ impl ServerPlayerData {
         }
         let checkpoint = self.vehicles.begin_checkpoint(id)?;
         Self::checkpoint_previous(player, Some(&tree), &self.vehicles, &[], None)?;
+        let world = player.world();
+        let writer = Self::prepare_publication(&world, &mut nbt)?;
         let publication = save.publish_if(nbt, |publish| {
             let mut result = Ok(());
             retired = player.claim_disconnect(&tree, || {
@@ -1369,6 +1598,7 @@ impl ServerPlayerData {
             });
             result
         });
+        drop(writer);
         let oversized = matches!(publication, Err(PlayerDataError::TooLarge));
         if !oversized {
             publication?;
@@ -1521,6 +1751,8 @@ impl ServerPlayerData {
                 {
                     self.vehicles.stale.insert(*uuid, marker);
                     data.child_tags.remove("RootVehicle");
+                } else if should_load && let Some(pending) = self.handbacks.get(uuid) {
+                    data.put_compound("RootVehicle", pending.root.clone());
                 }
                 Ok(should_load.then_some(data))
             }
@@ -1768,6 +2000,50 @@ impl ServerPlayerData {
         player_only
     }
 
+    // A world save can add a new source after the rider snapshot was
+    // captured. Refresh the list under the same writer that installs chunk
+    // records and hold it through publication, without waiting on a busy save.
+    fn prepare_publication<'a>(
+        world: &'a crate::world::World,
+        nbt: &mut NbtCompound,
+    ) -> std::io::Result<Option<tokio::sync::MutexGuard<'a, ()>>> {
+        let Some(NbtTag::Compound(root)) = nbt.child_tags.get_mut("RootVehicle") else {
+            return Ok(None);
+        };
+        let Some(tree) = root.get_compound("Entity") else {
+            return Ok(None);
+        };
+        let writer = world.try_vehicle_publication()?;
+        let server = world
+            .server
+            .upgrade()
+            .ok_or_else(|| std::io::Error::other("Missing vehicle server"))?;
+        let ids = ids_of(Some(tree));
+        server.player_data_storage.remember_sources(root, &ids)?;
+        Ok(Some(writer))
+    }
+
+    fn snapshot_vehicle(
+        player: &Player,
+        nbt: &mut NbtCompound,
+        state: &VehicleWrites,
+        leaving: bool,
+    ) -> Option<Arc<NbtCompound>> {
+        let mut tree = None;
+        if let Some(NbtTag::Compound(root)) = nbt.child_tags.get_mut("RootVehicle") {
+            if let Some(saved) = root.get_compound("Entity")
+                && (leaving || player.with_saved_vehicle(saved, |_| ()).is_some())
+                && state.release_prior(player, &ids_of(Some(saved)))
+            {
+                tree = Some(Arc::new(saved.clone()));
+                root.put_bool("PumpkinOwned", true);
+            } else {
+                root.child_tags.remove("Entity");
+            }
+        }
+        tree
+    }
+
     fn write_snapshot_with_extra(
         player: &Player,
         save: pumpkin_world::data::player_data::PlayerSave,
@@ -1789,22 +2065,11 @@ impl ServerPlayerData {
             ));
             nbt.child_tags.remove("RootVehicle");
         }
-        let mut tree = None;
-        if let Some(NbtTag::Compound(root)) = nbt.child_tags.get_mut("RootVehicle") {
-            if let Some(saved) = root.get_compound("Entity")
-                && (leaving || player.with_saved_vehicle(saved, |_| ()).is_some())
-                && state.release_prior(player, &ids_of(Some(saved)))
-            {
-                tree = Some(Arc::new(saved.clone()));
-                root.put_bool("PumpkinOwned", true);
-            } else {
-                root.child_tags.remove("Entity");
-            }
-        }
+        let tree = Self::snapshot_vehicle(player, &mut nbt, state, leaving);
         if !leaving && player.is_disconnecting() {
             return Ok(false);
         }
-        let _transfer = TreeTransfer::new(player);
+        let transfer = TreeTransfer::new(player);
         // A failed or superseded publication must leave all captured nodes
         // available to the next writer, including a player-only fallback.
         let checkpoint = state.begin_checkpoint(player.gameprofile.id)?;
@@ -1822,6 +2087,8 @@ impl ServerPlayerData {
         if let Some(hook) = state.before_publish.lock().unwrap().take() {
             hook();
         }
+        let world = player.world();
+        let writer = Self::prepare_publication(&world, &mut nbt)?;
         let mut committed = false;
         let mut cleanup = Ok(());
         let publication = save.publish_if(nbt, |publish| {
@@ -1865,6 +2132,8 @@ impl ServerPlayerData {
             cleanup = state.clear_marker(player, leaving);
             Ok(())
         });
+        drop(transfer);
+        drop(writer);
         if matches!(publication, Err(PlayerDataError::TooLarge))
             && let Some((ids, player_only)) = fallback
         {
@@ -2588,6 +2857,183 @@ mod test {
         assert!(reopened.get_player_by_uuid(id).is_some());
         assert_returned_chest_boat(&reopened, uuid)?;
         reopened.level.shutdown().await;
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn visible_handback_retires_old_cargo_before_release_or_archive() -> TestResult {
+        use pumpkin_data::{item::Item, item_stack::ItemStack};
+        use pumpkin_world::chunk::{
+            format::pump::PumpFile,
+            io::{RegionFile, region_of},
+        };
+        for reject in [false, true] {
+            let folder = tempdir()?;
+            let (server, world) = vehicle_world(&folder).await?;
+            let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+            let player_id = owner.gameprofile.id;
+            let boat = loaded_chest_boat(&world);
+            let id = boat.get_entity().entity_uuid;
+            let source = boat.get_entity().chunk_pos.load();
+            assert!(world.spawn_entity(boat.clone()));
+            world.save().await?;
+            assert!(
+                boat.get_entity()
+                    .add_passenger_forced(boat.clone(), owner.clone())
+            );
+            boat.get_entity().set_pos(CENTER.add_raw(512.0, 0.0, 0.0));
+            let target = boat.get_entity().chunk_pos.load();
+            boat.get_container_inventory()
+                .unwrap()
+                .set_stack(0, ItemStack::new(2, &Item::EMERALD));
+            server
+                .player_data_storage
+                .extract_data_and_save_player(&owner)?;
+            world.level.shutdown().await;
+            if reject {
+                refused_region(&world, target, None)?;
+            }
+            // Make the source unreadable after the private save. Neither
+            // successful import nor rejection may release ownership yet.
+            let source_path = world
+                .level
+                .level_folder
+                .entities_folder
+                .join(PumpFile::file_name(region_of(source)));
+            let original = std::fs::read(&source_path)?;
+            refused_region(&world, source, None)?;
+            let (attempt, blocked) = vehicle_world(&folder).await?;
+            let storage = &attempt.player_data_storage;
+            let private = storage
+                .load_data(&player_id)?
+                .ok_or("missing private tree")?;
+            let (joining, _peer) = crate::world::vehicle_tests::java_rider_with_uuid(
+                &attempt, &blocked, "Owner", player_id,
+            )?;
+            joining.read_custom_nbt(&private);
+            assert!(blocked.hand_back_vehicle(&joining, storage).await.is_err());
+            assert!(blocked.get_entity_by_uuid(id).is_none());
+            assert!(storage.has_vehicle_claim(id));
+            assert_eq!(storage.load_data(&player_id)?, Some(private));
+            assert!(
+                !std::fs::read_dir(storage.storage.get_data_path())?
+                    .flatten()
+                    .any(|entry| entry.file_name().to_string_lossy().contains("_vehicle_"))
+            );
+            blocked.level.shutdown().await;
+            std::fs::write(source_path, original)?;
+            let (reader, reopened) = vehicle_world(&folder).await?;
+            let disk = &reader.player_data_storage;
+            let saved = disk.load_data(&player_id)?.ok_or("missing private tree")?;
+            let (rider, _peer) = crate::world::vehicle_tests::java_rider_with_uuid(
+                &reader, &reopened, "Owner", player_id,
+            )?;
+            rider.read_custom_nbt(&saved);
+            reopened.hand_back_vehicle(&rider, disk).await?;
+            if reject {
+                assert_archived_import(disk, player_id, &saved)?;
+            }
+            reopened.level.shutdown().await;
+            let (_next, after) = vehicle_world(&folder).await?;
+            let old = after.level.get_entity_chunk(source).await;
+            assert!(after.activate_entity_chunk(&old).unwrap().is_empty());
+            if !reject {
+                let new = after.level.get_entity_chunk(target).await;
+                let restored = after.activate_entity_chunk(&new).unwrap();
+                assert_eq!(restored.len(), 1);
+                assert_eq!(restored[0].get_entity().entity_uuid, id);
+                let stack = restored[0].get_container_inventory().unwrap().get_stack(0);
+                assert_eq!((stack.item, stack.item_count), (&Item::EMERALD, 2));
+            }
+            after.level.shutdown().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn visible_handback_failure_preserves_cargo_until_durable_retry() -> TestResult {
+        for restart in [None, Some(false), Some(true)] {
+            let folder = tempdir()?;
+            let (server, world) = vehicle_world(&folder).await?;
+            let disk = &server.player_data_storage;
+            let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+            let id = owner.gameprofile.id;
+            let boat = loaded_chest_boat(&world);
+            let pos = boat.get_entity().chunk_pos.load();
+            let uuid = boat.get_entity().entity_uuid;
+            let data = imported_boat(boat.as_ref());
+            disk.storage.save_player_data(&id, data.clone())?;
+            owner.read_custom_nbt(&data);
+            disk.claim_import(id, &[uuid])?;
+            let original = disk.load_data(&id)?.unwrap();
+            disk.fail_next_vehicle_sync();
+            assert!(world.hand_back_vehicle(&owner, disk).await.is_err());
+            assert!(world.get_entity_by_uuid(uuid).is_none());
+            assert_eq!(disk.load_data(&id)?, Some(original.clone()));
+            let chunk = world.level.get_entity_chunk(pos).await;
+            assert!(world.activate_entity_chunk(&chunk).unwrap().is_empty());
+            world.save().await?;
+            world.remove_entities_in_chunks([pos]).await;
+            if let Some(rollback) = restart {
+                world.level.shutdown().await;
+                if rollback {
+                    disk.storage.save_player_data(&id, original)?;
+                }
+                let (reader, reopened) = vehicle_world(&folder).await?;
+                let storage = &reader.player_data_storage;
+                let chunk = reopened.level.get_entity_chunk(pos).await;
+                let _ = reopened.activate_entity_chunk(&chunk).unwrap();
+                if rollback {
+                    let (rider, _peer) = crate::world::vehicle_tests::java_rider_with_uuid(
+                        &reader, &reopened, "Owner", id,
+                    )?;
+                    rider.read_custom_nbt(&storage.load_data(&id)?.unwrap());
+                    reopened.hand_back_vehicle(&rider, storage).await?;
+                }
+                assert_returned_chest_boat(&reopened, uuid)?;
+                reopened.level.shutdown().await;
+            } else {
+                owner.read_custom_nbt(&disk.load_data(&id)?.unwrap());
+                world.hand_back_vehicle(&owner, disk).await?;
+                assert_returned_chest_boat(&world, uuid)?;
+                world.level.shutdown().await;
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn visible_handback_rejection_archives_only_once() -> TestResult {
+        let folder = tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let disk = &server.player_data_storage;
+        let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+        let id = owner.gameprofile.id;
+        let mut data = imported_boat(loaded_chest_boat(&world).as_ref());
+        let Some(pumpkin_nbt::tag::NbtTag::Compound(root)) = data.child_tags.get_mut("RootVehicle")
+        else {
+            return Err("Missing imported vehicle".into());
+        };
+        root.child_tags.remove("Attach");
+        root.put_bool("PumpkinOwned", true);
+        disk.storage.save_player_data(&id, data)?;
+        disk.index_vehicle_owners()?;
+        for _ in 0..2 {
+            owner.read_custom_nbt(&disk.load_data(&id)?.unwrap());
+            disk.fail_next_vehicle_sync();
+            assert!(world.hand_back_vehicle(&owner, disk).await.is_err());
+        }
+        owner.read_custom_nbt(&disk.load_data(&id)?.unwrap());
+        world.hand_back_vehicle(&owner, disk).await?;
+        assert!(disk.load_data(&id)?.unwrap().get("RootVehicle").is_none());
+        assert_eq!(
+            std::fs::read_dir(disk.storage.get_data_path())?
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().contains("_vehicle_"))
+                .count(),
+            1
+        );
         world.level.shutdown().await;
         Ok(())
     }
@@ -4916,6 +5362,115 @@ mod test {
             }
             world.level.shutdown().await;
         }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_world_source_is_retired_before_the_second_restart() -> TestResult {
+        for (fail, rollback) in [(true, false), (false, true), (false, false)] {
+            let folder = tempdir()?;
+            let (server, world) = vehicle_world(&folder).await?;
+            activate_origin_chunk(&world);
+            let disk = &server.player_data_storage;
+            let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+            let player_id = owner.gameprofile.id;
+            let boat = loaded_chest_boat(&world);
+            let id = boat.get_entity().entity_uuid;
+            let pos = boat.get_entity().chunk_pos.load();
+            assert!(world.spawn_entity(boat.clone()));
+            assert!(
+                boat.get_entity()
+                    .add_passenger_forced(boat.clone(), owner.clone())
+            );
+            disk.extract_data_and_save_player(&owner)?;
+            let path = disk.storage.get_player_data_path(&player_id);
+            let blocked = path.with_extension("tmp");
+            let primary = path.clone();
+            let capture = world.clone();
+            let moving = boat.clone();
+            *disk.vehicles.before_publish.lock().unwrap() = Some(Box::new(move || {
+                moving.get_entity().set_pos(CENTER.add_raw(16.0, 0.0, 0.0));
+                tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(capture.save())
+                })
+                .unwrap();
+                std::fs::copy(&primary, primary.with_extension("prior")).unwrap();
+                if fail {
+                    std::fs::create_dir(primary.with_extension("tmp")).unwrap();
+                }
+            }));
+            let result = disk.extract_data_and_save_player(&owner);
+            if fail {
+                assert!(result.is_err());
+                std::fs::remove_dir(blocked)?;
+            } else {
+                result?;
+                if rollback {
+                    std::fs::copy(path.with_extension("prior"), &path)?;
+                }
+            }
+            let competing = boat.get_entity().chunk_pos.load();
+            assert_ne!(competing, pos);
+            world.level.shutdown().await;
+            let (reader, reopened) = vehicle_world(&folder).await?;
+            let storage = &reader.player_data_storage;
+            let (rider, _peer) = crate::world::vehicle_tests::java_rider_with_uuid(
+                &reader, &reopened, "Owner", player_id,
+            )?;
+            rider.read_custom_nbt(&storage.load_data(&player_id)?.unwrap());
+            reopened.hand_back_vehicle(&rider, storage).await?;
+            assert_returned_chest_boat(&reopened, id)?;
+            reopened.level.shutdown().await;
+            let (_next, after) = vehicle_world(&folder).await?;
+            let old = after.level.get_entity_chunk(competing).await;
+            assert!(after.activate_entity_chunk(&old).unwrap().is_empty());
+            let current = after.level.get_entity_chunk(pos).await;
+            assert_eq!(after.activate_entity_chunk(&current).unwrap().len(), 1);
+            assert_returned_chest_boat(&after, id)?;
+            after.level.shutdown().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn disabled_saves_keep_private_cargo_hidden_until_reenabled() -> TestResult {
+        let folder = tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let disk = &server.player_data_storage;
+        let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+        let id = owner.gameprofile.id;
+        let boat = loaded_chest_boat(&world);
+        let uuid = boat.get_entity().entity_uuid;
+        let data = imported_boat(boat.as_ref());
+        disk.storage.save_player_data(&id, data)?;
+        disk.claim_import(id, &[uuid])?;
+        let path = disk.storage.get_player_data_path(&id);
+        let original = std::fs::read(&path)?;
+        let disabled =
+            ServerPlayerData::new(disk.storage.get_data_path(), Duration::from_secs(60), false);
+        disabled.index_vehicle_owners()?;
+        let mut records = vec![
+            imported_boat(boat.as_ref())
+                .get_compound("RootVehicle")
+                .unwrap()
+                .get_compound("Entity")
+                .unwrap()
+                .clone(),
+        ];
+        disabled.filter_claims(&world, boat.get_entity().chunk_pos.load(), &mut records);
+        assert!(records.is_empty());
+        assert!(disabled.load_data(&id)?.is_none());
+        disabled.storage.save_player_data(&id, NbtCompound::new())?;
+        assert_eq!(std::fs::read(&path)?, original);
+        let enabled =
+            ServerPlayerData::new(disk.storage.get_data_path(), Duration::from_secs(60), true);
+        enabled.index_vehicle_owners()?;
+        owner.read_custom_nbt(&enabled.load_data(&id)?.unwrap());
+        world.hand_back_vehicle(&owner, &enabled).await?;
+        assert_returned_chest_boat(&world, uuid)?;
+        std::fs::create_dir(disk.storage.get_player_data_path(&Uuid::new_v4()))?;
+        assert!(disabled.index_vehicle_owners().is_err());
+        world.level.shutdown().await;
         Ok(())
     }
 

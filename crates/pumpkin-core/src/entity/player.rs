@@ -8418,7 +8418,7 @@ impl Player {
             return;
         }
 
-        let is_blocking = self.living_entity.is_blocking();
+        let blocking = self.living_entity.blocking_component();
         let shield_hand_and_stack = [Hand::Left, Hand::Right].into_iter().find_map(|hand| {
             let stack = self.inventory.get_stack_in_hand(hand);
             (stack
@@ -8428,24 +8428,12 @@ impl Player {
             .then_some((hand, stack))
         });
 
-        match (is_blocking, shield_hand_and_stack) {
-            (true, Some((hand, stack))) => {
-                let current_hand = *self
-                    .living_entity
-                    .active_hand
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if current_hand != Some(hand) {
-                    self.living_entity.set_active_hand(hand, stack, 72000);
-                }
-            }
-            (true, None) => {
-                self.living_entity.clear_active_hand();
-            }
-            (false, Some((hand, stack))) => {
-                self.living_entity.set_active_hand(hand, stack, 72000);
-            }
-            (false, None) => {}
+        match (blocking, shield_hand_and_stack) {
+            (Some((_, _, _, uid, active)), Some((hand, stack)))
+                if active == hand && uid == stack.uid => {}
+            (_, Some((hand, stack))) => self.living_entity.set_active_hand(hand, stack, 72000),
+            (Some(_), None) => self.living_entity.clear_active_hand(),
+            (None, None) => {}
         }
     }
 

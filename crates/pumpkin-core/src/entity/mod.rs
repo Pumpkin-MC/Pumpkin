@@ -2622,6 +2622,8 @@ pub struct Entity {
     pub bedrock_flags_two: std::sync::atomic::AtomicI64,
     bedrock_metadata_enqueue: std::sync::Mutex<()>,
     bedrock_flags_dirty: AtomicBool,
+    leash_dirty: AtomicBool,
+    publishing_leash: AtomicBool,
     /// If true, the entity bypasses physics, collisions, and block effects (e.g. spectator, markers, display entities)
     pub no_physics: AtomicBool,
     /// Vanilla `firstTick`: true until the first base tick has run.
@@ -2955,6 +2957,8 @@ impl Entity {
             bedrock_flags_two: std::sync::atomic::AtomicI64::new(0),
             bedrock_metadata_enqueue: std::sync::Mutex::new(()),
             bedrock_flags_dirty: AtomicBool::new(false),
+            leash_dirty: AtomicBool::new(false),
+            publishing_leash: AtomicBool::new(false),
             fire_immune: AtomicBool::new(false),
             fire_ticks: AtomicI32::new(-1),
             has_visual_fire: AtomicBool::new(false),
@@ -6422,6 +6426,12 @@ impl Entity {
     }
 
     pub(crate) fn flush_bedrock_flags(&self, rider: &dyn EntityBase) {
+        if self.leash_dirty.swap(false, Ordering::AcqRel) && !self.is_removed() {
+            self.publish_leash(
+                self.get_leash_holder()
+                    .map_or(-1, |h| h.get_entity().entity_id),
+            );
+        }
         if self.bedrock_flags_dirty.load(Relaxed)
             && self.bedrock_flags_dirty.swap(false, Ordering::AcqRel)
         {
@@ -7965,16 +7975,26 @@ impl Entity {
         if current() != holder_entity_id {
             return;
         }
-        loop {
-            let flags = self.bedrock_flags.load(Ordering::Acquire);
-            send(holder_entity_id, flags);
-            // Boarding can change RIDING while the leash stays detached.
-            let latest = current();
-            if latest == holder_entity_id && flags == self.bedrock_flags.load(Ordering::Acquire) {
+        // Packet listeners can change the holder or flags on every send.
+        if self.publishing_leash.swap(true, Ordering::AcqRel) {
+            self.leash_dirty.store(true, Ordering::Release);
+            return;
+        }
+        for _ in 0..2 {
+            if self.is_removed() {
                 break;
             }
-            holder_entity_id = latest;
+            self.leash_dirty.store(false, Ordering::Release);
+            holder_entity_id = current();
+            let flags = self.bedrock_flags.load(Ordering::Acquire);
+            send(holder_entity_id, flags);
+            if current() == holder_entity_id && flags == self.bedrock_flags.load(Ordering::Acquire)
+            {
+                break;
+            }
+            self.leash_dirty.store(true, Ordering::Release);
         }
+        self.publishing_leash.store(false, Ordering::Release);
     }
 
     /// Removes the leash unless plugins cancel, returning whether this call removed it.
@@ -11457,6 +11477,86 @@ mod tests {
             world.entity_tracker.update_all(&world);
             assert!(queued_riding_flags(&mut first, id).is_empty());
             assert!(queued_riding_flags(&mut second, id).is_empty());
+        }
+        shutdown_vehicle_world(&world).await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn leash_churn_defers_the_latest_holder() -> crate::world::vehicle_tests::TestResult {
+        use crate::entity::passive::pig::PigEntity;
+        use crate::world::vehicle_tests::*;
+        use pumpkin_data::packet::CURRENT_MC_VERSION;
+        use pumpkin_protocol::{
+            Packet,
+            bedrock::client::CSetActorData,
+            java::{
+                client::play::{CKeepAlive, CSetEntityLink},
+                packet_decoder::TCPNetworkDecoder,
+            },
+            packet::MultiVersionJavaPacket,
+            ser::NetworkReadExt,
+        };
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (java, peer) = java_rider(&server, &world, "Front")?;
+        let (bedrock, mut packets) = bedrock_rider(&server, &world, "Rear").await?;
+        watch_vehicle_chunk(&java)?;
+        watch_vehicle_chunk(&bedrock)?;
+        let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+        assert!(world.spawn_entity(pig.clone()));
+        let entity = pig.get_entity();
+        let id = entity.entity_id;
+        let latest = bedrock.get_entity().entity_id;
+        let mut count = 0;
+        entity.publish_leash_with(-1, |_, _| {
+            count += 1;
+            match count {
+                1 => assert!(entity.leash_to(java.clone())),
+                2 => assert!(entity.leash_to(bedrock.clone())),
+                _ => {}
+            }
+        });
+        assert_eq!(count, 2);
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        for phase in 0..3 {
+            if phase > 0 {
+                entity.flush_bedrock_flags(pig.as_ref());
+            }
+            let mut links = Vec::new();
+            while let Ok(packet) = packets.try_recv() {
+                if let Some((kind, payload)) = crate::net::bedrock::split_raw_packet(&packet.data)
+                    && i32::from(kind) == CSetActorData::PACKET_ID
+                    && let Some(holder) = flag_word_of(&payload, id, entity_data_key::LEASH_HOLDER)
+                {
+                    let flags = flag_word_of(&payload, id, entity_data_key::FLAGS).unwrap();
+                    links.push((holder, flags & (1i64 << entity_data_flag::LEASHED) != 0));
+                }
+            }
+            let client = java.client.java().ok_or("missing client")?;
+            assert!(client.try_send_packet(&CKeepAlive::new(phase)));
+            let java_links = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                let mut links = Vec::new();
+                loop {
+                    let packet = decoder.get_raw_packet().await?;
+                    if packet.id == CKeepAlive::to_id(CURRENT_MC_VERSION) {
+                        return Ok::<_, Box<dyn std::error::Error>>(links);
+                    }
+                    if packet.id == CSetEntityLink::to_id(CURRENT_MC_VERSION) {
+                        let mut data = packet.payload.as_ref();
+                        if data.get_i32_be()? == id {
+                            links.push(data.get_i32_be()?);
+                        }
+                    }
+                }
+            })
+            .await??;
+            if phase == 1 {
+                assert_eq!(links, [(i64::from(latest), true)]);
+                assert_eq!(java_links, [latest]);
+            } else {
+                assert!(links.is_empty() && java_links.is_empty());
+            }
         }
         shutdown_vehicle_world(&world).await;
         Ok(())
