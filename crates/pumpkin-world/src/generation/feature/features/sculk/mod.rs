@@ -48,6 +48,14 @@ pub const NON_CORNER_NEIGHBOURS: [Vector3<i32>; 18] = [
     Vector3::new(0, 1, 1),
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SpreadResult {
+    Rejected,
+    /// A plugin changed the target. Stop this search without running placement effects.
+    Replaced,
+    Placed,
+}
+
 /// Abstraction over the level that the sculk spreader reads and writes.
 ///
 /// Implemented for both regional and single-chunk generation caches.
@@ -60,10 +68,15 @@ pub trait SculkLevel {
     /// Sets the block state at `pos`. No-op if the position is unwritable.
     fn sculk_set(&mut self, pos: BlockPos, state: &'static BlockState);
 
-    /// Returns the state written after any listener substitution, or None if no spread occurred.
-    fn sculk_spread(&mut self, pos: BlockPos, state: &'static BlockState) -> Option<BlockStateId> {
+    /// Runtime implementations recheck placement conditions after a plugin callback.
+    fn sculk_spread(
+        &mut self,
+        pos: BlockPos,
+        state: &'static BlockState,
+        _still_valid: &dyn Fn(&dyn SculkLevel) -> bool,
+    ) -> SpreadResult {
         self.sculk_set(pos, state);
-        Some(state.id)
+        SpreadResult::Placed
     }
 
     fn sculk_spread_sound(&self, _pos: BlockPos) {}

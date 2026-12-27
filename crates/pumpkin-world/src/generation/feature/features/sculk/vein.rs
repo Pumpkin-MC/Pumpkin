@@ -12,6 +12,7 @@ use pumpkin_util::random::RandomGenerator;
 use pumpkin_util::random::RandomImpl;
 
 use super::SculkLevel;
+use super::SpreadResult;
 use super::is_sculk_replaceable;
 use crate::generation::proto_chunk::{GenerationCache, ProtoChunk};
 
@@ -169,12 +170,13 @@ impl VeinRules {
             if !replaceable(support_id) {
                 continue;
             }
-            let Some(placed) = level.sculk_spread(support_pos, Block::SCULK.default_state) else {
-                continue;
-            };
-            // A plugin substitution spends the charge without spreading veins from a non-sculk block.
-            if placed != Block::SCULK.default_state.id {
-                return true;
+            match level.sculk_spread(support_pos, Block::SCULK.default_state, &|level| {
+                level.sculk_get(pos) == Some(state)
+            }) {
+                SpreadResult::Rejected if level.sculk_get(pos) == Some(state) => continue,
+                SpreadResult::Rejected => return false,
+                SpreadResult::Replaced => return true,
+                SpreadResult::Placed => {}
             }
             level.sculk_spread_sound(support_pos);
             // Spread veins from the new sculk block first, then discharge
@@ -248,7 +250,10 @@ impl VeinRules {
         if level.sculk_is_water_source(pos) {
             new_state = Self::with_waterlogged(new_state, true);
         }
-        level.sculk_spread(pos, new_state.to_state()) == Some(new_state)
+        level.sculk_spread(pos, new_state.to_state(), &|level| {
+            Self::supported_state(new_state, |face| Self::can_attach_to(level, pos, face))
+                == new_state
+        }) == SpreadResult::Placed
     }
 
     /// Checks whether the vein has a replaceable substrate to grow on.
@@ -371,14 +376,35 @@ impl VeinRules {
             for spread_type in spread_types {
                 let (target_pos, target_face) = spread_type.spread_pos(pos, spread_dir, from_face);
                 if Self::can_spread_into(level, pos, target_pos, target_face) {
-                    let old_state = level.sculk_get(target_pos);
-                    if let Some(placed) =
-                        Self::get_state_for_placement(level, target_pos, target_face, old_state)
-                        && level.sculk_spread(target_pos, placed) == Some(placed.id)
-                    {
-                        level.sculk_mark_vein(target_pos);
-                        any = true;
-                        break;
+                    let Some(placed) = Self::get_state_for_placement(
+                        level,
+                        target_pos,
+                        target_face,
+                        level.sculk_get(target_pos),
+                    ) else {
+                        continue;
+                    };
+                    match level.sculk_spread(target_pos, placed, &|level| {
+                        Self::can_spread_into(level, pos, target_pos, target_face)
+                            && Self::can_attach_to(level, target_pos, target_face)
+                            && level.sculk_get(pos).is_some_and(|source| {
+                                if is_vein {
+                                    Self::has_face(source, from_face)
+                                } else {
+                                    // A same-position spread may have turned air or water into a vein.
+                                    source == source_state
+                                        || (Self::can_replace(source_state)
+                                            && source.to_block_id() == BlockId::SCULK_VEIN)
+                                }
+                            })
+                    }) {
+                        SpreadResult::Rejected => {}
+                        SpreadResult::Replaced => break,
+                        SpreadResult::Placed => {
+                            level.sculk_mark_vein(target_pos);
+                            any = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -427,11 +453,16 @@ impl VeinRules {
         if existing.to_state().is_liquid() && !level.sculk_is_water_source(placement_pos) {
             return false;
         }
-        // Water passed the source check above but is not flagged as replaceable.
-        existing.to_state().replaceable()
-            || existing_id == BlockId::AIR
-            || existing_id == BlockId::SCULK_VEIN
-            || existing_id == BlockId::WATER
+        Self::can_replace(existing)
+    }
+
+    fn can_replace(state: BlockStateId) -> bool {
+        // Water passes the source check above but is not flagged as replaceable.
+        state.to_state().replaceable()
+            || matches!(
+                state.to_block_id(),
+                BlockId::AIR | BlockId::SCULK_VEIN | BlockId::WATER
+            )
     }
 
     fn get_state_for_placement(

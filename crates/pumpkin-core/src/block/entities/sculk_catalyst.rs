@@ -22,7 +22,7 @@ use pumpkin_util::{
 };
 use pumpkin_world::{
     generation::feature::features::sculk::{
-        SculkLevel,
+        SculkLevel, SpreadResult,
         spreader::{ChargeCursor, MAX_CHARGE, MAX_CURSORS, SculkSpreader},
     },
     tick::TickPriority,
@@ -312,24 +312,44 @@ impl SculkLevel for CatalystLevel<'_> {
         }
     }
 
-    fn sculk_spread(&mut self, pos: BlockPos, state: &'static BlockState) -> Option<BlockStateId> {
+    fn sculk_spread(
+        &mut self,
+        pos: BlockPos,
+        state: &'static BlockState,
+        still_valid: &dyn Fn(&dyn SculkLevel) -> bool,
+    ) -> SpreadResult {
         if !self.1.is_current(self.0) {
-            return None;
+            return SpreadResult::Rejected;
         }
-        let old = self.sculk_get(pos)?;
-        let event = BlockSpreadEvent::new(self.1.position, pos, self.0.clone(), state.id);
-        let event = self
+        let Some(old) = self.sculk_get(pos) else {
+            return SpreadResult::Rejected;
+        };
+        let mut target = state.id;
+        if let Some(event) = self
             .0
-            .fire_block_event(&pos, Block::from_state_id(old), event)?;
-        if !self.1.is_current(self.0) || event.new_state_id == old {
-            return None;
+            .plugin_event(|| BlockSpreadEvent::new(self.1.position, pos, self.0.clone(), state.id))
+        {
+            if !self.1.is_current(self.0) {
+                return SpreadResult::Rejected;
+            }
+            // Direct edits take precedence even if the handler also cancels the event.
+            if self.sculk_get(pos).is_some_and(|current| current != old) {
+                return SpreadResult::Replaced;
+            }
+            if event.cancelled || event.new_state_id == old || !still_valid(self) {
+                return SpreadResult::Rejected;
+            }
+            target = event.new_state_id;
         }
-        self.0
-            .set_block_state_if(&pos, event.new_state_id, BlockFlags::NOTIFY_ALL, |id| {
-                id == old
-            })?;
-        if event.new_state_id != state.id {
-            return Some(event.new_state_id);
+        if self
+            .0
+            .set_block_state_if(&pos, target, BlockFlags::NOTIFY_ALL, |id| id == old)
+            .is_none()
+        {
+            return SpreadResult::Rejected;
+        }
+        if target != state.id {
+            return SpreadResult::Replaced;
         }
         match state.id.to_block_id() {
             BlockId::SCULK => push_entities_up(self.0, old.to_state(), state, &pos),
@@ -341,7 +361,7 @@ impl SculkLevel for CatalystLevel<'_> {
             }
             _ => {}
         }
-        Some(state.id)
+        SpreadResult::Placed
     }
 
     fn sculk_spread_sound(&self, pos: BlockPos) {
@@ -389,6 +409,7 @@ mod tests {
     use super::*;
     use crate::test_support::TestServer;
     use pumpkin_world::chunk::ChunkData;
+    use pumpkin_world::generation::feature::features::sculk::vein::VeinRules;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_bloom_leaves_experience_available() -> Result<(), Box<dyn std::error::Error>>
@@ -444,7 +465,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn zero_experience_still_pulses_without_adding_charge()
+    async fn kept_experience_still_pulses_without_adding_charge()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::ai::test_support;
         use pumpkin_data::dimension::Dimension;
@@ -457,6 +478,12 @@ mod tests {
             .loaded_chunks
             .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "CatalystTest")?;
+        player.set_experience_level(10, false);
+        world.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.game_rules.keep_inventory = true;
+            info
+        });
         world.set_block_state(
             &pos,
             Block::SCULK_CATALYST.default_state.id,
@@ -555,68 +582,190 @@ mod tests {
         assert_eq!(world.get_block(&pos.down()), &Block::STONE);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn substituted_support_spends_charge_without_converting_another_face() {
-        use crate::plugin::{BoxFuture, EventPriority, EventRwHandler};
-        use crate::server::Server;
-        use pumpkin_data::dimension::Dimension;
-        use pumpkin_world::generation::feature::features::sculk::vein::VeinRules;
+    enum SpreadHandler {
+        Substitute,
+        Direct,
+        CancelFirst(AtomicBool),
+        RemoveSource(BlockPos),
+        ReplaceSculkSource(BlockPos),
+        RemoveSupport,
+        WriteAndCancel,
+    }
 
-        struct ReplaceSculk;
-        impl EventRwHandler<BlockSpreadEvent> for ReplaceSculk {
-            fn handle<'a>(
-                &'a self,
-                _: &'a Arc<Server>,
-                event: &'a mut BlockSpreadEvent,
-            ) -> BoxFuture<'a, ()> {
-                if event.new_state_id == Block::SCULK.default_state.id {
-                    event.new_state_id = Block::GOLD_BLOCK.default_state.id;
+    impl crate::plugin::EventRwHandler<BlockSpreadEvent> for SpreadHandler {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<crate::server::Server>,
+            event: &'a mut BlockSpreadEvent,
+        ) -> crate::plugin::BoxFuture<'a, ()> {
+            let set = |pos, state| {
+                event
+                    .world
+                    .set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+            };
+            match self {
+                Self::Substitute => event.new_state_id = Block::GOLD_BLOCK.default_state.id,
+                Self::Direct => set(event.target_pos, Block::GOLD_BLOCK.default_state.id),
+                Self::CancelFirst(first) if event.new_state_id == Block::SCULK.default_state.id => {
+                    event.cancelled = first.swap(false, Ordering::Relaxed);
                 }
-                Box::pin(std::future::ready(()))
+                Self::RemoveSource(pos) if event.new_state_id == Block::SCULK.default_state.id => {
+                    if event.world.get_block(pos) == &Block::SCULK_VEIN {
+                        set(*pos, BlockStateId::AIR);
+                        event.cancelled = true;
+                    }
+                }
+                Self::ReplaceSculkSource(pos) if event.target_pos == pos.north() => {
+                    let vein = VeinRules::with_face(
+                        Block::SCULK_VEIN.default_state.id,
+                        BlockDirection::East,
+                        true,
+                    );
+                    set(*pos, vein);
+                }
+                Self::RemoveSupport => set(event.target_pos.down(), BlockStateId::AIR),
+                Self::WriteAndCancel => {
+                    set(event.target_pos, event.new_state_id);
+                    event.cancelled = true;
+                }
+                _ => {}
             }
+            Box::pin(std::future::ready(()))
         }
+    }
 
+    fn spread_fixture(
+        pos: BlockPos,
+        handler: SpreadHandler,
+    ) -> (TestServer, Arc<World>, Arc<SculkCatalystBlockEntity>) {
         let server = TestServer::new();
         server.plugin_manager.register_blocking(
-            Arc::new(ReplaceSculk),
-            EventPriority::Normal,
+            Arc::new(handler),
+            crate::plugin::EventPriority::Normal,
             None,
         );
-        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let pos = BlockPos::new(8, 64, 8);
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         world
             .level
             .loaded_chunks
             .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
-        let mut vein = Block::SCULK_VEIN.default_state.id;
-        for face in [BlockDirection::Down, BlockDirection::Up] {
-            world.set_block_state(
-                &pos.offset(face.to_offset()),
-                Block::STONE.default_state.id,
-                BlockFlags::NOTIFY_ALL,
-            );
-            vein = VeinRules::with_face(vein, face, true);
-        }
-        world.set_block_state(&pos, vein, BlockFlags::NOTIFY_ALL);
-        let catalyst = Arc::new(SculkCatalystBlockEntity::new(pos.north()));
+        let catalyst = Arc::new(SculkCatalystBlockEntity::new(pos.up().up()));
         world.set_block_state(
             &catalyst.position,
             Block::SCULK_CATALYST.default_state.id,
             BlockFlags::NOTIFY_ALL,
         );
         world.add_block_entity(catalyst.clone());
-        catalyst.spreader().add_cursors(pos, 1);
-        catalyst.tick(&world);
+        world.set_block_state(
+            &pos.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        (server, world, catalyst)
+    }
 
-        let supports = [world.get_block(&pos.down()), world.get_block(&pos.up())];
-        assert!(supports.contains(&&Block::GOLD_BLOCK));
-        assert!(supports.contains(&&Block::STONE));
-        assert!(catalyst.spreader().cursors().is_empty());
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn substituted_support_spends_charge_without_converting_another_face() {
+        let pos = BlockPos::new(8, 64, 8);
+        for (handler, expected) in [
+            (SpreadHandler::Substitute, &Block::GOLD_BLOCK),
+            (SpreadHandler::Direct, &Block::GOLD_BLOCK),
+            (
+                SpreadHandler::CancelFirst(AtomicBool::new(true)),
+                &Block::SCULK,
+            ),
+            (SpreadHandler::RemoveSource(pos), &Block::STONE),
+        ] {
+            let (_server, world, catalyst) = spread_fixture(pos, handler);
+            world.set_block_state(
+                &pos.up(),
+                Block::STONE.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            let mut vein = Block::SCULK_VEIN.default_state.id;
+            for face in [BlockDirection::Down, BlockDirection::Up] {
+                vein = VeinRules::with_face(vein, face, true);
+            }
+            world.set_block_state(&pos, vein, BlockFlags::NOTIFY_ALL);
+            catalyst.spreader().add_cursors(pos, 1);
+            catalyst.tick(&world);
+
+            let supports = [world.get_block(&pos.down()), world.get_block(&pos.up())];
+            if expected == &Block::STONE {
+                assert_eq!(supports, [&Block::STONE; 2]);
+            } else {
+                assert!(supports.contains(&expected));
+                assert!(supports.contains(&&Block::STONE));
+                assert!(catalyst.spreader().cursors().is_empty());
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn substituted_vein_does_not_wrap_around_the_same_edge() {
+        let pos = BlockPos::new(8, 64, 8);
+        let (_server, world, catalyst) = spread_fixture(pos, SpreadHandler::Substitute);
+        // Leaves support a new face without blocking the wrap-around path.
+        world.set_block_state(
+            &pos.north(),
+            Block::AZALEA_LEAVES.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let vein = VeinRules::with_face(
+            Block::SCULK_VEIN.default_state.id,
+            BlockDirection::Down,
+            true,
+        );
+        world.set_block_state(&pos, vein, BlockFlags::NOTIFY_ALL);
+        VeinRules::spread_all(&mut CatalystLevel(&world, &catalyst), pos);
+        assert_eq!(world.get_block(&pos), &Block::GOLD_BLOCK);
+        assert_eq!(world.get_block(&pos.north().down()), &Block::AIR);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn replaced_sculk_cannot_spread_from_a_missing_face() {
+        let pos = BlockPos::new(8, 64, 8);
+        let (_server, world, catalyst) =
+            spread_fixture(pos, SpreadHandler::ReplaceSculkSource(pos));
+        for support in [pos.east(), pos.north().down()] {
+            world.set_block_state(
+                &support,
+                Block::STONE.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+        }
+        world.set_block_state(&pos, Block::SCULK.default_state.id, BlockFlags::NOTIFY_ALL);
+        VeinRules::spread_all(&mut CatalystLevel(&world, &catalyst), pos);
+        assert_eq!(world.get_block(&pos), &Block::SCULK_VEIN);
+        assert_eq!(world.get_block(&pos.north()), &Block::AIR);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regrowth_rechecks_support_after_a_spread_handler() {
+        let pos = BlockPos::new(8, 64, 8);
+        let (_server, world, catalyst) = spread_fixture(pos, SpreadHandler::RemoveSupport);
+        assert!(!VeinRules::regrow(
+            &mut CatalystLevel(&world, &catalyst),
+            pos,
+            &[BlockDirection::Down]
+        ));
+        assert_eq!(world.get_block(&pos), &Block::AIR);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_direct_write_does_not_report_successful_regrowth() {
+        let pos = BlockPos::new(8, 64, 8);
+        let (_server, world, catalyst) = spread_fixture(pos, SpreadHandler::WriteAndCancel);
+        assert!(!VeinRules::regrow(
+            &mut CatalystLevel(&world, &catalyst),
+            pos,
+            &[BlockDirection::Down]
+        ));
+        assert_eq!(world.get_block(&pos), &Block::SCULK_VEIN);
     }
 
     #[tokio::test]
     async fn replaced_catalyst_cannot_discharge_a_vein() {
-        use pumpkin_world::generation::feature::features::sculk::vein::VeinRules;
         let world = crate::test_support::TestWorld::new();
         let pos = BlockPos::new(8, 64, 8);
         world

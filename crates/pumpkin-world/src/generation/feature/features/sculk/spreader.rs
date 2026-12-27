@@ -464,7 +464,12 @@ impl ChargeCursor {
                     random,
                     config.is_world_generation,
                 );
-                level.sculk_spread(growth_pos, growth_state);
+                level.sculk_spread(growth_pos, growth_state, &|level| {
+                    level
+                        .sculk_get(pos)
+                        .is_some_and(|s| s.to_block_id() == BlockId::SCULK)
+                        && GrowthRules::can_place_growth(level, pos)
+                });
             }
             // Consume charge (`Math.max(0, charge - xpPerGrowthSpawn)`).
             return charge.saturating_sub(xp_per_growth as u16);
