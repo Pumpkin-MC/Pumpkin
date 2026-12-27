@@ -1,6 +1,7 @@
 use crate::block::blocks::beehive::BeehiveBlock;
 use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::beacon::BeaconBlockEntity;
+use crate::block::entities::beehive::HiveReservation;
 use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
@@ -423,6 +424,8 @@ struct PreparedBlockBreak {
     state: &'static BlockState,
     owner: Option<Arc<dyn BlockEntity>>,
     experience: u32,
+    initial_creative: bool,
+    initial_hive_drop: bool,
 }
 
 /// Represents a Minecraft world, containing entities, players, and the underlying level data.
@@ -1605,7 +1608,7 @@ impl World {
 
     fn sync_block_entities_to_chunk(&self, chunk: &ChunkData, remove_from_world: bool) {
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
-        let mut block_entities: Vec<Arc<dyn BlockEntity>> = {
+        let block_entities: Vec<Arc<dyn BlockEntity>> = {
             let Some(chunk_block_entities) = self.block_entities.get(&chunk_pos) else {
                 return;
             };
@@ -1615,6 +1618,14 @@ impl World {
             return;
         }
 
+        // Entity cleanup can snapshot a still-published chunk. Freeze hive
+        // mutations before even the clean check and through live-map removal.
+        let _hives = remove_from_world.then(|| {
+            block_entities
+                .iter()
+                .filter_map(|owner| HiveReservation::freeze_for_unload(owner.as_ref()))
+                .collect::<Vec<_>>()
+        });
         let needs_sync = chunk.is_dirty() || {
             let pending = chunk
                 .pending_block_entities
@@ -1643,22 +1654,23 @@ impl World {
                 chunk
                     .block_entity_snapshot_revision
                     .fetch_add(1, Ordering::Release);
-                block_entities.retain(|entity| {
+                let mut detached = Vec::new();
+                for entity in &block_entities {
                     let pos = entity.get_position();
                     if !live
                         .get(&pos)
                         .is_some_and(|current| Arc::ptr_eq(current, entity))
                     {
-                        return false;
+                        continue;
                     }
                     live.remove(&pos);
                     if entity.is_ticking() {
                         self.untrack_ticking_block_entity(chunk_pos, &pos);
                     }
-                    true
-                });
+                    detached.push(entity);
+                }
                 drop(live);
-                for entity in block_entities {
+                for entity in detached {
                     entity.set_removed(self);
                 }
             }
@@ -4923,14 +4935,44 @@ impl World {
         // Entity::remove passes its base projection; retain the registered living owner.
         let registered = self.get_entity_by_id(entity.get_entity().entity_id);
         let entity = registered.as_deref().unwrap_or(entity);
-        let base_entity = entity.get_entity();
-        if base_entity
+        let Some(finish) = self.claim_entity_removal(entity, reason) else {
+            return false;
+        };
+        finish();
+        true
+    }
+
+    /// Entity unload removes the live owner before saving it and setting the
+    /// removal reason. Check ownership and claim it in the same save interval.
+    pub(crate) fn claim_hive_admission<'a>(
+        &'a self,
+        bee: &'a crate::entity::passive::bee::BeeEntity,
+    ) -> Option<impl FnOnce() + 'a> {
+        let _save = self.dimension_data_save_lock.try_lock().ok()?;
+        let current = self.get_entity_by_id(bee.get_entity().entity_id)?;
+        if !std::ptr::addr_eq(current.as_ref(), bee) {
+            return None;
+        }
+        self.claim_entity_removal(bee, RemovalReason::Discarded)
+    }
+
+    /// Claim removal of the concrete entity before publishing its replacement.
+    /// Run the returned cleanup once world and inventory locks have been released.
+    fn claim_entity_removal<'a>(
+        &'a self,
+        entity: &'a dyn EntityBase,
+        reason: RemovalReason,
+    ) -> Option<impl FnOnce() + 'a> {
+        entity
+            .get_entity()
             .removal_reason
             .compare_exchange(None, Some(reason))
-            .is_err()
-        {
-            return false;
-        }
+            .ok()?;
+        Some(move || self.finish_entity_removal(entity, reason))
+    }
+
+    fn finish_entity_removal(&self, entity: &dyn EntityBase, reason: RemovalReason) {
+        let base_entity = entity.get_entity();
         entity.on_remove(reason);
         base_entity.removed.store(true, Ordering::Release);
 
@@ -4965,7 +5007,6 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .entity_removed(self, &name);
         }
-        true
     }
 
     fn retain_ticking_entities(&self, pos: Vector2<i32>, active: &FxHashSet<Vector2<i32>>) -> bool {
@@ -5044,10 +5085,12 @@ impl World {
             if base
                 .removal_reason
                 .compare_exchange(None, Some(RemovalReason::UnloadedToChunk))
-                .is_ok()
+                .is_err()
             {
-                base.removed.store(true, Ordering::Release);
+                // The removal claimant owns tracker, spawn count and mob cleanup.
+                continue;
             }
+            base.removed.store(true, Ordering::Release);
             self.entity_tracker.remove_entity(entity.as_ref(), self);
             self.spawn_state.load().remove_entity(self, entity.as_ref());
             if let Some(mob) = entity.get_mob() {
@@ -5701,6 +5744,25 @@ impl World {
             self.get_existing_block_entity(position)
         };
         let state_id = broken_block_state.id;
+        let initial_creative = cause.is_some_and(|player| player.is_creative());
+        let initial_hive_drop = initial_creative
+            && BeehiveBlock::creative_drop_from_owner(
+                self,
+                broken_block,
+                state_id,
+                owner.as_deref(),
+            )
+            .is_some();
+        if flags.contains(BlockFlags::SKIP_DROPS)
+            && initial_creative
+            && (owner
+                .as_deref()
+                .is_some_and(BlockEntity::drops_for_creative_player)
+                || initial_hive_drop)
+        {
+            flags.remove(BlockFlags::SKIP_DROPS);
+        }
+
         let experience = self.fire_block_break_event(
             position,
             broken_block,
@@ -5717,11 +5779,18 @@ impl World {
             mining,
             &mut owner,
         )?;
+        if BeehiveBlock::is_hive(broken_block)
+            && cause.is_some_and(|player| player.is_creative() != initial_creative)
+        {
+            return None;
+        }
         Some(PreparedBlockBreak {
             state_id,
             state: broken_block_state,
             owner,
             experience,
+            initial_creative,
+            initial_hive_drop,
         })
     }
 
@@ -5739,6 +5808,8 @@ impl World {
             state: broken_block_state,
             owner,
             experience,
+            initial_creative,
+            initial_hive_drop,
         } = self.prepare_block_break(
             position,
             expected,
@@ -5752,27 +5823,28 @@ impl World {
             .cloned()
             .or_else(|| cause.map(|player| player.inventory().held_item()));
         let drops = !flags.contains(BlockFlags::SKIP_DROPS);
-        let evacuating_player = cause.filter(|player| {
-            !player.is_creative()
-                && tool
-                    .as_ref()
-                    .is_some_and(|tool| BeehiveBlock::releases_bees_when_mined(broken_block, tool))
-        });
-        if !BeehiveBlock::evacuate_for_drop(
+        let hive_removal = BeehiveBlock::prepare_removal(
             self,
             position,
             state_id,
+            owner.as_ref(),
             breaker.filter(|_| drops),
-            evacuating_player,
-        ) {
-            return None;
-        }
+            cause.filter(|_| !initial_creative).zip(tool.as_ref()),
+        )?;
         let creative = cause.is_some_and(|player| player.is_creative());
-        let creative_beehive_drop = if drops && creative {
-            BeehiveBlock::creative_drop_stack(self, position, broken_block, state_id)
+        let creative_beehive_drop = if creative {
+            BeehiveBlock::creative_drop_from_owner(self, broken_block, state_id, owner.as_deref())
         } else {
             None
         };
+        // A listener can admit or release bees without replacing the hive. Recheck
+        // the original eligibility under the reservation before applying its drop decision.
+        if (creative != initial_creative && BeehiveBlock::is_hive(broken_block))
+            || (creative && creative_beehive_drop.is_some() != initial_hive_drop)
+        {
+            return None;
+        }
+        let creative_beehive_drop = creative_beehive_drop.filter(|_| drops);
         let release = broken_block.id.host_by_infested().is_some() && drops && !creative;
         let params = loot::LootContextParameters {
             world: Some(self),
@@ -5814,6 +5886,7 @@ impl World {
                 &params,
             )?
         };
+        drop(hive_removal);
         if let Some(stack) = creative_beehive_drop {
             for item in crate::block::fire_block_drop_event(self, position, vec![stack]) {
                 self.spawn_item_at(position.to_f64(), item);
@@ -5909,14 +5982,6 @@ impl World {
         owner: Option<&dyn BlockEntity>,
         flags: &mut BlockFlags,
     ) -> Option<u32> {
-        if flags.contains(BlockFlags::SKIP_DROPS)
-            && cause.is_some_and(|p| p.gamemode.load() == pumpkin_util::GameMode::Creative)
-            && (owner.is_some_and(BlockEntity::drops_for_creative_player)
-                || BeehiveBlock::creative_drop_stack(self, position, broken_block, state).is_some())
-        {
-            flags.remove(BlockFlags::SKIP_DROPS);
-        }
-
         let mut event = BlockBreakEvent::new(
             self.clone(),
             cause.cloned(),
@@ -6065,12 +6130,16 @@ impl World {
         let spawn_tool = (infested && claims_drops)
             .then(|| tool.clone().unwrap_or_else(|| ItemStack::EMPTY.clone()));
 
+        let owner = self.get_existing_block_entity(position);
+        let Some(_hive_removal) = HiveReservation::reserve(owner.as_deref()) else {
+            return false;
+        };
         let params = loot::LootContextParameters {
             world: Some(self),
             tool: tool.filter(|item| !item.is_empty()),
             broken_block: Some(loot::BrokenBlock {
                 position: *position,
-                entity: self.get_existing_block_entity(position),
+                entity: owner.clone(),
             }),
             block_state: Some(broken_block_state),
             position: Some(position.to_f64()),
@@ -7023,7 +7092,12 @@ impl World {
     }
 
     pub fn add_block_entity(&self, entity: Arc<dyn BlockEntity>) {
-        self.register_block_entity(entity, BlockEntityRegistration::Add);
+        // A same-owner refresh must not reinstall an entity removed during serialization.
+        if self.is_registered_block_entity(&entity) {
+            self.replace_block_entity(&entity, entity.clone());
+        } else {
+            self.register_block_entity(entity, BlockEntityRegistration::Add);
+        }
     }
 
     pub(crate) fn add_block_entity_if_vacant(&self, entity: Arc<dyn BlockEntity>) {
@@ -7116,10 +7190,6 @@ impl World {
         entity: Arc<dyn BlockEntity>,
         registration: BlockEntityRegistration<'_>,
     ) -> bool {
-        let position = entity.get_position();
-        let chunk_pos = position.chunk_position();
-        let relative = position.chunk_relative_position();
-        let source = registration.restore_data();
         if let Some(weak) = self.weak_self() {
             // Only applying NBT to a live sign resolves its text, not loading a chunk.
             if let Some(sign) =
@@ -7129,93 +7199,124 @@ impl World {
             }
             entity.set_world(weak);
         }
-        let mut nbt = source
-            .cloned()
-            .unwrap_or_else(|| block_entity_nbt(entity.as_ref()));
-        let registered_entity = entity.clone();
+        let Some((entity, notify_comparators)) = self.install_block_entity(entity, registration)
+        else {
+            return false;
+        };
+        if registration.replaces_restored_owner() && self.is_registered_block_entity(&entity) {
+            self.close_container_screens_at(&entity.get_position());
+        }
+        self.broadcast_block_entity(&entity);
+        if notify_comparators {
+            self.notify_input_comparators(&entity.get_position(), Some(&entity));
+        }
+        true
+    }
+
+    fn install_block_entity(
+        &self,
+        entity: Arc<dyn BlockEntity>,
+        registration: BlockEntityRegistration<'_>,
+    ) -> Option<(Arc<dyn BlockEntity>, bool)> {
+        let position = entity.get_position();
+        let chunk_pos = position.chunk_position();
+        let relative = position.chunk_relative_position();
+        let source = registration.restore_data();
+        let captured_chunk = self.level.read_chunk_sync(&chunk_pos, Arc::clone)?;
         let mut notify_comparators = false;
-        let installed = self
-            .level
-            .read_chunk_sync(&chunk_pos, |chunk| {
-                chunk.section.read_block_absolute_y(
-                    relative.x as usize,
-                    relative.y,
-                    relative.z as usize,
-                    |state| {
-                        if !block_entity_type_name(state).is_some_and(|name| {
-                            Some(name) == block_entity_path(entity.resource_location())
-                        }) {
-                            return false;
-                        }
-                        let mut pending = chunk
-                            .pending_block_entities
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let entries = self.block_entities.entry(chunk_pos);
-                        let current = match &entries {
-                            Entry::Occupied(entries) => entries.get().get(&position),
-                            Entry::Vacant(_) => None,
-                        };
-                        if !registration.matches_owner(current) {
-                            return false;
-                        }
-                        if let Some(source) = source {
-                            nbt.child_tags.remove("BukkitValues");
-                            nbt.child_tags.remove("PumpkinCustomData");
-                            nbt.put_string("id", entity.resource_location().to_string());
-                            nbt.put_int("x", position.0.x);
-                            nbt.put_int("y", position.0.y);
-                            nbt.put_int("z", position.0.z);
-                            if let Some(custom_data) = source
-                                .get_compound("PumpkinCustomData")
-                                .or_else(|| source.get_compound("BukkitValues"))
-                            {
-                                self.custom_block_entity_data
-                                    .insert(position, custom_data.clone());
-                            } else {
-                                self.custom_block_entity_data.remove(&position);
+        loop {
+            let revision = captured_chunk
+                .block_entity_snapshot_revision
+                .load(Ordering::Acquire);
+            let mut nbt = source
+                .cloned()
+                .unwrap_or_else(|| block_entity_nbt(entity.as_ref()));
+            let mut retry = false;
+            let installed = self
+                .level
+                .read_chunk_sync(&chunk_pos, |chunk| {
+                    if !Arc::ptr_eq(chunk, &captured_chunk) {
+                        return Some(false);
+                    }
+                    chunk.section.read_block_absolute_y(
+                        relative.x as usize,
+                        relative.y,
+                        relative.z as usize,
+                        |state| {
+                            if !block_entity_type_name(state).is_some_and(|name| {
+                                Some(name) == block_entity_path(entity.resource_location())
+                            }) {
+                                return false;
                             }
-                        }
-                        // Keep a caller's raw restore record even for a Bedrock-only actor.
-                        if state.to_block().has_block_entity() || source.is_some() {
-                            if let Some(custom_data) = self.custom_block_entity_data.get(&position)
+                            let mut pending = chunk
+                                .pending_block_entities
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if source.is_none()
+                                && chunk.block_entity_snapshot_revision.load(Ordering::Relaxed)
+                                    != revision
                             {
-                                nbt.put_compound("PumpkinCustomData", custom_data.clone());
+                                retry = true;
+                                return false;
                             }
-                            pending.insert(position, nbt);
-                        }
-                        notify_comparators = registration.notifies_comparators(current, &entity);
-                        let mut live = entries.or_default();
-                        live.insert(position, entity);
-                        self.track_ticking_block_entity(
-                            chunk_pos,
-                            position,
-                            &registered_entity,
-                            state,
-                        );
-                        drop(live);
-                        if MovingBlocks::is_moving_block(registered_entity.as_ref()) {
-                            self.moving_blocks.track(position);
-                        }
-                        chunk.mark_dirty(true);
-                        true
-                    },
-                )
-            })
-            .flatten()
-            .unwrap_or(false);
-        if installed {
-            if registration.replaces_restored_owner()
-                && self.is_registered_block_entity(&registered_entity)
-            {
-                self.close_container_screens_at(&position);
-            }
-            self.broadcast_block_entity(&registered_entity);
-            if notify_comparators {
-                self.notify_input_comparators(&position, Some(&registered_entity));
+                            let entries = self.block_entities.entry(chunk_pos);
+                            let current = match &entries {
+                                Entry::Occupied(entries) => entries.get().get(&position),
+                                Entry::Vacant(_) => None,
+                            };
+                            if !registration.matches_owner(current) {
+                                return false;
+                            }
+                            if let Some(source) = source {
+                                nbt.child_tags.remove("BukkitValues");
+                                nbt.child_tags.remove("PumpkinCustomData");
+                                nbt.put_string("id", entity.resource_location().to_string());
+                                nbt.put_int("x", position.0.x);
+                                nbt.put_int("y", position.0.y);
+                                nbt.put_int("z", position.0.z);
+                                if let Some(custom_data) = source
+                                    .get_compound("PumpkinCustomData")
+                                    .or_else(|| source.get_compound("BukkitValues"))
+                                {
+                                    self.custom_block_entity_data
+                                        .insert(position, custom_data.clone());
+                                } else {
+                                    self.custom_block_entity_data.remove(&position);
+                                }
+                            }
+                            // Keep a caller's raw restore record even for a Bedrock-only actor.
+                            if state.to_block().has_block_entity() || source.is_some() {
+                                if let Some(custom_data) =
+                                    self.custom_block_entity_data.get(&position)
+                                {
+                                    nbt.put_compound("PumpkinCustomData", custom_data.clone());
+                                }
+                                pending.insert(position, nbt);
+                                // The same owner can be registered again with newer contents.
+                                chunk
+                                    .block_entity_snapshot_revision
+                                    .fetch_add(1, Ordering::Release);
+                            }
+                            notify_comparators =
+                                registration.notifies_comparators(current, &entity);
+                            let mut live = entries.or_default();
+                            live.insert(position, entity.clone());
+                            self.track_ticking_block_entity(chunk_pos, position, &entity, state);
+                            drop(live);
+                            if MovingBlocks::is_moving_block(entity.as_ref()) {
+                                self.moving_blocks.track(position);
+                            }
+                            chunk.mark_dirty(true);
+                            true
+                        },
+                    )
+                })
+                .flatten()
+                .unwrap_or(false);
+            if !retry {
+                return installed.then_some((entity, notify_comparators));
             }
         }
-        installed
     }
 
     pub fn add_block_entity_nbt(&self, block_pos: BlockPos, nbt: &NbtCompound) {

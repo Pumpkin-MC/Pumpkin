@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::block::blocks::campfire::CampfireBlock;
 use crate::block::entities::BlockEntity;
-use crate::block::entities::beehive::BeehiveBlockEntity;
+use crate::block::entities::beehive::{BeehiveBlockEntity, HiveReservation};
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, BlockMetadata, ExplodeArgs, GetComparatorOutputArgs,
@@ -58,20 +58,29 @@ impl BeehiveBlock {
         broken_block: &Block,
         state_id: BlockStateId,
     ) -> Option<ItemStack> {
-        if !broken_block.has_tag(&tag::Block::MINECRAFT_BEEHIVES)
-            || !world.level_info.load().game_rules.block_drops
-        {
+        let owner = world.get_existing_block_entity(position);
+        Self::creative_drop_from_owner(world, broken_block, state_id, owner.as_deref())
+    }
+
+    pub(crate) fn creative_drop_from_owner(
+        world: &World,
+        broken_block: &Block,
+        state_id: BlockStateId,
+        owner: Option<&dyn BlockEntity>,
+    ) -> Option<ItemStack> {
+        if !Self::is_hive(broken_block) || !world.level_info.load().game_rules.block_drops {
             return None;
         }
-        let entity = world.get_block_entity(position)?;
-        let hive = entity.as_any().downcast_ref::<BeehiveBlockEntity>()?;
+        let hive = owner.and_then(|entity| entity.as_any().downcast_ref::<BeehiveBlockEntity>());
         let honey_level = BeeNestLikeProperties::from_state_id(state_id).honey_level;
-        if hive.is_empty() && honey_level == 0 {
+        if hive.is_none_or(BeehiveBlockEntity::is_empty) && honey_level == 0 {
             return None;
         }
         let item = Item::from_id(broken_block.item_id)?;
         let mut stack = ItemStack::new(1, item);
-        hive.collect_item_components(&mut stack);
+        if let Some(hive) = hive {
+            hive.collect_item_components(&mut stack);
+        }
         Self::set_honey_level_component(&mut stack, honey_level);
         Some(stack)
     }
@@ -220,32 +229,44 @@ impl BeehiveBlock {
         true
     }
 
+    pub(crate) fn is_hive(block: &Block) -> bool {
+        block.has_tag(&tag::Block::MINECRAFT_BEEHIVES)
+    }
+
     // Vanilla evacuates the hive in getDrops. Pumpkin must do this before committing
     // removal so a cancelled spawn leaves the remaining occupants in a live hive.
-    pub(crate) fn evacuate_for_drop(
+    pub(crate) fn prepare_removal<'a>(
         world: &Arc<World>,
         pos: &BlockPos,
         state: BlockStateId,
+        owner: Option<&'a Arc<dyn BlockEntity>>,
         source: Option<&dyn EntityBase>,
-        player: Option<&Arc<Player>>,
-    ) -> bool {
+        survival_mining: Option<(&Arc<Player>, &ItemStack)>,
+    ) -> Option<HiveReservation<'a>> {
+        let player = survival_mining.and_then(|(player, tool)| {
+            Self::releases_bees_when_mined(state.to_block(), tool).then_some(player)
+        });
         if (player.is_some() || source.is_some_and(Self::releases_bees_on_drop))
-            && Block::from_state_id(state).has_tag(&tag::Block::MINECRAFT_BEEHIVES)
-            && let Some(entity) = world.get_block_entity(pos)
+            && Self::is_hive(state.to_block())
+            && let Some(entity) = owner
             && let Some(hive) = entity.as_any().downcast_ref::<BeehiveBlockEntity>()
         {
+            if !world.is_registered_block_entity(entity) {
+                return None;
+            }
             hive.empty_all_living_from_hive(world, state, player);
-            return !hive.has_living_occupants()
+            // Reserve before checking emptiness so another bee cannot enter in between.
+            let removal = HiveReservation::reserve(Some(entity.as_ref()))?;
+            return (!hive.has_living_occupants()
                 && world.get_block_state_id(pos) == state
-                && world
-                    .get_live_block_entity(pos)
-                    .is_some_and(|current| Arc::ptr_eq(&current, &entity));
+                && world.is_registered_block_entity(entity))
+            .then_some(removal);
         }
-        true
+        HiveReservation::reserve(owner.map(AsRef::as_ref))
     }
 
     pub(crate) fn releases_bees_when_mined(block: &Block, tool: &ItemStack) -> bool {
-        block.has_tag(&tag::Block::MINECRAFT_BEEHIVES)
+        Self::is_hive(block)
             && !tool
                 .has_enchantment_tag(&tag::Enchantment::MINECRAFT_PREVENTS_BEE_SPAWNS_WHEN_MINING)
     }

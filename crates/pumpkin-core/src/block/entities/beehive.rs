@@ -69,8 +69,51 @@ pub struct BeehiveBlockEntity {
     pub position: BlockPos,
     pub bees: Mutex<Vec<NbtTag>>,
     pub flower_pos: Mutex<Option<BlockPos>>,
-    releasing: AtomicUsize,
+    reservation: AtomicUsize,
     dirty: AtomicBool,
+}
+
+// The low bit belongs to a single operation. Each concurrent unload holds
+// a separate reference until its snapshot and detachment are complete.
+const ACTIVE: usize = 1;
+const UNLOADING: usize = 2;
+
+pub(crate) struct HiveReservation<'a>(Option<(&'a BeehiveBlockEntity, usize)>);
+
+impl<'a> HiveReservation<'a> {
+    /// Keep occupants stable during admission, release or removal without
+    /// holding the hive mutex across world writes or plugin callbacks.
+    pub(crate) fn reserve(owner: Option<&'a dyn BlockEntity>) -> Option<Self> {
+        let hive = owner.and_then(|entity| entity.as_any().downcast_ref::<BeehiveBlockEntity>());
+        if let Some(hive) = hive {
+            let _bees = hive
+                .bees
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            hive.reservation
+                .compare_exchange(0, ACTIVE, Relaxed, Relaxed)
+                .ok()?;
+        }
+        Some(Self(hive.map(|hive| (hive, ACTIVE))))
+    }
+
+    pub(crate) fn freeze_for_unload(owner: &'a dyn BlockEntity) -> Option<Self> {
+        let hive = owner.as_any().downcast_ref::<BeehiveBlockEntity>()?;
+        let _bees = hive
+            .bees
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        hive.reservation.fetch_add(UNLOADING, Relaxed);
+        Some(Self(Some((hive, UNLOADING))))
+    }
+}
+
+impl Drop for HiveReservation<'_> {
+    fn drop(&mut self) {
+        if let Some((hive, amount)) = self.0 {
+            hive.reservation.fetch_sub(amount, Relaxed);
+        }
+    }
 }
 
 impl BlockEntity for BeehiveBlockEntity {
@@ -109,7 +152,7 @@ impl BlockEntity for BeehiveBlockEntity {
             position,
             bees: Mutex::new(bees),
             flower_pos: Mutex::new(flower_pos),
-            releasing: AtomicUsize::new(0),
+            reservation: AtomicUsize::new(0),
             dirty: AtomicBool::new(false),
         }
     }
@@ -214,6 +257,9 @@ impl BlockEntity for BeehiveBlockEntity {
             .bees
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.reservation.load(Relaxed) != 0 {
+            return;
+        }
         stored.clear();
         if let Some(bees) = stack.get_data_component::<BeesImpl>() {
             stored.extend(bees.bees.iter().cloned());
@@ -261,7 +307,7 @@ impl BeehiveBlockEntity {
             position,
             bees: Mutex::new(Vec::new()),
             flower_pos: Mutex::new(None),
-            releasing: AtomicUsize::new(0),
+            reservation: AtomicUsize::new(0),
             dirty: AtomicBool::new(false),
         }
     }
@@ -271,7 +317,6 @@ impl BeehiveBlockEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
-            + self.releasing.load(Relaxed)
     }
 
     pub fn is_full(&self) -> bool {
@@ -287,11 +332,70 @@ impl BeehiveBlockEntity {
             .any(|pos| world.get_block(&pos) == &Block::FIRE)
     }
 
+    // Pin the owner before locking the occupants. Never call back into the world
+    // while holding the live map entry.
+    fn with_live_owner<T>(&self, world: &World, action: impl FnOnce() -> Option<T>) -> Option<T> {
+        let key = self.position.chunk_position();
+        let _loaded = world.level.loaded_chunks.get(&key)?;
+        let live = world.block_entities.get(&key)?;
+        if !std::ptr::addr_eq(live.get(&self.position)?.as_ref(), self) {
+            return None;
+        }
+        action()
+    }
+
     pub fn add_occupant(&self, world: &World, bee: &BeeEntity) {
-        if self.occupant_count() >= MAX_OCCUPANTS || bee.get_entity().removed.load(Relaxed) {
+        // Reserve before dismounting or dropping the lead. A full or busy hive
+        // must leave the incoming bee and its passengers untouched.
+        let Some(_admission) = self.with_live_owner(world, || HiveReservation::reserve(Some(self)))
+        else {
+            return;
+        };
+        let entity = bee.get_entity();
+        if self.occupant_count() >= MAX_OCCUPANTS {
             return;
         }
-        let entity = bee.get_entity();
+        // BlockChange fires before the live bee is removed. Reserve its UUID as
+        // well as the hive so a listener cannot admit it to a second hive.
+        let unavailable =
+            || entity.removed.load(Relaxed) || !std::ptr::eq(entity.world.load().as_ref(), world);
+        let Some(_bee_claim) = world
+            .entity_index
+            .try_claim_entity_uuid(entity.entity_uuid, unavailable)
+        else {
+            return;
+        };
+        let Some(leash) = entity.prepare_leash_drop() else {
+            return;
+        };
+        let mut data = NbtCompound::new();
+        bee.write_nbt(&mut data);
+        data.child_tags
+            .retain(|key, _| !IGNORED_BEE_TAGS.contains(&key.as_ref()));
+        let occupant = BeesImpl::bee_occupant(data, 0);
+        // Unleash listeners may have removed or replaced this hive.
+        let Some((finish_removal, drop_lead)) = self.with_live_owner(world, || {
+            let mut stored = self
+                .bees
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.reservation.load(Relaxed) != ACTIVE
+                || stored.len() >= MAX_OCCUPANTS
+                || unavailable()
+            {
+                return None;
+            }
+            // Dimension transfers use the same removal claim. From here on,
+            // callbacks must see the bee as committed to this hive.
+            let finish = leash.commit(|| world.claim_hive_admission(bee))?;
+            stored.push(occupant);
+            Some(finish)
+        }) else {
+            return;
+        };
+        drop_lead();
+        // Passengers are excluded from the saved occupant. Unlink them only
+        // once the hive has accepted the bee.
         if let Some(vehicle) = entity.get_vehicle() {
             vehicle.get_entity().remove_passenger_sync(entity.entity_id);
         }
@@ -303,21 +407,6 @@ impl BeehiveBlockEntity {
         for passenger in passengers {
             entity.remove_passenger_sync(passenger.get_entity().entity_id);
         }
-        entity.drop_leash();
-        let mut data = NbtCompound::new();
-        bee.write_nbt(&mut data);
-        data.child_tags
-            .retain(|key, _| !IGNORED_BEE_TAGS.contains(&key.as_ref()));
-        let occupant = BeesImpl::bee_occupant(data, 0);
-        let mut stored = self
-            .bees
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if stored.len() + self.releasing.load(Relaxed) >= MAX_OCCUPANTS {
-            return;
-        }
-        stored.push(occupant);
-        drop(stored);
         if let Some(pos) = bee.saved_flower_pos() {
             let has_flower = self
                 .flower_pos
@@ -348,7 +437,7 @@ impl BeehiveBlockEntity {
             self.position.to_centered_f64(),
             &GameEventContext::new(Some(bee), Some(state)),
         );
-        world.remove_entity(bee);
+        finish_removal();
         self.dirty.store(true, Relaxed);
     }
 
@@ -403,7 +492,7 @@ impl BeehiveBlockEntity {
         let mut spawned = Vec::new();
         let mut expected = state;
         for entry in candidates {
-            let Some(claimed_idx) = self.claim_occupant(&entry) else {
+            let Some(_claim) = self.with_live_owner(world, || self.claim_occupant(&entry)) else {
                 continue;
             };
             let released = entry.extract_compound().and_then(|occupant| {
@@ -411,13 +500,7 @@ impl BeehiveBlockEntity {
             });
             if let Some(bee) = released {
                 spawned.push(bee);
-                self.releasing.fetch_sub(1, Relaxed);
-            } else {
-                self.restore_claimed_occupant(claimed_idx, entry);
             }
-        }
-        if !spawned.is_empty() {
-            self.dirty.store(true, Relaxed);
         }
         spawned
     }
@@ -428,7 +511,7 @@ impl BeehiveBlockEntity {
                 .bees
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if bees.is_empty() {
+            if bees.is_empty() || self.reservation.load(Relaxed) != 0 {
                 return;
             }
             let mut ready = Vec::new();
@@ -462,15 +545,14 @@ impl BeehiveBlockEntity {
             .flower_pos
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut changed = false;
         // Vanilla computes every delivery from the tick-start state. Only our own
         // successful writes can change the expected state between spawn callbacks.
         let mut expected = state;
         for entry in ready {
-            let Some(claimed_idx) = self.claim_occupant(&entry) else {
+            let Some(_claim) = self.with_live_owner(world, || self.claim_occupant(&entry)) else {
                 continue;
             };
-            let released = entry.extract_compound().is_some_and(|occupant| {
+            if let Some(occupant) = entry.extract_compound() {
                 let has_nectar = occupant
                     .get_compound("entity_data")
                     .or_else(|| occupant.get_compound("EntityData"))
@@ -481,41 +563,39 @@ impl BeehiveBlockEntity {
                 } else {
                     BeeReleaseStatus::BeeReleased
                 };
-                self.release_occupant(world, state, occupant, &mut expected, status, flower)
-                    .is_some()
-            });
-            if released {
-                self.releasing.fetch_sub(1, Relaxed);
-                changed = true;
-            } else {
-                self.restore_claimed_occupant(claimed_idx, entry);
+                self.release_occupant(world, state, occupant, &mut expected, status, flower);
             }
         }
-        if changed {
+    }
+
+    fn claim_occupant(&self, target: &NbtTag) -> Option<HiveReservation<'_>> {
+        let claim = HiveReservation::reserve(Some(self))?;
+        let bees = self
+            .bees
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        bees.contains(target).then_some(claim)
+    }
+
+    // Keep the bee serializable through the spawn event. Unload unpublishes the
+    // chunk before saving, so either the save sees the bee or the spawn owns it.
+    fn commit_release(&self, world: &World, occupant: &NbtCompound) -> bool {
+        self.with_live_owner(world, || {
+            let mut bees = self
+                .bees
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.reservation.load(Relaxed) != ACTIVE {
+                return None;
+            }
+            let index = bees
+                .iter()
+                .position(|entry| entry.extract_compound() == Some(occupant))?;
+            bees.remove(index);
             self.dirty.store(true, Relaxed);
-        }
-    }
-
-    fn claim_occupant(&self, target: &NbtTag) -> Option<usize> {
-        let mut bees = self
-            .bees
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let idx = bees.iter().position(|entry| entry == target)?;
-        // Reserve the slot across spawn callbacks without holding the hive lock.
-        self.releasing.fetch_add(1, Relaxed);
-        bees.remove(idx);
-        Some(idx)
-    }
-
-    fn restore_claimed_occupant(&self, preferred_idx: usize, entry: NbtTag) {
-        let mut bees = self
-            .bees
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let idx = preferred_idx.min(bees.len());
-        bees.insert(idx, entry);
-        self.releasing.fetch_sub(1, Relaxed);
+            Some(())
+        })
+        .is_some()
     }
 
     fn release_occupant(
@@ -568,6 +648,9 @@ impl BeehiveBlockEntity {
         );
         entity.set_pos(pos);
         if !world.spawn_entity_with(bee.clone(), || {
+            if !self.commit_release(world, occupant) {
+                return false;
+            }
             if status == BeeReleaseStatus::HoneyDelivered
                 && block.has_tag(&tag::Block::MINECRAFT_BEEHIVES)
                 && props.honey_level < MAX_HONEY_LEVEL
@@ -618,13 +701,12 @@ impl BeehiveBlockEntity {
             .bees
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.releasing.load(Relaxed) != 0
-            || bees.iter().any(|entry| {
-                entry
-                    .extract_compound()
-                    .and_then(Self::inhabitant_data)
-                    .is_some()
-            })
+        bees.iter().any(|entry| {
+            entry
+                .extract_compound()
+                .and_then(Self::inhabitant_data)
+                .is_some()
+        })
     }
 
     fn inhabitant_data(occupant: &NbtCompound) -> Option<&NbtCompound> {
@@ -679,6 +761,792 @@ impl BeehiveBlockEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin::api::events::entity::entity_unleash::EntityUnleashEvent;
+    use crate::plugin::{
+        BoxFuture, EventRwHandler,
+        api::events::{EventPriority, entity::entity_spawn::EntitySpawnEvent},
+    };
+    use crate::server::Server;
+
+    use crate::plugin::api::events::block::block_break::BlockBreakEvent;
+    use pumpkin_util::GameMode;
+    struct AdmitBee {
+        attempt: AtomicUsize,
+        switch_mode: AtomicBool,
+    }
+    impl EventRwHandler<BlockBreakEvent> for AdmitBee {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockBreakEvent,
+        ) -> BoxFuture<'a, ()> {
+            let attempt = self.attempt.fetch_add(1, Relaxed);
+            match attempt % 3 {
+                0 => event.cancelled = true,
+                1 => {
+                    assert!(!event.drop);
+                    let owner = event
+                        .world
+                        .get_live_block_entity(&event.block_position)
+                        .unwrap();
+                    let hive = owner.as_any().downcast_ref::<BeehiveBlockEntity>().unwrap();
+                    let bee = BeeEntity::new(Entity::new(
+                        event.world.clone(),
+                        event.block_position.to_centered_f64(),
+                        &EntityType::BEE,
+                    ));
+                    assert!(event.world.spawn_entity(bee.clone()));
+                    hive.add_occupant(&event.world, &bee);
+                    assert_eq!(hive.occupant_count(), 1);
+                    if self.switch_mode.load(Relaxed) {
+                        assert!(
+                            event
+                                .player
+                                .as_ref()
+                                .unwrap()
+                                .set_gamemode(GameMode::Survival)
+                        );
+                    }
+                }
+                _ => {
+                    assert!(event.drop);
+                    event.drop = false;
+                }
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn creative_break_rechecks_hive_after_listener_admits_bee()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(104, 64, 104);
+        let chunk = pos.chunk_position();
+        world.level.loaded_chunks.insert(
+            chunk,
+            pumpkin_world::chunk::ChunkData::empty_sync(chunk.x, chunk.y),
+        );
+        let player = server
+            .spawn_simulated_player(
+                &world,
+                "Builder",
+                pos.east().to_centered_f64(),
+                GameMode::Creative,
+            )
+            .await?;
+        let listener = Arc::new(AdmitBee {
+            attempt: AtomicUsize::new(0),
+            switch_mode: AtomicBool::new(false),
+        });
+        server
+            .plugin_manager
+            .register_blocking(listener.clone(), EventPriority::Normal, None);
+        let mut silk = ItemStack::new(1, &pumpkin_data::item::Item::DIAMOND_AXE);
+        silk.add_enchantment(&Enchantment::SILK_TOUCH, 1);
+        player.player().inventory().set_held_item(silk);
+        for switch_mode in [false, true] {
+            listener.switch_mode.store(switch_mode, Relaxed);
+            for block in [&Block::BEEHIVE, &Block::BEE_NEST] {
+                player.player().set_gamemode(GameMode::Creative);
+                world.set_block_state(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
+                let original = world.get_live_block_entity(&pos).unwrap();
+                let mine = || player.player().break_block(&world, &pos);
+                assert!(!mine());
+                assert!(
+                    !mine(),
+                    "the original drop decision no longer matches the hive"
+                );
+                let owner = world.get_live_block_entity(&pos).unwrap();
+                assert!(Arc::ptr_eq(&original, &owner));
+                assert_eq!(
+                    owner
+                        .as_any()
+                        .downcast_ref::<BeehiveBlockEntity>()
+                        .unwrap()
+                        .occupant_count(),
+                    1
+                );
+                assert!(mine(), "explicit drop suppression must still work");
+                assert_eq!(world.get_block_state_id(&pos), BlockStateId::AIR);
+            }
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hive_admission_cannot_duplicate_in_same_hive() -> Result<(), Box<dyn std::error::Error>>
+    {
+        check_reentrant_admission(0).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hive_admission_cannot_duplicate_in_another_hive()
+    -> Result<(), Box<dyn std::error::Error>> {
+        check_reentrant_admission(1).await
+    }
+
+    async fn check_reentrant_admission(target: usize) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::plugin::api::events::world::generic_game::GenericGameEvent;
+        struct RetryEntry {
+            bee: Arc<BeeEntity>,
+            hives: [Arc<BeehiveBlockEntity>; 2],
+            target: usize,
+            attempted: AtomicBool,
+        }
+        impl EventRwHandler<GenericGameEvent> for RetryEntry {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut GenericGameEvent,
+            ) -> BoxFuture<'a, ()> {
+                if event.event_key == GameEvent::BlockChange.name()
+                    && !self.attempted.swap(true, Relaxed)
+                {
+                    let world = self.bee.get_entity().world.load();
+                    self.hives[self.target].add_occupant(&world, &self.bee);
+                }
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = BlockPos::new(104, 64, 104);
+        let key = pos.chunk_position();
+        world.level.loaded_chunks.insert(
+            key,
+            pumpkin_world::chunk::ChunkData::empty_sync(key.x, key.y),
+        );
+        let state = Block::BEEHIVE.default_state.id;
+        let hives = [pos, pos.east()].map(|at| {
+            world.set_block_state(&at, state, BlockFlags::NOTIFY_ALL);
+            let hive = Arc::new(BeehiveBlockEntity::new(at));
+            world.add_block_entity(hive.clone());
+            hive
+        });
+        let bee = BeeEntity::new(Entity::new(
+            world.clone(),
+            pos.to_centered_f64(),
+            &EntityType::BEE,
+        ));
+        assert!(world.spawn_entity(bee.clone()));
+        let listener = Arc::new(RetryEntry {
+            bee: bee.clone(),
+            hives,
+            target,
+            attempted: AtomicBool::new(false),
+        });
+        server
+            .plugin_manager
+            .register_blocking(listener.clone(), EventPriority::Normal, None);
+        listener.hives[0].add_occupant(&world, &bee);
+        assert!(listener.attempted.load(Relaxed));
+        assert!(world.get_entity_by_id(bee.get_entity().entity_id).is_none());
+        assert_eq!(
+            listener.hives.each_ref().map(|hive| hive.occupant_count()),
+            [1, 0]
+        );
+        for hive in &listener.hives {
+            hive.empty_all_living_from_hive(&world, state, None);
+            assert!(hive.is_empty());
+        }
+        let bounds = pumpkin_util::math::boundingbox::BoundingBox::new(
+            pos.to_f64().add_raw(-3., -3., -3.),
+            pos.to_f64().add_raw(3., 3., 3.),
+        );
+        assert_eq!(
+            world
+                .get_entities_of_type_at_box(&bounds, |kind| kind == &EntityType::BEE)
+                .len(),
+            1
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hive_admission_prevents_dimension_transfer_from_duplicating_bees()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::plugin::api::events::world::generic_game::GenericGameEvent;
+        use pumpkin_data::dimension::Dimension;
+
+        struct TransferBee {
+            bee: Arc<BeeEntity>,
+            destination: Arc<World>,
+            attempted: AtomicBool,
+        }
+
+        impl EventRwHandler<GenericGameEvent> for TransferBee {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut GenericGameEvent,
+            ) -> BoxFuture<'a, ()> {
+                if event.event_key == GameEvent::BlockChange.name()
+                    && !self.attempted.swap(true, Relaxed)
+                {
+                    self.bee
+                        .teleport(event.position, None, None, self.destination.clone());
+                }
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let end_folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let end = crate::entity::ai::test_support::world_in_dimension(
+            &end_folder,
+            Dimension::THE_END.clone(),
+        );
+        let pos = BlockPos::new(104, 64, 104);
+        let key = pos.chunk_position();
+        world.level.loaded_chunks.insert(
+            key,
+            pumpkin_world::chunk::ChunkData::empty_sync(key.x, key.y),
+        );
+        let state = Block::BEEHIVE.default_state.id;
+        world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+        let owner = world.get_live_block_entity(&pos).unwrap();
+        let hive = owner.as_any().downcast_ref::<BeehiveBlockEntity>().unwrap();
+        let bee = BeeEntity::new(Entity::new(
+            world.clone(),
+            pos.to_centered_f64(),
+            &EntityType::BEE,
+        ));
+        assert!(world.spawn_entity(bee.clone()));
+        let listener = Arc::new(TransferBee {
+            bee: bee.clone(),
+            destination: end.clone(),
+            attempted: AtomicBool::new(false),
+        });
+        server
+            .plugin_manager
+            .register_blocking(listener.clone(), EventPriority::Normal, None);
+        hive.add_occupant(&world, &bee);
+        assert!(listener.attempted.load(Relaxed));
+        assert_eq!(hive.occupant_count(), 1);
+        hive.empty_all_living_from_hive(&world, state, None);
+        assert!(hive.is_empty());
+        let bounds = pumpkin_util::math::boundingbox::BoundingBox::new(
+            pos.to_f64().add_raw(-3., -3., -3.),
+            pos.to_f64().add_raw(3., 3., 3.),
+        );
+        let counts = [&world, &end].map(|level| {
+            level
+                .get_entities_of_type_at_box(&bounds, |kind| kind == &EntityType::BEE)
+                .len()
+        });
+        assert_eq!(counts, [1, 0]);
+        end.level.shutdown().await;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    struct BreakOnUnleash {
+        pos: BlockPos,
+        attempt: AtomicUsize,
+    }
+
+    impl EventRwHandler<EntityUnleashEvent> for BreakOnUnleash {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut EntityUnleashEvent,
+        ) -> BoxFuture<'a, ()> {
+            match self.attempt.fetch_add(1, Relaxed) {
+                0 => {
+                    event.cancelled = true;
+                    return Box::pin(std::future::ready(()));
+                }
+                1 => {}
+                _ => return Box::pin(std::future::ready(())),
+            }
+            let world =
+                server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+            let mut silk = ItemStack::new(1, &pumpkin_data::item::Item::DIAMOND_AXE);
+            silk.add_enchantment(&Enchantment::SILK_TOUCH, 1);
+            assert!(!world.break_block_naturally(
+                &self.pos,
+                Some(silk),
+                false,
+                BlockFlags::NOTIFY_ALL
+            ));
+            // Direct block replacement can still detach the owner during admission.
+            world.set_block_state(&self.pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hive_removed_during_entry_leaves_the_bee_alive()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = BlockPos::new(104, 64, 104);
+        let chunk = pos.chunk_position();
+        world.level.loaded_chunks.insert(
+            chunk,
+            pumpkin_world::chunk::ChunkData::empty_sync(chunk.x, chunk.y),
+        );
+        world.set_block_state(
+            &pos,
+            Block::BEEHIVE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let hive = Arc::new(BeehiveBlockEntity::new(pos));
+        world.add_block_entity(hive.clone());
+        let bee = BeeEntity::new(Entity::new(
+            world.clone(),
+            pos.to_centered_f64(),
+            &EntityType::BEE,
+        ));
+        world.spawn_entity(bee.clone());
+        let holder = server
+            .spawn_simulated_player(
+                &world,
+                "Keeper",
+                pos.east().to_centered_f64(),
+                pumpkin_util::GameMode::Survival,
+            )
+            .await?;
+        assert!(
+            bee.get_entity()
+                .attach_leash(&(holder.player().clone() as Arc<dyn EntityBase>))
+        );
+        let passenger = BeeEntity::new(Entity::new(
+            world.clone(),
+            pos.to_centered_f64(),
+            &EntityType::BEE,
+        ));
+        assert!(world.spawn_entity(passenger.clone()));
+        assert!(
+            bee.get_entity()
+                .add_passenger_forced(bee.clone(), passenger.clone())
+        );
+        server.plugin_manager.register_blocking(
+            Arc::new(BreakOnUnleash {
+                pos,
+                attempt: AtomicUsize::new(0),
+            }),
+            EventPriority::Normal,
+            None,
+        );
+        hive.add_occupant(&world, &bee);
+        assert!(hive.is_empty());
+        assert!(bee.get_entity().is_leashed());
+        assert!(bee.has_passenger(passenger.as_ref()));
+        assert_eq!(
+            passenger
+                .get_entity()
+                .get_vehicle()
+                .unwrap()
+                .get_entity()
+                .entity_id,
+            bee.get_entity().entity_id
+        );
+        assert!(world.get_entity_by_id(bee.get_entity().entity_id).is_some());
+        hive.add_occupant(&world, &bee);
+        assert_eq!(world.get_block_state_id(&pos), BlockStateId::AIR);
+        assert!(world.get_entity_by_id(bee.get_entity().entity_id).is_some());
+        assert!(hive.is_empty());
+        assert!(bee.get_entity().is_leashed());
+        assert!(bee.has_passenger(passenger.as_ref()));
+        world.set_block_state(
+            &pos,
+            Block::BEEHIVE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let replacement = world.get_live_block_entity(&pos).unwrap();
+        let replacement = replacement
+            .as_any()
+            .downcast_ref::<BeehiveBlockEntity>()
+            .unwrap();
+        replacement.add_occupant(&world, &bee);
+        assert_eq!(replacement.occupant_count(), 1);
+        assert!(!bee.get_entity().is_leashed());
+        assert!(!bee.has_passenger(passenger.as_ref()));
+        assert!(passenger.get_entity().get_vehicle().is_none());
+        assert!(
+            world
+                .get_entity_by_id(passenger.get_entity().entity_id)
+                .is_some()
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    // Pause at the owner check after loot preparation, or signal an earlier rejection.
+    struct PausedHive {
+        hive: BeehiveBlockEntity,
+        pause: Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
+    }
+
+    impl PausedHive {
+        fn checkpoint(&self) {
+            if let Some(tx) = self.pause.lock().unwrap().take() {
+                tx.send(()).unwrap();
+                tx.send(()).unwrap();
+            }
+        }
+    }
+
+    impl BlockEntity for PausedHive {
+        fn get_position(&self) -> BlockPos {
+            self.checkpoint();
+            self.hive.position
+        }
+
+        fn resource_location(&self) -> &'static str {
+            BeehiveBlockEntity::ID
+        }
+
+        fn write_nbt(&self, nbt: &mut NbtCompound) {
+            self.hive.write_nbt(nbt);
+        }
+
+        fn from_nbt(_: &NbtCompound, _: BlockPos) -> Self {
+            panic!("the paused hive is never loaded")
+        }
+
+        fn collect_loot_components(&self, stack: &mut ItemStack, tool: Option<&ItemStack>) {
+            self.hive.collect_loot_components(stack, tool);
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            &self.hive
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn restored_bee_cannot_be_lost_to_prepared_loot() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_util::GameMode;
+        use std::sync::mpsc::sync_channel;
+        use std::time::Duration;
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(104, 64, 104);
+        let chunk = pos.chunk_position();
+        world.level.loaded_chunks.insert(
+            chunk,
+            pumpkin_world::chunk::ChunkData::empty_sync(chunk.x, chunk.y),
+        );
+        let player = server
+            .spawn_simulated_player(
+                &world,
+                "Builder",
+                pos.east().to_centered_f64(),
+                GameMode::Creative,
+            )
+            .await?;
+        let mut removed = Vec::new();
+        for creative in [true, false] {
+            world.set_block_state(
+                &pos,
+                Block::BEEHIVE.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            let owner = Arc::new(PausedHive {
+                hive: BeehiveBlockEntity::new(pos),
+                pause: Mutex::new(None),
+            });
+            let bee = BeesImpl::bee_occupant(NbtCompound::new(), 0);
+            owner.hive.bees.lock().unwrap().push(bee.clone());
+            world.add_block_entity(owner.clone());
+            let claim = owner.hive.claim_occupant(&bee).unwrap();
+            let (tx, rx) = sync_channel(0);
+            *owner.pause.lock().unwrap() = Some(tx);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let result = if creative {
+                        world
+                            .mine_block(
+                                &pos,
+                                player.player(),
+                                BlockFlags::NOTIFY_ALL,
+                                ItemStack::EMPTY,
+                            )
+                            .is_some()
+                    } else {
+                        let mut silk = ItemStack::new(1, &pumpkin_data::item::Item::DIAMOND_AXE);
+                        silk.add_enchantment(&Enchantment::SILK_TOUCH, 1);
+                        world.break_block_naturally(&pos, Some(silk), false, BlockFlags::NOTIFY_ALL)
+                    };
+                    owner.checkpoint();
+                    removed.push(result);
+                });
+                rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                drop(claim);
+                rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            });
+            assert_eq!(owner.hive.bees.lock().unwrap().len(), 1);
+        }
+        assert_eq!(removed, [false, false]);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    struct UnloadDuringRelease {
+        pos: BlockPos,
+        cancel: bool,
+        unload: AtomicBool,
+    }
+
+    impl EventRwHandler<EntitySpawnEvent> for UnloadDuringRelease {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut EntitySpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            use pumpkin_world::level::ChunkSaveHook;
+            if event.entity_type == EntityType::BEE.id.to_string()
+                && self.unload.swap(false, Relaxed)
+            {
+                let (_, chunk) = event
+                    .world
+                    .level
+                    .loaded_chunks
+                    .remove(&self.pos.chunk_position())
+                    .unwrap();
+                event.world.before_chunk_save(&chunk, true);
+                event.cancelled = self.cancel;
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unload_during_bee_release_cancelled() -> Result<(), Box<dyn std::error::Error>> {
+        check_unload_during_release(true).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unload_during_bee_release_approved() -> Result<(), Box<dyn std::error::Error>> {
+        check_unload_during_release(false).await
+    }
+
+    async fn check_unload_during_release(cancel: bool) -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_world::level::ChunkSaveHook;
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = BlockPos::new(104, 64, 104);
+        let key = pos.chunk_position();
+        let state = Block::BEEHIVE.default_state.id;
+        let listener = Arc::new(UnloadDuringRelease {
+            pos,
+            cancel,
+            unload: AtomicBool::new(false),
+        });
+        server
+            .plugin_manager
+            .register_blocking(listener.clone(), EventPriority::Normal, None);
+        let bounds = pumpkin_util::math::boundingbox::BoundingBox::new(
+            pos.to_f64().add_raw(-3., -3., -3.),
+            pos.to_f64().add_raw(3., 3., 3.),
+        );
+
+        let chunk = pumpkin_world::chunk::ChunkData::empty_sync(key.x, key.y);
+        world.level.loaded_chunks.insert(key, chunk.clone());
+        world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+        let owner = world.get_live_block_entity(&pos).unwrap();
+        let hive = owner.as_any().downcast_ref::<BeehiveBlockEntity>().unwrap();
+        let bee = BeeEntity::new(Entity::new(
+            world.clone(),
+            pos.to_centered_f64(),
+            &EntityType::BEE,
+        ));
+        world.spawn_entity(bee.clone());
+        hive.add_occupant(&world, &bee);
+
+        listener.unload.store(true, Relaxed);
+        hive.empty_all_living_from_hive(&world, state, None);
+        assert!(!listener.unload.load(Relaxed));
+        assert!(world.get_live_block_entity(&pos).is_none());
+        let saved_count = || {
+            chunk.pending_block_entities.lock().unwrap()[&pos]
+                .get_list("bees")
+                .unwrap()
+                .len()
+        };
+        assert_eq!(
+            (saved_count(), world.get_entities_at_box(&bounds).len()),
+            (1, 0)
+        );
+        world.level.loaded_chunks.insert(key, chunk.clone());
+        let restored = world.get_existing_block_entity(&pos).unwrap();
+        let restored = restored
+            .as_any()
+            .downcast_ref::<BeehiveBlockEntity>()
+            .unwrap();
+        restored.empty_all_living_from_hive(&world, state, None);
+        world.level.loaded_chunks.remove(&key);
+        world.before_chunk_save(&chunk, true);
+        assert_eq!(saved_count(), 0);
+        let bees = world.get_entities_at_box(&bounds);
+        assert_eq!(bees.len(), 1);
+        assert_eq!(bees[0].get_entity().entity_type, &EntityType::BEE);
+
+        server.shutdown().await;
+        Ok(())
+    }
+
+    struct BreakDuringRelease {
+        pos: BlockPos,
+        incoming: Arc<BeeEntity>,
+        creative: Arc<Player>,
+        miner: Arc<Player>,
+        attempts: AtomicUsize,
+    }
+
+    impl EventRwHandler<EntitySpawnEvent> for BreakDuringRelease {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut EntitySpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            if event.entity_type == EntityType::BEE.id.to_string() {
+                let owner = event.world.get_live_block_entity(&self.pos).unwrap();
+                let hive = owner.as_any().downcast_ref::<BeehiveBlockEntity>().unwrap();
+                hive.add_occupant(&event.world, &self.incoming);
+                assert!(self.incoming.get_entity().is_leashed());
+                let bounds = pumpkin_util::math::boundingbox::BoundingBox::new(
+                    self.incoming.get_entity().pos.load().add_raw(-3., -3., -3.),
+                    self.incoming.get_entity().pos.load().add_raw(3., 3., 3.),
+                );
+                assert!(
+                    event
+                        .world
+                        .get_entities_of_type_at_box(&bounds, |kind| kind == &EntityType::ITEM)
+                        .is_empty()
+                );
+                let mut silk = ItemStack::new(1, &pumpkin_data::item::Item::DIAMOND_AXE);
+                silk.add_enchantment(&Enchantment::SILK_TOUCH, 1);
+                for (player, tool) in [(&self.creative, ItemStack::EMPTY), (&self.miner, &silk)] {
+                    assert!(
+                        event
+                            .world
+                            .mine_block(&self.pos, player, BlockFlags::NOTIFY_ALL, tool)
+                            .is_none()
+                    );
+                }
+                assert!(!event.world.break_block_naturally(
+                    &self.pos,
+                    Some(silk),
+                    false,
+                    BlockFlags::NOTIFY_ALL
+                ));
+                self.attempts.fetch_add(1, Relaxed);
+                event.cancelled = true;
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_release_survives_nested_hive_breaks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::world::explosion::{BlockInteraction, Explosion};
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_util::GameMode;
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(104, 64, 104);
+        let chunk = pos.chunk_position();
+        world.level.loaded_chunks.insert(
+            chunk,
+            pumpkin_world::chunk::ChunkData::empty_sync(chunk.x, chunk.y),
+        );
+        let state = Block::BEEHIVE.default_state.id;
+        world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+        let hive = Arc::new(BeehiveBlockEntity::new(pos));
+        world.add_block_entity(hive.clone());
+        let bee = BeeEntity::new(Entity::new(
+            world.clone(),
+            pos.to_centered_f64(),
+            &EntityType::BEE,
+        ));
+        world.spawn_entity(bee.clone());
+        hive.add_occupant(&world, &bee);
+        let miner = server
+            .spawn_simulated_player(
+                &world,
+                "Miner",
+                pos.east().to_centered_f64(),
+                GameMode::Survival,
+            )
+            .await?;
+        let creative = server
+            .spawn_simulated_player(
+                &world,
+                "Builder",
+                pos.west().to_centered_f64(),
+                GameMode::Creative,
+            )
+            .await?;
+        let incoming = BeeEntity::new(Entity::new(
+            world.clone(),
+            pos.to_centered_f64().add_raw(0., 0., 6.),
+            &EntityType::BEE,
+        ));
+        assert!(world.spawn_entity(incoming.clone()));
+        assert!(
+            incoming
+                .get_entity()
+                .attach_leash(&(miner.player().clone() as Arc<dyn EntityBase>))
+        );
+        let listener = Arc::new(BreakDuringRelease {
+            incoming,
+            pos,
+            creative: creative.player().clone(),
+            miner: miner.player().clone(),
+            attempts: AtomicUsize::new(0),
+        });
+        server
+            .plugin_manager
+            .register_blocking(listener.clone(), EventPriority::Normal, None);
+        assert!(
+            world
+                .mine_block(
+                    &pos,
+                    miner.player(),
+                    BlockFlags::NOTIFY_ALL,
+                    ItemStack::EMPTY
+                )
+                .is_none()
+        );
+        assert_eq!(listener.attempts.load(Relaxed), 1);
+        assert_eq!(hive.occupant_count(), 1);
+        let wither = crate::entity::boss::wither::WitherEntity::new(Entity::new(
+            world.clone(),
+            pos.to_centered_f64(),
+            &EntityType::WITHER,
+        ));
+        Explosion::new(2.0, pos.to_centered_f64(), BlockInteraction::Destroy)
+            .with_source(wither.as_ref())
+            .explode(&world);
+        assert_eq!(listener.attempts.load(Relaxed), 2);
+        assert_eq!(world.get_block_state_id(&pos), state);
+        assert_eq!(hive.occupant_count(), 1);
+        assert!(world.is_registered_block_entity(&(hive as Arc<dyn BlockEntity>)));
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn failed_release_restores_over_capacity_nbt_in_order() {
@@ -693,8 +1561,8 @@ mod tests {
         saved.put_list("bees", entries.clone());
         let hive = BeehiveBlockEntity::from_nbt(&saved, BlockPos::new(0, 0, 0));
         assert!(!hive.is_full());
-        let index = hive.claim_occupant(&entries[1]).unwrap();
-        hive.restore_claimed_occupant(index, entries[1].clone());
+        let claim = hive.claim_occupant(&entries[1]).unwrap();
+        drop(claim);
         let mut restored = NbtCompound::new();
         hive.write_nbt(&mut restored);
         assert_eq!(restored.get_list("bees"), Some(entries.as_slice()));
@@ -703,11 +1571,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_bee_spawn_keeps_nectar_without_adding_honey()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::plugin::{
-            BoxFuture, EventRwHandler,
-            api::events::{EventPriority, entity::entity_spawn::EntitySpawnEvent},
-        };
-        use crate::server::Server;
         use pumpkin_data::dimension::Dimension;
 
         struct Cancel(AtomicBool);
@@ -864,7 +1727,7 @@ mod tests {
         world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
         let exit = pos.offset(props.facing.to_offset());
         world.set_block_state(&exit, Block::STONE.default_state.id, BlockFlags::NOTIFY_ALL);
-        let hive = BeehiveBlockEntity::new(pos);
+        let hive = Arc::new(BeehiveBlockEntity::new(pos));
         let bee = BeeEntity::new(Entity::new(
             world.clone(),
             pos.to_centered_f64(),
@@ -873,6 +1736,10 @@ mod tests {
         bee.set_has_nectar(true);
         bee.set_saved_flower_pos(flower);
         world.spawn_entity(bee.clone());
+        hive.add_occupant(&world, &bee);
+        assert!(hive.is_empty());
+        assert!(world.get_entity_by_id(bee.get_entity().entity_id).is_some());
+        world.add_block_entity(hive.clone());
         hive.add_occupant(&world, &bee);
 
         assert!(world.get_entity_by_id(bee.get_entity().entity_id).is_none());
@@ -888,8 +1755,11 @@ mod tests {
         assert_eq!(occupant.get_int("min_ticks_in_hive"), Some(2400));
         occupant.put_int("ticks_in_hive", 2401);
         saved.put_list("bees", vec![NbtTag::Compound(occupant)]);
+        let previous = hive;
         let hive = Arc::new(BeehiveBlockEntity::from_nbt(&saved, pos));
         world.add_block_entity(hive.clone());
+        previous.empty_all_living_from_hive(&world, state, None);
+        assert_eq!(previous.occupant_count(), 1);
         hive.tick(&world);
         assert!(!hive.is_empty());
         assert_eq!(world.get_block_state_id(&pos), state);

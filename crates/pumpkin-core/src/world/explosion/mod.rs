@@ -712,6 +712,14 @@ impl<'a> Explosion<'a> {
     ) -> Option<Vec<ItemStack>> {
         let (world, pos, block) = (args.world, args.position, args.block);
         let owner = world.get_existing_block_entity(pos);
+        let _hive_removal = BeehiveBlock::prepare_removal(
+            world,
+            pos,
+            state.id,
+            owner.as_ref(),
+            args.explosion.source.filter(|_| drop_items),
+            None,
+        )?;
         let rolled = drop_items.then(|| {
             let params = LootContextParameters {
                 block_state: Some(state),
@@ -815,11 +823,6 @@ impl<'a> Explosion<'a> {
                     // TODO vanilla `onExplosionHit`: blocks drop XP (`spawnAfterBreak`) when the indirect source is a player.
                     let drop_items =
                         pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion());
-                    if drop_items
-                        && !BeehiveBlock::evacuate_for_drop(world, pos, state.id, self.source, None)
-                    {
-                        continue;
-                    }
                     let args = ExplodeArgs {
                         world,
                         block,

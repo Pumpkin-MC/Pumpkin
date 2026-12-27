@@ -4030,6 +4030,66 @@ async fn vacant_piston_restore_preserves_raw_data_until_replacement()
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_hive_breaks_on_first_attempt() -> Result<(), Box<dyn std::error::Error>> {
+    check_missing_hive_break(pumpkin_util::GameMode::Survival).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_hive_creative_veto_keeps_record_absent() -> Result<(), Box<dyn std::error::Error>>
+{
+    check_missing_hive_break(pumpkin_util::GameMode::Creative).await
+}
+
+async fn check_missing_hive_break(
+    mode: pumpkin_util::GameMode,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::plugin::{EventPriority, api::events::block::block_break::BlockBreakEvent};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Veto(AtomicBool);
+    impl EventRwHandler<BlockBreakEvent> for Veto {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockBreakEvent,
+        ) -> BoxFuture<'a, ()> {
+            event.cancelled = self.0.load(Ordering::Relaxed);
+            Box::pin(std::future::ready(()))
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    // Keep both attempts outside the randomized spawn protection area.
+    let pos = BlockPos::new(world.level_info.load().spawn_x + 40, 64, 40);
+    let chunk = load_test_chunk(&world, pos);
+    let miner = server
+        .spawn_simulated_player(&world, "HiveMiner", pos.north().north().to_f64(), mode)
+        .await?;
+    let veto = Arc::new(Veto(AtomicBool::new(false)));
+    server
+        .plugin_manager
+        .register_blocking(veto.clone(), EventPriority::Normal, None);
+    for block in [&Block::BEEHIVE, &Block::BEE_NEST] {
+        world.set_block_state(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
+        assert!(world.get_live_block_entity(&pos).is_some());
+        world.remove_block_entity(&pos);
+        let mine = || miner.player().break_block(&world, &pos);
+        veto.0.store(true, Ordering::Relaxed);
+        assert!(!mine());
+        assert_eq!(world.get_block(&pos), block);
+        assert!(world.get_live_block_entity(&pos).is_none());
+        assert!(pending_record(&chunk, pos).is_none());
+        veto.0.store(false, Ordering::Relaxed);
+        assert!(mine());
+        assert_eq!(world.get_block(&pos), &Block::AIR);
+        assert!(world.get_live_block_entity(&pos).is_none());
+        assert!(pending_record(&chunk, pos).is_none());
+    }
+    server.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn block_entity_misses_do_not_create_records_and_stale_owners_allow_breaks()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -7374,6 +7434,115 @@ fn set_test_ticket(world: &super::World, chunk_pos: Vector2<i32>, add: bool) {
     loading.send_change();
 }
 
+#[tokio::test]
+async fn hive_cleanup_excludes_bees_already_being_saved_as_entities()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        block::entities::beehive::BeehiveBlockEntity,
+        entity::{Entity, EntityBase, passive::bee::BeeEntity},
+    };
+    use pumpkin_data::entity::EntityType;
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let pos = BlockPos::new(16, 64, 8);
+    load_test_chunk(&world, pos);
+    world.set_block_state(
+        &pos,
+        Block::BEEHIVE.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    let owner = world.get_live_block_entity(&pos).unwrap();
+    let hive = owner.as_any().downcast_ref::<BeehiveBlockEntity>().unwrap();
+    let bee = BeeEntity::new(Entity::new(
+        world.clone(),
+        pos.west().to_centered_f64(),
+        &EntityType::BEE,
+    ));
+    let key = bee.get_entity().chunk_pos.load();
+    assert!(world.spawn_entity(bee.clone()));
+    let mut unload = std::pin::pin!(world.remove_entities_in_chunks([key]));
+    assert!(futures::poll!(&mut unload).is_pending());
+    assert!(world.get_entity_by_id(bee.get_entity().entity_id).is_none());
+    hive.add_occupant(&world, &bee);
+    world.level.mark_chunks_as_newly_watched(&[key]);
+    world.level.spawn_entity_generation(key);
+    unload.await;
+    let chunk = world.level.get_entity_chunk_sync(&key).unwrap();
+    world.activate_entity_chunk(&chunk);
+    assert_eq!((hive.occupant_count(), world.entities.load().len()), (0, 1));
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn hive_cleanup_freezes_admission_and_release_in_published_chunks()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        block::entities::beehive::BeehiveBlockEntity,
+        entity::{Entity, EntityBase, passive::bee::BeeEntity},
+    };
+    use pumpkin_data::entity::EntityType;
+    use std::{
+        sync::{atomic::AtomicI32, mpsc},
+        time::Duration,
+    };
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let pos = BlockPos::new(8, 64, 8);
+    let chunk = load_test_chunk(&world, pos);
+    let state = Block::BEEHIVE.default_state.id;
+    world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+    let owner = world.get_live_block_entity(&pos).unwrap();
+    let hive = owner.as_any().downcast_ref::<BeehiveBlockEntity>().unwrap();
+    let spawn = || {
+        let bee = BeeEntity::new(Entity::new(
+            world.clone(),
+            pos.to_centered_f64(),
+            &EntityType::BEE,
+        ));
+        assert!(world.spawn_entity(bee.clone()));
+        bee
+    };
+    hive.add_occupant(&world, &spawn());
+    let incoming = spawn();
+    let (captured_tx, captured_rx) = mpsc::channel();
+    let pause = Arc::new(PausedSnapshot {
+        value: AtomicI32::new(1),
+        captured: captured_tx,
+        resume: Mutex::new(None),
+    });
+    chunk.set_block_absolute_y(1, 64, 1, Block::CHEST.default_state.id);
+    world.add_block_entity(pause.clone());
+    let (resume_tx, resume_rx) = mpsc::channel();
+    *pause.resume.lock().unwrap() = Some(resume_rx);
+    chunk.mark_dirty(true);
+    let observed = std::thread::scope(|scope| {
+        scope.spawn(|| world.sync_block_entities_to_chunk(&chunk, true));
+        captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        hive.empty_all_living_from_hive(&world, state, None);
+        let remaining = hive.occupant_count();
+        hive.add_occupant(&world, &incoming);
+        let live = world
+            .get_entity_by_id(incoming.get_entity().entity_id)
+            .is_some();
+        resume_tx.send(()).unwrap();
+        (remaining, live)
+    });
+    assert_eq!(observed, (1, true));
+    assert!(world.get_live_block_entity(&pos).is_none());
+    assert_eq!(
+        pending_record(&chunk, pos)
+            .unwrap()
+            .get_list("bees")
+            .unwrap()
+            .len(),
+        1
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
 struct PausedSnapshot {
     value: std::sync::atomic::AtomicI32,
     captured: std::sync::mpsc::Sender<()>,
@@ -7425,7 +7594,6 @@ async fn stale_block_entity_snapshot_cannot_undo_a_save_or_removal()
     let pos = BlockPos::new(1, 64, 1);
     let chunk = load_test_chunk(&world, pos);
     let (captured_tx, captured_rx) = mpsc::channel();
-    let (resume_tx, resume_rx) = mpsc::channel();
     let entity = Arc::new(PausedSnapshot {
         value: AtomicI32::new(1),
         captured: captured_tx,
@@ -7434,18 +7602,30 @@ async fn stale_block_entity_snapshot_cannot_undo_a_save_or_removal()
     let entities: [Arc<dyn BlockEntity>; 1] = [entity.clone()];
     chunk.set_block_absolute_y(1, 64, 1, Block::CHEST.default_state.id);
     world.add_block_entity(entity.clone());
-    *entity.resume.lock().unwrap() = Some(resume_rx);
-    std::thread::scope(|scope| {
-        scope.spawn(|| world.write_block_entities_to_chunk(&chunk, &entities));
-        captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        entity.value.store(2, Relaxed);
-        world.write_block_entities_to_chunk(&chunk, &entities);
-        resume_tx.send(()).unwrap();
-    });
-    assert_eq!(
-        pending_record(&chunk, pos).and_then(|tag| tag.get_int("value")),
-        Some(2)
-    );
+    // A save and a same-owner registration can each overtake the other.
+    let mut observed = Vec::new();
+    for (value, register_first, register_second) in
+        [(2, false, false), (3, false, true), (4, true, false)]
+    {
+        let (resume_tx, resume_rx) = mpsc::channel();
+        *entity.resume.lock().unwrap() = Some(resume_rx);
+        let write = |register: bool| {
+            if register {
+                world.add_block_entity(entity.clone());
+            } else {
+                world.write_block_entities_to_chunk(&chunk, &entities);
+            }
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| write(register_first));
+            captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            entity.value.store(value, Relaxed);
+            write(register_second);
+            resume_tx.send(()).unwrap();
+        });
+        observed.push(pending_record(&chunk, pos).and_then(|tag| tag.get_int("value")));
+    }
+    assert_eq!(observed, [Some(2), Some(3), Some(4)]);
 
     let (resume_tx, resume_rx) = mpsc::channel();
     *entity.resume.lock().unwrap() = Some(resume_rx);
@@ -8135,5 +8315,102 @@ async fn generated_shape_removal_respects_cancellation_and_retries_replacements(
             .contains_key(ProtoChunk::POST_PROCESSING)
     );
     server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn hive_cleanup_busy_save_preserves_leash_and_rider() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::block::entities::beehive::BeehiveBlockEntity;
+    use crate::entity::{Entity, EntityBase, passive::bee::BeeEntity};
+    use pumpkin_data::entity::EntityType;
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let pos = BlockPos::new(8, 64, 8);
+    load_test_chunk(&world, pos);
+    world.set_block_state(
+        &pos,
+        Block::BEEHIVE.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    let owner = world.get_live_block_entity(&pos).unwrap();
+    let hive = owner.as_any().downcast_ref::<BeehiveBlockEntity>().unwrap();
+    let spawn = || {
+        let bee = BeeEntity::new(Entity::new(
+            world.clone(),
+            pos.to_centered_f64(),
+            &EntityType::BEE,
+        ));
+        assert!(world.spawn_entity(bee.clone()));
+        bee
+    };
+    let bee = spawn();
+    let holder: Arc<dyn EntityBase> = spawn();
+    let rider = spawn();
+    let items = || {
+        world
+            .entities
+            .load()
+            .iter()
+            .filter(|e| e.get_entity().entity_type == &EntityType::ITEM)
+            .count()
+    };
+    assert!(bee.get_entity().attach_leash(&holder));
+    assert!(
+        bee.get_entity()
+            .add_passenger_forced(bee.clone(), rider.clone())
+    );
+    let save = world.dimension_data_save_lock.lock().await;
+    hive.add_occupant(&world, &bee);
+    assert_eq!(
+        (
+            hive.occupant_count(),
+            bee.get_entity().is_leashed(),
+            bee.has_passenger(rider.as_ref()),
+            items()
+        ),
+        (0, true, true, 0)
+    );
+    drop(save);
+    hive.add_occupant(&world, &bee);
+    assert_eq!(
+        (
+            hive.occupant_count(),
+            bee.get_entity().is_leashed(),
+            bee.has_passenger(rider.as_ref()),
+            items()
+        ),
+        (1, false, false, 1)
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn hive_cleanup_unload_during_admission_counts_bee_once()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{Entity, EntityBase, passive::bee::BeeEntity};
+    use pumpkin_data::entity::EntityType;
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let pos = BlockPos::new(8, 64, 8);
+    let key = pos.chunk_position();
+    let bee = BeeEntity::new(Entity::new(
+        world.clone(),
+        pos.to_centered_f64(),
+        &EntityType::BEE,
+    ));
+    let state = world.spawn_state.load_full();
+    let category = EntityType::BEE.category;
+    // With no spawnable chunks only a negative count permits spawning.
+    assert!(!state.can_spawn_for_category_global(category));
+    assert!(world.spawn_entity(bee.clone()));
+    let finish = world.claim_hive_admission(&bee).unwrap();
+    // BlockChange listeners run between admission and the final removal.
+    world.remove_entities_in_chunks([key]).await;
+    assert!(world.get_entity_by_id(bee.get_entity().entity_id).is_none());
+    finish();
+    assert!(!state.can_spawn_for_category_global(category), "{state:?}");
+    world.level.shutdown().await;
     Ok(())
 }
