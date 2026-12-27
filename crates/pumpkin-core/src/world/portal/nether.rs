@@ -1,6 +1,6 @@
 use super::poi;
 use pumpkin_data::{
-    Block, BlockDirection, BlockState,
+    Block, BlockDirection, BlockState, BlockStateId,
     block_properties::{HorizontalAxis, NetherPortalLikeProperties},
     fluid::Fluid,
     tag,
@@ -20,7 +20,7 @@ use pumpkin_world::{
     world::BlockFlags,
 };
 use rustc_hash::FxHashSet;
-use std::sync::Arc;
+use std::{convert::Infallible, sync::Arc};
 
 use crate::{
     entity::EntityBase,
@@ -44,58 +44,78 @@ impl PortalSearchResult {
     /// `BlockUtil.getLargestRectangleAround`. `None` if `pos` holds no portal.
     #[must_use]
     pub fn around(world: &World, pos: BlockPos) -> Option<Self> {
-        let (block, state) = world.get_block_and_state_id(&pos);
-        if block != &Block::NETHER_PORTAL {
-            return None;
-        }
-        let axis = NetherPortalLikeProperties::from_state_id(state).axis;
-        Some(Self::largest_rectangle(pos, axis, |pos| {
-            world.get_block_state_id(pos) == state
-        }))
+        Self::around_with(pos, |pos| {
+            Ok::<_, Infallible>(world.get_block_state_id(pos))
+        })
+        .unwrap_or_else(|err| match err {})
     }
 
-    fn largest_rectangle(
+    // A chunk can unload between the lookup's preload and a rectangle probe.
+    fn around_loaded(world: &World, pos: BlockPos) -> Result<Option<Self>, Vector2<i32>> {
+        Self::around_with(pos, |pos| match world.get_block_state_id_if_loaded(pos) {
+            Some(state) => Ok(state),
+            None if world.is_in_build_limit(*pos) => Err(pos.chunk_position()),
+            None => Ok(BlockStateId::AIR),
+        })
+    }
+
+    fn around_with<E>(
+        pos: BlockPos,
+        get_state: impl Fn(&BlockPos) -> Result<BlockStateId, E>,
+    ) -> Result<Option<Self>, E> {
+        let state = get_state(&pos)?;
+        if state.to_block() != &Block::NETHER_PORTAL {
+            return Ok(None);
+        }
+        let axis = NetherPortalLikeProperties::from_state_id(state).axis;
+        Self::largest_rectangle(pos, axis, |pos| Ok(get_state(pos)? == state)).map(Some)
+    }
+
+    fn largest_rectangle<E>(
         center: BlockPos,
         axis: HorizontalAxis,
-        is_portal: impl Fn(&BlockPos) -> bool,
-    ) -> Self {
+        is_portal: impl Fn(&BlockPos) -> Result<bool, E>,
+    ) -> Result<Self, E> {
         let right = match axis {
             HorizontalAxis::X => BlockDirection::East,
             HorizontalAxis::Z => BlockDirection::South,
         }
         .to_offset();
         let up = BlockDirection::Up.to_offset();
-        let limit = |start: BlockPos, direction: Vector3<i32>, limit: i32| {
-            (1..=limit)
-                .take_while(|&step| is_portal(&start.offset(direction * step)))
-                .count() as i32
+        let limit = |start: BlockPos, direction: Vector3<i32>, limit: i32| -> Result<i32, E> {
+            for step in 1..=limit {
+                if !is_portal(&start.offset(direction * step))? {
+                    return Ok(step - 1);
+                }
+            }
+            Ok(limit)
         };
 
         let max_width = NetherPortal::MAX_WIDTH as i32;
         let max_height = NetherPortal::MAX_HEIGHT as i32;
-        let left_count = limit(center, right * -1, max_width);
-        let right_count = limit(center, right, max_width);
+        let left_count = limit(center, right * -1, max_width)?;
+        let right_count = limit(center, right, max_width)?;
 
         // How far each column reaches below and above the center row. A column never reaches
         // further than its neighbour towards the center.
         let center_reach = (
-            limit(center, up * -1, max_height),
-            limit(center, up, max_height),
+            limit(center, up * -1, max_height)?,
+            limit(center, up, max_height)?,
         );
         let reach_along = |direction: Vector3<i32>, count: i32| {
             let mut last = center_reach;
             (1..=count)
                 .map(|step| {
                     let column = center.offset(direction * step);
-                    last = (limit(column, up * -1, last.0), limit(column, up, last.1));
-                    last
+                    last = (limit(column, up * -1, last.0)?, limit(column, up, last.1)?);
+                    Ok(last)
                 })
-                .collect::<Vec<_>>()
+                .collect::<Result<Vec<_>, E>>()
         };
-        let mut columns = reach_along(right * -1, left_count);
+        let mut columns = reach_along(right * -1, left_count)?;
         columns.reverse();
         columns.push(center_reach);
-        columns.extend(reach_along(right, right_count));
+        columns.extend(reach_along(right, right_count)?);
 
         let mut best = (0, 0, 0, 0);
         for below in 0..=center_reach.0 {
@@ -109,12 +129,12 @@ impl PortalSearchResult {
             }
         }
         let (start, below, width, height) = best;
-        Self {
+        Ok(Self {
             lower_corner: center.offset(right * (start - left_count) + up * -below),
             axis,
             width: width as u32,
             height: height as u32,
-        }
+        })
     }
 
     /// The start, width and height of the largest rectangle standing on the base of `heights`.
@@ -558,11 +578,7 @@ impl NetherPortal {
             }
             // The rectangle can reach into chunks that hold no candidate.
             Self::load_chunks(world, pos, reach, reach).await?;
-            let portal = PortalSearchResult::around(world, pos);
-            if !world.level.is_chunk_loaded(&chunk) {
-                return Err(chunk);
-            }
-            if let Some(portal) = portal
+            if let Some(portal) = PortalSearchResult::around_loaded(world, pos)?
                 && Self::is_in_border(world, &pos)
             {
                 return Ok(Some((pos, portal)));
@@ -1042,6 +1058,33 @@ mod tests {
                     .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn an_unloaded_exit_column_is_not_treated_as_air() {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        load_empty_chunks(&world);
+        let west = BlockPos::new(15, 64, 0);
+        let center = BlockPos::new(16, 64, 0);
+        for pos in BlockPos::iterate(west, BlockPos::new(17, 66, 0)) {
+            world.set_block_state(
+                &pos,
+                Block::NETHER_PORTAL.default_state.id,
+                BlockFlags::NOTIFY_LISTENERS | BlockFlags::UPDATE_KNOWN_SHAPE,
+            );
+        }
+
+        let complete = PortalSearchResult::around_loaded(&world, center)
+            .unwrap()
+            .unwrap();
+        assert_eq!(complete.width, 3);
+
+        let unloaded = west.chunk_position();
+        world.level.loaded_chunks.remove(&unloaded);
+        assert!(
+            matches!(PortalSearchResult::around_loaded(&world, center), Err(chunk) if chunk == unloaded)
+        );
     }
 
     #[tokio::test]
