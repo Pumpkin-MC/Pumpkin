@@ -2962,6 +2962,68 @@ fn set_test_ticket(world: &super::World, chunk_pos: Vector2<i32>, add: bool) {
 }
 
 #[tokio::test]
+async fn nested_restore_cannot_replace_an_entity_during_its_load_hook() {
+    use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_world::chunk::ChunkData;
+
+    struct RestoringChest(BlockPos);
+
+    impl BlockEntity for RestoringChest {
+        fn write_nbt(&self, _: &mut NbtCompound) {}
+
+        fn from_nbt(_: &NbtCompound, pos: BlockPos) -> Self {
+            Self(pos)
+        }
+
+        fn resource_location(&self) -> &'static str {
+            ChestBlockEntity::ID
+        }
+
+        fn get_position(&self) -> BlockPos {
+            self.0
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn on_nbt_loaded(&self, world: &Arc<super::World>, _: Option<&dyn BlockEntity>) {
+            let owner = world
+                .level
+                .read_chunk_sync(&self.0.chunk_position(), Arc::downgrade)
+                .unwrap();
+            let replacement: Arc<dyn BlockEntity> = Arc::new(ChestBlockEntity::new(self.0));
+            assert!(!world.restore_block_entity_if_unchanged(
+                &owner,
+                Block::CHEST.default_state.id,
+                &replacement,
+                NbtCompound::new()
+            ));
+        }
+    }
+
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let pos = BlockPos::new(3, 64, 8);
+    let chunk = ChunkData::empty_sync(0, 0);
+    let state = Block::CHEST.default_state.id;
+    chunk.set_block_absolute_y(3, 64, 8, state);
+    world
+        .level
+        .insert_loaded_chunk(pos.chunk_position(), chunk.clone());
+    let owner = Arc::downgrade(&chunk);
+    let entity: Arc<dyn BlockEntity> = Arc::new(RestoringChest(pos));
+    assert!(world.restore_block_entity_if_unchanged(&owner, state, &entity, NbtCompound::new()));
+    assert!(Arc::ptr_eq(
+        &world.get_live_block_entity(&pos).unwrap(),
+        &entity
+    ));
+    let next: Arc<dyn BlockEntity> = Arc::new(ChestBlockEntity::new(pos));
+    assert!(world.restore_block_entity_if_unchanged(&owner, state, &next, NbtCompound::new()));
+}
+
+#[tokio::test]
 async fn restoring_structure_nbt_updates_the_block_mode() {
     use crate::block::entities::{BlockEntity, structure_block::StructureBlockBlockEntity};
     use pumpkin_data::{

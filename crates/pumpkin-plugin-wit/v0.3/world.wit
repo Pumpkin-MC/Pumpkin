@@ -994,7 +994,8 @@ interface %world {
         get-block-entities-nbt: async func(min: block-pos, max: block-pos, indices: list<u32>) -> result<list<block-entity-nbt>, string>;
         /// Validates up to 1,024 unique entries and 4 MiB of NBT before restoring them in order.
         /// Coordinates come from the region. Returns indices skipped during application if a
-        /// destination becomes unavailable or incompatible. Successful writes are retained.
+        /// destination is unavailable, incompatible or already being restored by a plugin.
+        /// Successful writes are retained.
         @since(version = 0.3.0)
         set-block-entities-nbt: async func(min: block-pos, max: block-pos, entries: list<block-entity-nbt>) -> result<list<u32>, string>;
     }

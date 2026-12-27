@@ -349,6 +349,21 @@ impl BlockTicksThisTick {
     }
 }
 
+/// Keeps a plugin restore exclusive through callbacks without holding a lock across them.
+pub struct BlockEntityRestore<'a> {
+    active: &'a std::sync::Mutex<FxHashSet<BlockPos>>,
+    pos: BlockPos,
+}
+
+impl Drop for BlockEntityRestore<'_> {
+    fn drop(&mut self) {
+        self.active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.pos);
+    }
+}
+
 #[repr(C)]
 pub struct World {
     /// Represents the World's Unique Identifier
@@ -433,6 +448,7 @@ pub struct World {
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// Mode changes temporarily replace the block entity, so the edit lock must outlive it.
     pub(crate) command_block_edit_lock: std::sync::Mutex<()>,
+    active_block_entity_restores: std::sync::Mutex<FxHashSet<BlockPos>>,
     /// Block entities indexed by chunk, so ticking only visits the currently
     /// active chunks instead of scanning every loaded block entity each tick.
     pub block_entities:
@@ -633,6 +649,7 @@ impl World {
             forced_chunks: std::sync::Mutex::new(forced_chunks),
             server,
             command_block_edit_lock: std::sync::Mutex::new(()),
+            active_block_entity_restores: std::sync::Mutex::default(),
             block_entities: DashMap::default(),
             ticking_block_entities: DashMap::default(),
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
@@ -6681,6 +6698,19 @@ impl World {
         }
     }
 
+    /// Skip overlapping restores because a callback can re-enter the plugin API.
+    pub fn try_begin_block_entity_restore(&self, pos: BlockPos) -> Option<BlockEntityRestore<'_>> {
+        let active = &self.active_block_entity_restores;
+        if !active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(pos)
+        {
+            return None;
+        }
+        Some(BlockEntityRestore { active, pos })
+    }
+
     /// Installs a prepared entity only while its original chunk and state are still present.
     pub fn restore_block_entity_if_unchanged(
         self: &Arc<Self>,
@@ -6699,6 +6729,9 @@ impl World {
         if u32::from(state.to_block().block_entity_type) != entity.get_id() {
             return false;
         }
+        let Some(_restore) = self.try_begin_block_entity_restore(pos) else {
+            return false;
+        };
         self.bind_block_entity(entity.as_ref());
         let Some(chunk) = self.level.loaded_chunks.get(&chunk_pos) else {
             return false;

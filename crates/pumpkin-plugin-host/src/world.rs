@@ -1918,6 +1918,10 @@ impl WorldHandle {
             return Ok(Err("Unsupported or invalid block entity NBT".to_string()));
         };
 
+        let Some(_restore) = self.0.try_begin_block_entity_restore(internal_pos) else {
+            return Ok(Err("Block entity restore already in progress".to_string()));
+        };
+
         let current = self.0.get_block_entity(&internal_pos);
         // The block decides the block entity type, as in vanilla.
         if let Some(current) = &current
@@ -2434,7 +2438,8 @@ impl WorldHandle {
 
     /// Validates up to 1,024 unique entries and 4 MiB of NBT before restoring them in order.
     /// Coordinates come from the region. Returns indices skipped during application if a
-    /// destination becomes unavailable or incompatible. Successful writes are retained.
+    /// destination is unavailable, incompatible or already being restored by a plugin.
+    /// Successful writes are retained.
     #[api(blocking, since = "0.3.0")]
     pub fn set_block_entities_nbt(
         &self,
