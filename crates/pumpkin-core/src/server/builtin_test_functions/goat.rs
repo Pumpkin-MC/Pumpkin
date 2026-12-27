@@ -14,7 +14,11 @@ use crate::{
     entity::{
         EntityBase,
         ageable::AgeableMob,
-        ai::brain::memory::types,
+        ai::brain::{
+            BrainTick,
+            memory::types,
+            sensing::{NearestLivingEntitySensor, Sensor},
+        },
         passive::{cow::CowEntity, goat::GoatEntity},
     },
     server::server_test_manager::server_world,
@@ -149,6 +153,19 @@ pub(super) async fn test_goat_rams_target_with_damage_and_knockback(
     let initial_cow_pos = cow_entity.get_entity().pos.load();
 
     let goat_entity = spawn_ram_ready_goat(&test, &world).await?;
+    let goat = goat_entity
+        .cast_any()
+        .downcast_ref::<GoatEntity>()
+        .ok_or_else(|| GameTestError::World("Expected a goat".to_string()))?;
+    // Start ram preparation on the first tick regardless of the sensor's random initial delay.
+    goat.mob_entity.with_brain(goat, |brain| {
+        NearestLivingEntitySensor.do_tick(&mut BrainTick {
+            state: brain,
+            world: &world,
+            mob: goat,
+            time: world.get_world_age(),
+        });
+    });
 
     test.succeed_when(move |test| {
         let cow_entity = cow_entity.clone();
