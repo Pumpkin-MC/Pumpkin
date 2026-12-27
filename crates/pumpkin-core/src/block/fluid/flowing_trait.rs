@@ -185,6 +185,7 @@ pub trait FlowingFluid: Send + Sync {
         fluid: &'static Fluid,
         block_pos: &BlockPos,
     ) -> i32 {
+        let state = world.get_block_state(block_pos);
         let mut count = 0;
         for direction in [
             BlockDirection::North,
@@ -193,10 +194,11 @@ pub trait FlowingFluid: Send + Sync {
             BlockDirection::East,
         ] {
             let neighbor_pos = block_pos.offset(direction.to_offset());
-            let neighbor_id = world.get_block_state_id(&neighbor_pos);
+            let neighbor_state = world.get_block_state(&neighbor_pos);
             if self
-                .get_effective_props(fluid, neighbor_id)
+                .get_effective_props(fluid, neighbor_state.id)
                 .is_some_and(|p| p.level == Level::L8 && p.falling == Falling::False)
+                && physics::can_pass_through_wall(direction, state, neighbor_state)
             {
                 count += 1;
             }

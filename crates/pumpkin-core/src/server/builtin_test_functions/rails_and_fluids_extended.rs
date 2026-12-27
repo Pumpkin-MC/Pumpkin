@@ -270,6 +270,31 @@ pub(super) async fn test_waterlogged_blocks_leak_only_through_open_sides(
     Ok(())
 }
 
+pub(super) async fn test_water_ignores_sources_behind_closed_sides(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 5, 5).await?;
+    let water = BlockPos::new(2, 3, 2);
+    let mut props = OakLeavesLikeProperties::default(&Block::OAK_LEAVES);
+    props.persistent = true;
+    props.waterlogged = true;
+    for leaves in [water.north(), water.west(), water.east()] {
+        test.set_block(&leaves, props.to_state_id(&Block::OAK_LEAVES))
+            .await?;
+    }
+    test.set_block_default(&water, &Block::WATER).await?;
+
+    test.start_sequence()
+        .then_idle(8)
+        .then_execute(move |test| async move {
+            test.assert_block_present(&water.down(), &Block::WATER)
+                .await?;
+            test.assert_block_present(&water.south(), &Block::AIR).await
+        })
+        .then_succeed();
+    Ok(())
+}
+
 pub(super) async fn test_lava_meets_flowing_water_forms_cobblestone(
     test: GameTestContext,
 ) -> GameTestResult<()> {
