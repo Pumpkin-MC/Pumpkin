@@ -4,6 +4,7 @@ use crate::block::registry::BlockActionResult;
 use crate::entity::player::Player;
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
+use crate::world::game_event::GameEventContext;
 use pumpkin_data::block_properties::BlockProperties;
 use pumpkin_data::block_properties::CaveVinesLikeProperties;
 use pumpkin_data::block_properties::KelpLikeProperties;
@@ -11,7 +12,7 @@ use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
-use pumpkin_data::{Block, BlockDirection, BlockStateId};
+use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::BlockFlags;
@@ -76,15 +77,19 @@ fn handle_growing_plant(
     };
 
     let world = player.world();
-    world.set_block_state(location, new_state_id, BlockFlags::NOTIFY_ALL);
-    world.emit_game_event(GameEvent::BlockChange.name(), location.to_f64());
-    world.play_sound(
+    world.play_block_sound_expect(
+        player,
         Sound::BlockGrowingPlantCrop,
         SoundCategory::Blocks,
-        &location.to_f64(),
+        *location,
     );
-    if player.gamemode.load() != pumpkin_util::GameMode::Creative {
-        let _ = item.damage_item(1);
-    }
+    world.set_block_state(location, new_state_id, BlockFlags::NOTIFY_ALL);
+    world.emit_game_event_with_context(
+        GameEvent::BlockChange.name(),
+        location.to_centered_f64(),
+        &GameEventContext::new(Some(player), Some(BlockState::from_id(new_state_id))),
+    );
+    // The use handler writes the stack back to the hand and counts the break.
+    let _ = player.damage_item_stack(item, 1);
     true
 }

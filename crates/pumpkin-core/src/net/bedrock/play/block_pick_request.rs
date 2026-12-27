@@ -11,11 +11,7 @@ impl BedrockClient {
         let world = player.world();
         let block = world.get_block(&packet.position);
 
-        if block.item_id == 0 {
-            return;
-        }
-
-        let Some(item) = pumpkin_data::item::Item::from_id(block.item_id) else {
+        let Some(item) = world.block_registry.get_clone_item(block) else {
             return;
         };
         let stack = ItemStack::new(1, item);

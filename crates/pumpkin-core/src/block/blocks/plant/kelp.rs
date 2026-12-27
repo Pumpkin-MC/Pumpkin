@@ -1,11 +1,12 @@
 use crate::block::blocks::plant::PlantBlockBase;
 use crate::block::{
     BlockBehaviour, BlockMetadata, BonemealArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
-    OnPlaceArgs, OnScheduledTickArgs, RandomTickArgs,
+    OnPlaceArgs, OnScheduledTickArgs, RandomTickArgs, block_item,
 };
 use crate::world::World;
 use pumpkin_data::block_properties::{KelpProperties, WaterLikeProperties};
 use pumpkin_data::fluid::Fluid;
+use pumpkin_data::item::Item;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockStateId, tag};
 use pumpkin_util::math::position::BlockPos;
@@ -58,6 +59,10 @@ impl BlockBehaviour for KelpBlock {
         } else {
             Block::KELP_PLANT.default_state.id
         }
+    }
+
+    fn get_clone_item(&self, _block: &Block) -> Option<&'static Item> {
+        block_item(&Block::KELP)
     }
 
     fn random_tick(&self, args: RandomTickArgs<'_>) {

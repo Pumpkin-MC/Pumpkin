@@ -1,4 +1,5 @@
 use pumpkin_data::Block;
+use pumpkin_data::block_properties::KelpLikeProperties;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -172,6 +173,56 @@ pub(super) async fn test_shearing_tool_loot_and_item_events(
         )
         .await?;
     }
+
+    test.succeed();
+    Ok(())
+}
+
+pub(super) async fn test_shears_max_vine_age_and_fire_item_events(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 4, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let player = test
+        .spawn_simulated_player(
+            "VineShearTester",
+            Vector3::new(1.5, 1.0, 1.5),
+            GameMode::Survival,
+        )
+        .await?;
+    let world = server_world(&test)?;
+    let server = world
+        .server
+        .upgrade()
+        .ok_or_else(|| GameTestError::World("Server stopped".to_string()))?;
+    let hooks = Arc::new(ItemEvents {
+        player_id: player.entity_id(),
+        damage: AtomicUsize::new(0),
+        broken: AtomicUsize::new(0),
+        cancel: AtomicBool::new(false),
+    });
+    let handlers = TestEventHandlers::new(&server.plugin_manager, player.entity_id());
+    handlers.register::<PlayerItemDamageEvent>(hooks.clone());
+
+    let vine = BlockPos::new(2, 1, 2);
+    test.set_block_default(&vine, &Block::TWISTING_VINES)
+        .await?;
+    player.set_held_item(Hand::Right, ItemStack::new(1, &Item::SHEARS))?;
+
+    let position = test.absolute_pos(&vine);
+    player.use_block(&position, Hand::Right)?;
+    test.assert_true(
+        player.use_block(&position, Hand::Right).is_err(),
+        "Shears should pass on a head that is already at the maximum age",
+    )?;
+
+    let age = KelpLikeProperties::from_state_id(test.block_state_id(&vine).await).age;
+    let damage = player.held_item(Hand::Right).get_damage();
+    let events = hooks.damage.load(Ordering::Relaxed);
+    test.assert_true(
+        age == 25 && damage == 1 && events == 1,
+        format!("Vine age={age}, shears damage={damage}, damage events={events}"),
+    )?;
 
     test.succeed();
     Ok(())
