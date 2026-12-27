@@ -215,24 +215,17 @@ impl StonecutterScreenHandler {
             .setup_result_slot(self.state.selected_recipe_index.load(Ordering::Relaxed));
     }
 
-    pub fn set_selected_recipe(&self, index: u8) {
+    /// Selects the choice at `index`, or none when there is no such choice.
+    pub fn set_selected_recipe(&self, index: Option<usize>) {
         self.state.slots_changed();
-        let index = if index == u8::MAX {
-            -1
-        } else {
-            i32::from(index)
-        };
-        if self.state.is_valid_recipe_index(index) {
-            self.state
-                .selected_recipe_index
-                .store(index, Ordering::Relaxed);
-            self.state.setup_result_slot(index);
-        } else {
-            self.state
-                .selected_recipe_index
-                .store(-1, Ordering::Relaxed);
-            self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
-        }
+        let index = index
+            .and_then(|index| i32::try_from(index).ok())
+            .filter(|&index| self.state.is_valid_recipe_index(index))
+            .unwrap_or(-1);
+        self.state
+            .selected_recipe_index
+            .store(index, Ordering::Relaxed);
+        self.state.setup_result_slot(index);
     }
 
     /// The choices a recipe index refers to.
@@ -457,6 +450,7 @@ impl Slot for StonecutterOutputSlot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entity_equipment::EntityEquipment;
     use pumpkin_protocol::codec::recipe::{
         OwnedRecipeIngredient, OwnedRecipeResult, OwnedStonecutterRecipe,
     };
@@ -506,5 +500,37 @@ mod tests {
         state.setup_result_slot(1);
 
         assert_eq!(state.output_inventory.get_stack(0).item.id, Item::BRICKS.id);
+    }
+
+    #[test]
+    fn any_of_many_choices_can_be_selected() {
+        let recipes = (0..300).map(|i| {
+            DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
+                recipe_id: format!("test:{i}"),
+                group: None,
+                ingredient: OwnedRecipeIngredient::Simple("minecraft:dirt".into()),
+                result: OwnedRecipeResult {
+                    item_id: if i < 255 { "stone" } else { "bricks" }.into(),
+                    count: 1,
+                },
+            })
+        });
+        let inventory = Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::default(),
+        ));
+        let provider = Arc::new(Recipes(Mutex::new(recipes.collect())));
+        let handler = StonecutterScreenHandler::new(1, &inventory, Some(provider));
+        handler
+            .input_inventory
+            .set_stack(0, ItemStack::new(1, &Item::DIRT));
+
+        for index in [255, 256, 299] {
+            handler.set_selected_recipe(Some(index));
+            let output = handler.output_inventory.get_stack(0);
+            assert_eq!(output.item.id, Item::BRICKS.id, "choice {index}");
+        }
+        handler.set_selected_recipe(None);
+        assert!(handler.output_inventory.get_stack(0).is_empty());
     }
 }

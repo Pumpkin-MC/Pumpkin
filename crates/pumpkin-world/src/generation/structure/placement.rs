@@ -1,4 +1,4 @@
-use pumpkin_data::loaded_tags::Ids;
+use pumpkin_data::loaded_tags::{self, Ids};
 use pumpkin_data::structures::{
     ConcentricRingsStructurePlacement, FrequencyReductionMethod, RandomSpreadStructurePlacement,
     SpreadType, StructurePlacement, StructurePlacementCalculator, StructurePlacementType,
@@ -61,14 +61,15 @@ pub struct StructureStartCache {
     /// What chunk generation found. Kept past a reload: generated chunks refer to these starts.
     starts: OnceLock<DashMap<(StructureKeys, i32, i32), CachedStructureStart>>,
     /// What searches such as `/locate` found ahead of it (vanilla `StructureCheck.featureChecks`).
-    checks: Mutex<FxHashMap<StructureKeys, StructureChecks>>,
+    checks: Mutex<StructureChecks>,
 }
 
-/// Whether a structure can start in the chunks searched so far, while its biomes are `biomes`.
+/// Whether structures can start in the chunks searched since the tags were last loaded.
 #[derive(Default)]
 struct StructureChecks {
-    biomes: Ids,
-    chunks: FxHashMap<(i32, i32), bool>,
+    /// The [`loaded_tags::load_count`] they were checked at.
+    tag_load: u64,
+    can_start: FxHashMap<(StructureKeys, i32, i32), bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -120,35 +121,36 @@ impl StructureStartLookup<'_> {
         key: StructureKeys,
         chunk_x: i32,
         chunk_z: i32,
-        biomes: &Ids,
         compute: impl FnOnce() -> bool,
     ) -> bool {
         if let Some(is_start) = self.is_start(key, chunk_x, chunk_z) {
             return is_start;
         }
-        let checks = || {
+        let lock = || {
             let checks = self.cache.checks.lock();
             checks.unwrap_or_else(PoisonError::into_inner)
         };
-        let chunk = (chunk_x, chunk_z);
-        let known = checks()
-            .get(&key)
-            .filter(|known| *known.biomes == **biomes)
-            .and_then(|known| known.chunks.get(&chunk).copied());
-        if let Some(can_start) = known {
-            return can_start;
-        }
-        let can_start = compute();
-        if !self.failed.get() {
-            let mut checks = checks();
-            let known = checks.entry(key).or_default();
-            if *known.biomes != **biomes {
-                *known = StructureChecks {
-                    biomes: biomes.clone(),
+        let chunk = (key, chunk_x, chunk_z);
+        let tag_load = loaded_tags::load_count();
+        {
+            let mut checks = lock();
+            if checks.tag_load < tag_load {
+                *checks = StructureChecks {
+                    tag_load,
                     ..StructureChecks::default()
                 };
             }
-            known.chunks.insert(chunk, can_start);
+            if let Some(&can_start) = checks.can_start.get(&chunk) {
+                return can_start;
+            }
+        }
+        let can_start = compute();
+        if !self.failed.get() {
+            let mut checks = lock();
+            // After another load, `compute` may have read tags that no longer apply.
+            if checks.tag_load == tag_load {
+                checks.can_start.insert(chunk, can_start);
+            }
         }
         can_start
     }
@@ -874,6 +876,25 @@ mod tests {
             },
         );
         assert_eq!(computations.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_check_during_a_tag_load_is_not_kept() {
+        let cache = GlobalStructureCache::new();
+        let failed = std::cell::Cell::new(false);
+        let starts = cache.structure_starts().lookup(&failed);
+        let key = pumpkin_data::structures::StructureKeys::Igloo;
+        let load = || pumpkin_data::loaded_tags::load(std::collections::HashMap::new());
+
+        assert!(!starts.can_start(key, 0, 0, || {
+            load();
+            // Another search, already with the new tags.
+            assert!(starts.can_start(key, 1, 0, || true));
+            false
+        }));
+        assert!(starts.can_start(key, 0, 0, || true));
+        load();
+        assert!(!starts.can_start(key, 0, 0, || false));
     }
 
     #[test]

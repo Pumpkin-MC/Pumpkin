@@ -179,20 +179,27 @@ fn ingredient_variants(options: &[Vec<ItemDescriptorCount>]) -> Vec<Vec<ItemDesc
 
     let mut variants = vec![vec![ItemDescriptorCount::empty(); options.len()]];
     for (list, slots) in &dimensions {
-        let count = (variants.len() * list.len()).min(MAX_INGREDIENT_VARIANTS);
-        let mut combined = Vec::with_capacity(count);
-        'variants: for variant in &variants {
-            for choice in *list {
-                if combined.len() == count {
-                    break 'variants;
-                }
-                let mut variant = variant.clone();
+        // Pairs the longer of the two evenly with the other, so the limit drops no choice.
+        let (long, short) = (
+            variants.len().max(list.len()),
+            variants.len().min(list.len()),
+        );
+        let count = (long * short).min(MAX_INGREDIENT_VARIANTS);
+        let combined = (0..count)
+            .map(|i| {
+                let (long_index, short_index) = (i % long, (i / long + i % long) % short);
+                let (variant, choice) = if variants.len() == long {
+                    (long_index, short_index)
+                } else {
+                    (short_index, long_index)
+                };
+                let mut variant = variants[variant].clone();
                 for &slot in slots {
-                    variant[slot] = choice.clone();
+                    variant[slot] = list[choice].clone();
                 }
-                combined.push(variant);
-            }
-        }
+                variant
+            })
+            .collect();
         variants = combined;
     }
 
@@ -396,6 +403,8 @@ fn append_dynamic_cooking_recipe(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use pumpkin_protocol::{
         bedrock::client::{ItemDescriptorCount, RecipeItemDescriptor},
         codec::recipe::{
@@ -505,12 +514,15 @@ mod tests {
         let variants = ingredient_variants(&[list("a"), list("b"), list("c")]);
 
         assert_eq!(variants.len(), MAX_INGREDIENT_VARIANTS);
-        assert!(
-            variants
-                .iter()
-                .flatten()
-                .all(|slot| *slot != ItemDescriptorCount::empty())
-        );
+        let distinct: HashSet<_> = variants
+            .iter()
+            .map(|variant| identifiers(variant))
+            .collect();
+        assert_eq!(distinct.len(), MAX_INGREDIENT_VARIANTS);
+        for slot in 0..3 {
+            let choices: HashSet<_> = distinct.iter().map(|variant| variant[slot]).collect();
+            assert_eq!(choices.len(), 50);
+        }
     }
 
     #[test]

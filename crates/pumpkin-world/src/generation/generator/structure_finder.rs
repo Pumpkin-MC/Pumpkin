@@ -219,7 +219,6 @@ impl<'a> super::StructureContext<'a> {
     ) -> bool {
         use crate::generation::{
             noise::router::multi_noise_sampler::MultiNoiseSampler,
-            proto_chunk::ProtoChunk,
             structure::{
                 lazily_generate_structure,
                 structures::{StructureGeneratorContext, create_chunk_random},
@@ -228,8 +227,7 @@ impl<'a> super::StructureContext<'a> {
         use pumpkin_data::structures::Structure;
         let noise_generator = self.generator;
         let world_seed = noise_generator.random_config.seed as i64;
-        let biomes = ProtoChunk::structure_biomes(key);
-        self.starts.can_start(key, chunk_x, chunk_z, &biomes, || {
+        self.starts.can_start(key, chunk_x, chunk_z, || {
             let settings = noise_generator.settings;
             let biome_sampler = biome_sampler.get_or_insert_with(|| {
                 MultiNoiseSampler::generate(&noise_generator.base_router.multi_noise)

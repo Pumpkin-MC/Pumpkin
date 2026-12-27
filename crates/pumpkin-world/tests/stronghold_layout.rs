@@ -168,3 +168,31 @@ fn a_search_does_not_decide_what_chunks_generate_after_a_reload() -> Result<(), 
     assert!(has_piece_in_column(&generator, pyramid, key));
     Ok(())
 }
+
+#[test]
+fn a_search_checks_the_biomes_around_a_monument_again_after_a_reload() -> Result<(), &'static str> {
+    let _tags = built_in_tags();
+    let generator = WorldGenerator::Noise(Arc::new(VanillaGenerator::new(
+        Seed(SEED as u64),
+        Dimension::OVERWORLD,
+    )));
+    let locate = |origin, radius| {
+        let set = &StructureSet::OCEAN_MONUMENTS;
+        let keys = [StructureKeys::Monument];
+        find_nearest_structure_start(origin, set, &keys, radius, &generator).map(|(pos, _)| pos)
+    };
+    let monument = locate(BlockPos::new(0, 0, 0), 100).ok_or("no monument found")?;
+
+    // The structure's own tag stays; the one for the biomes around it is gone.
+    let tag = ResolvedTag {
+        values: Vec::new(),
+        ids: ProtoChunk::structure_biomes(StructureKeys::Monument).to_vec(),
+    };
+    loaded_tags::load(HashMap::from([(
+        RegistryKey::WorldgenBiome,
+        BTreeMap::from([("minecraft:has_structure/ocean_monument".to_owned(), tag)]),
+    )]));
+    assert_eq!(locate(monument, 0), None);
+    loaded_tags::load(HashMap::new());
+    Ok(())
+}

@@ -561,7 +561,7 @@ impl BedrockClient {
                                     break;
                                 };
 
-                                handler.set_selected_recipe(idx as u8);
+                                handler.set_selected_recipe(Some(idx));
                                 handler.update_output();
 
                                 let output_slot = handler.get_behaviour().slots[1].clone();

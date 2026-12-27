@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Deref;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use arc_swap::ArcSwapOption;
 
@@ -269,6 +269,13 @@ struct Loaded {
 /// A data pack load changed a tag: lookups stop at this while it is false.
 static CHANGED: AtomicBool = AtomicBool::new(false);
 static LOADED: ArcSwapOption<Loaded> = ArcSwapOption::const_empty();
+static LOADS: AtomicU64 = AtomicU64::new(0);
+
+/// How many loads there were. Read it before the tags to know later whether they still apply.
+#[must_use]
+pub fn load_count() -> u64 {
+    LOADS.load(Ordering::Acquire)
+}
 
 /// Runs `read` on the last load; none while no data pack changed a tag.
 fn with_loaded<R>(read: impl FnOnce(Option<&Loaded>) -> R) -> R {
@@ -282,6 +289,12 @@ fn with_loaded<R>(read: impl FnOnce(Option<&Loaded>) -> R) -> R {
 /// built-in tag that is not among them is dropped. Registries not in `tags` keep their
 /// built-in tags.
 pub fn load(tags: HashMap<RegistryKey, BTreeMap<String, ResolvedTag>>) {
+    replace(tags);
+    // Counted last: whoever reads the new count also reads the new tags.
+    LOADS.fetch_add(1, Ordering::Release);
+}
+
+fn replace(tags: HashMap<RegistryKey, BTreeMap<String, ResolvedTag>>) {
     if tags.is_empty() {
         CHANGED.store(false, Ordering::Release);
         LOADED.store(None);
