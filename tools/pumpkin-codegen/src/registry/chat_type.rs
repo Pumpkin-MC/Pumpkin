@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use proc_macro2::TokenStream;
 use serde::Deserialize;
 
+// `narration` is left out because no generator reads it, `registry.rs` copies the whole JSON.
+// Once one does, add it as a required field like in vanilla, not as an `Option`.
 #[derive(Deserialize)]
 pub struct ChatTypeJson {
     chat: ChatFormatJson,
