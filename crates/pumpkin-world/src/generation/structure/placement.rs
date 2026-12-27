@@ -12,8 +12,9 @@ use pumpkin_util::{
     },
 };
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use std::f64::consts::PI;
-use std::sync::{Arc, Once, OnceLock};
+use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
 
 use crate::biome::{BiomeSupplier, MultiNoiseBiomeSupplier};
 use crate::generation::noise::router::{
@@ -55,10 +56,20 @@ pub struct GlobalStructureCache {
 
 /// Memoized structure starts, keyed by (structure, start chunk x, start chunk z). Only valid
 /// for the terrain and biome source they were computed against.
-// TODO: chunks not generated yet reuse what `/locate` found before a reload changed the biome tag.
-// Don't clear it all: starts that generated chunks refer to have to stay, as in vanilla.
 #[derive(Default)]
-pub struct StructureStartCache(OnceLock<DashMap<(StructureKeys, i32, i32), CachedStructureStart>>);
+pub struct StructureStartCache {
+    /// What chunk generation found. Kept past a reload: generated chunks refer to these starts.
+    starts: OnceLock<DashMap<(StructureKeys, i32, i32), CachedStructureStart>>,
+    /// What searches such as `/locate` found ahead of it (vanilla `StructureCheck.featureChecks`).
+    checks: Mutex<FxHashMap<StructureKeys, StructureChecks>>,
+}
+
+/// Whether a structure can start in the chunks searched so far, while its biomes are `biomes`.
+#[derive(Default)]
+struct StructureChecks {
+    biomes: Ids,
+    chunks: FxHashMap<(i32, i32), bool>,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct StructureStartLookup<'a> {
@@ -97,9 +108,49 @@ impl StructureStartLookup<'_> {
 
     /// Whether the structure starts in the chunk, if that was already computed.
     pub fn is_start(&self, key: StructureKeys, chunk_x: i32, chunk_z: i32) -> Option<bool> {
-        let cache = self.cache.0.get()?;
+        let cache = self.cache.starts.get()?;
         let start = cache.get(&(key, chunk_x, chunk_z))?;
         start.get().map(Option::is_some)
+    }
+
+    /// Whether the structure starts in the chunk or, before that is generated, can start there.
+    /// Kept apart from the starts, so chunks generated after a reload check the tags of that time.
+    pub fn can_start(
+        &self,
+        key: StructureKeys,
+        chunk_x: i32,
+        chunk_z: i32,
+        biomes: &Ids,
+        compute: impl FnOnce() -> bool,
+    ) -> bool {
+        if let Some(is_start) = self.is_start(key, chunk_x, chunk_z) {
+            return is_start;
+        }
+        let checks = || {
+            let checks = self.cache.checks.lock();
+            checks.unwrap_or_else(PoisonError::into_inner)
+        };
+        let chunk = (chunk_x, chunk_z);
+        let known = checks()
+            .get(&key)
+            .filter(|known| *known.biomes == **biomes)
+            .and_then(|known| known.chunks.get(&chunk).copied());
+        if let Some(can_start) = known {
+            return can_start;
+        }
+        let can_start = compute();
+        if !self.failed.get() {
+            let mut checks = checks();
+            let known = checks.entry(key).or_default();
+            if *known.biomes != **biomes {
+                *known = StructureChecks {
+                    biomes: biomes.clone(),
+                    ..StructureChecks::default()
+                };
+            }
+            known.chunks.insert(chunk, can_start);
+        }
+        can_start
     }
 
     /// Returns the cached start, running `compute` on the first request.
@@ -110,7 +161,7 @@ impl StructureStartLookup<'_> {
         chunk_z: i32,
         compute: impl FnOnce() -> Option<StructurePosition>,
     ) -> Option<StructurePosition> {
-        let cache = self.cache.0.get_or_init(DashMap::new);
+        let cache = self.cache.starts.get_or_init(DashMap::new);
         let cache_key = (key, chunk_x, chunk_z);
         let start = cache.get(&cache_key).map_or_else(
             || cache.entry(cache_key).or_default().value().clone(),

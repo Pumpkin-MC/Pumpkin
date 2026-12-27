@@ -219,6 +219,7 @@ impl<'a> super::StructureContext<'a> {
     ) -> bool {
         use crate::generation::{
             noise::router::multi_noise_sampler::MultiNoiseSampler,
+            proto_chunk::ProtoChunk,
             structure::{
                 lazily_generate_structure,
                 structures::{StructureGeneratorContext, create_chunk_random},
@@ -227,35 +228,35 @@ impl<'a> super::StructureContext<'a> {
         use pumpkin_data::structures::Structure;
         let noise_generator = self.generator;
         let world_seed = noise_generator.random_config.seed as i64;
-        self.starts
-            .get_or_compute(key, chunk_x, chunk_z, || {
-                let settings = noise_generator.settings;
-                let biome_sampler = biome_sampler.get_or_insert_with(|| {
-                    MultiNoiseSampler::generate(&noise_generator.base_router.multi_noise)
-                });
-                let context = StructureGeneratorContext {
-                    seed: world_seed,
-                    chunk_x,
-                    chunk_z,
-                    random: create_chunk_random(world_seed, chunk_x, chunk_z),
-                    sea_level: settings.sea_level,
-                    min_y: (settings.shape.min_y as i32).max(noise_generator.dimension.min_y),
-                    height: settings
-                        .shape
-                        .height
-                        .min(noise_generator.dimension.height as u16),
-                    height_sampler: Some(&mut *self.height_sampler),
-                    structure_key: Some(key),
-                };
-                lazily_generate_structure(
-                    &key,
-                    Structure::get(&key),
-                    context,
-                    self.biome_supplier,
-                    biome_sampler,
-                )
-            })
+        let biomes = ProtoChunk::structure_biomes(key);
+        self.starts.can_start(key, chunk_x, chunk_z, &biomes, || {
+            let settings = noise_generator.settings;
+            let biome_sampler = biome_sampler.get_or_insert_with(|| {
+                MultiNoiseSampler::generate(&noise_generator.base_router.multi_noise)
+            });
+            let context = StructureGeneratorContext {
+                seed: world_seed,
+                chunk_x,
+                chunk_z,
+                random: create_chunk_random(world_seed, chunk_x, chunk_z),
+                sea_level: settings.sea_level,
+                min_y: (settings.shape.min_y as i32).max(noise_generator.dimension.min_y),
+                height: settings
+                    .shape
+                    .height
+                    .min(noise_generator.dimension.height as u16),
+                height_sampler: Some(&mut *self.height_sampler),
+                structure_key: Some(key),
+            };
+            lazily_generate_structure(
+                &key,
+                Structure::get(&key),
+                context,
+                self.biome_supplier,
+                biome_sampler,
+            )
             .is_some()
+        })
     }
 }
 

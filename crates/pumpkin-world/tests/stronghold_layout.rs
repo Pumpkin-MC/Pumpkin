@@ -19,7 +19,7 @@ use pumpkin_world::generation::{
     GlobalRandomConfig,
     generator::{
         GeneratorInit, VanillaGenerator, WorldGenerator,
-        structure_finder::{StructureSearch, find_nearest_structure},
+        structure_finder::{StructureSearch, find_nearest_structure, find_nearest_structure_start},
     },
     noise::router::proto_noise_router::ProtoNoiseRouters,
     proto_chunk::ProtoChunk,
@@ -123,8 +123,48 @@ fn locate_skips_strongholds_the_biome_tag_rejects() -> Result<(), &'static str> 
     // Without the pack, the chunks there still generate the stronghold.
     loaded_tags::load(HashMap::new());
     assert_eq!(locate()?.0, nearest);
-    assert!((-64..64).any(|y| {
-        generator.has_structure_piece_at(nearest.add(4, y, 4), &[StructureKeys::Stronghold])
-    }));
+    assert!(has_piece_in_column(
+        &generator,
+        nearest,
+        StructureKeys::Stronghold
+    ));
+    Ok(())
+}
+
+/// Whether chunk generation puts a piece of `key` near the corner of the chunk at `pos`.
+fn has_piece_in_column(generator: &WorldGenerator, pos: BlockPos, key: StructureKeys) -> bool {
+    let dimension = Dimension::OVERWORLD;
+    (dimension.min_y..dimension.min_y + dimension.height)
+        .any(|y| generator.has_structure_piece_at(pos.add(4, y, 4), &[key]))
+}
+
+#[test]
+fn a_search_does_not_decide_what_chunks_generate_after_a_reload() -> Result<(), &'static str> {
+    let _tags = built_in_tags();
+    let key = StructureKeys::DesertPyramid;
+    let new_world = || {
+        let seed = Seed(SEED as u64);
+        WorldGenerator::Noise(Arc::new(VanillaGenerator::new(seed, Dimension::OVERWORLD)))
+    };
+    let locate = |generator: &WorldGenerator, origin, radius| {
+        let set = &StructureSet::DESERT_PYRAMIDS;
+        find_nearest_structure_start(origin, set, &[key], radius, generator).map(|(pos, _)| pos)
+    };
+    let pyramid = locate(&new_world(), BlockPos::new(0, 0, 0), 100).ok_or("no pyramid found")?;
+
+    // A data pack takes every biome out of the structure's tag while someone searches for it.
+    let generator = new_world();
+    loaded_tags::load(HashMap::from([(
+        RegistryKey::WorldgenBiome,
+        BTreeMap::from([(
+            "minecraft:has_structure/desert_pyramid".to_owned(),
+            ResolvedTag::default(),
+        )]),
+    )]));
+    assert_eq!(locate(&generator, pyramid, 0), None);
+
+    loaded_tags::load(HashMap::new());
+    assert_eq!(locate(&generator, pyramid, 0), Some(pyramid));
+    assert!(has_piece_in_column(&generator, pyramid, key));
     Ok(())
 }

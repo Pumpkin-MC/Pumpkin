@@ -2,6 +2,7 @@ use pumpkin_data::bedrock_recipe::{STONECUTTER_RECIPES, StonecutterRecipe};
 use pumpkin_data::item::{Item, JavaToBedrockItemMapping};
 use pumpkin_data::loaded_tags;
 use pumpkin_data::tag::RegistryKey;
+use pumpkin_inventory::stonecutter_screen_handler::StonecutterRecipeChoice;
 use pumpkin_protocol::{
     bedrock::{
         client::{
@@ -78,7 +79,7 @@ pub fn crafting_data(recipe_manager: &crate::server::RecipeManager) -> Vec<Bedro
     recipes
 }
 
-/// The stonecutter recipes among `recipes`, for [`stonecutter_output_for_recipe_id`].
+/// The stonecutter recipes among `recipes`, for [`stonecutter_choice`].
 pub fn stonecutter_recipes(recipes: &[BedrockRecipe]) -> Box<[StonecutterRecipe]> {
     recipes
         .iter()
@@ -89,6 +90,7 @@ pub fn stonecutter_recipes(recipes: &[BedrockRecipe]) -> Box<[StonecutterRecipe]
                     network_id: recipe.recipe_network_id.0,
                     output_item_id: i16::try_from(output.id.0).ok()?,
                     output_aux_value: output.aux_value.0,
+                    output_count: output.stack_size,
                 })
             }
             _ => None,
@@ -96,13 +98,33 @@ pub fn stonecutter_recipes(recipes: &[BedrockRecipe]) -> Box<[StonecutterRecipe]
         .collect()
 }
 
-/// Resolves a Bedrock stonecutter `recipe_network_id` to `(bedrock_item_id, bedrock_aux_value)`.
-/// `sent` are the dynamic recipes the client got: a reload numbers them anew.
-// TODO: send the recipes again on a reload; until then Bedrock clients keep those from joining.
-pub fn stonecutter_output_for_recipe_id(
+/// The index in `available` of the choice a Bedrock client made by its `recipe_network_id`.
+pub fn stonecutter_choice(
     sent: &[StonecutterRecipe],
     recipe_id: u32,
-) -> Option<(i16, u32)> {
+    available: &[StonecutterRecipeChoice],
+) -> Option<usize> {
+    let recipe = stonecutter_recipe(sent, recipe_id)?;
+    let same_output = |choice: &StonecutterRecipeChoice| {
+        let name = choice.result_id.strip_prefix("minecraft:");
+        Item::from_registry_key(name.unwrap_or(&choice.result_id))
+            .and_then(|item| JavaToBedrockItemMapping::from_java_item_id(item.id))
+            .is_some_and(|mapping| {
+                mapping.bedrock_item.id == recipe.output_item_id
+                    && mapping.bedrock_data == recipe.output_aux_value
+            })
+    };
+    // Choices can differ in their count alone.
+    available
+        .iter()
+        .position(|choice| same_output(choice) && u16::from(choice.count) == recipe.output_count)
+        .or_else(|| available.iter().position(same_output))
+}
+
+/// Resolves a Bedrock stonecutter `recipe_network_id`.
+/// `sent` are the dynamic recipes the client got: a reload numbers them anew.
+// TODO: send the recipes again on a reload; until then Bedrock clients keep those from joining.
+fn stonecutter_recipe(sent: &[StonecutterRecipe], recipe_id: u32) -> Option<StonecutterRecipe> {
     [&STONECUTTER_RECIPES[..], sent]
         .into_iter()
         .find_map(|recipes| {
@@ -111,7 +133,7 @@ pub fn stonecutter_output_for_recipe_id(
                 .ok()?;
             recipes.get(index)
         })
-        .map(|recipe| (recipe.output_item_id, recipe.output_aux_value))
+        .copied()
 }
 
 fn item_descriptor(identifier: &str) -> Option<ItemDescriptorCount> {
@@ -382,8 +404,9 @@ mod tests {
     };
 
     use super::{
-        MAX_INGREDIENT_VARIANTS, STONECUTTER_RECIPES, crafting_data, ingredient_variants,
-        owned_ingredient_options, stonecutter_output_for_recipe_id, stonecutter_recipes,
+        MAX_INGREDIENT_VARIANTS, STONECUTTER_RECIPES, StonecutterRecipeChoice, crafting_data,
+        ingredient_variants, owned_ingredient_options, stonecutter_choice, stonecutter_recipe,
+        stonecutter_recipes,
     };
     use crate::server::RecipeManager;
 
@@ -518,20 +541,42 @@ mod tests {
         };
 
         assert_ne!(bricks.network_id, renumbered.network_id);
-        assert_eq!(
-            stonecutter_output_for_recipe_id(&sent, bricks.network_id),
-            Some((bricks.output_item_id, bricks.output_aux_value))
-        );
+        assert_eq!(stonecutter_recipe(&sent, bricks.network_id), Some(*bricks));
+    }
+
+    #[test]
+    fn stonecutter_choices_with_the_same_item_differ_by_count() {
+        let recipe = |count| {
+            DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
+                recipe_id: format!("test:bricks_{count}"),
+                group: None,
+                ingredient: OwnedRecipeIngredient::Simple("minecraft:dirt".into()),
+                result: OwnedRecipeResult {
+                    item_id: "minecraft:bricks".to_owned(),
+                    count,
+                },
+            })
+        };
+        let manager = RecipeManager::new();
+        manager.set_recipes(vec![recipe(1), recipe(4)]);
+        let sent = stonecutter_recipes(&crafting_data(&manager));
+        let available = [1, 4].map(|count| StonecutterRecipeChoice {
+            result_id: "minecraft:bricks".to_owned(),
+            count,
+            components: &[],
+        });
+
+        let chosen: Vec<_> = sent
+            .iter()
+            .map(|recipe| stonecutter_choice(&sent, recipe.network_id, &available))
+            .collect();
+        assert_eq!(chosen, [Some(0), Some(1)]);
     }
 
     #[test]
     fn static_stonecutter_recipe_id_resolves_to_bedrock_output() {
         let first = STONECUTTER_RECIPES[0];
-        let resolved = stonecutter_output_for_recipe_id(&[], first.network_id);
-        assert_eq!(
-            resolved,
-            Some((first.output_item_id, first.output_aux_value))
-        );
-        assert_eq!(stonecutter_output_for_recipe_id(&[], 0), None);
+        assert_eq!(stonecutter_recipe(&[], first.network_id), Some(first));
+        assert_eq!(stonecutter_recipe(&[], 0), None);
     }
 }

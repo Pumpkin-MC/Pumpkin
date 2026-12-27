@@ -546,33 +546,15 @@ impl BedrockClient {
                                     break;
                                 }
                                 let available = handler.recipes_for_input();
-                                let recipe_idx =
-                                    crate::net::bedrock::recipe::stonecutter_output_for_recipe_id(
-                                        &self.stonecutter_recipes.load(),
-                                        recipe_id.0,
-                                    )
-                                    .and_then(|(out_id, out_aux)| {
-                                        available.iter().position(|r| {
-                                            let item_id = r
-                                                .result_id
-                                                .strip_prefix("minecraft:")
-                                                .unwrap_or(&r.result_id);
-                                            pumpkin_data::item::Item::from_registry_key(item_id)
-                                                .and_then(|item| {
-                                                    pumpkin_data::item::JavaToBedrockItemMapping::from_java_item_id(
-                                                        item.id,
-                                                    )
-                                                })
-                                                .is_some_and(|m| {
-                                                    m.bedrock_item.id == out_id
-                                                        && m.bedrock_data == out_aux
-                                                })
-                                        })
-                                    })
-                                    .or_else(|| {
-                                        ((recipe_id.0 as usize) < available.len())
-                                            .then_some(recipe_id.0 as usize)
-                                    });
+                                let recipe_idx = crate::net::bedrock::recipe::stonecutter_choice(
+                                    &self.stonecutter_recipes.load(),
+                                    recipe_id.0,
+                                    &available,
+                                )
+                                .or_else(|| {
+                                    ((recipe_id.0 as usize) < available.len())
+                                        .then_some(recipe_id.0 as usize)
+                                });
 
                                 let Some(idx) = recipe_idx else {
                                     result = 1;
