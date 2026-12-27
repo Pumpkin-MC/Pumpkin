@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+pumpkin-api-compiler.workspace = true
 indexmap = { version = "2.14", features = ["serde"] }
 heck = "0.5"
 base64.workspace = true

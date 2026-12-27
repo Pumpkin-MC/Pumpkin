@@ -7,6 +7,7 @@ use crate::entity::player::Player;
 /// An event that occurs when an entity is hidden from a player.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PlayerHideEntityEvent {
     /// The player from whom the entity is hidden.
     pub player: Arc<Player>,

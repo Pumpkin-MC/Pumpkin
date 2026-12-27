@@ -7,6 +7,7 @@ use std::sync::Arc;
 /// An event that occurs when a creature spawns.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct CreatureSpawnEvent {
     /// The ID of the spawned creature.
     pub entity_id: i32,

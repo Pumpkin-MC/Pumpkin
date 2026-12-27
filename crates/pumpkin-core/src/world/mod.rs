@@ -1737,13 +1737,19 @@ impl World {
         self.encoded_chunk_cache.clear();
         // Vanilla `ServerPlayer.pushEntities`: one player after another, not while frozen
         if server.tick_rate_manager.runs_normally() {
-            for player in players.iter() {
+            for player in players
+                .iter()
+                .filter(|player| !player.client.spawn_pending())
+            {
                 player.push_entities();
             }
         }
         // One player after another, before entities move, like vanilla `doTick` after the
         // level tick
-        for player in players.iter() {
+        for player in players
+            .iter()
+            .filter(|player| !player.client.spawn_pending())
+        {
             touch_entities(self, player);
         }
         let player_elapsed = t_players.elapsed();
@@ -3047,6 +3053,19 @@ impl World {
         let mut event = PlayerJoinEvent::new(player.clone(), msg_comp);
         event = server.plugin_manager.fire(server, event).await;
 
+        if let Some(client) = player.client.java()
+            && player.client.spawn_pending()
+        {
+            use crate::net::java::JoinEventState;
+            // End-of-hook changes must persist even if the hook disconnected the player.
+            client.join_event.store(JoinEventState::Finished);
+            if client.is_closed() || server.stop_token.is_cancelled() {
+                return;
+            }
+            if !event.cancelled {
+                client.join_event.store(JoinEventState::Announced);
+            }
+        }
         if !event.cancelled {
             server.broadcast_editioned(
                 &CSystemChatMessage::new(&event.join_message, false),
@@ -3066,7 +3085,7 @@ impl World {
         base_config: &BasicConfiguration,
         player: &Arc<Player>,
         server: &Arc<Server>,
-    ) {
+    ) -> bool {
         let dimensions: Vec<ResourceLocation> = server
             .dimensions
             .iter()
@@ -3082,8 +3101,11 @@ impl World {
         );
 
         let Some(client) = player.client.java() else {
-            return;
+            return false;
         };
+        if client.is_closed() || server.stop_token.is_cancelled() {
+            return false;
+        }
         let last_death_location = player
             .last_death_location
             .lock()
@@ -3193,7 +3215,10 @@ impl World {
             let info = &self.level_info.load();
             let spawn_position = Vector2::new(info.spawn_x, info.spawn_z);
             let chunk_pos = Vector2::new(info.spawn_x >> 4, info.spawn_z >> 4);
-            self.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
+            tokio::select! {
+                () = client.await_close_interrupt() => return false,
+                () = self.level.get_or_fetch_chunk(chunk_pos, |_| ()) => {}
+            }
             let pos_y = self.spawn_y_at(spawn_position, info.spawn_y);
 
             let position = Vector3::new(
@@ -3208,9 +3233,15 @@ impl World {
         player.living_entity.entity.set_pos(position);
         player.living_entity.entity.set_rotation(yaw, pitch);
         player.living_entity.entity.last_pos.store(position);
+        if client.is_closed() || server.stop_token.is_cancelled() {
+            return false;
+        }
         chunker::update_position(player);
-        if !self.send_center_chunk(player).await {
-            return;
+        if !self.send_center_chunk(player).await
+            || client.is_closed()
+            || server.stop_token.is_cancelled()
+        {
+            return false;
         }
 
         debug!("Sending player teleport to {}", player.gameprofile.name);
@@ -3428,7 +3459,11 @@ impl World {
                 java_client.send_packet_now(data).await;
             }
         }
+        if client.is_closed() || server.stop_token.is_cancelled() {
+            return false;
+        }
         self.announce_player_join(player, server).await;
+        !client.is_closed() && !server.stop_token.is_cancelled()
     }
 
     fn send_player_equipment(&self, from: &Player) {
@@ -4254,7 +4289,10 @@ impl World {
                 if let Some(server) = self.server.upgrade() {
                     event = server.plugin_manager.fire(&server, event).await;
 
-                    if !event.cancelled {
+                    let announced = player.client.java().is_some_and(|client| {
+                        client.join_event.load() == crate::net::java::JoinEventState::Announced
+                    });
+                    if !event.cancelled && (!player.client.spawn_pending() || announced) {
                         for recipient in server
                             .player_list()
                             .iter()
@@ -4972,7 +5010,7 @@ impl World {
         position: &BlockPos,
         block_state_id: BlockStateId,
         flags: BlockFlags,
-        condition: impl Fn(BlockStateId) -> bool,
+        condition: impl FnOnce(BlockStateId) -> bool,
     ) -> Option<BlockStateId> {
         if !self.is_in_build_limit(*position) {
             return None;
@@ -5013,7 +5051,7 @@ impl World {
         &self,
         position: &BlockPos,
         block_state_id: BlockStateId,
-        condition: impl Fn(BlockStateId) -> bool,
+        condition: impl FnOnce(BlockStateId) -> bool,
     ) -> Option<BlockChange> {
         self.write_block_state_checked(position, block_state_id, condition, |_| true)
     }
@@ -5022,7 +5060,7 @@ impl World {
         &self,
         position: &BlockPos,
         block_state_id: BlockStateId,
-        condition: impl Fn(BlockStateId) -> bool,
+        condition: impl FnOnce(BlockStateId) -> bool,
         matches_heart: impl Fn(Option<&Arc<dyn BlockEntity>>) -> bool,
     ) -> Option<BlockChange> {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
@@ -5210,6 +5248,13 @@ impl World {
                 crate::block::entities::create_block_entity_for_state(block_state_id, *position)
         {
             self.add_block_entity(entity);
+        }
+
+        if !is_new_block && new_block == &Block::CREAKING_HEART {
+            self.level
+                .read_chunk_sync(&position.chunk_position(), |chunk| {
+                    self.refresh_heart_ticker(chunk, *position);
+                });
         }
 
         // Level.java setBlock
@@ -6405,9 +6450,18 @@ impl World {
                 .insert(*block_pos, custom_data.clone());
         }
         live.insert(*block_pos, entity.clone());
-        self.track_ticking_block_entity(chunk_pos, *block_pos, &entity);
+        let heart = entity
+            .as_any()
+            .is::<crate::block::entities::creaking_heart::CreakingHeartBlockEntity>();
+        if !heart {
+            self.track_ticking_block_entity(chunk_pos, *block_pos, &entity);
+        }
         // MovingBlocks::tick holds the order lock while it reads block_entities.
         drop(live);
+        drop(pending);
+        if heart {
+            self.refresh_heart_ticker(chunk, *block_pos);
+        }
         if MovingBlocks::is_moving_block(entity.as_ref()) {
             self.moving_blocks.track_restored(*block_pos);
         }
@@ -6491,11 +6545,12 @@ impl World {
             return Some(block_entity_nbt(block_entity));
         }
         let mut full_nbt = block_entity.chunk_data_nbt()?;
-        // Spawner client tags omit the potentials and other persistent configuration.
+        // Spawner and vault client tags omit persistent server data.
         if matches!(
             block_entity.resource_location(),
             crate::block::entities::mob_spawner::MobSpawnerBlockEntity::ID
                 | crate::block::entities::trial_spawner::TrialSpawnerBlockEntity::ID
+                | crate::block::entities::vault::VaultBlockEntity::ID
         ) {
             return Some(block_entity_nbt(block_entity));
         }
@@ -6513,6 +6568,35 @@ impl World {
             }
         }
         Some(full_nbt)
+    }
+
+    fn refresh_heart_ticker(&self, chunk: &ChunkData, pos: BlockPos) {
+        use pumpkin_data::block_properties::{CreakingHeartLikeProperties, CreakingHeartState};
+
+        // Keep the same lock order as block replacement: section, live entities, tickers.
+        chunk.section.with_blocks(|sections| {
+            let y = (pos.0.y - chunk.section.min_y) as usize;
+            let Some(section) = sections.get(y / pumpkin_world::chunk::CHUNK_WIDTH) else {
+                return;
+            };
+            let local = pos.section_relative_position();
+            let state = section.get(local.x as usize, local.y as usize, local.z as usize);
+            if state.to_block() != &Block::CREAKING_HEART {
+                return;
+            }
+            let chunk_pos = pos.chunk_position();
+            if let Some(live) = self.block_entities.get(&chunk_pos)
+                && let Some(entity) = live.get(&pos)
+            {
+                if CreakingHeartLikeProperties::from_state_id(state).creaking_heart_state
+                    == CreakingHeartState::Uprooted
+                {
+                    self.untrack_ticking_block_entity(chunk_pos, &pos);
+                } else {
+                    self.track_ticking_block_entity(chunk_pos, pos, entity);
+                }
+            }
+        });
     }
 
     fn track_ticking_block_entity(
@@ -6569,9 +6653,17 @@ impl World {
         // Track after the insert: the moving block tick drops tracked positions it can't find.
         let moving = MovingBlocks::is_moving_block(block_entity.as_ref());
         let mut live = self.block_entities.entry(chunk_pos).or_default();
-        self.track_ticking_block_entity(chunk_pos, block_pos, &block_entity);
+        let heart = state.id.to_block() == &Block::CREAKING_HEART;
+        if !heart {
+            self.track_ticking_block_entity(chunk_pos, block_pos, &block_entity);
+        }
         live.insert(block_pos, block_entity);
         drop(live);
+        if heart {
+            self.level.read_chunk_sync(&chunk_pos, |chunk| {
+                self.refresh_heart_ticker(chunk, block_pos);
+            });
+        }
         if moving {
             self.moving_blocks.track(block_pos);
         }

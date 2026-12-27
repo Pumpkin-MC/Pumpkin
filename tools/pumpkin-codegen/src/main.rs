@@ -91,6 +91,7 @@ mod recipes;
 mod registry;
 mod scoreboard_slot;
 mod screen;
+mod slot_ranges;
 mod sound;
 mod sound_category;
 mod spawn_egg;
@@ -130,11 +131,63 @@ fn asset_path(path: &str) -> std::path::PathBuf {
     assets.join(path)
 }
 
+type BuilderFn = fn() -> TokenStream;
+
 /// Entry point for the code generator. Runs all registered builder functions in parallel
 /// and writes their output to [`OUT_DIR`].
-pub fn main() {
+pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     std::env::set_current_dir(manifest_dir).expect("Failed to set current dir to manifest dir");
+
+    let filters: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(mode) = filters
+        .iter()
+        .find(|f| matches!(f.as_str(), "event-coverage" | "event-coverage-check"))
+    {
+        if filters.len() != 1 {
+            return Err("event coverage must run on its own".into());
+        }
+        let check = mode == "event-coverage-check";
+        let report = pumpkin_api_compiler::coverage::report(check)?;
+        if !check {
+            writeln!(std::io::stdout().lock(), "{report}")?;
+        }
+        return Ok(());
+    }
+    if filters.first().is_some_and(|f| f == "api") {
+        return pumpkin_api_compiler::versions::run(&filters[1..]);
+    }
+    let contract = &pumpkin_api_compiler::CURRENT;
+    let resolved_ir = format!("event-ir-v{}", contract.version);
+    if let Some(mode) = filters.iter().find(|f| {
+        matches!(
+            f.as_str(),
+            "event-ir" | "event-wit" | "event-wit-check" | "event-wit-sync"
+        ) || f.starts_with("event-ir-v")
+    }) {
+        if filters.len() != 1 {
+            return Err(format!("{mode} cannot be combined with other outputs").into());
+        }
+        if mode.starts_with("event-ir-v") && mode != &resolved_ir {
+            return Err(format!("unsupported event contract {mode}, use {resolved_ir}").into());
+        }
+        if matches!(mode.as_str(), "event-wit-check" | "event-wit-sync") {
+            return contract.sync_events(mode == "event-wit-check");
+        }
+        let events = pumpkin_api_compiler::events::collect()?;
+        let mut out = std::io::stdout().lock();
+        if mode == "event-wit" {
+            out.write_all(contract.render(&events)?.as_bytes())?;
+            return Ok(());
+        }
+        if mode == &resolved_ir {
+            serde_json::to_writer_pretty(&mut out, &contract.resolve(&events)?)?;
+        } else {
+            serde_json::to_writer_pretty(&mut out, &events)?;
+        }
+        writeln!(out)?;
+        return Ok(());
+    }
 
     let mc_data_dir = std::path::Path::new("../../assets/datapack/data/minecraft");
     if !mc_data_dir.is_dir() {
@@ -152,8 +205,6 @@ pub fn main() {
         );
     }
 
-    type BuilderFn = fn() -> TokenStream;
-
     fs::create_dir_all(OUT_DIR).expect("Failed to create output directory");
 
     let mut build_functions: Vec<(BuilderFn, &str)> = vec![
@@ -165,6 +216,7 @@ pub fn main() {
         (bedrock_voxel_shape::build, "bedrock_voxel_shape.rs"),
         (packet::build, "packet.rs"),
         (screen::build, "screen.rs"),
+        (slot_ranges::build, "slot_ranges.rs"),
         (particle::build, "particle.rs"),
         (sound::build, "sound.rs"),
         (meta_data_type::build, "meta_data_type.rs"),
@@ -265,15 +317,20 @@ pub fn main() {
         ),
     ];
 
+    if filters.is_empty() {
+        assert_all_files_have_generators(&build_functions);
+    }
+
     // If any arguments are given, treat them as file-stem filters.
     // e.g. `cargo run -- chest_loot` only regenerates chest_loot.rs.
-    let filters: Vec<String> = std::env::args().skip(1).collect();
-    if filters.iter().any(|f| f == "wit") {
-        wit::v0_2::main();
-        return;
+    if filters.is_empty() || filters.iter().any(|f| f == "wit") {
+        pumpkin_api_compiler::versions::ensure_development()?;
+        wit::current::main()?;
+        if !filters.is_empty() {
+            return Ok(());
+        }
     }
     let build_functions: Vec<_> = if filters.is_empty() {
-        wit::v0_2::main();
         build_functions
     } else {
         build_functions
@@ -292,14 +349,33 @@ pub fn main() {
 
         let header = "/* This file is generated. Do not edit manually. */\n";
 
-        let final_code = format_code(&raw_code).map_or_else(
-            |_| format!("{header}{raw_code}"),
-            |formatted| format!("{header}{formatted}"),
-        );
+        let formatted = format_code(&raw_code)
+            .unwrap_or_else(|error| panic!("Failed to format {file}: {error}"));
 
-        write_generated_file(&final_code, file);
+        write_generated_file(&format!("{header}{formatted}"), file);
     });
-    println!("Done")
+    println!("Done");
+    Ok(())
+}
+
+/// Panics if [`OUT_DIR`] contains a Rust file that no generator writes.
+fn assert_all_files_have_generators(build_functions: &[(BuilderFn, &str)]) {
+    let mut orphans: Vec<String> = fs::read_dir(OUT_DIR)
+        .expect("Failed to read output directory")
+        .map(|entry| {
+            let entry = entry.expect("Failed to read output directory");
+            entry.file_name().to_string_lossy().into_owned()
+        })
+        .filter(|name| {
+            name.ends_with(".rs") && !build_functions.iter().any(|(_, file)| file == name)
+        })
+        .collect();
+    orphans.sort();
+    assert!(
+        orphans.is_empty(),
+        "No generator is registered in main.rs for these files in {OUT_DIR}: {}",
+        orphans.join(", ")
+    );
 }
 
 /// Converts a slice of strings into a `TokenStream` of PascalCase enum variants.
@@ -338,40 +414,38 @@ pub fn write_generated_file(new_code: &str, out_file: &str) {
         .unwrap_or_else(|_| panic!("Failed to write to file: {}", path.display()));
 }
 
-/// Error returned when `rustfmt` is unavailable or fails to format code.
-#[derive(Debug)]
-pub struct RustFmtError;
-
 /// Formats a Rust source string by piping it through `rustfmt`.
 ///
 /// # Arguments
 /// - `unformatted_code` – Raw Rust source code to format.
 ///
 /// # Returns
-/// The formatted source string, or `Err(RustFmtError)` if `rustfmt` is not available
-/// or formatting fails.
-pub fn format_code(unformatted_code: &str) -> Result<String, RustFmtError> {
-    let child_result = Command::new("rustfmt")
+/// The formatted source string, or a message with the stderr of `rustfmt` if it is not
+/// available or formatting fails.
+pub fn format_code(unformatted_code: &str) -> Result<String, String> {
+    let mut child = Command::new("rustfmt")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("could not run rustfmt: {error}"))?;
 
-    let Ok(mut child) = child_result else {
-        return Err(RustFmtError);
-    };
+    // Write the code to rustfmt's stdin. If rustfmt exits early this fails too, but its own
+    // error below says more.
+    let written = child.stdin.take().map_or(Ok(()), |mut stdin| {
+        stdin.write_all(unformatted_code.as_bytes())
+    });
 
-    // Write the code to rustfmt's stdin
-    if let Some(mut stdin) = child.stdin.take()
-        && stdin.write_all(unformatted_code.as_bytes()).is_err()
-    {
-        return Err(RustFmtError);
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("could not read from rustfmt: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "rustfmt failed with {}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
     }
-
-    match child.wait_with_output() {
-        Ok(output) if output.status.success() => {
-            String::from_utf8(output.stdout).map_err(|_| RustFmtError)
-        }
-        _ => Err(RustFmtError),
-    }
+    written.map_err(|error| format!("could not write to rustfmt: {error}"))?;
+    String::from_utf8(output.stdout).map_err(|error| error.to_string())
 }
