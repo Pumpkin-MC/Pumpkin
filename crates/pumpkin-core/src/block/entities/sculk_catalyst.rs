@@ -274,13 +274,14 @@ impl BlockEntity for SculkCatalystBlockEntity {
 
     fn tick(&self, world: &Arc<World>) {
         let mut spreader = {
-            let mut current = self.spreader();
+            let current = self.spreader();
             if current.cursors().is_empty() {
                 return;
             }
-            // Block updates can synchronously deliver another death to this catalyst.
-            std::mem::replace(&mut *current, SculkSpreader::new_level_spreader())
+            // Saves and spread callbacks must see the last complete tick.
+            current.clone()
         };
+        let active = spreader.cursors().len();
         let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
         spreader.update_cursors(
             &mut CatalystLevel(world, self),
@@ -289,8 +290,9 @@ impl BlockEntity for SculkCatalystBlockEntity {
             true,
         );
         let mut current = self.spreader();
-        for cursor in current.cursors() {
-            spreader.add_cursors(cursor.pos, i32::from(cursor.charge));
+        // Deaths delivered during spread append to the published queue.
+        for cursor in current.cursors().iter().skip(active) {
+            spreader.add_cursor(cursor.clone());
         }
         *current = spreader;
         self.dirty.store(true, Ordering::Relaxed);
@@ -304,11 +306,16 @@ impl SculkLevel for CatalystLevel<'_> {
     }
 
     fn sculk_set(&mut self, pos: BlockPos, state: &'static BlockState) {
-        self.0
-            .set_block_state(&pos, state.id, BlockFlags::NOTIFY_ALL);
+        if self.1.is_current(self.0) {
+            self.0
+                .set_block_state(&pos, state.id, BlockFlags::NOTIFY_ALL);
+        }
     }
 
     fn sculk_spread(&mut self, pos: BlockPos, state: &'static BlockState) -> bool {
+        if !self.1.is_current(self.0) {
+            return false;
+        }
         let Some(old) = self.sculk_get(pos) else {
             return false;
         };
@@ -492,6 +499,8 @@ mod tests {
             ) -> BoxFuture<'a, ()> {
                 if event.target_pos == self.0.down() {
                     assert_eq!(event.source_pos, self.0.north());
+                    let saved = event.world.get_block_entity_nbt(&event.source_pos).unwrap();
+                    assert_eq!(saved.get_list("cursors").unwrap().len(), 1);
                     self.1.store(true, Ordering::Relaxed);
                     event.cancelled = true;
                 }
@@ -550,6 +559,41 @@ mod tests {
         protected.tick(&world);
         assert!(listener.1.load(Ordering::Relaxed));
         assert_eq!(world.get_block(&pos.down()), &Block::STONE);
+    }
+
+    #[tokio::test]
+    async fn replaced_catalyst_cannot_discharge_a_vein() {
+        use pumpkin_world::generation::feature::features::sculk::vein::VeinRules;
+        let world = crate::test_support::TestWorld::new();
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &pos.down(),
+            Block::SCULK.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let vein = VeinRules::with_face(
+            Block::SCULK_VEIN.default_state.id,
+            BlockDirection::Down,
+            true,
+        );
+        world.set_block_state(&pos, vein, BlockFlags::NOTIFY_ALL);
+        let old = Arc::new(SculkCatalystBlockEntity::new(pos.north()));
+        world.set_block_state(
+            &old.position,
+            Block::SCULK_CATALYST.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.add_block_entity(old.clone());
+        let replacement = Arc::new(SculkCatalystBlockEntity::new(old.position));
+        world.add_block_entity(replacement.clone());
+        VeinRules::on_discharged(&mut CatalystLevel(&world, &old), pos);
+        assert_eq!(world.get_block_state_id(&pos), vein);
+        VeinRules::on_discharged(&mut CatalystLevel(&world, &replacement), pos);
+        assert_eq!(world.get_block(&pos), &Block::AIR);
     }
 
     #[test]

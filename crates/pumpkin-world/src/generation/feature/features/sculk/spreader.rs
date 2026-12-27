@@ -56,6 +56,7 @@ impl SculkSpreader {
 }
 
 /// Drives sculk spreading for a single patch.
+#[derive(Clone)]
 pub struct SculkSpreader {
     /// Whether this spreader runs during world generation (vs. catalyst-driven).
     is_world_generation: bool,
@@ -257,6 +258,7 @@ impl SculkSpreader {
 }
 
 /// A single "cursor" — a moving point of sculk charge.
+#[derive(Clone)]
 pub struct ChargeCursor {
     pub pos: BlockPos,
     pub charge: u16,
