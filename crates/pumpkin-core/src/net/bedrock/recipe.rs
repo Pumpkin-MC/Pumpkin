@@ -51,6 +51,8 @@ const MAX_INGREDIENT_VARIANTS: usize = 4096;
 /// Builds dynamic Bedrock recipe entries registered at runtime via [`crate::server::RecipeManager`].
 ///
 /// Vanilla Bedrock recipes are pre-encoded in [`pumpkin_data::bedrock_recipe`].
+// TODO: those keep Bedrock's own tags when a data pack changes them, so its clients miss added
+// items and are refused removed ones. The protocol has no documented packet for tag contents.
 pub fn crafting_data(recipe_manager: &crate::server::RecipeManager) -> Vec<BedrockRecipe> {
     let dynamic = recipe_manager.get_dynamic_recipes_internal();
     if dynamic.is_empty() {
@@ -98,27 +100,25 @@ pub fn stonecutter_recipes(recipes: &[BedrockRecipe]) -> Box<[StonecutterRecipe]
         .collect()
 }
 
-/// The index in `available` of the choice a Bedrock client made by its `recipe_network_id`.
+/// The index in `available` of the choice a Bedrock client made by its `recipe_network_id`,
+/// or none when `available` lacks that exact result.
 pub fn stonecutter_choice(
     sent: &[StonecutterRecipe],
     recipe_id: u32,
     available: &[StonecutterRecipeChoice],
 ) -> Option<usize> {
     let recipe = stonecutter_recipe(sent, recipe_id)?;
-    let same_output = |choice: &StonecutterRecipeChoice| {
+    available.iter().position(|choice| {
         let name = choice.result_id.strip_prefix("minecraft:");
-        Item::from_registry_key(name.unwrap_or(&choice.result_id))
-            .and_then(|item| JavaToBedrockItemMapping::from_java_item_id(item.id))
-            .is_some_and(|mapping| {
-                mapping.bedrock_item.id == recipe.output_item_id
-                    && mapping.bedrock_data == recipe.output_aux_value
-            })
-    };
-    // Choices can differ in their count alone.
-    available
-        .iter()
-        .position(|choice| same_output(choice) && u16::from(choice.count) == recipe.output_count)
-        .or_else(|| available.iter().position(same_output))
+        // Choices can differ in their count alone.
+        u16::from(choice.count) == recipe.output_count
+            && Item::from_registry_key(name.unwrap_or(&choice.result_id))
+                .and_then(|item| JavaToBedrockItemMapping::from_java_item_id(item.id))
+                .is_some_and(|mapping| {
+                    mapping.bedrock_item.id == recipe.output_item_id
+                        && mapping.bedrock_data == recipe.output_aux_value
+                })
+    })
 }
 
 /// Resolves a Bedrock stonecutter `recipe_network_id`.
@@ -583,6 +583,14 @@ mod tests {
             .map(|recipe| stonecutter_choice(&sent, recipe.network_id, &available))
             .collect();
         assert_eq!(chosen, [Some(0), Some(1)]);
+
+        // A choice that is gone is refused, not replaced by the other count.
+        let remaining = &available[1..];
+        let chosen: Vec<_> = sent
+            .iter()
+            .map(|recipe| stonecutter_choice(&sent, recipe.network_id, remaining))
+            .collect();
+        assert_eq!(chosen, [None, Some(0)]);
     }
 
     #[test]

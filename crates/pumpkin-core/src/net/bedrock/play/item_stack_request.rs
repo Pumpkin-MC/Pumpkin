@@ -546,17 +546,11 @@ impl BedrockClient {
                                     break;
                                 }
                                 let available = handler.recipes_for_input();
-                                let recipe_idx = crate::net::bedrock::recipe::stonecutter_choice(
+                                let Some(idx) = crate::net::bedrock::recipe::stonecutter_choice(
                                     &self.stonecutter_recipes.load(),
                                     recipe_id.0,
                                     &available,
-                                )
-                                .or_else(|| {
-                                    ((recipe_id.0 as usize) < available.len())
-                                        .then_some(recipe_id.0 as usize)
-                                });
-
-                                let Some(idx) = recipe_idx else {
+                                ) else {
                                     result = 1;
                                     break;
                                 };
