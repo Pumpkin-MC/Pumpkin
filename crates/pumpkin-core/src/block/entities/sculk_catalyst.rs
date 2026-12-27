@@ -1,5 +1,6 @@
 use super::BlockEntity;
 use crate::block::push_entities_up;
+use crate::plugin::api::events::block::block_spread::BlockSpreadEvent;
 use crate::plugin::block::SculkBloomEvent;
 use crate::world::{
     World,
@@ -281,7 +282,12 @@ impl BlockEntity for SculkCatalystBlockEntity {
             std::mem::replace(&mut *current, SculkSpreader::new_level_spreader())
         };
         let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
-        spreader.update_cursors(&mut CatalystLevel(world), self.position, &mut random, true);
+        spreader.update_cursors(
+            &mut CatalystLevel(world, self),
+            self.position,
+            &mut random,
+            true,
+        );
         let mut current = self.spreader();
         for cursor in current.cursors() {
             spreader.add_cursors(cursor.pos, i32::from(cursor.charge));
@@ -291,16 +297,39 @@ impl BlockEntity for SculkCatalystBlockEntity {
     }
 }
 
-struct CatalystLevel<'a>(&'a Arc<World>);
+struct CatalystLevel<'a>(&'a Arc<World>, &'a SculkCatalystBlockEntity);
 impl SculkLevel for CatalystLevel<'_> {
     fn sculk_get(&self, pos: BlockPos) -> Option<BlockStateId> {
         self.0.get_block_state_id_if_loaded(&pos)
     }
 
     fn sculk_set(&mut self, pos: BlockPos, state: &'static BlockState) {
-        let old = self
-            .0
+        self.0
             .set_block_state(&pos, state.id, BlockFlags::NOTIFY_ALL);
+    }
+
+    fn sculk_spread(&mut self, pos: BlockPos, state: &'static BlockState) -> bool {
+        let Some(old) = self.sculk_get(pos) else {
+            return false;
+        };
+        let event = BlockSpreadEvent::new(self.1.position, pos, self.0.clone(), state.id);
+        let Some(event) = self
+            .0
+            .fire_block_event(&pos, Block::from_state_id(old), event)
+        else {
+            return false;
+        };
+        if !self.1.is_current(self.0)
+            || self
+                .0
+                .set_block_state_if(&pos, event.new_state_id, BlockFlags::NOTIFY_ALL, |id| {
+                    id == old
+                })
+                .is_none()
+            || event.new_state_id != state.id
+        {
+            return false;
+        }
         match state.id.to_block_id() {
             BlockId::SCULK => push_entities_up(self.0, old.to_state(), state, &pos),
             BlockId::SCULK_SENSOR | BlockId::SCULK_SHRIEKER => {
@@ -311,6 +340,7 @@ impl SculkLevel for CatalystLevel<'_> {
             }
             _ => {}
         }
+        true
     }
 
     fn sculk_spread_sound(&self, pos: BlockPos) {
@@ -356,7 +386,7 @@ impl SculkLevel for CatalystLevel<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::TestWorld;
+    use crate::test_support::TestServer;
     use pumpkin_world::chunk::ChunkData;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -447,9 +477,30 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn restored_charge_waits_then_converts_a_waterlogged_vein() {
-        let world = TestWorld::new();
+        use crate::plugin::{BoxFuture, EventPriority, EventRwHandler};
+        use crate::server::Server;
+        use pumpkin_data::dimension::Dimension;
+
+        struct ProtectStone(BlockPos, AtomicBool);
+        impl EventRwHandler<BlockSpreadEvent> for ProtectStone {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut BlockSpreadEvent,
+            ) -> BoxFuture<'a, ()> {
+                if event.target_pos == self.0.down() {
+                    assert_eq!(event.source_pos, self.0.north());
+                    self.1.store(true, Ordering::Relaxed);
+                    event.cancelled = true;
+                }
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         world
             .level
@@ -473,11 +524,32 @@ mod tests {
         assert_eq!(world.get_block(&pos.down()), &Block::STONE);
         let mut saved = NbtCompound::new();
         catalyst.write_nbt(&mut saved);
-        let restored = SculkCatalystBlockEntity::from_nbt(&saved, pos.north());
+        let restored = Arc::new(SculkCatalystBlockEntity::from_nbt(&saved, pos.north()));
+        world.set_block_state(
+            &pos.north(),
+            Block::SCULK_CATALYST.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.add_block_entity(restored.clone());
         restored.tick(&world);
         assert_eq!(world.get_block(&pos.down()), &Block::SCULK);
         assert_eq!(world.get_block(&pos), &Block::WATER);
         assert!(restored.spreader().cursors().is_empty());
+
+        let listener = Arc::new(ProtectStone(pos, AtomicBool::new(false)));
+        server
+            .plugin_manager
+            .register_blocking(listener.clone(), EventPriority::Normal, None);
+        world.set_block_state(
+            &pos.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let protected = Arc::new(SculkCatalystBlockEntity::from_nbt(&saved, pos.north()));
+        world.add_block_entity(protected.clone());
+        protected.tick(&world);
+        assert!(listener.1.load(Ordering::Relaxed));
+        assert_eq!(world.get_block(&pos.down()), &Block::STONE);
     }
 
     #[test]

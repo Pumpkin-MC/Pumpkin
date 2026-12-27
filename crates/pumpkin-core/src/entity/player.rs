@@ -8356,7 +8356,7 @@ impl Player {
             .clone();
 
         let vehicle = self.open_container_vehicle.take();
-        let (window_type, payment, viewer) = {
+        let (window_type, payment, viewer, items) = {
             let mut handler = current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -8365,13 +8365,13 @@ impl Player {
                 .as_any_mut()
                 .downcast_mut::<GenericContainerScreenHandler>()
                 .and_then(GenericContainerScreenHandler::take_viewer);
-            handler.on_closed(self);
+            let items = handler.on_closed(self);
             let payment = handler
                 .as_any()
                 .downcast_ref::<BeaconScreenHandler>()
                 .map(BeaconScreenHandler::take_payment)
                 .filter(|stack| !stack.is_empty());
-            (wt, payment, viewer)
+            (wt, payment, viewer, items)
         };
 
         // Close callbacks can open a replacement menu.
@@ -8405,6 +8405,7 @@ impl Player {
             );
         }
 
+        self.return_screen_items(items);
         let server = world.server.upgrade();
         if let Some(server) = server
             && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
@@ -8463,6 +8464,20 @@ impl Player {
         {
             anvil_handler.set_item_name(packet.item_name, self.has_infinite_materials());
         }
+    }
+
+    pub(crate) fn return_screen_items(&self, items: Vec<ItemStack>) {
+        for item in items {
+            self.inventory.offer_or_drop_stack(item, self);
+        }
+    }
+
+    fn close_unopened_screen(&self, handler: &SharedScreenHandler) {
+        let items = handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .on_closed(self);
+        self.return_screen_items(items);
     }
 
     fn close_previous_screen(&self) -> bool {
@@ -8526,11 +8541,12 @@ impl Player {
             self,
         ) {
             let (sync_id, window_type) = {
-                let mut screen_handler_temp = screen_handler
+                let screen_handler_temp = screen_handler
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let Some(window_type) = screen_handler_temp.window_type() else {
-                    screen_handler_temp.on_closed(self);
+                    drop(screen_handler_temp);
+                    self.close_unopened_screen(&screen_handler);
                     return None;
                 };
                 (screen_handler_temp.sync_id(), window_type)
@@ -8548,10 +8564,7 @@ impl Player {
                     );
                 event = server.plugin_manager.fire_blocking(&server, event);
                 if event.cancelled {
-                    screen_handler
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .on_closed(self);
+                    self.close_unopened_screen(&screen_handler);
                     return None;
                 }
             }
@@ -11287,6 +11300,66 @@ mod tests {
     };
     use tokio::sync::Notify;
     use uuid::Uuid;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn screen_handler_spills_cursor_after_unlocking() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::{
+            entity::ai::test_support, plugin::api::events::entity::entity_spawn::EntitySpawnEvent,
+        };
+        use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+        use pumpkin_inventory::screen_handler::ScreenHandler;
+
+        struct CheckLocks(std::sync::Weak<Player>, AtomicBool);
+        impl EventRwHandler<EntitySpawnEvent> for CheckLocks {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut EntitySpawnEvent,
+            ) -> BoxFuture<'a, ()> {
+                if let Some(player) = self.0.upgrade() {
+                    let handler = player.player_screen_handler.try_lock().unwrap();
+                    assert!(
+                        handler
+                            .get_behaviour()
+                            .cursor_stack
+                            .try_lock()
+                            .unwrap()
+                            .is_empty()
+                    );
+                    assert!(!self.1.swap(true, Ordering::Relaxed));
+                }
+                event.cancelled = true;
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Cursor")?;
+        player
+            .inventory()
+            .main_inventory
+            .write()
+            .unwrap()
+            .fill(ItemStack::new(64, &Item::STONE));
+        *player
+            .player_screen_handler
+            .lock()
+            .unwrap()
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap() = ItemStack::new(1, &Item::EMERALD);
+        let listener = Arc::new(CheckLocks(Arc::downgrade(&player), AtomicBool::new(false)));
+        server
+            .plugin_manager
+            .register_blocking(listener.clone(), EventPriority::Normal, None);
+        player.on_handled_screen_closed();
+        assert!(listener.1.load(Ordering::Relaxed));
+        player.on_handled_screen_closed();
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn teleport_on_bed_leave_finishes_the_wake_once() -> Result<(), Box<dyn std::error::Error>>

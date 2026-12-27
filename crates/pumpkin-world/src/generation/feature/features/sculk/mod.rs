@@ -60,6 +60,12 @@ pub trait SculkLevel {
     /// Sets the block state at `pos`. No-op if the position is unwritable.
     fn sculk_set(&mut self, pos: BlockPos, state: &'static BlockState);
 
+    /// Returns whether the requested spread succeeded. Runtime listeners can veto it.
+    fn sculk_spread(&mut self, pos: BlockPos, state: &'static BlockState) -> bool {
+        self.sculk_set(pos, state);
+        true
+    }
+
     fn sculk_spread_sound(&self, _pos: BlockPos) {}
 
     fn sculk_charge_event(&self, _pos: BlockPos, _data: i32) {}

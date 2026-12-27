@@ -4865,6 +4865,9 @@ impl World {
             new_entities
         });
 
+        // Let tests interleave a watcher even when chunk IO completes in the first poll.
+        #[cfg(test)]
+        tokio::task::yield_now().await;
         self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
             .await;
         drop(save_guard);

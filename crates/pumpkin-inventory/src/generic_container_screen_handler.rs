@@ -218,11 +218,12 @@ impl ScreenHandler for GenericContainerScreenHandler {
         &mut self.behaviour
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
+        let items = self.take_cursor_items();
         if std::mem::take(&mut self.viewer_registered) {
             self.inventory.on_close();
         }
+        items
     }
 
     /// Quick move logic for generic containers.
