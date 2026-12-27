@@ -1744,6 +1744,8 @@ impl PluginManager {
         for loader in &loaders {
             if loader.can_load(path) {
                 // A loader took it, so it is no longer waiting for one
+                // TODO: a retry running now misses it. If this load is then blocked, the file waits
+                // for the next loader, even if that retry brought its dependency
                 self.unloaded_files.write().await.remove(path);
 
                 if Self::is_rejected_before_load(server, loader, path) {
