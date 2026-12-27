@@ -175,6 +175,13 @@ mod view_tests {
     fn java_player_in(
         dimension: &Dimension,
     ) -> TestResult<(TestServer, Arc<World>, Arc<Player>, Peer)> {
+        java_player_in_with_nether(dimension, *dimension == Dimension::THE_NETHER)
+    }
+
+    fn java_player_in_with_nether(
+        dimension: &Dimension,
+        allow_nether: bool,
+    ) -> TestResult<(TestServer, Arc<World>, Arc<Player>, Peer)> {
         let directory = tempfile::tempdir()?;
         let basic = BasicConfiguration {
             default_level_name: directory
@@ -182,7 +189,7 @@ mod view_tests {
                 .join("world")
                 .to_string_lossy()
                 .into_owned(),
-            allow_nether: *dimension == Dimension::THE_NETHER,
+            allow_nether,
             allow_end: *dimension == Dimension::THE_END,
             ..Default::default()
         };
@@ -536,6 +543,67 @@ mod view_tests {
         packets.extend(received_packets(&player, &mut decoder).await?);
         assert_eq!(win_game(&packets), 0);
         assert_eq!(respawns(&packets), 1);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_nether_entry_rule_blocks_the_end_exit_but_allows_the_credits_respawn()
+    -> TestResult<()> {
+        use crate::{
+            entity::Entity, plugin::api::events::player::player_teleport::TeleportCause,
+            world::portal::PortalType,
+        };
+        use pumpkin_data::block_properties::RespawnAnchorLikeProperties as Anchor;
+
+        let (server, end, credits, _peer) = java_player_in_with_nether(&Dimension::THE_END, true)?;
+        let ordinary = server
+            .spawn_simulated_player(&end, "OrdinaryExit", PORTAL.to_f64(), GameMode::Creative)
+            .await?;
+        let ordinary = ordinary.player();
+        let nether = server.get_world_from_dimension(&Dimension::THE_NETHER);
+        let anchor = BlockPos::new(8, 64, 8);
+        nether
+            .level
+            .loaded_chunks
+            .insert(anchor.chunk_position(), ChunkData::empty_sync(0, 0));
+        nether.set_block_state(
+            &anchor.add(0, -1, -1),
+            Block::STONE.default_state.id,
+            BlockFlags::empty(),
+        );
+        nether.set_block_state(
+            &anchor,
+            Anchor { charges: 1 }.to_state_id(&Block::RESPAWN_ANCHOR),
+            BlockFlags::empty(),
+        );
+        for player in [ordinary, &credits] {
+            player.set_respawn_point(nether.dimension.clone(), anchor, 45.0, 0.0, false);
+        }
+        end.set_game_rule(
+            &GameRule::AllowEnteringNetherUsingPortals,
+            GameRuleValue::Bool(false),
+        );
+
+        ordinary.seen_credits.store(true, Ordering::Relaxed);
+        let exit =
+            PortalType::end_destination(&end, server.find_respawn_dimension(), ordinary.as_ref())
+                .await
+                .ok_or("missing return destination")?;
+        assert!(Arc::ptr_eq(&exit.new_world, &nether));
+        let ordinary_entity: Arc<dyn EntityBase> = ordinary.clone();
+        Entity::complete_portal_teleport(&end, &ordinary_entity, TeleportCause::EndPortal, exit);
+
+        enter_exit_portal(&server, &credits);
+        assert!(in_list(&end.players_in_credits.load(), &credits));
+        perform_respawn(&credits)?;
+        wait_for(|| in_list(&nether.players.load(), &credits)).await?;
+        // Wait for an incorrectly accepted ordinary transfer too, before checking its world.
+        server.shutdown().await;
+        assert!(Arc::ptr_eq(&ordinary.world(), &end));
+        assert_eq!(
+            credits.get_entity().pos.load(),
+            Vector3::new(8.5, 64.0, 7.5)
+        );
         Ok(())
     }
 
