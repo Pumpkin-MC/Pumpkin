@@ -262,7 +262,8 @@ impl PluginManager {
                     }
                 }
             }
-            // Only once nothing else loads, so a child that hangs holds up no other one
+            // Once no pass loads anything. TODO: share the retry's loads by file. One without a
+            // record is missed here, and a child that hangs holds up those unblocked meanwhile
             if !loaded || blocked.is_empty() {
                 // Those blocked too, the retry may have taken them after their check
                 for path in taken.iter().chain(blocked.iter().map(|(_, path, _)| path)) {
