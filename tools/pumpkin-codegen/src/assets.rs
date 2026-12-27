@@ -16,6 +16,8 @@ use serde::de::DeserializeOwned;
 const VANILLA_DATA: &str = "datapack/data/minecraft";
 
 /// Finds assets beside the executable, falling back to the source checkout.
+// TODO: `main` only checks the checkout for the datapack, so old assets beside the executable go
+// unnoticed. Only the Android tests needed that folder, and codegen no longer runs there.
 static ASSETS_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
     let bundled = std::env::current_exe()
         .expect("Failed to locate codegen executable")
