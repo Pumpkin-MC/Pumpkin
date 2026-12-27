@@ -29,6 +29,7 @@ struct SerialAttrs {
     min_items: Option<syn::Expr>,
     min_length: Option<syn::Expr>,
     max_item_length: Option<syn::Expr>,
+    maximum: Option<syn::Expr>,
     is_other: bool,
     write_with: Option<syn::Path>,
 }
@@ -448,11 +449,25 @@ fn is_string_like_type(ty: &syn::Type) -> bool {
     }
 }
 
+fn is_int_type(ty: &syn::Type) -> bool {
+    match ty {
+        syn::Type::Path(type_path) => type_path.path.segments.last().is_some_and(|seg| {
+            //
+            matches!(
+                seg.ident.to_string().as_str(),
+                "u8" | "i8" | "u16" | "i16" | "u32" | "i32" | "u64" | "i64"
+            )
+        }),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct SerialValidationOptions {
     is_enum: bool,
     is_vec_or_slice: bool,
     is_string_like: bool,
+    is_int: bool,
     is_optional: bool,
     is_varint_int: bool,
     allow_big_endian: bool,
@@ -561,6 +576,12 @@ fn validate_serial(
         return Err(syn::Error::new(
             fallback_span,
             "Cannot handle big-endian encoded fields",
+        ));
+    }
+    if serial.maximum.is_some() && (opts.is_enum || !opts.is_int) {
+        return Err(syn::Error::new(
+            target_span,
+            "`maximum` can only be used on integer fields",
         ));
     }
     Ok(())
@@ -684,9 +705,11 @@ fn option_inner(ty: &syn::Type) -> Option<&syn::Type> {
 
 struct FieldCodec {
     serial: SerialAttrs,
+    ty: syn::Type,
     label: String,
     is_vec: bool,
     is_str: bool,
+    is_int: bool,
     optional: bool,
     varint: Option<proc_macro2::TokenStream>,
 }
@@ -737,6 +760,7 @@ impl FieldCodec {
         };
         let is_vec = is_vec_or_slice(ty);
         let is_str = is_string_like_type(ty);
+        let is_int = is_int_type(ty);
         let varint = if serial.is_varint {
             varint_codec(ty)
         } else {
@@ -754,13 +778,16 @@ impl FieldCodec {
                 is_varint_int: varint.is_some(),
                 allow_big_endian: mode != CodecMode::ReadSlice,
                 allow_no_prefix_vec: mode == CodecMode::Write,
+                is_int,
             },
         )?;
         Ok(Self {
             serial,
+            ty: field.ty.clone(),
             label,
             is_vec,
             is_str,
+            is_int,
             optional,
             varint,
         })
@@ -822,6 +849,28 @@ impl FieldCodec {
             quote! { <_ as PacketRead>::read_be(reader)? }
         } else {
             mode.read_call(&quote! { _ })
+        };
+
+        let value = if let (Some(max_expr), true) = (&self.serial.maximum, self.is_int) {
+            let label = &self.label;
+            let ty = &self.ty;
+            quote! {
+                {
+                    let value = #value;
+
+                    const MAX_VALUE: #ty = #max_expr;
+                    if value > MAX_VALUE {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!("{} value {} is above maximum {}", #label, value, MAX_VALUE),
+                        ));
+                    }
+
+                    value
+                }
+            }
+        } else {
+            value
         };
 
         if self.optional {
@@ -902,10 +951,44 @@ impl FieldCodec {
             }
         } else if let Some(write_with) = &self.serial.write_with {
             quote! { #write_with(#access, writer)?; }
-        } else if let Some(codec) = &self.varint {
-            quote! { PacketWrite::write(&#codec(*#access), writer)?; }
-        } else if self.serial.is_big_endian {
-            quote! { PacketWrite::write_be(#access, writer)?; }
+        } else if self.is_int {
+            let label = &self.label;
+            let ty = &self.ty;
+
+            let check = if let Some(max_expr) = &self.serial.maximum {
+                quote! {
+                    {
+                        let value = *#access;
+
+                        const MAX_VALUE: #ty = #max_expr;
+                        if value > MAX_VALUE {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                format!("{} value {} is above maximum {}", #label, value, MAX_VALUE),
+                            ));
+                        }
+                    }
+                }
+            } else {
+                quote! {}
+            };
+
+            if let Some(codec) = &self.varint {
+                quote! {
+                    #check
+                    PacketWrite::write(&#codec(*#access), writer)?;
+                }
+            } else if self.serial.is_big_endian {
+                quote! {
+                    #check
+                    PacketWrite::write_be(#access, writer)?;
+                }
+            } else {
+                quote! {
+                    #check
+                    PacketWrite::write(#access, writer)?;
+                }
+            }
         } else {
             quote! { PacketWrite::write(#access, writer)?; }
         }
@@ -1467,6 +1550,7 @@ fn check_serial_attributes(attrs: &[Attribute]) -> syn::Result<SerialAttrs> {
         min_items: None,
         min_length: None,
         max_item_length: None,
+        maximum: None,
         is_other: false,
         write_with: None,
     };
@@ -1512,9 +1596,13 @@ fn check_serial_attributes(attrs: &[Attribute]) -> syn::Result<SerialAttrs> {
                     let expr: syn::Expr = meta.value()?.parse()?;
                     out.min_length = Some(expr);
                     Ok(())
+                } else if meta.path.is_ident("maximum") {
+                    let expr: syn::Expr = meta.value()?.parse()?;
+                    out.maximum = Some(expr);
+                    Ok(())
                 } else {
                     Err(meta.error(
-                        "expected `big_endian`, `no_prefix`, `u32_prefix`, `varint`, `max_items = ...`, `max_length = ...`, `min_items = ...`, `min_length = ...`, `max_item_length = ...`, `write_with = ...`, or `other`",
+                        "expected `big_endian`, `no_prefix`, `u32_prefix`, `varint`, `max_items = ...`, `max_length = ...`, `min_items = ...`, `min_length = ...`, `max_item_length = ...`, `maximum = ...`, `write_with = ...`, or `other`",
                     ))
                 }
             })?;
