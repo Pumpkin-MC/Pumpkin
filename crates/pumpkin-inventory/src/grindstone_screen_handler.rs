@@ -17,7 +17,7 @@ use pumpkin_protocol::java::server::play::SlotActionType;
 use crate::{
     anvil::anvil_screen_handler::calculate_increased_repair_cost,
     player::player_inventory::PlayerInventory,
-    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, offer_or_drop_stack},
+    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour},
     slot::Slot,
 };
 
@@ -383,17 +383,12 @@ impl ScreenHandler for GrindstoneScreenHandler {
         &mut self.behaviour
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
         self.inventory.on_close();
-        for i in 0..2 {
-            let stack = self.inventory.remove_stack(i);
-            if !stack.is_empty() {
-                offer_or_drop_stack(player, stack);
-            }
-        }
+        let items = self.take_close_items(self.inventory.as_ref(), 2);
         self.inventory
             .set_stack(Self::RESULT_SLOT, ItemStack::EMPTY.clone());
+        items
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
