@@ -35,6 +35,16 @@ fn take_best(
     best_index.map(|i| pool.remove(i))
 }
 
+/// Volumes come in many heights. Without this the pool would keep buffers for each of them.
+fn drop_outgrown(pool: &mut Vec<Box<[f32]>>, min_capacity: usize) {
+    let outgrown = |capacity: usize| {
+        capacity < min_capacity && capacity * MAX_REUSE_SIZE_FACTOR >= min_capacity
+    };
+    if let Some(i) = pool.iter().rposition(|buffer| outgrown(buffer.len())) {
+        pool.remove(i);
+    }
+}
+
 pub struct DensityBuffer {
     values: Box<[f32]>,
     len: usize,
@@ -51,11 +61,12 @@ impl DensityBuffer {
         let min_capacity = len.next_multiple_of(BUFFER_SIZE_INCREMENT);
         let values = DENSITY_BUFFER_POOL
             .with(|pool| {
-                take_best(
-                    &mut pool.borrow_mut(),
-                    min_capacity,
-                    min_capacity * MAX_REUSE_SIZE_FACTOR,
-                )
+                let pool = &mut pool.borrow_mut();
+                let best = take_best(pool, min_capacity, min_capacity * MAX_REUSE_SIZE_FACTOR);
+                if best.is_none() {
+                    drop_outgrown(pool, min_capacity);
+                }
+                best
             })
             .unwrap_or_else(|| vec![0.0; min_capacity].into_boxed_slice());
         Self { values, len }
@@ -92,5 +103,21 @@ impl Drop for DensityBuffer {
                 pool.push(values);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pool_does_not_grow_with_the_number_of_heights() {
+        clear_density_buffers();
+        for height in (8..=384).step_by(8) {
+            let _buffers = [(); 3].map(|()| DensityBuffer::with_len(16 * 16 * height));
+        }
+        let pooled = DENSITY_BUFFER_POOL.with(|pool| pool.borrow().len());
+        assert_eq!(pooled, 3);
+        clear_density_buffers();
     }
 }
