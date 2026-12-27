@@ -152,37 +152,53 @@ impl Interpolated {
             && volume.min_block_z.rem_euclid(self.cell_size_xz) == 0
     }
 
+    /// The cell corners needed to interpolate every block of `volume`.
+    pub(super) fn corner_volume(&self, volume: &DensityVolume) -> DensityVolume {
+        let axis = |min_block: i32, max_block: i32, cell_size: i32| {
+            let min_cell = min_block.div_euclid(cell_size);
+            let cells = max_block.div_euclid(cell_size) - min_cell + 1;
+            let corners = cells + i32::from(max_block.rem_euclid(cell_size) != 0);
+            (min_cell * cell_size, corners as usize)
+        };
+        let (min_x, size_x) = axis(volume.min_block_x, volume.max_block_x(), self.cell_size_xz);
+        let (min_y, size_y) = axis(volume.min_block_y, volume.max_block_y(), self.cell_size_y);
+        let (min_z, size_z) = axis(volume.min_block_z, volume.max_block_z(), self.cell_size_xz);
+        DensityVolume::new(
+            size_x,
+            size_y,
+            size_z,
+            min_x,
+            min_y,
+            min_z,
+            self.cell_size_xz,
+            self.cell_size_y,
+            self.cell_size_xz,
+        )
+    }
+
     fn sample_with_block_step(
         &self,
         component_stack: &mut [ChunkNoiseFunctionComponent],
         buffer: &mut [f32],
         volume: &DensityVolume,
     ) {
-        let min_cell_x = volume.min_block_x.div_euclid(self.cell_size_xz);
-        let min_cell_y = volume.min_block_y.div_euclid(self.cell_size_y);
-        let min_cell_z = volume.min_block_z.div_euclid(self.cell_size_xz);
-        let max_block_x = volume.max_block_x();
-        let max_block_y = volume.max_block_y();
-        let max_block_z = volume.max_block_z();
-        let cell_count_x = (max_block_x.div_euclid(self.cell_size_xz) - min_cell_x + 1) as usize;
-        let cell_count_y = (max_block_y.div_euclid(self.cell_size_y) - min_cell_y + 1) as usize;
-        let cell_count_z = (max_block_z.div_euclid(self.cell_size_xz) - min_cell_z + 1) as usize;
-        let corner_count = |count: usize, max_block: i32, cell_size: i32| {
-            if max_block.rem_euclid(cell_size) == 0 {
-                count
-            } else {
-                count + 1
-            }
+        let cell_volume = self.corner_volume(volume);
+        let cell_count = |max_block: i32, min_corner: i32, cell_size: i32| {
+            ((max_block - min_corner).div_euclid(cell_size) + 1) as usize
         };
-        let cell_volume = DensityVolume::new(
-            corner_count(cell_count_x, max_block_x, self.cell_size_xz),
-            corner_count(cell_count_y, max_block_y, self.cell_size_y),
-            corner_count(cell_count_z, max_block_z, self.cell_size_xz),
-            min_cell_x * self.cell_size_xz,
-            min_cell_y * self.cell_size_y,
-            min_cell_z * self.cell_size_xz,
+        let cell_count_x = cell_count(
+            volume.max_block_x(),
+            cell_volume.min_block_x,
             self.cell_size_xz,
+        );
+        let cell_count_y = cell_count(
+            volume.max_block_y(),
+            cell_volume.min_block_y,
             self.cell_size_y,
+        );
+        let cell_count_z = cell_count(
+            volume.max_block_z(),
+            cell_volume.min_block_z,
             self.cell_size_xz,
         );
         let mut corners = DensityBuffer::acquire(&cell_volume);

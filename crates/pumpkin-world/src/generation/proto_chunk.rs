@@ -1674,10 +1674,11 @@ impl ProtoChunk {
         ore_random_deriver: &XoroshiroSplitter,
         surface_height_estimate_sampler: &mut SurfaceHeightEstimateSampler,
     ) {
+        noise_sampler.trim_open_sky(surface_height_estimate_sampler);
+        let air_from_y = noise_sampler.air_from_y(surface_height_estimate_sampler);
         let volume = *noise_sampler.volume();
         let densities = noise_sampler.sample_density();
         let has_ore_veins = densities.has_veins();
-        let air_from_y = noise_sampler.air_from_y(surface_height_estimate_sampler);
 
         for z in 0..volume.size_z {
             let block_z = volume.block_z(z);

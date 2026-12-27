@@ -742,6 +742,16 @@ impl NormalNoise {
     pub const fn max_value(&self) -> f32 {
         self.max_value
     }
+
+    /// The value the noise can never exceed, unlike [`Self::max_value`].
+    ///
+    /// A layer blends `|x| + |y| + |z|` between corners. For each axis that is
+    /// `r * (1 - s) + (1 - r) * s <= 0.5`, with `s` the smoothed `r`.
+    #[must_use]
+    pub fn peak(&self) -> f32 {
+        let amplitudes = self.stack.layers.iter().map(|layer| layer.amplitude.abs());
+        1.5 * amplitudes.sum::<f32>()
+    }
 }
 
 impl Noise for NormalNoise {

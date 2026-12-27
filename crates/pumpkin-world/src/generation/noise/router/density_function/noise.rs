@@ -33,6 +33,10 @@ impl Noise {
     pub const fn new(sampler: DoublePerlinNoiseSampler, data: &'static NoiseData) -> Self {
         Self { sampler, data }
     }
+
+    pub(crate) fn peak(&self) -> f32 {
+        self.sampler.peak()
+    }
 }
 
 impl NoiseFunctionComponentRange for Noise {

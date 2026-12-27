@@ -861,7 +861,10 @@ pub trait AquiferSamplerImpl {
 
 impl AquiferSampler {
     /// The height from which every block that isn't solid is air.
-    pub(crate) fn air_from_y(&mut self, height_estimator: &mut SurfaceHeightEstimateSampler) -> i32 {
+    pub(crate) fn air_from_y(
+        &mut self,
+        height_estimator: &mut SurfaceHeightEstimateSampler,
+    ) -> i32 {
         match self {
             Self::SeaLevel(sea_level) => sea_level.level_sampler.max_fluid_y(),
             Self::Aquifer(aquifer) => {

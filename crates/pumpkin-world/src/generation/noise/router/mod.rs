@@ -1,5 +1,6 @@
 pub mod chunk_density_function;
 pub mod chunk_noise_router;
+mod density_bounds;
 pub mod density_function;
 pub mod density_volume;
 pub mod find_top_surface;

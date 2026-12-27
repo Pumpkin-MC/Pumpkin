@@ -5,6 +5,7 @@ use super::{
     chunk_density_function::{
         Cache, ChunkNoiseFunctionBuilderOptions, ChunkSpecificNoiseFunctionComponent, Interpolated,
     },
+    density_bounds::{DensityBounds, bounds_from_stack},
     density_function::{
         NoiseFunctionComponentRange, PassThrough, StaticIndependentChunkNoiseFunctionComponentImpl,
         beardifier::Beardifier,
@@ -207,6 +208,16 @@ impl ChunkNoiseRouter<'_> {
     sample_function!(vein_toggle, vein_toggle_volume);
     sample_function!(vein_ridged, vein_ridged_volume);
     sample_function!(vein_gap, vein_gap_volume);
+
+    /// The range of the final density in the volume, without sampling every block.
+    pub(super) fn final_density_bounds(&mut self, volume: &DensityVolume) -> DensityBounds {
+        bounds_from_stack(&mut self.component_stack[..=self.final_density], volume)
+    }
+
+    /// Whether no block of the volume can be solid. `false` when it can't be told cheaply.
+    pub(crate) fn is_proven_open(&mut self, volume: &DensityVolume) -> bool {
+        self.final_density_bounds(volume).max < 0.0
+    }
 }
 
 fn generate_chunk_stack<'a>(
