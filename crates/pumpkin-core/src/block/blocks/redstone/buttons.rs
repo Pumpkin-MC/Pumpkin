@@ -177,7 +177,7 @@ impl ButtonBlock {
     /// `ButtonBlock::useWithoutItem` does.
     pub(crate) fn press(world: &Arc<World>, block_pos: &BlockPos) -> bool {
         let (block, state) = world.get_block_and_state_id(block_pos);
-        if !block.has_tag(&tag::Block::MINECRAFT_BUTTONS) {
+        if !block.has_built_in_tag(&tag::Block::MINECRAFT_BUTTONS) {
             return false;
         }
 

@@ -218,7 +218,7 @@ impl CopperGolemEntity {
         let (block, state_id) = world.get_block_and_state_id(&opened);
         if block != &Block::CHEST
             && block != &Block::TRAPPED_CHEST
-            && !block.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
+            && !block.has_built_in_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
         {
             return false;
         }

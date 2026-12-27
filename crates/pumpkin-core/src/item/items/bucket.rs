@@ -574,7 +574,7 @@ fn try_place_liquid(
     }
 
     if can_waterlog_target {
-        let state_id = if target_block.has_tag(&tag::Block::MINECRAFT_CAMPFIRES) {
+        let state_id = if target_block.has_built_in_tag(&tag::Block::MINECRAFT_CAMPFIRES) {
             let mut props = pumpkin_data::block_properties::CampfireLikeProperties::from_state_id(
                 target_state.id,
             );
@@ -589,7 +589,7 @@ fn try_place_liquid(
             }
             props.waterlogged = true;
             props.to_state_id(target_block)
-        } else if target_block.has_tag(&tag::Block::MINECRAFT_CANDLES) {
+        } else if target_block.has_built_in_tag(&tag::Block::MINECRAFT_CANDLES) {
             let mut props = pumpkin_data::block_properties::CandleLikeProperties::from_state_id(
                 target_state.id,
             );

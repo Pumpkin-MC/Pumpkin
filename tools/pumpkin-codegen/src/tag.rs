@@ -586,6 +586,12 @@ pub(crate) fn build() -> TokenStream {
                 tag.contains(self.registry_id())
             }
 
+            /// Whether it is in `tag` without data packs, for what vanilla decides by class.
+            #[must_use]
+            fn has_built_in_tag(&self, tag: &'static Tag) -> bool {
+                tag.built_in_ids().contains(&self.registry_id())
+            }
+
             #[must_use]
             fn get_tag_values(tag: &str) -> Option<crate::loaded_tags::Names> {
                 get_tag_values(Self::tag_key(), tag)

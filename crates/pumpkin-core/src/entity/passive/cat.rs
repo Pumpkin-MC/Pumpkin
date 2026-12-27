@@ -766,7 +766,7 @@ impl Goal for CatRelaxOnOwnerGoal {
         if !block.has_tag(&tag::Block::MINECRAFT_CATS_CAN_LIE_ON) {
             return false;
         }
-        let goal_pos = if block.has_tag(&tag::Block::MINECRAFT_BEDS) {
+        let goal_pos = if block.has_built_in_tag(&tag::Block::MINECRAFT_BEDS) {
             let facing = WhiteBedLikeProperties::from_state_id(state.id).facing;
             owner_pos.offset(facing.opposite().to_offset())
         } else {

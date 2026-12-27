@@ -732,7 +732,7 @@ impl BlockIsReplacing {
 /// Vanilla `Block.isExceptionForConnection`.
 #[must_use]
 pub fn is_exception_for_connection(block: &Block) -> bool {
-    block.has_tag(&tag::Block::MINECRAFT_LEAVES)
+    block.has_built_in_tag(&tag::Block::MINECRAFT_LEAVES)
         || block == &Block::BARRIER
         || block == &Block::CARVED_PUMPKIN
         || block == &Block::JACK_O_LANTERN

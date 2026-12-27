@@ -58,7 +58,7 @@ impl ItemBehaviour for AxeItem {
                 world.sync_world_event_from(Some(player), particle, location, 0);
             }
 
-            if block.has_tag(&tag::Block::MINECRAFT_DOORS) {
+            if block.has_built_in_tag(&tag::Block::MINECRAFT_DOORS) {
                 let door_props = OakDoorLikeProperties::from_state_id(current_state_id);
                 let other_half_pos = match door_props.half {
                     DoubleBlockHalf::Lower => location.up(),
@@ -75,7 +75,7 @@ impl ItemBehaviour for AxeItem {
                         BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE,
                     );
                 }
-            } else if block.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS) {
+            } else if block.has_built_in_tag(&tag::Block::MINECRAFT_COPPER_CHESTS) {
                 let chest_props = ChestLikeProperties::from_state_id(current_state_id);
                 if chest_props.r#type != ChestType::Single {
                     let neighbor_dir = match chest_props.r#type {

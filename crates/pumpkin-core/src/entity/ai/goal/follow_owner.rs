@@ -113,7 +113,7 @@ impl FollowOwnerGoal {
             if !mob.can_fly_to_owner()
                 && world
                     .get_block(&at.down())
-                    .has_tag(&tag::Block::MINECRAFT_LEAVES)
+                    .has_built_in_tag(&tag::Block::MINECRAFT_LEAVES)
             {
                 continue;
             }

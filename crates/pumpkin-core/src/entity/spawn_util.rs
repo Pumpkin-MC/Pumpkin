@@ -39,7 +39,7 @@ impl SpawnStrategy {
                     || block == &Block::GLASS_PANE
                     || block.name.ends_with("_stained_glass_pane")
                     || block.name.ends_with("_stained_glass")
-                    || block.has_tag(&BlockTag::MINECRAFT_LEAVES)
+                    || block.has_built_in_tag(&BlockTag::MINECRAFT_LEAVES)
                     || block == &Block::CONDUIT
                     || block == &Block::ICE
                     || block == &Block::TNT

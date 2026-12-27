@@ -25,7 +25,7 @@ impl VillagerEntity {
     pub fn start_sleeping(&self, bed_pos: BlockPos) -> bool {
         let world = self.get_entity().world.load();
         let (block, state) = world.get_block_and_state(&bed_pos);
-        if !block.has_tag(&BlockTag::MINECRAFT_BEDS) {
+        if !block.has_built_in_tag(&BlockTag::MINECRAFT_BEDS) {
             return false;
         }
         let Some(height) = BedBlock::get_sleep_height(state) else {
@@ -57,7 +57,7 @@ impl VillagerEntity {
             && let Some(state_id) = world.get_block_state_id_if_loaded(&bed_pos)
         {
             let block = Block::from_state_id(state_id);
-            if block.has_tag(&BlockTag::MINECRAFT_BEDS) {
+            if block.has_built_in_tag(&BlockTag::MINECRAFT_BEDS) {
                 BedBlock::set_occupied(false, &world, block, &bed_pos, state_id);
 
                 BedBlock::stand_up(self.get_entity(), &world, &bed_pos, state_id);

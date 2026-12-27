@@ -61,8 +61,6 @@ impl Tag {
     }
 
     /// Its built-in members, for what vanilla decides by class rather than by this tag.
-    // TODO: boats, illagers and crops are class checks in vanilla too, but still read the
-    // loaded tag.
     #[must_use]
     pub const fn built_in_ids(&self) -> &'static [u16] {
         self.ids

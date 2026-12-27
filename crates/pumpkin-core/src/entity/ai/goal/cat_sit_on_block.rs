@@ -41,7 +41,7 @@ impl MoveToTargetPos for CatSitOnBlockTarget {
         if block == &Block::FURNACE {
             return FurnaceLikeProperties::from_state_id(state.id).lit;
         }
-        if block.has_tag(&tag::Block::MINECRAFT_BEDS) {
+        if block.has_built_in_tag(&tag::Block::MINECRAFT_BEDS) {
             return WhiteBedLikeProperties::from_state_id(state.id).part != BedPart::Head;
         }
         true

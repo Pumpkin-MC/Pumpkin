@@ -29,7 +29,7 @@ pub(crate) fn should_defer_use_on_stat(target: &Block) -> bool {
     target == &Block::DECORATED_POT
         || target == &Block::VAULT
         || target == &Block::CHISELED_BOOKSHELF
-        || target.has_tag(&tag::Block::MINECRAFT_WOODEN_SHELVES)
+        || target.has_built_in_tag(&tag::Block::MINECRAFT_WOODEN_SHELVES)
 }
 
 pub(crate) enum SignApplicator<'a> {

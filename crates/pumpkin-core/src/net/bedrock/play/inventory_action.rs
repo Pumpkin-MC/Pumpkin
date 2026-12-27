@@ -274,7 +274,9 @@ impl BedrockClient {
 
                     let server_held = player.inventory().held_item();
                     if !server_held.is_empty()
-                        && server_held.item.has_tag(&tag::Item::MINECRAFT_BOATS)
+                        && server_held
+                            .item
+                            .has_built_in_tag(&tag::Item::MINECRAFT_BOATS)
                     {
                         // Bedrock sends ClickBlock (not ClickAir) when placing a boat on a block.
                         if Arc::ptr_eq(&world, &player.world()) {

@@ -539,9 +539,8 @@ fn find_stand_up_position_at_offset(
 }
 
 fn is_bunk_bed(world: &World, pos: &BlockPos) -> bool {
-    world
-        .get_block(&pos.down())
-        .has_tag(&BlockTag::MINECRAFT_BEDS)
+    let below = world.get_block(&pos.down());
+    below == &Block::STRAW_BED || below.has_built_in_tag(&BlockTag::MINECRAFT_BEDS)
 }
 
 fn is_facing_angle(direction: BlockDirection, yaw: f32) -> bool {

@@ -3690,7 +3690,7 @@ impl Entity {
             let below = self.world.load().get_block(&supporting);
             if (offset <= 0.5 && below.has_tag(&tag::Block::MINECRAFT_FENCES))
                 || below.has_tag(&tag::Block::MINECRAFT_WALLS)
-                || below.has_tag(&tag::Block::MINECRAFT_FENCE_GATES)
+                || below.has_built_in_tag(&tag::Block::MINECRAFT_FENCE_GATES)
             {
                 return supporting;
             }

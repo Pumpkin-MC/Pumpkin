@@ -65,7 +65,7 @@ fn non_living_type_blocks_building(entity_type: &EntityType) -> bool {
     entity_type == &EntityType::END_CRYSTAL
         || entity_type == &EntityType::FALLING_BLOCK
         || entity_type == &EntityType::TNT
-        || entity_type.has_tag(&tag::EntityType::C_MINECARTS)
+        || entity_type.has_built_in_tag(&tag::EntityType::C_MINECARTS)
         || entity_type.boat.is_some()
 }
 

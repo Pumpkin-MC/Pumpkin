@@ -631,46 +631,24 @@ fn facing_front(state: BlockStateId, block: &Block, relative: Vector3<f64>) -> b
 mod tests {
     use super::*;
     use crate::entity::ai::test_support;
-    use crate::test_support::TestServer;
+    use crate::test_support::{ChangedTags, TestServer};
     use pumpkin_data::{
         data_component_impl::BlockEntityDataImpl, dimension::Dimension, item::Item,
-        item_stack::ItemStack, loaded_tags::ResolvedTag,
+        item_stack::ItemStack,
     };
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
-    use std::collections::{BTreeMap, HashMap};
 
-    /// The built-in block tags, with those that list sign classes emptied.
-    fn sign_tags_emptied() -> HashMap<tag::RegistryKey, BTreeMap<String, ResolvedTag>> {
-        let emptied = [
-            tag::Block::MINECRAFT_ALL_HANGING_SIGNS.name(),
-            tag::Block::MINECRAFT_CEILING_HANGING_SIGNS.name(),
-            tag::Block::MINECRAFT_STANDING_SIGNS.name(),
-            tag::Block::MINECRAFT_WALL_SIGNS.name(),
-        ];
-        let tags = tag::get_latest_map(tag::RegistryKey::Block)
-            .values()
-            .map(|block_tag| {
-                let resolved = if emptied.contains(&block_tag.name()) {
-                    ResolvedTag::default()
-                } else {
-                    ResolvedTag {
-                        values: block_tag.values().iter().map(str::to_owned).collect(),
-                        ids: block_tag.built_in_ids().to_vec(),
-                    }
-                };
-                (block_tag.name().to_owned(), resolved)
-            })
-            .collect();
-        HashMap::from([(tag::RegistryKey::Block, tags)])
-    }
-
-    /// Puts the built-in tags back in use, also when a test fails.
-    struct BuiltInTagsOnDrop;
-
-    impl Drop for BuiltInTagsOnDrop {
-        fn drop(&mut self) {
-            pumpkin_data::loaded_tags::load(HashMap::new());
-        }
+    /// Empties the block tags that list sign classes.
+    fn empty_sign_tags() -> ChangedTags {
+        ChangedTags::load(
+            tag::RegistryKey::Block,
+            &[
+                (&tag::Block::MINECRAFT_ALL_HANGING_SIGNS, &[]),
+                (&tag::Block::MINECRAFT_CEILING_HANGING_SIGNS, &[]),
+                (&tag::Block::MINECRAFT_STANDING_SIGNS, &[]),
+                (&tag::Block::MINECRAFT_WALL_SIGNS, &[]),
+            ],
+        )
     }
 
     /// Where a standing, a ceiling hanging and a wall sign hold on.
@@ -763,18 +741,15 @@ mod tests {
         assert_eq!(wall_facing(state), BlockDirection::East);
 
         // Emptying the sign tags changes no sign's class: it still hangs from its support.
-        // The tags are shared by the process. nextest runs each test in its own; elsewhere a
-        // server started by another test may put the built-in tags back early.
         set(&north, &Block::AIR);
         set(&pos, &Block::AIR);
         set(&pos.up(), &Block::STONE);
-        let built_in_tags = BuiltInTagsOnDrop;
-        pumpkin_data::loaded_tags::load(sign_tags_emptied());
+        let emptied_tags = empty_sign_tags();
         let placed = place(pos.up(), BlockDirection::Down);
         set(&pos.up(), &Block::AIR);
         let left = world.get_block(&pos);
         let supports = support_directions();
-        drop(built_in_tags);
+        drop(emptied_tags);
         assert_eq!(
             placed.map(BlockStateId::to_block),
             Some(&Block::BAMBOO_HANGING_SIGN)

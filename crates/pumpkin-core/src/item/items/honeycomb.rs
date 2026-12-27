@@ -71,7 +71,7 @@ pub(crate) fn try_wax_block(
     let current_state_id = world.get_block_state_id(&location);
     let new_state_id = new_block.with_properties_of(block, current_state_id);
 
-    if block.has_tag(&tag::Block::MINECRAFT_DOORS) {
+    if block.has_built_in_tag(&tag::Block::MINECRAFT_DOORS) {
         let door_props = OakDoorLikeProperties::from_state_id(current_state_id);
         let other_half_pos = match door_props.half {
             DoubleBlockHalf::Lower => location.up(),

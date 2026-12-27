@@ -110,7 +110,7 @@ impl PressurePlate for PressurePlateBlock {
     }
 
     fn click_sounds(&self, block: &Block) -> (Sound, Sound) {
-        if block.has_tag(&tag::Block::MINECRAFT_WOODEN_PRESSURE_PLATES) {
+        if block.has_built_in_tag(&tag::Block::MINECRAFT_WOODEN_PRESSURE_PLATES) {
             (
                 Sound::BlockWoodenPressurePlateClickOn,
                 Sound::BlockWoodenPressurePlateClickOff,

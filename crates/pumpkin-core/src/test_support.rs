@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, resume_unwind};
@@ -9,6 +10,8 @@ use std::time::{Duration, Instant};
 
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use pumpkin_data::dimension::Dimension;
+use pumpkin_data::loaded_tags::{self, ResolvedTag};
+use pumpkin_data::tag::{self, RegistryKey, Tag};
 use pumpkin_world::world_info::WorldInfoError;
 use tempfile::TempDir;
 use tokio::runtime::Builder;
@@ -25,6 +28,47 @@ pub type TestServer = Fixture<Server>;
 
 pub fn worker_count() -> usize {
     thread::available_parallelism().map_or(12, std::num::NonZero::get)
+}
+
+/// Loaded tags in which some built-in ones have other members. Drop loads the built-in tags again,
+/// also when a test fails.
+///
+/// The tags are shared by the process. nextest runs each test in its own; elsewhere a server
+/// started by another test may put the built-in tags back early.
+#[must_use]
+pub struct ChangedTags;
+
+impl ChangedTags {
+    /// `changed` are tags of `registry` with the ids that replace their members.
+    pub fn load(registry: RegistryKey, changed: &[(&Tag, &[u16])]) -> Self {
+        let tags = tag::get_latest_map(registry)
+            .values()
+            .map(|tag| {
+                let resolved = changed
+                    .iter()
+                    .find(|(changed, _)| changed.name() == tag.name())
+                    .map_or_else(
+                        || ResolvedTag {
+                            values: tag.values().iter().map(str::to_owned).collect(),
+                            ids: tag.built_in_ids().to_vec(),
+                        },
+                        |(_, ids)| ResolvedTag {
+                            values: Vec::new(),
+                            ids: ids.to_vec(),
+                        },
+                    );
+                (tag.name().to_owned(), resolved)
+            })
+            .collect();
+        loaded_tags::load(HashMap::from([(registry, tags)]));
+        Self
+    }
+}
+
+impl Drop for ChangedTags {
+    fn drop(&mut self) {
+        loaded_tags::load(HashMap::new());
+    }
 }
 
 /// Keep the owner in the test. Give entities and spawned tasks ordinary Arc clones.
