@@ -194,9 +194,15 @@ impl PortalType {
                     )
                     .await
                     {
-                        Some(pos) => (PortalSearchResult::around(&dest_world, pos)?, Some(pos)),
-                        None if caller.is_spectator() => return None,
-                        None => {
+                        Ok(Some(pos)) => (PortalSearchResult::around(&dest_world, pos)?, Some(pos)),
+                        Err(chunk) => {
+                            tracing::warn!(
+                                "Could not load chunk {chunk:?} for a Nether portal near {approximate_exit_pos:?}"
+                            );
+                            return None;
+                        }
+                        Ok(None) if caller.is_spectator() => return None,
+                        Ok(None) => {
                             let created = NetherPortal::create_portal(
                                 &dest_world,
                                 approximate_exit_pos,
