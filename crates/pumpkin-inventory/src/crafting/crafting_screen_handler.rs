@@ -965,11 +965,7 @@ fn recipe_matches(
                     }
                 }
             }
-            matched.then_some(RecipeResult::simple(
-                result.item_id.clone(),
-                result.count,
-                &[],
-            ))
+            matched.then(|| RecipeResult::from_stack(result.to_item_stack(), None))
         }
         GenericRecipe::Dynamic(OwnedCraftingRecipe::Shapeless {
             ingredients,
@@ -993,11 +989,7 @@ fn recipe_matches(
                 }
                 return None;
             }
-            Some(RecipeResult::simple(
-                result.item_id.clone(),
-                result.count,
-                &[],
-            ))
+            Some(RecipeResult::from_stack(result.to_item_stack(), None))
         }
     }
 }
@@ -1350,6 +1342,87 @@ mod tests {
 
     use crate::entity_equipment::EntityEquipment;
     use crate::screen_handler::InventoryPlayer;
+
+    #[test]
+    fn plugin_crafting_outputs_keep_components_and_get_fresh_stack_ids() {
+        use pumpkin_data::data_component_impl::{CustomNameImpl, LoreImpl};
+        use pumpkin_data::recipes::RecipeCategoryTypes;
+        use pumpkin_nbt::tag::NbtTag;
+        use pumpkin_protocol::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
+        use pumpkin_util::text::TextComponent;
+
+        struct Provider(DynamicRecipe);
+        impl RecipeProvider for Provider {
+            fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
+                vec![self.0.clone()]
+            }
+        }
+
+        let mut output = ItemStack::new(1, &Item::CRAFTING_TABLE);
+        output.set_custom_data("test", "forge", NbtTag::Byte(1));
+        let name = CustomNameImpl {
+            name: TextComponent::text("Test Forge"),
+        };
+        let lore = LoreImpl {
+            lines: vec![TextComponent::text("Forge instructions")],
+        };
+        output.set_data_component(name.clone());
+        output.set_data_component(lore.clone());
+        let result = OwnedRecipeResult {
+            item_id: "minecraft:crafting_table".into(),
+            count: 1,
+            stack: Some(output),
+        };
+        let diamond = OwnedRecipeIngredient::Simple("minecraft:diamond".into());
+        let table = OwnedRecipeIngredient::Simple("minecraft:crafting_table".into());
+        let recipes = [
+            OwnedCraftingRecipe::Shaped {
+                recipe_id: None,
+                category: RecipeCategoryTypes::Misc,
+                group: None,
+                show_notification: false,
+                key: vec![('D', diamond.clone()), ('T', table.clone())],
+                pattern: [" D ", "DTD", " D "].map(String::from).to_vec(),
+                result: result.clone(),
+            },
+            OwnedCraftingRecipe::Shapeless {
+                recipe_id: None,
+                category: RecipeCategoryTypes::Misc,
+                group: None,
+                ingredients: vec![
+                    diamond.clone(),
+                    diamond.clone(),
+                    diamond.clone(),
+                    diamond,
+                    table,
+                ],
+                result,
+            },
+        ];
+        let grid = CraftingInventory::new(3, 3);
+        grid.set_stack(4, ItemStack::new(1, &Item::CRAFTING_TABLE));
+        for slot in [1, 3, 5, 7] {
+            grid.set_stack(slot, ItemStack::new(1, &Item::DIAMOND));
+        }
+        for recipe in recipes {
+            let provider = Provider(DynamicRecipe::Crafting(recipe));
+            let craft = || {
+                match_crafting_recipe(&grid, Some(&provider))
+                    .unwrap()
+                    .to_item_stack()
+            };
+            let crafted = craft();
+            assert_eq!(crafted.item, &Item::CRAFTING_TABLE);
+            assert_eq!(crafted.item_count, 1);
+            assert_eq!(crafted.get_data_component::<CustomNameImpl>(), Some(&name));
+            assert_eq!(crafted.get_data_component::<LoreImpl>(), Some(&lore));
+            assert_eq!(
+                crafted.get_custom_data("test", "forge"),
+                Some(NbtTag::Byte(1))
+            );
+            assert_ne!(crafted.uid, craft().uid);
+        }
+    }
 
     struct TestPlayer {
         inventory: Arc<PlayerInventory>,

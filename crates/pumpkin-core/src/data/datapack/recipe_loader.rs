@@ -90,6 +90,7 @@ fn parse_result(value: &Value) -> Option<OwnedRecipeResult> {
         Value::String(s) => Some(OwnedRecipeResult {
             item_id: normalize_id(s),
             count: 1,
+            stack: None,
         }),
         Value::Object(map) => {
             let id = map
@@ -104,6 +105,7 @@ fn parse_result(value: &Value) -> Option<OwnedRecipeResult> {
             Some(OwnedRecipeResult {
                 item_id: normalize_id(id),
                 count,
+                stack: None,
             })
         }
         _ => None,
@@ -293,6 +295,7 @@ fn parse_transmute(recipe_id: String, value: &Value) -> Option<OwnedCraftingReci
     let result = parse_result(value.get("result")?).unwrap_or(OwnedRecipeResult {
         item_id: "minecraft:filled_map".to_string(),
         count: 1,
+        stack: None,
     });
     Some(OwnedCraftingRecipe::Shapeless {
         recipe_id: Some(recipe_id),

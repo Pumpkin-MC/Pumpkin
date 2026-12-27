@@ -198,6 +198,7 @@ async fn recipe_output(stack: &ItemStack) -> OwnedRecipeResult {
     OwnedRecipeResult {
         item_id: stack.item.registry_key.to_string(),
         count: stack.item_count,
+        stack: Some(stack.clone()),
     }
 }
 

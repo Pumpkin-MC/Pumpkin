@@ -828,16 +828,12 @@ fn write_dynamic_result_slot_display(
     result: &crate::codec::recipe::OwnedRecipeResult,
     version: JavaMinecraftVersion,
 ) -> Result<(), WritingError> {
-    let key = result
-        .item_id
-        .strip_prefix("minecraft:")
-        .unwrap_or(&result.item_id);
-    if let Some(item) = Item::from_registry_key(key) {
-        write_item_stack_slot_display(write, item, result.count, version)?;
-    } else {
-        write_empty_slot_display(write, version)?;
+    let stack = result.to_item_stack();
+    if stack.is_empty() {
+        return write_empty_slot_display(write, version);
     }
-    Ok(())
+    write.write_var_int(&VarInt(SLOT_DISPLAY_ITEM_STACK as i32))?;
+    ItemStackTemplateSerializer::from(stack).write_with_version(write, &version)
 }
 
 fn write_dynamic_crafting_entry(
