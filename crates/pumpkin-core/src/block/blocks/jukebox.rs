@@ -62,9 +62,10 @@ impl JukeboxBlock {
             .is_some()
         };
         if inserted {
-            world.emit_game_event(
-                pumpkin_data::game_event::GameEvent::BlockChange.name(),
-                args.position.to_centered_f64(),
+            world.block_change_event(
+                Some(args.player.as_ref()),
+                args.position,
+                state_id.to_state(),
             );
         }
 

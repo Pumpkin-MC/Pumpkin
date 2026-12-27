@@ -555,7 +555,7 @@ impl BedrockClient {
             player.publish_committed_screen_equipment(&equipment_before, &equipment_committed);
         }
         for stack in drops {
-            player.drop_item(stack);
+            player.throw_item(stack);
         }
 
         match packet.transaction_data {
@@ -986,7 +986,7 @@ impl BedrockClient {
                         {
                             server
                                 .item_registry
-                                .use_on_entity(&mut stack, player, event.target);
+                                .use_on_entity(&mut stack, player, &event.target);
                         }
                         if native_interaction.is_none() && !stack.are_equal(&before) {
                             player.increment_stat(

@@ -93,14 +93,15 @@ impl BlockBehaviour for CampfireBlock {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = recipe.cookingtime;
                 drop(stored);
 
+                args.world.block_change_event(
+                    Some(args.player.as_ref()),
+                    args.position,
+                    args.world.get_block_state(args.position),
+                );
                 args.player.increment_stat(
                     pumpkin_data::statistic::StatisticCategory::Custom,
                     pumpkin_data::statistic::CustomStatistic::InteractWithCampfire as i32,
                     1,
-                );
-                args.world.emit_game_event(
-                    GameEvent::BlockChange.name(),
-                    args.position.to_centered_f64(),
                 );
                 args.world.update_block_entity(&block_entity);
                 return BlockActionResult::SuccessServer;
@@ -119,8 +120,9 @@ impl BlockBehaviour for CampfireBlock {
         {
             args.world
                 .sync_world_event(WorldEvent::SoundExtinguishFire, *args.position, 0);
-            args.world.emit_game_event(
-                GameEvent::BlockChange.name(),
+            args.world.game_event(
+                Some(args.player.as_ref()),
+                GameEvent::BlockChange,
                 args.position.to_centered_f64(),
             );
             props.lit = false;

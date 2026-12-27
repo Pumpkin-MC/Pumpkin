@@ -311,6 +311,7 @@ use pumpkin_data::{
     Block, BlockId, BlockState, BlockStateId, screen::WindowType, tag, translation,
 };
 use pumpkin_inventory::beacon_screen_handler::BeaconScreenHandler;
+use pumpkin_inventory::generic_container_screen_handler::GenericContainerScreenHandler;
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_inventory::player::{
     player_inventory::{PlayerInventory, PlayerInventoryDelivery},
@@ -890,6 +891,8 @@ pub struct Player {
     pub open_container: AtomicCell<Option<u64>>,
     /// The block position of the currently open container screen (if any).
     pub open_container_pos: AtomicCell<Option<BlockPos>>,
+    pending_equipment_events: SegQueue<pumpkin_data::game_event::GameEvent>,
+    pub(crate) open_container_vehicle: AtomicCell<Option<Arc<dyn EntityBase>>>,
     /// Sync id and Bedrock equipment slot of an open mount screen.
     bedrock_mount_screen: AtomicCell<Option<(u8, usize)>>,
     /// The village position where Raid Omen was triggered.
@@ -1283,6 +1286,8 @@ impl Player {
             fall_fly_ticks: AtomicI32::new(0),
             open_container: AtomicCell::new(None),
             open_container_pos: AtomicCell::new(None),
+            pending_equipment_events: SegQueue::new(),
+            open_container_vehicle: AtomicCell::new(None),
             bedrock_mount_screen: AtomicCell::new(None),
             raid_omen_position: AtomicCell::new(None),
             entered_lava_pos: AtomicCell::new(None),
@@ -1896,7 +1901,7 @@ impl Player {
                     .advancements
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                player.award_kill(adv, trigger);
+                Self::award_kill(adv, trigger);
             }
             storage.player_data_storage.handle_player_leave(&player)
         });
@@ -1939,15 +1944,7 @@ impl Player {
         // below. An earlier attachment is captured, a later one cannot commit.
         self.disconnecting.store(true, Ordering::Release);
         self.placement_remainders.settle_on_departure(self);
-        if !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
-        {
+        if self.has_open_handled_screen() {
             self.on_handled_screen_closed();
         }
 
@@ -3066,7 +3063,7 @@ impl Player {
             })
             .map(|(_, (slot, (_, new)))| (slot, new.clone()))
             .collect();
-        self.living_entity.send_equipment_changes(&changes);
+        self.living_entity.update_equipment(&changes, false);
 
         for (_, (slot, (old, new))) in transitions {
             if old.are_items_and_components_equal(new) {
@@ -3130,6 +3127,17 @@ impl Player {
             Self::capture_screen_updates(&mut *handler, |handler| handler.send_content_updates())
         };
         self.flush_screen_updates(&screen, epoch, sync, false);
+    }
+
+    pub(crate) fn queue_equipment_event(&self, event: pumpkin_data::game_event::GameEvent) {
+        self.pending_equipment_events.push(event);
+    }
+
+    // A game event callback can close the menu that changed the armor.
+    fn flush_equipment_events(&self) {
+        while let Some(event) = self.pending_equipment_events.pop() {
+            self.get_entity().emit_own_game_event(self, event);
+        }
     }
 
     /// Broadcasts the equipment behind a changed player screen slot (armor, offhand, held hotbar slot)
@@ -4619,6 +4627,7 @@ impl Player {
                 ClientPlatform::SimulatedPlayer(_) => {}
             }
 
+            self.flush_equipment_events();
             count += 1;
             if count >= MAX_PACKETS_PER_TICK {
                 break;
@@ -4652,6 +4661,7 @@ impl Player {
         }
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);
+        self.flush_equipment_events();
 
         // Vanilla ServerGamePacketListenerImpl#tick: floating checks.
         if let ClientPlatform::Java(client) = self.client.as_ref() {
@@ -5368,10 +5378,7 @@ impl Player {
                     self.damage_item_in_slot(&slots[rand::random_range(0..slots.len())], 1);
                 }
             }
-            self.world().emit_game_event(
-                pumpkin_data::game_event::GameEvent::ElytraGlide.name(),
-                entity.pos.load(),
-            );
+            entity.emit_own_game_event(self, pumpkin_data::game_event::GameEvent::ElytraGlide);
         }
     }
 
@@ -9495,17 +9502,22 @@ impl Player {
     }
 
     pub fn drop_item(&self, item_stack: ItemStack) {
-        self.increment_stat(
-            statistics::StatisticCategory::Dropped,
-            item_stack.item.id as i32,
-            item_stack.item_count as i32,
-        );
-        self.increment_custom_stat(
-            statistics::CustomStatistic::Drop,
-            item_stack.item_count as i32,
-        );
         let item = self.create_dropped_item(item_stack);
         self.world().spawn_entity(Arc::new(item));
+    }
+
+    pub(crate) fn throw_item(&self, item_stack: ItemStack) {
+        if item_stack.is_empty() {
+            return;
+        }
+        let id = i32::from(item_stack.item.id);
+        let count = i32::from(item_stack.item_count);
+        let item = self.create_dropped_item(item_stack);
+        item.set_thrower(self.get_entity().entity_uuid);
+        if self.world().spawn_entity(Arc::new(item)) {
+            self.increment_stat(statistics::StatisticCategory::Dropped, id, count);
+            self.increment_custom_stat(statistics::CustomStatistic::Drop, 1);
+        }
     }
 
     fn create_dropped_item(&self, item_stack: ItemStack) -> ItemEntity {
@@ -9600,7 +9612,7 @@ impl Player {
         }
         let updated_stack = item_stack;
 
-        self.drop_item(dropped_stack);
+        self.throw_item(dropped_stack);
 
         let inv: Arc<dyn Inventory> = self.inventory.clone();
         let owner = self.screen_owner();
@@ -10200,7 +10212,7 @@ impl Player {
             self.sync_inventory_to_client();
 
             self.living_entity
-                .send_equipment_changes(&[(equipment_slot, updated_stack)]);
+                .sync_equipment_mutation(&equipment_slot, updated_stack);
 
             xp = remaining;
         }
@@ -10381,9 +10393,7 @@ impl Player {
         let Some((mut active, previous_handler)) = self.lock_screen_action(previous) else {
             if !self.is_active_screen(&next) {
                 // A factory may reserve an opener when it creates a menu.
-                next.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .on_closed(self);
+                self.close_unopened_screen(&next);
             }
             return None;
         };
@@ -10477,7 +10487,7 @@ impl Player {
     }
 
     fn close_screen_if_current(&self, owner: &ScreenOwner) -> Option<ScreenOwner> {
-        let (closed, window_type, payment) = {
+        let (closed, window_type, payment, viewer, items, vehicle) = {
             let (mut active, mut handler) = self.lock_screen_action(owner)?;
             let closed = self.replace_screen_handler(
                 &mut active,
@@ -10486,15 +10496,20 @@ impl Player {
                 None,
                 None,
             );
+            let vehicle = self.open_container_vehicle.take();
             drop(active);
             let window_type = handler.window_type();
-            handler.on_closed(self);
+            let viewer = handler
+                .as_any_mut()
+                .downcast_mut::<GenericContainerScreenHandler>()
+                .and_then(GenericContainerScreenHandler::take_viewer);
+            let items = handler.on_closed(self);
             let payment = handler
                 .as_any()
                 .downcast_ref::<BeaconScreenHandler>()
                 .map(BeaconScreenHandler::take_payment)
                 .filter(|stack| !stack.is_empty());
-            (closed, window_type, payment)
+            (closed, window_type, payment, viewer, items, vehicle)
         };
 
         if !Arc::ptr_eq(&closed.handler, &owner.handler)
@@ -10508,6 +10523,17 @@ impl Player {
         }
 
         let world = self.living_entity.entity.world.load();
+        if let Some(inventory) = viewer {
+            crate::block::viewer::change_viewers(self, inventory.as_ref(), false);
+        }
+        if let Some(vehicle) = vehicle {
+            vehicle.get_entity().world.load().game_event(
+                Some(self),
+                pumpkin_data::game_event::GameEvent::ContainerClose,
+                vehicle.get_entity().pos.load(),
+            );
+        }
+        self.return_screen_items(items);
         let server = world.server.upgrade();
         if let Some(server) = server
             && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
@@ -10604,6 +10630,31 @@ impl Player {
         }
     }
 
+    pub(crate) fn return_screen_items(&self, items: Vec<ItemStack>) {
+        for item in items {
+            self.inventory.offer_or_drop_stack(item, self);
+        }
+    }
+
+    fn close_unopened_screen(&self, handler: &SharedScreenHandler) {
+        let items = handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .on_closed(self);
+        self.return_screen_items(items);
+    }
+
+    fn has_open_handled_screen(&self) -> bool {
+        !self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_any()
+            .is::<PlayerScreenHandler>()
+    }
+
     pub fn open_handled_screen(
         &self,
         screen_handler_factory: &dyn ScreenHandlerFactory,
@@ -10644,11 +10695,12 @@ impl Player {
             self,
         ) {
             let (sync_id, window_type) = {
-                let mut screen_handler_temp = screen_handler
+                let screen_handler_temp = screen_handler
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let Some(window_type) = screen_handler_temp.window_type() else {
-                    screen_handler_temp.on_closed(self);
+                    drop(screen_handler_temp);
+                    self.close_unopened_screen(&screen_handler);
                     return None;
                 };
                 (screen_handler_temp.sync_id(), window_type)
@@ -10666,10 +10718,7 @@ impl Player {
                     );
                 event = server.plugin_manager.fire_blocking(&server, event);
                 if event.cancelled {
-                    screen_handler
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .on_closed(self);
+                    self.close_unopened_screen(&screen_handler);
                     return None;
                 }
             }
@@ -10689,6 +10738,16 @@ impl Player {
 
             let owner = self.install_screen_handler(&previous, screen_handler, block_pos, None)?;
             self.enqueue_screen_lifecycle_packet(&owner, &java_packet, &bedrock_packet);
+            let viewer = self
+                .lock_screen_action(&owner)?
+                .1
+                .as_any_mut()
+                .downcast_mut::<GenericContainerScreenHandler>()
+                .and_then(GenericContainerScreenHandler::register_viewer);
+            if let Some(inventory) = viewer {
+                screen_handler_factory.on_opened();
+                crate::block::viewer::change_viewers(self, inventory.as_ref(), true);
+            }
             self.publish_initial_screen_state(&owner);
             self.lock_screen_owner(&owner).is_some().then_some(sync_id)
         } else {
@@ -12433,7 +12492,9 @@ impl EntityBase for Player {
     }
 
     fn get_experience_reward(&self, _killer: Option<&dyn EntityBase>) -> u32 {
-        // vanilla: min(level * 7, 100)
+        if self.is_spectator() || self.world().level_info.load().game_rules.keep_inventory {
+            return 0;
+        }
         let level = self.experience_level.load(Ordering::Relaxed);
         level.saturating_mul(7).clamp(0, 100) as u32
     }
@@ -13314,8 +13375,12 @@ impl InventoryPlayer for Player {
         self
     }
 
-    fn drop_item(&self, item: ItemStack, _retain_ownership: bool) {
-        self.drop_item(item);
+    fn drop_item(&self, item: ItemStack, retain_ownership: bool) {
+        if retain_ownership {
+            self.throw_item(item);
+        } else {
+            self.drop_item(item);
+        }
     }
 
     fn has_infinite_materials(&self) -> bool {
@@ -13432,7 +13497,7 @@ impl InventoryPlayer for Player {
         stack: &ItemStack,
     ) {
         self.living_entity
-            .send_equipment_changes(&[(slot.clone(), stack.clone())]);
+            .sync_equipment_mutation(slot, stack.clone());
         if !previous.are_items_and_components_equal(stack) {
             self.play_equipment_transition(slot, stack, true);
         }
@@ -13686,6 +13751,66 @@ mod tests {
     };
     use tokio::sync::Notify;
     use uuid::Uuid;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn screen_handler_spills_cursor_after_unlocking() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::{
+            entity::ai::test_support, plugin::api::events::entity::entity_spawn::EntitySpawnEvent,
+        };
+        use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+        use pumpkin_inventory::screen_handler::ScreenHandler;
+
+        struct CheckLocks(std::sync::Weak<Player>, AtomicBool);
+        impl EventRwHandler<EntitySpawnEvent> for CheckLocks {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut EntitySpawnEvent,
+            ) -> BoxFuture<'a, ()> {
+                if let Some(player) = self.0.upgrade() {
+                    let handler = player.player_screen_handler.try_lock().unwrap();
+                    assert!(
+                        handler
+                            .get_behaviour()
+                            .cursor_stack
+                            .try_lock()
+                            .unwrap()
+                            .is_empty()
+                    );
+                    assert!(!self.1.swap(true, Ordering::Relaxed));
+                }
+                event.cancelled = true;
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Cursor")?;
+        player
+            .inventory()
+            .main_inventory
+            .write()
+            .unwrap()
+            .fill(ItemStack::new(64, &Item::STONE));
+        *player
+            .player_screen_handler
+            .lock()
+            .unwrap()
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap() = ItemStack::new(1, &Item::EMERALD);
+        let listener = Arc::new(CheckLocks(Arc::downgrade(&player), AtomicBool::new(false)));
+        server
+            .plugin_manager
+            .register_blocking(listener.clone(), EventPriority::Normal, None);
+        player.on_handled_screen_closed();
+        assert!(listener.1.load(Ordering::Relaxed));
+        player.on_handled_screen_closed();
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn teleport_on_bed_leave_finishes_the_wake_once() -> Result<(), Box<dyn std::error::Error>>

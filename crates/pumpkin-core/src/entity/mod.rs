@@ -5028,11 +5028,9 @@ impl Entity {
 
     /// Vanilla `gameEvent(event)`: at the entity, with itself as the source.
     pub(crate) fn emit_own_game_event(&self, caller: &dyn EntityBase, event: GameEvent) {
-        self.world.load().emit_game_event_with_context(
-            event.name(),
-            self.pos.load(),
-            &crate::world::game_event::GameEventContext::new(Some(caller), None),
-        );
+        self.world
+            .load()
+            .game_event(Some(caller), event, self.pos.load());
     }
 
     pub fn push_out_of_blocks(&self, center_pos: Vector3<f64>) {

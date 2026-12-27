@@ -72,7 +72,7 @@ impl ItemBehaviour for GoatHornItem {
             volume,
             1.0,
         );
-        world.emit_game_event(GameEvent::InstrumentPlay.name(), pos);
+        world.game_event(Some(player), GameEvent::InstrumentPlay, pos);
         if duration > 0 {
             player.start_cooldown(cooldown_group, duration);
         }

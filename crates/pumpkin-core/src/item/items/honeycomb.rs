@@ -11,7 +11,6 @@ use pumpkin_data::block_properties::{
     ChestLikeProperties, ChestType, DoubleBlockHalf, OakDoorLikeProperties,
 };
 use pumpkin_data::block_transformer::get_waxed;
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
@@ -71,6 +70,7 @@ pub(crate) fn try_wax_block(
     let current_state_id = world.get_block_state_id(&location);
     let new_state_id = new_block.with_properties_of(block, current_state_id);
 
+    let mut other_chest = None;
     if block.has_tag(&tag::Block::MINECRAFT_DOORS) {
         let door_props = OakDoorLikeProperties::from_state_id(current_state_id);
         let other_half_pos = match door_props.half {
@@ -111,17 +111,28 @@ pub(crate) fn try_wax_block(
                     neighbor_new_state,
                     BlockFlags::NOTIFY_LISTENERS,
                 );
-                world.emit_game_event(GameEvent::BlockChange.name(), neighbor_pos.to_f64());
-                world.sync_world_event_from(source, WorldEvent::ParticlesWaxOn, neighbor_pos, 0);
-                play_wax_on_sound(world, source, location);
+                other_chest = Some(neighbor_pos);
             }
         }
     }
 
     world.set_block_state(&location, new_state_id, BlockFlags::NOTIFY_ALL);
-    world.emit_game_event(GameEvent::BlockChange.name(), location.to_f64());
+    world.block_change_event(
+        source.map(|p| p as &dyn crate::entity::EntityBase),
+        &location,
+        new_state_id.to_state(),
+    );
     world.sync_world_event_from(source, WorldEvent::ParticlesWaxOn, location, 0);
     play_wax_on_sound(world, source, location);
+    if let Some(neighbor_pos) = other_chest {
+        world.block_change_event(
+            source.map(|p| p as &dyn crate::entity::EntityBase),
+            &neighbor_pos,
+            world.get_block_state(&neighbor_pos),
+        );
+        world.sync_world_event_from(source, WorldEvent::ParticlesWaxOn, neighbor_pos, 0);
+        play_wax_on_sound(world, source, location);
+    }
     true
 }
 

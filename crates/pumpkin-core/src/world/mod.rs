@@ -5972,6 +5972,13 @@ impl World {
             vehicle
                 .get_entity()
                 .remove_passenger_on_disconnect(base_entity.entity_id);
+            if reason.should_destroy() {
+                self.game_event(
+                    Some(entity),
+                    pumpkin_data::game_event::GameEvent::EntityDismount,
+                    vehicle.get_entity().pos.load(),
+                );
+            }
         }
         let passengers = base_entity
             .passengers

@@ -883,11 +883,6 @@ impl AbstractBoat {
         let opened = container::open(&self.vehicle.entity, player, inventory, title, false);
         if opened {
             let world = self.vehicle.entity.world.load();
-            world.emit_game_event_with_context(
-                GameEvent::ContainerOpen.name(),
-                self.vehicle.entity.pos.load(),
-                &GameEventContext::new(Some(player.as_ref()), None),
-            );
             crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&world, player, true);
         }
         opened

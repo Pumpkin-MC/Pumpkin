@@ -200,7 +200,7 @@ impl SimulatedPlayer {
         if !interacted {
             server
                 .item_registry
-                .use_on_entity(&mut stack, &self.player, target);
+                .use_on_entity(&mut stack, &self.player, &target);
         }
         inventory.set_stack_in_hand(hand, stack);
         Ok(())

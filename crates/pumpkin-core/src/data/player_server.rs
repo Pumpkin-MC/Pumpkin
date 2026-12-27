@@ -1442,11 +1442,12 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn handle_player_leave(&self, player: &Arc<Player>) -> Result<(), PlayerDataError> {
-        player
+        let items = player
             .player_screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .on_closed(player.as_ref());
+        player.return_screen_items(items);
         player.on_handled_screen_closed();
 
         if !self.storage.is_save_enabled() || !player.client.can_save_player_data() {

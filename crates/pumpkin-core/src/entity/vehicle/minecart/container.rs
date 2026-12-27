@@ -602,7 +602,7 @@ pub fn open(
         }
     }
 
-    player
+    let opened = player
         .open_handled_screen(
             &MinecartScreenFactory {
                 vehicle,
@@ -612,7 +612,18 @@ pub fn open(
             },
             None,
         )
-        .is_some()
+        .is_some();
+    if opened && !hopper {
+        player
+            .open_container_vehicle
+            .store(entity.world.load().get_entity_by_id(entity.entity_id));
+        entity.world.load().game_event(
+            Some(player.as_ref()),
+            pumpkin_data::game_event::GameEvent::ContainerOpen,
+            entity.pos.load(),
+        );
+    }
+    opened
 }
 
 /// Vanilla `AbstractMinecartContainer.applyNaturalSlowdown`: fuller carts roll further.
