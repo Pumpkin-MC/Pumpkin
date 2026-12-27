@@ -489,6 +489,8 @@ impl Level {
                 .as_mut(),
         );
 
+        #[cfg(any(test, feature = "test-fixtures"))]
+        crate::test_support::track_setup_level(&level_ref);
         level_ref
     }
 

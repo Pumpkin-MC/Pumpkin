@@ -2,6 +2,7 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, resume_unwind};
@@ -17,6 +18,16 @@ use pumpkin_data::dimension::Dimension;
 use tempfile::TempDir;
 use tokio::runtime::Builder;
 use tokio::sync::oneshot;
+
+// A constructor can fail before publishing its worlds. Only levels opened directly
+// by the setup future belong here. Spawned tasks do not inherit this scope.
+tokio::task_local! {
+    static SETUP_LEVELS: RefCell<Vec<Arc<Level>>>;
+}
+
+pub(crate) fn track_setup_level(level: &Arc<Level>) {
+    let _ = SETUP_LEVELS.try_with(|levels| levels.borrow_mut().push(level.clone()));
+}
 
 type Panic = Box<dyn Any + Send>;
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(30);
@@ -106,6 +117,12 @@ impl FixtureWorker {
         if let Some(message) = &problem {
             tracing::error!("{message}");
         }
+        if let Some(error) = setup_error {
+            if failure.is_some() {
+                tracing::error!("Cleanup panicked after fixture setup failed: {error}");
+            }
+            return;
+        }
         if !thread::panicking() {
             if let Some(payload) = failure {
                 resume_unwind(payload);
@@ -138,16 +155,32 @@ impl<T: Send + Sync + 'static> Fixture<T> {
                     let result = runtime.block_on(
                         AssertUnwindSafe(async {
                             let ready = publish;
-                            let resource = match create(&root).await {
-                                Ok(resource) => resource,
-                                Err(error) => {
+                            let (created, partial) = SETUP_LEVELS
+                                .scope(RefCell::default(), async {
+                                    let result = AssertUnwindSafe(async { create(&root).await })
+                                        .catch_unwind()
+                                        .await;
+                                    (result, SETUP_LEVELS.with(RefCell::take))
+                                })
+                                .await;
+                            let (resource, levels) = match created {
+                                Ok(Ok(resource)) => {
+                                    drop(partial);
+                                    let _ = ready.send(Ok(resource.clone()));
+                                    let _ = stopped.await;
+                                    let levels = close(&resource, &Cleanup(&events)).await;
+                                    (Some(resource), levels)
+                                }
+                                Ok(Err(error)) => {
                                     let _ = ready.send(Err(error));
-                                    return None;
+                                    (None, partial)
+                                }
+                                Err(payload) => {
+                                    report(&events, Err(payload));
+                                    drop(ready);
+                                    (None, partial)
                                 }
                             };
-                            let _ = ready.send(Ok(resource.clone()));
-                            let _ = stopped.await;
-                            let levels = close(&resource, &Cleanup(&events)).await;
                             let mut shutdown = close_levels(levels, &events).await;
                             let expired =
                                 tokio::time::timeout(GENERATION_GRACE, shutdown.drain(&events))

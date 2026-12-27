@@ -724,6 +724,21 @@ mod tests {
         Ok(())
     }
 
+    async fn save_and_unload_pyramid_chunk(
+        world: &World,
+        pos: pumpkin_world::chunk_system::ChunkPos,
+    ) {
+        use pumpkin_world::chunk::io::{Dirtiable, FileIO};
+
+        let (_, chunk) = world.level.loaded_chunks.remove(&pos).unwrap();
+        chunk.light_populated.store(true, Ordering::Relaxed);
+        chunk.mark_dirty(true);
+        world.level.write_chunks(vec![(pos, chunk)]).await;
+        world.level.chunk_saver.flush_all().await;
+        assert!(world.level.is_chunk_generated(pos).await);
+        assert!(!world.level.is_chunk_loaded(&pos));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn beacon_activation_and_effects_have_distinct_ranges()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -789,8 +804,8 @@ mod tests {
 
         let speed = Some(i32::from(StatusEffect::SPEED.id));
         assert!(beacon.select_effects(player.as_ref(), speed, speed));
-        // The fourth layer extends into the neighbouring chunk.
-        world.level.loaded_chunks.remove(&east);
+        // The fourth layer extends east. Let the beacon reload it without generating terrain.
+        save_and_unload_pyramid_chunk(&world, east).await;
         tick(240);
         assert_eq!(
             player.get_effect(&StatusEffect::SPEED).map(|e| e.amplifier),

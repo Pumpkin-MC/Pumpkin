@@ -112,19 +112,18 @@ impl TestServer {
     }
 
     async fn close(server: &Arc<Server>, cleanup: &Cleanup<'_>) -> Vec<Arc<Level>> {
-        let levels = server
-            .worlds
-            .load()
-            .iter()
-            .map(|world| world.level.clone())
-            .collect();
         cleanup.run(|| server.plugin_manager.release_test_plugins());
         cleanup.run(|| server.stop());
         // A failed plugin test can leave a hook waiting for a notification forever.
         let drained =
             tokio::time::timeout(std::time::Duration::from_secs(5), server.await_tasks()).await;
         cleanup.run(|| drained.expect("server tasks did not stop before level shutdown"));
-        levels
+        server
+            .worlds
+            .load()
+            .iter()
+            .map(|world| world.level.clone())
+            .collect()
     }
 }
 
@@ -133,14 +132,75 @@ async fn server_drains_tasks_before_closing_levels() {
     let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let stopped = server.stop_token.clone();
+    let creating = server.clone();
     let task = server.spawn_task(async move {
         stopped.cancelled().await;
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         assert!(!world.level.cancel_token.is_cancelled());
         assert!(world.level.level_folder.root_folder.exists());
+        let late = creating
+            .try_create_world_with_seed("late".into(), Dimension::OVERWORLD, None)
+            .unwrap();
+        assert_ne!(
+            late.level.level_folder.root_folder,
+            world.level.level_folder.root_folder
+        );
+        assert!(late.level.world_portal.load().is_some());
+        late
     });
     drop(server);
-    task.await.unwrap();
+    let late = task.await.unwrap();
+    assert!(late.level.cancel_token.is_cancelled());
+    assert!(late.level.world_portal.load().is_none());
+}
+
+#[tokio::test]
+async fn failed_setup_closes_prepared_levels_before_removing_the_directory() {
+    use futures::FutureExt;
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let result = TestServer::start(async move |folder| {
+        let server = test_support::server(folder).await?;
+        let level = server
+            .get_world_from_dimension(&Dimension::OVERWORLD)
+            .level
+            .clone();
+        assert!(level.world_portal.load().is_some());
+        let root = folder.path().to_owned();
+        let cancelled = level.cancel_token.clone();
+        let task = level
+            .spawn_task(async move {
+                cancelled.cancelled().await;
+                root.is_dir()
+            })
+            .unwrap();
+        assert!(send.send((level, task)).is_ok());
+
+        // A file in place of the second dimension prevents opening its region folder.
+        std::fs::write(
+            Level::dimension_folder(folder.path(), &Dimension::THE_NETHER),
+            b"",
+        )
+        .unwrap();
+        Level::from_root_folder(
+            &server.advanced_config.world,
+            folder.path().to_owned(),
+            0,
+            Dimension::THE_NETHER,
+        )?;
+        Ok(server)
+    });
+    assert!(matches!(result, Err(WorldInfoError::IoError(_))));
+    let (level, task) = receive.await.unwrap();
+    assert!(level.cancel_token.is_cancelled());
+    assert!(task.await.unwrap());
+    assert!(
+        level
+            .wait_for_generation_shutdown()
+            .now_or_never()
+            .is_some()
+    );
+    assert!(level.world_portal.load().is_none());
+    assert!(!level.level_folder.root_folder.exists());
 }
 
 #[tokio::test]
