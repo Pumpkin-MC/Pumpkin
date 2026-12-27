@@ -529,6 +529,11 @@ async fn packet_writer_context_reaches_wasm_host_import() -> wasmtime::Result<()
                 .in_active_context(async {
                     assert_eq!(super::current_packet_writer(), Some(42));
                 })
+                .await?;
+            store
+                .spawn_blocking_in_active_context(|| {
+                    assert_eq!(super::current_packet_writer(), Some(42));
+                })
                 .await
         })
     })?;

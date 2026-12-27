@@ -128,6 +128,11 @@ pub async fn scope_packet_writer<T>(writer: u64, operation: impl Future<Output =
     PACKET_WRITER.scope(writer, operation).await
 }
 
+/// Like [`scope_packet_writer`], but for synchronous work on a blocking thread.
+pub fn sync_scope_packet_writer<T>(writer: u64, operation: impl FnOnce() -> T) -> T {
+    PACKET_WRITER.sync_scope(writer, operation)
+}
+
 pub struct OutgoingPacket {
     pub data: Bytes,
     pub target_sub_client: SubClient,
@@ -2125,5 +2130,16 @@ mod tests {
         let bytes = Bytes::from(buf);
         let (packet_id, _) = split_raw_packet(&bytes).expect("split CBiomeDefinitionList");
         assert_eq!(i32::from(packet_id), CBiomeDefinitionList::PACKET_ID);
+    }
+
+    #[test]
+    fn blocking_work_keeps_the_packet_writer() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let writer =
+            sync_scope_packet_writer(42, || runtime.block_on(async { current_packet_writer() }));
+        assert_eq!(writer, Some(42));
+        assert_eq!(current_packet_writer(), None);
     }
 }
