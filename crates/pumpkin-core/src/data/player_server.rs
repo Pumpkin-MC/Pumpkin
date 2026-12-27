@@ -15,6 +15,35 @@ use std::{
 use tracing::{debug, error};
 use uuid::Uuid;
 
+struct VehicleCheckpoint {
+    previous: Option<Arc<NbtCompound>>,
+    cargo: Vec<(crate::entity::PassengerTree, NbtCompound)>,
+    inventories: Option<NbtCompound>,
+}
+
+impl VehicleCheckpoint {
+    // A transfer can restore the same player stack while changing cargo.
+    // Keep both sets of guards until the staged player file becomes visible.
+    fn publish(
+        &self,
+        player: &Player,
+        commit: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let Some(saved) = &self.inventories else {
+            return commit();
+        };
+        crate::entity::PassengerTree::with_checkpoint(&self.cargo, || {
+            player.with_saved_inventories(saved, commit)
+        })
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "Inventory changed during vehicle checkpoint",
+            )
+        })?
+    }
+}
+
 struct TreeTransfer<'a>(&'a std::sync::atomic::AtomicUsize);
 impl<'a> TreeTransfer<'a> {
     fn new(player: &'a Player) -> Self {
@@ -1913,7 +1942,7 @@ impl ServerPlayerData {
         state: &VehicleWrites,
         extra: &[Uuid],
         online_snapshot: Option<&NbtCompound>,
-    ) -> Result<Option<Arc<NbtCompound>>, PlayerDataError> {
+    ) -> Result<VehicleCheckpoint, PlayerDataError> {
         let previous = player.persisted_tree.load_full();
         let next_ids = ids_of(next);
         let mut ids = state.obligations(player.gameprofile.id, previous.as_deref());
@@ -1953,31 +1982,26 @@ impl ServerPlayerData {
                 },
             )
         };
-        if (verified.is_some()
-            || next.is_some()
-            || state.stale.contains_key(&player.gameprofile.id))
-            && let Some(nbt) = online_snapshot
-        {
-            // Compare all inventories at the same instant. An item can
-            // leave the player and come back while the world write runs.
-            let inventories_match = || {
-                crate::entity::PassengerTree::matches_checkpoint(
-                    verified.as_deref().unwrap_or_default(),
-                    || player.matches_saved_inventories(nbt),
-                )
-            };
-            let consistent = next.map_or_else(inventories_match, |saved| {
-                player.with_saved_vehicle(saved, |_| inventories_match()) == Some(true)
+        let inventories = online_snapshot
+            .filter(|_| {
+                verified.is_some()
+                    || next.is_some()
+                    || state.stale.contains_key(&player.gameprofile.id)
+            })
+            .map(|nbt| {
+                let mut saved = NbtCompound::new();
+                for key in ["Inventory", "EnderItems"] {
+                    if let Some(value) = nbt.get(key) {
+                        saved.put(key, value.clone());
+                    }
+                }
+                saved
             });
-            if !consistent {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::WouldBlock,
-                    "Inventory changed during vehicle checkpoint",
-                )
-                .into());
-            }
-        }
-        Ok(previous)
+        Ok(VehicleCheckpoint {
+            previous,
+            cargo: verified.unwrap_or_default(),
+            inventories,
+        })
     }
 
     fn write_snapshot(
@@ -2073,7 +2097,7 @@ impl ServerPlayerData {
         // A failed or superseded publication must leave all captured nodes
         // available to the next writer, including a player-only fallback.
         let checkpoint = state.begin_checkpoint(player.gameprofile.id)?;
-        let previous = Self::checkpoint_previous(
+        let checked = Self::checkpoint_previous(
             player,
             tree.as_deref(),
             state,
@@ -2084,8 +2108,11 @@ impl ServerPlayerData {
             .as_ref()
             .map(|tree| (ids_of(Some(tree)), Self::without_vehicle(&mut nbt)));
         #[cfg(test)]
-        if let Some(hook) = state.before_publish.lock().unwrap().take() {
-            hook();
+        {
+            let hook = state.before_publish.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
         }
         let world = player.world();
         let writer = Self::prepare_publication(&world, &mut nbt)?;
@@ -2095,8 +2122,9 @@ impl ServerPlayerData {
             if !leaving && player.is_disconnecting() {
                 return Ok(());
             }
+            let previous = &checked.previous;
             let current = player.persisted_tree.load_full();
-            if !matches!((&previous, &current), (None, None))
+            if !matches!((previous, &current), (None, None))
                 && !previous
                     .as_ref()
                     .zip(current.as_ref())
@@ -2107,7 +2135,8 @@ impl ServerPlayerData {
                 ));
             }
             let ids = ids_of(tree.as_deref());
-            let mut commit = || state.publish_vehicle(player, &ids, publish);
+            let mut commit =
+                || checked.publish(player, || state.publish_vehicle(player, &ids, publish));
             if !leaving && let Some(saved) = tree.as_deref() {
                 player
                     .with_saved_vehicle(saved, |tree| {
@@ -5941,8 +5970,76 @@ mod test {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dismount_publication_guards_both_sides_of_late_transfers() -> TestResult {
+        for (in_hand, replenish) in [(true, false), (false, false), (true, true)] {
+            let folder = tempdir()?;
+            let (server, world) = vehicle_world(&folder).await?;
+            activate_origin_chunk(&world);
+            let disk = &server.player_data_storage;
+            let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+            let id = owner.gameprofile.id;
+            let boat = loaded_chest_boat(&world);
+            assert!(world.spawn_entity(boat.clone()));
+            assert!(
+                boat.get_entity()
+                    .add_passenger_forced(boat.clone(), owner.clone())
+            );
+            place_diamond(&owner, boat.as_ref(), in_hand);
+            disk.extract_data_and_save_player(&owner)?;
+            assert!(boat.get_entity().remove_passenger(owner.entity_id()));
+            let rider = owner.clone();
+            let hull = boat.clone();
+            *disk.vehicles.before_publish.lock().unwrap() = Some(Box::new(move || {
+                place_diamond(&rider, hull.as_ref(), !in_hand);
+                if replenish {
+                    rider
+                        .inventory()
+                        .set_held_item(pumpkin_data::item_stack::ItemStack::new(
+                            1,
+                            &pumpkin_data::item::Item::DIAMOND,
+                        ));
+                }
+            }));
+            assert!(
+                matches!(disk.extract_data_and_save_player(&owner), Err(PlayerDataError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock)
+            );
+            assert!(disk.load_data(&id)?.unwrap().get("RootVehicle").is_some());
+            let rider = owner.clone();
+            *disk.vehicles.during_publish.lock().unwrap() = Some(Box::new(move || {
+                assert!(rider.inventory().main_inventory.try_write().is_err());
+            }));
+            disk.extract_data_and_save_player(&owner)?;
+            assert!(disk.vehicles.during_publish.lock().unwrap().is_none());
+            let primary = disk.load_data(&id)?.unwrap();
+            assert!(primary.get("RootVehicle").is_none());
+            assert_eq!(
+                primary.get_list("Inventory").unwrap().len(),
+                usize::from(!in_hand || replenish)
+            );
+            let (_reader, reopened) = vehicle_world(&folder).await?;
+            let chunk = reopened
+                .level
+                .get_entity_chunk(boat.get_entity().chunk_pos.load())
+                .await;
+            reopened
+                .activate_entity_chunk(&chunk)
+                .ok_or("already active")?;
+            let cargo = reopened
+                .get_entity_by_uuid(boat.get_entity().entity_uuid)
+                .ok_or("missing boat")?
+                .get_container_inventory()
+                .unwrap()
+                .get_stack(0);
+            assert_eq!(cargo.item_count, u8::from(in_hand));
+            reopened.level.shutdown().await;
+            world.level.shutdown().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn oversized_fallback_rechecks_inventory_after_encoding() -> TestResult {
-        for deposit in [false, true] {
+        for (deposit, late) in [(false, false), (true, false), (true, true)] {
             let folder = tempdir()?;
             let (server, world) = vehicle_world(&folder).await?;
             activate_origin_chunk(&world);
@@ -5959,13 +6056,25 @@ mod test {
             NBTStorage::write_nbt(owner.as_ref(), &mut data);
             oversize_vehicle(&mut data);
             let rider = owner.clone();
+            let transfer = move || place_diamond(&rider, boat.as_ref(), !deposit);
+            let target = server.clone();
             *disk.vehicles.before_publish.lock().unwrap() = Some(Box::new(move || {
-                place_diamond(&rider, boat.as_ref(), !deposit);
+                if late {
+                    *target
+                        .player_data_storage
+                        .vehicles
+                        .before_publish
+                        .lock()
+                        .unwrap() = Some(Box::new(transfer));
+                } else {
+                    transfer();
+                }
             }));
             let save = disk.storage.begin_save(owner.gameprofile.id).unwrap();
             assert!(
                 matches!(ServerPlayerData::write_snapshot(&owner,save,data,&disk.vehicles,false), Err(PlayerDataError::Io(error)) if error.kind()==std::io::ErrorKind::WouldBlock)
             );
+            assert!(disk.vehicles.before_publish.lock().unwrap().is_none());
             assert!(disk.load_data(&owner.gameprofile.id)?.is_none());
             world.level.shutdown().await;
         }

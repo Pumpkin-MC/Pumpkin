@@ -2743,38 +2743,27 @@ async fn watching_during_entity_unload_restores_mobs_once() -> Result<(), Box<dy
     world.spawn_entity_non_save(cow.clone());
 
     let save = world.dimension_data_save_lock.lock().await;
-    assert!(futures::poll!(std::pin::pin!(world.remove_entities_in_chunks([pos]))).is_pending());
+    let mut unload = std::pin::pin!(world.remove_entities_in_chunks([pos]));
+    assert!(futures::poll!(&mut unload).is_pending());
     assert!(world.get_entity_by_uuid(uuid).is_some());
-    // Start watching after detach, independent of how fast the first disk read completes.
-    let selected = std::iter::once(pos).collect();
-    world.begin_cargo_capture();
-    let (mut snapshots, busy) = world.capture_entity_chunks(
-        &world.entities.load_full(),
-        &selected,
-        Some(&selected),
-        true,
-    );
-    assert!(busy.is_empty());
-    let detached = world.detach_saved_entities(&mut snapshots);
-    assert_eq!(detached.len(), 1);
-    // Unload has already released the registration, even though its
-    // removal reason is not visible until the chunk write completes.
-    assert!(!cow.get_entity().is_removed());
-    assert!(!world.claim_vehicle_removal(std::slice::from_ref(&cow)));
-    assert!(!cow.get_entity().is_removed());
-    world.level.mark_chunks_as_newly_watched(&[pos]);
-    world.level.spawn_entity_generation(pos);
+    let watching = world.clone();
+    let detached = cow.clone();
+    *world.after_entity_detach.lock().unwrap() = Some(Box::new(move || {
+        assert!(watching.get_entity_by_uuid(uuid).is_none());
+        assert!(!detached.get_entity().is_removed());
+        assert!(!watching.claim_vehicle_removal(std::slice::from_ref(&detached)));
+        assert!(!detached.get_entity().is_removed());
+        watching.level.mark_chunks_as_newly_watched(&[pos]);
+        let chunk = watching.level.get_entity_chunk_sync(&pos).unwrap();
+        watching.activate_entity_chunk(&chunk);
+    }));
+    drop(save);
+    unload.await;
+    assert!(world.after_entity_detach.lock().unwrap().is_none());
     let chunk = world
         .level
         .get_entity_chunk_sync(&pos)
         .ok_or("missing chunk")?;
-    world.activate_entity_chunk(&chunk);
-    let destinations = world
-        .prepare_entity_destinations(&mut snapshots, &mut rustc_hash::FxHashSet::default())
-        .await;
-    world
-        .finish_entity_unload(save, destinations, &selected, snapshots, detached)
-        .await;
     assert!(
         cow.get_entity().removal_reason.load()
             == Some(crate::entity::RemovalReason::UnloadedToChunk)

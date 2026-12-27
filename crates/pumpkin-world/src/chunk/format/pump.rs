@@ -57,8 +57,9 @@ pub struct PumpFile {
     file_len: u64,
     offsets: Box<[u32]>,
     lengths: Box<[u32]>,
-    // Keep malformed index entries and their potentially recoverable sectors
-    // intact when a neighboring chunk is saved.
+    // Retain damaged sectors. A zero length keeps an out-of-file pointer
+    // invalid even after a neighboring write extends the file.
+    pending_header_rewrite: bool,
     invalid_entries: FxHashMap<usize, (u32, u32)>,
     used_sectors: SectorBitmap,
     staged: FxHashMap<usize, Bytes>,
@@ -76,10 +77,24 @@ impl PumpFile {
                 && self.unsynced
                 && let Some(file) = &self.file
             {
+                if self.pending_header_rewrite {
+                    write_all_at(file, &self.header_bytes(), 0)?;
+                }
                 sync_file(file)?;
+                self.pending_header_rewrite = false;
                 self.unsynced = false;
             }
             return Ok(());
+        }
+
+        if self.pending_header_rewrite {
+            // Persist the markers before any payload write can make the old
+            // pointers readable, even if publishing the final header fails.
+            let header = self.header_bytes();
+            let file = self.file()?;
+            write_all_at(file, &header, 0)?;
+            sync_file(file)?;
+            self.pending_header_rewrite = false;
         }
 
         let mut used_sectors = self.used_sectors.clone();
@@ -107,7 +122,7 @@ impl PumpFile {
             record.extend_from_slice(chunk);
             record.resize(padded_len, 0);
 
-            let offset = free_runs.allocate(count);
+            let offset = free_runs.allocate(count)?;
             used_sectors.set(offset, count, true);
             if offsets[index] != 0 {
                 freed.push((offsets[index], sector_count(lengths[index])));
@@ -140,9 +155,7 @@ impl PumpFile {
 
         let old_offsets = std::mem::replace(&mut self.offsets, offsets);
         let old_lengths = std::mem::replace(&mut self.lengths, lengths);
-        let header = self.header_bytes();
-        let file = self.file()?;
-        if let Err(err) = write_all_at(file, &header, 0) {
+        if let Err(err) = self.publish_header() {
             self.offsets = old_offsets;
             self.lengths = old_lengths;
             return Err(err);
@@ -156,7 +169,6 @@ impl PumpFile {
         }
         self.file_len = self.file_len.max(file_end).max(HEADER_BYTES as u64);
         self.used_sectors = used_sectors;
-        self.unsynced = true;
         if sync && let Some(file) = &self.file {
             sync_file(file)?;
             self.unsynced = false;
@@ -178,6 +190,17 @@ impl PumpFile {
             Ok(()) => self.file_len = used_len,
             Err(err) => warn!("Failed to shrink {}: {err}", self.path.display()),
         }
+    }
+
+    fn publish_header(&mut self) -> std::io::Result<()> {
+        let header = self.header_bytes();
+        let file = self.file()?;
+        let result = write_all_at(file, &header, 0);
+        // A failed write may have published a prefix. The caller rolls back
+        // the tables, so the next sync must rewrite them even without payloads.
+        self.unsynced = true;
+        self.pending_header_rewrite |= result.is_err();
+        result
     }
 
     fn header_bytes(&self) -> Vec<u8> {
@@ -240,6 +263,7 @@ impl RegionFile for PumpFile {
             file_len: 0,
             offsets: vec![0; CHUNK_COUNT].into_boxed_slice(),
             lengths: vec![0; CHUNK_COUNT].into_boxed_slice(),
+            pending_header_rewrite: false,
             invalid_entries: FxHashMap::default(),
             used_sectors: SectorBitmap::default(),
             staged: FxHashMap::default(),
@@ -276,17 +300,27 @@ impl RegionFile for PumpFile {
             }
             let count = sector_count(len);
             let end_byte = u64::from(offset) * SECTOR_BYTES as u64 + u64::from(len);
-            if offset < HEADER_SECTORS || len == 0 || end_byte > file_len {
+            if offset < HEADER_SECTORS
+                || len == 0
+                || end_byte > file_len
+                || offset.checked_add(count).is_none()
+            {
                 warn!(
                     "Pump region {} has an invalid entry at index {index}: offset {offset}, len {len}",
                     path.display()
                 );
-                this.invalid_entries.insert(index, (offset, len));
+                let marker_len = if offset >= HEADER_SECTORS && len != 0 {
+                    this.pending_header_rewrite = true;
+                    0
+                } else {
+                    len
+                };
+                this.invalid_entries.insert(index, (offset, marker_len));
                 continue;
             }
             this.offsets[index] = offset;
             this.lengths[index] = len;
-            this.used_sectors.set(offset, count, true);
+            this.used_sectors.claim_record(offset, count);
         }
 
         if !this.invalid_entries.is_empty() {
@@ -305,40 +339,35 @@ impl RegionFile for PumpFile {
 
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool> {
         if let Some(entry) = self.invalid_entries.remove(&index) {
-            let header = self.header_bytes();
-            if let Err(error) = self.file().and_then(|file| write_all_at(file, &header, 0)) {
+            if let Err(error) = self.publish_header() {
                 self.invalid_entries.insert(index, entry);
                 return Err(error);
             }
             self.staged.remove(&index);
-            self.unsynced = true;
             return Ok(true);
         }
-        let was_staged = self.staged.remove(&index).is_some();
         let offset = self.offsets[index];
         let len = self.lengths[index];
         if offset == 0 || len == 0 {
-            return Ok(was_staged);
+            return Ok(self.staged.remove(&index).is_some());
         }
 
         self.offsets[index] = 0;
         self.lengths[index] = 0;
 
         if self.file.is_some() {
-            let header = self.header_bytes();
-            let file = self.file()?;
-            if let Err(err) = write_all_at(file, &header, 0) {
+            if let Err(err) = self.publish_header() {
                 self.offsets[index] = offset;
                 self.lengths[index] = len;
                 return Err(err);
             }
             self.used_sectors.set(offset, sector_count(len), false);
             self.truncate_unused_tail();
-            self.unsynced = true;
         } else {
             self.used_sectors.set(offset, sector_count(len), false);
         }
 
+        self.staged.remove(&index);
         Ok(true)
     }
 
@@ -362,7 +391,7 @@ impl RegionFile for PumpFile {
     }
 
     fn read_entity_chunk(&self, index: usize) -> Result<Option<Self::Raw>, ChunkReadingError> {
-        if self.invalid_entries.contains_key(&index) {
+        if self.invalid_entries.contains_key(&index) && !self.staged.contains_key(&index) {
             return Err(ChunkReadingError::RegionIsInvalid);
         }
         self.read_chunk(index)
@@ -397,15 +426,15 @@ impl RegionFile for PumpFile {
     }
 
     fn encode_chunk(nbt: Bytes, _config: &()) -> Result<Bytes, ChunkWritingError> {
-        let uncompressed_len = u32::try_from(nbt.len()).map_err(|_| {
-            ChunkWritingError::IoError(std::io::Error::new(
+        if nbt.len() > MAX_DECOMPRESSED_CHUNK_BYTES {
+            return Err(ChunkWritingError::IoError(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "chunk payload too large",
-            ))
-        })?;
+                "pump chunk exceeds decompressed size limit",
+            )));
+        }
         let checksum = xxh64(&nbt, 0);
         let mut out = Vec::with_capacity(CHUNK_FRAME_HEADER_BYTES);
-        out.put_u32(uncompressed_len);
+        out.put_u32(nbt.len() as u32);
         out.put_u64(checksum);
         zstd::compress_append(&nbt, &mut out)
             .map_err(|e| ChunkWritingError::IoError(std::io::Error::other(e)))?;
@@ -602,6 +631,163 @@ mod tests {
     }
 
     #[test]
+    fn oversized_replacement_preserves_readable_chunk() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.pump");
+        let open = || PumpFile::open(&path, Vector2::new(0, 0)).unwrap();
+        let mut region = open();
+        let mut replace = |bytes| {
+            let encoded = PumpFile::encode_chunk(bytes, &())?;
+            region.stage_chunk(0, encoded);
+            region.flush(true).map_err(ChunkWritingError::IoError)
+        };
+        let payload = Bytes::from(vec![7; MAX_DECOMPRESSED_CHUNK_BYTES + 1]);
+        let limit = payload.slice(..MAX_DECOMPRESSED_CHUNK_BYTES);
+        replace(limit.clone()).unwrap();
+        assert!(
+            matches!(replace(payload), Err(ChunkWritingError::IoError(error)) if error.kind() == std::io::ErrorKind::InvalidInput)
+        );
+        assert!(!region.has_staged());
+        drop(region);
+        let raw = open().read_entity_chunk(0).unwrap().unwrap();
+        assert_eq!(PumpFile::decode_chunk(raw).unwrap(), limit);
+    }
+
+    #[test]
+    fn sync_restores_partial_delete_header_without_staged_chunks() {
+        for invalid in [true, false] {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("r.0.0.pump");
+            let open = || PumpFile::open(&path, Vector2::new(0, 0)).unwrap();
+            let encode = |value| PumpFile::encode_chunk(Bytes::from(vec![value]), &()).unwrap();
+            let mut region = open();
+            region.stage_chunk(0, encode(1));
+            region.flush(true).unwrap();
+            drop(region);
+            let mut original = std::fs::read(&path).unwrap();
+            let start = SECTOR_BYTES;
+            if invalid {
+                original[start..start + 4].copy_from_slice(&1u32.to_be_bytes());
+                std::fs::write(&path, &original).unwrap();
+            }
+            let mut region = open();
+            // Model a prefix reaching disk before the rest of the header write fails.
+            let writable = region
+                .file
+                .replace(std::fs::File::open(&path).unwrap())
+                .unwrap();
+            super::write_all_at(&writable, &[0; 8], start as u64).unwrap();
+            assert!(region.delete_chunk(0).is_err());
+            let check = |file: &PumpFile| {
+                let result = file.read_entity_chunk(0);
+                if invalid {
+                    assert!(result.is_err());
+                } else {
+                    let raw = result.unwrap().unwrap();
+                    assert_eq!(PumpFile::decode_chunk(raw).unwrap().as_ref(), &[1]);
+                }
+            };
+            check(&region);
+            region.file = Some(writable);
+            region.flush(true).unwrap();
+            drop(region);
+            check(&open());
+        }
+    }
+
+    #[test]
+    fn failed_delete_keeps_the_staged_replacement() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.pump");
+        let open = || PumpFile::open(&path, Vector2::new(0, 0)).unwrap();
+        let encode = |value| PumpFile::encode_chunk(Bytes::from(vec![value]), &()).unwrap();
+        let mut region = open();
+        region.stage_chunk(0, encode(1));
+        region.flush(true).unwrap();
+        region.stage_chunk(0, encode(2));
+        let writable = region.file.replace(std::fs::File::open(&path).unwrap());
+        assert!(region.flush(true).is_err());
+        assert!(region.delete_chunk(0).is_err());
+        let check = |file: &PumpFile| {
+            let raw = file.read_entity_chunk(0).unwrap().unwrap();
+            assert_eq!(PumpFile::decode_chunk(raw).unwrap().as_ref(), &[2]);
+        };
+        check(&region);
+        region.file = writable;
+        region.flush(true).unwrap();
+        drop(region);
+        check(&open());
+    }
+
+    #[test]
+    fn overlapping_entries_keep_the_surviving_record() {
+        for delete in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("r.0.0.pump");
+            let open = || PumpFile::open(&path, Vector2::new(0, 0)).unwrap();
+            let encode = |value| PumpFile::encode_chunk(Bytes::from(vec![value]), &()).unwrap();
+            let mut initial = open();
+            initial.stage_chunk(0, encode(1));
+            initial.flush(true).unwrap();
+            drop(initial);
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes.copy_within(SECTOR_BYTES..SECTOR_BYTES + 8, SECTOR_BYTES + 8);
+            std::fs::write(&path, bytes).unwrap();
+            let mut region = open();
+            assert!(region.read_entity_chunk(1).unwrap().is_some());
+            if delete {
+                assert!(region.delete_chunk(1).unwrap());
+            } else {
+                region.stage_chunk(1, encode(2));
+                region.flush(true).unwrap();
+            }
+            region.stage_chunk(2, encode(3));
+            region.flush(true).unwrap();
+            drop(region);
+            let reopened = open();
+            let raw = reopened.read_entity_chunk(0).unwrap().unwrap();
+            assert_eq!(PumpFile::decode_chunk(raw).unwrap().as_ref(), &[1]);
+            assert_eq!(reopened.read_entity_chunk(1).unwrap().is_none(), delete);
+        }
+    }
+
+    #[test]
+    fn growth_never_revives_a_malformed_sibling() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.pump");
+        let open = || PumpFile::open(&path, Vector2::new(0, 0)).unwrap();
+        let payload = Bytes::from_static(&[1, 2, 3]);
+        let encoded = PumpFile::encode_chunk(payload.clone(), &()).unwrap();
+        let mut header = vec![0; HEADER_BYTES];
+        header[..SIGNATURE.len()].copy_from_slice(&SIGNATURE);
+        header[SECTOR_BYTES..SECTOR_BYTES + 4].copy_from_slice(&HEADER_SECTORS.to_be_bytes());
+        header[SECTOR_BYTES + 4..SECTOR_BYTES + 8]
+            .copy_from_slice(&(encoded.len() as u32).to_be_bytes());
+        std::fs::write(&path, header).unwrap();
+        let mut region = open();
+        assert!(region.read_entity_chunk(0).is_err());
+        region.stage_chunk(1, encoded.clone());
+        region.stage_chunk(2, encoded);
+        region.flush(true).unwrap();
+        drop(region);
+        let mut reopened = open();
+        assert!(reopened.read_entity_chunk(0).is_err());
+        assert!(reopened.delete_chunk(0).unwrap());
+        reopened.stage_chunk(
+            3,
+            PumpFile::encode_chunk(Bytes::from_static(&[4]), &()).unwrap(),
+        );
+        reopened.flush(true).unwrap();
+        drop(reopened);
+        let saved = open();
+        assert!(saved.read_entity_chunk(0).unwrap().is_none());
+        for index in [1, 2] {
+            let raw = saved.read_entity_chunk(index).unwrap().unwrap();
+            assert_eq!(PumpFile::decode_chunk(raw).unwrap(), payload);
+        }
+    }
+
+    #[test]
     fn malformed_entry_retirement() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("r.0.0.pump");
@@ -624,6 +810,9 @@ mod tests {
             0,
             PumpFile::encode_chunk(Bytes::from_static(&[1, 2, 3]), &()).unwrap(),
         );
+        let staged = region.read_entity_chunk(0).unwrap().unwrap();
+        assert_eq!(PumpFile::decode_chunk(staged).unwrap().as_ref(), &[1, 2, 3]);
+        assert!(region.read_entity_chunk(1).is_err());
         region.flush(false).unwrap();
         assert!(region.read_entity_chunk(0).unwrap().is_some());
         assert!(region.delete_chunk(0).unwrap());

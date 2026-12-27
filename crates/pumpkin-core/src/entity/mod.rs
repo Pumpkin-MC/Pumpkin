@@ -610,38 +610,33 @@ impl PassengerTree {
 
     // Existing menus can retain handles during a world checkpoint. Lock
     // both the inventory owners and their slots while comparing the player.
-    pub(crate) fn matches_checkpoint(
+    pub(crate) fn with_checkpoint<T>(
         trees: &[(Self, NbtCompound)],
-        compare: impl FnOnce() -> bool,
-    ) -> bool {
+        publish: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
         let mut cargo = Vec::new();
         let mut mounts = Vec::new();
         for (tree, saved) in trees {
-            if tree
-                .lock_tree_cargo(saved, &mut cargo, Some(&mut mounts))
-                .is_none()
-            {
-                return false;
-            }
+            tree.lock_tree_cargo(saved, &mut cargo, Some(&mut mounts))?;
         }
         let mut slots = Vec::with_capacity(mounts.len());
         for (inventory, saved) in &mounts {
             let Ok(items) = inventory.stacks.try_read() else {
-                return false;
+                return None;
             };
             if saved.get_bool("ChestedHorse") == Some(true) {
                 let mut live = NbtCompound::new();
                 live.put_list("Items", Vec::new());
                 pumpkin_inventory::inventory::sync_write_items_to_nbt(&items, &mut live);
                 if live.get("Items") != saved.get("Items") {
-                    return false;
+                    return None;
                 }
             }
             slots.push(items);
         }
-        let consistent = compare();
+        let result = publish();
         drop(slots);
-        consistent
+        result
     }
 
     fn lock_tree_cargo<'a, 's>(

@@ -111,6 +111,23 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
         self.state.get()
     }
 
+    fn force_next_write(&self, index: usize) {
+        self.force_write
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(index);
+    }
+
+    fn cache_read_hash(&self, index: usize, nbt: &[u8]) {
+        // Keep a hash a concurrent save already recorded.
+        let _ = self.hashes[index].compare_exchange(
+            0,
+            xxh64(nbt, 0),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+
     fn has_pending_writes(&self, include_unsynced: bool) -> bool {
         let pending = !self
             .pending
@@ -454,11 +471,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&region_of(pos))
         {
-            entry
-                .force_write
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(region_chunk_index(pos));
+            entry.force_next_write(region_chunk_index(pos));
         }
     }
 
@@ -600,13 +613,7 @@ where
                             Ok(Some(raw)) => match R::decode_chunk(raw).map_err(decode_error) {
                                 Err(err) => LoadedData::Error((pos, err)),
                                 Ok(nbt) => {
-                                    // Keep a hash a concurrent save already recorded.
-                                    let _ = entry.hashes[region_chunk_index(pos)].compare_exchange(
-                                        0,
-                                        xxh64(&nbt, 0),
-                                        Ordering::Relaxed,
-                                        Ordering::Relaxed,
-                                    );
+                                    entry.cache_read_hash(region_chunk_index(pos), &nbt);
                                     match D::from_bytes(&nbt, pos) {
                                         Ok(chunk) => LoadedData::Loaded(Arc::new(chunk)),
                                         Err(err) => LoadedData::Error((pos, err)),
@@ -745,26 +752,28 @@ where
         };
 
         let save = entry.save_lock.clone().lock_owned().await;
-        let removed_pending = entry
+        // A failed or cancelled delete must leave the retry source readable.
+        // RegionSave restores it before unlocking unless a newer save won.
+        let mut batch = RegionSave {
+            entry: entry.clone(),
+            retry: FxHashMap::default(),
+            _lock: save,
+        };
+        let pending = entry
             .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&index)
-            .is_some();
-        entry.hashes[index].store(0, Ordering::Relaxed);
-
-        if entry.state().is_none() && !path.exists() {
-            return removed_pending;
+            .remove(&index);
+        if let Some(chunk) = pending {
+            batch.retry.insert(index, chunk);
         }
         if let Err(err) = entry.open().await {
             error!("Failed to open region file {}: {err}", path.display());
-            return removed_pending;
+            return false;
         }
 
-        let delete_entry = entry.clone();
-        let deleted_from_file = run_io(move || {
-            let _save = save;
-            let Some(state) = delete_entry.state() else {
+        run_io(move || {
+            let Some(state) = entry.state() else {
                 return false;
             };
             let mut state = state
@@ -777,7 +786,10 @@ where
                     if deleted && state.file.has_staged() {
                         state.staged_since.get_or_insert_with(Instant::now);
                     }
-                    deleted
+                    // A read started before deletion can still cache the old hash.
+                    // Only staging a replacement makes hash comparisons valid again.
+                    entry.force_next_write(index);
+                    batch.retry.remove(&index).is_some() || deleted
                 }
                 Err(err) => {
                     error!("Failed deleting chunk at index {index}: {err}");
@@ -786,9 +798,7 @@ where
             }
         })
         .await
-        .unwrap_or(false);
-
-        removed_pending || deleted_from_file
+        .unwrap_or(false)
     }
 }
 
@@ -1096,6 +1106,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn late_read_after_delete_cannot_skip_identical_replacement() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = folder(dir.path());
+        let manager =
+            ChunkFileManager::<AnvilRegion, FallibleChunk>::new(AnvilChunkConfig::default());
+        let pos = Vector2::new(0, 0);
+        let path = folder.entities_folder.join(AnvilRegion::file_name(pos));
+        let chunk = Arc::new(FallibleChunk::new(0, false));
+        let save = || manager.save_chunks(&folder, vec![(pos, chunk.clone())]);
+        save().await.unwrap();
+
+        // Split the fetch at the point where it releases the save lock before decoding.
+        let entry = manager.entry(pos, path.clone());
+        let raw = entry
+            .state()
+            .unwrap()
+            .read()
+            .unwrap()
+            .file
+            .read_entity_chunk(0)
+            .unwrap()
+            .unwrap();
+        assert!(manager.delete_chunk(&folder, pos).await);
+        let bytes = AnvilRegion::decode_chunk(raw).unwrap();
+        entry.cache_read_hash(0, &bytes);
+
+        chunk.mark_dirty(true);
+        save().await.unwrap();
+        manager.sync_regions(&[pos]).await.unwrap();
+        let reopened = AnvilRegion::open(&path, pos).unwrap();
+        let restored = reopened
+            .read_entity_chunk(0)
+            .unwrap()
+            .expect("replacement missing");
+        assert_eq!(AnvilRegion::decode_chunk(restored).unwrap(), bytes);
+    }
+
+    #[tokio::test]
+    async fn failed_delete_requeues_pending_entity_data() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = folder(dir.path());
+        let manager =
+            ChunkFileManager::<AnvilRegion, FallibleChunk>::new(AnvilChunkConfig::default());
+        let pos = Vector2::new(0, 0);
+        let path = folder.entities_folder.join(AnvilRegion::file_name(pos));
+        manager
+            .save_chunks(&folder, vec![(pos, Arc::new(FallibleChunk::new(0, false)))])
+            .await
+            .unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let mut replacement = FallibleChunk::new(0, true);
+        let mut entity = pumpkin_nbt::compound::NbtCompound::new();
+        entity.put_string("id", "minecraft:item".into());
+        replacement.chunk.data.lock().unwrap().push(entity);
+        replacement.bytes = replacement.chunk.to_bytes().unwrap();
+        let pending = Arc::new(replacement);
+        assert!(
+            manager
+                .save_chunks(&folder, vec![(pos, pending.clone())])
+                .await
+                .is_err()
+        );
+        pending.fail.store(false, Ordering::Relaxed);
+
+        // The cached location still exists, but the external stub probe fails.
+        std::fs::write(&path, []).unwrap();
+        assert!(!manager.delete_chunk(&folder, pos).await);
+        std::fs::write(&path, original).unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        manager.fetch_chunks(&folder, &[pos], tx).await;
+        let Some(LoadedData::Loaded(chunk)) = rx.recv().await else {
+            panic!("missing pending replacement");
+        };
+        assert_eq!(chunk.bytes, pending.bytes);
+        manager.sync_regions(&[pos]).await.unwrap();
+        let reopened = AnvilRegion::open(&path, pos).unwrap();
+        let raw = reopened.read_entity_chunk(0).unwrap().unwrap();
+        assert_eq!(AnvilRegion::decode_chunk(raw).unwrap(), pending.bytes);
+    }
+
+    #[tokio::test]
     async fn failed_region_open_retries_unloaded_chunks() {
         let dir = tempfile::TempDir::new().unwrap();
         let folder = folder(dir.path());
@@ -1116,6 +1207,7 @@ mod tests {
         );
         assert!(chunk.is_dirty());
         drop(chunk);
+        assert!(!manager.delete_chunk(&folder, Vector2::new(0, 0)).await);
         std::fs::remove_file(entities).unwrap();
         std::fs::create_dir(entities).unwrap();
         let (tx, mut rx) = mpsc::channel(1);

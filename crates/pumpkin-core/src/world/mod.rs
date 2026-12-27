@@ -535,6 +535,8 @@ pub struct World {
     /// access before the last snapshot and permanently disables admission.
     pub(crate) transfers_open: tokio::sync::RwLock<bool>,
     #[cfg(test)]
+    after_entity_detach: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
     pub(crate) before_checkpoint_flush: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
     pub(crate) fail_checkpoint_after_write: std::sync::atomic::AtomicBool,
@@ -750,6 +752,8 @@ impl World {
             village_siege: village_siege::VillageSiege::default(),
             raids: std::sync::Mutex::new(raids),
             raids_tick_lock: std::sync::Mutex::new(()),
+            #[cfg(test)]
+            after_entity_detach: std::sync::Mutex::default(),
             #[cfg(test)]
             before_checkpoint_flush: std::sync::Mutex::default(),
             #[cfg(test)]
@@ -1626,10 +1630,9 @@ impl World {
                 continue;
             }
             let record = root.serialize();
-            // The vehicle can move between reading its chunk and writing Pos.
+            // The root can move between reading its chunk and writing Pos.
             // Never replace either chunk with half of a crossing.
-            if root.entity.get_entity().is_boat_or_minecart()
-                && let Some([x, _, z]) = record.get_list("Pos")
+            if let Some([x, _, z]) = record.get_list("Pos")
                 && let (Some(x), Some(z)) = (x.extract_double(), z.extract_double())
             {
                 let recorded = Vector2::new(
@@ -6203,6 +6206,10 @@ impl World {
             .prepare_entity_destinations(&mut snapshots, &mut FxHashSet::default())
             .await;
         let entities_to_remove = self.detach_saved_entities(&mut snapshots);
+        #[cfg(test)]
+        if let Some(hook) = self.after_entity_detach.lock().unwrap().take() {
+            hook();
+        }
         self.finish_entity_unload(
             save_guard,
             destinations,

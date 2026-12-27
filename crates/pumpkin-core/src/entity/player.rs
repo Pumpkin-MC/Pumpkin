@@ -11741,25 +11741,32 @@ fn write_inventory_equipment(
 impl Player {
     // The caller holds the saved cargo guards. Never wait for a screen
     // transfer that could be waiting for one of those same inventories.
-    pub(crate) fn matches_saved_inventories(&self, saved: &NbtCompound) -> bool {
+    pub(crate) fn with_saved_inventories<T>(
+        &self,
+        saved: &NbtCompound,
+        publish: impl FnOnce() -> T,
+    ) -> Option<T> {
         let inventory = self.inventory();
         let Ok(main) = inventory.main_inventory.try_read() else {
-            return false;
+            return None;
         };
         let Ok(equipment) = inventory.entity_equipment.try_lock() else {
-            return false;
+            return None;
         };
         let Ok(ender) = self.ender_chest_inventory.items.try_read() else {
-            return false;
+            return None;
         };
         let mut current = NbtCompound::new();
         write_inventory_equipment(&mut current, inventory_items(&main[..]), &equipment);
         current.put("EnderItems", NbtTag::List(inventory_items(&ender[..])));
-        ["Inventory", "EnderItems"].iter().all(|key| {
-            saved
-                .get(key)
-                .is_none_or(|value| current.get(key) == Some(value))
-        })
+        ["Inventory", "EnderItems"]
+            .iter()
+            .all(|key| {
+                saved
+                    .get(key)
+                    .is_none_or(|value| current.get(key) == Some(value))
+            })
+            .then(publish)
     }
 }
 

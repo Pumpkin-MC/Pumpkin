@@ -2941,7 +2941,7 @@ async fn unloaded_hopper_neighbor_does_not_block_final_save() -> TestResult {
 }
 
 #[tokio::test]
-async fn vehicle_chunk_capture_defers_a_cart_crossing_during_serialization() -> TestResult {
+async fn chunk_capture_defers_roots_crossing_during_serialization() -> TestResult {
     use crate::entity::{ai::test_support::world as test_world, vehicle::minecart::MinecartType};
     let folder = tempfile::tempdir()?;
     let world = test_world(&folder);
@@ -2950,17 +2950,33 @@ async fn vehicle_chunk_capture_defers_a_cart_crossing_during_serialization() -> 
         CENTER,
         MinecartType::Rideable,
     ));
-    let old = cart.get_entity().chunk_pos.load();
-    let next = Vector2::new(old.x + 1, old.y);
-    // Model a move after sampling the chunk key, before writing Pos.
-    cart.get_entity()
-        .pos
-        .store(CENTER + Vector3::new(16.0, 0.0, 0.0));
-    let live = [old, next].into_iter().collect();
-    world.begin_cargo_capture();
-    let (groups, busy) = world.capture_entity_chunks(&[cart], &live, None, false);
-    assert!(groups.is_empty());
-    assert_eq!(busy, live);
+    let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+    for root in [cart as Arc<dyn EntityBase>, pig] {
+        let entity = root.get_entity();
+        let old = entity.chunk_pos.load();
+        let next = Vector2::new(old.x + 1, old.y);
+        // Model a move after sampling the chunk key, before writing Pos.
+        entity.pos.store(CENTER + Vector3::new(16.0, 0.0, 0.0));
+        let roots = std::slice::from_ref(&root);
+        let live = [old, next].into_iter().collect();
+        let source = std::iter::once(old).collect();
+        for (chunks, selected) in [(&live, None), (&source, Some(&source))] {
+            world.begin_cargo_capture();
+            let (groups, busy) =
+                world.capture_entity_chunks(roots, chunks, selected, selected.is_some());
+            assert!(groups.is_empty());
+            assert_eq!(&busy, chunks);
+        }
+        entity.chunk_pos.store(next);
+        world.begin_cargo_capture();
+        let (groups, busy) = world.capture_entity_chunks(roots, &live, None, false);
+        assert!(busy.is_empty());
+        assert!(groups[&old].is_empty());
+        assert_eq!(
+            groups[&next][0].1.get_uuid("UUID"),
+            Some(entity.entity_uuid)
+        );
+    }
     world.level.shutdown().await;
     Ok(())
 }
