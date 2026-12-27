@@ -252,8 +252,6 @@ impl LivingEntity {
         stacks
     }
 
-    /// Drops every modifier but those of active effects, as a vanilla respawn keeps only
-    /// base values.
     /// The `(attribute, modifier id)` of every active effect's modifiers.
     fn effect_modifiers(&self) -> Vec<(u8, &'static str)> {
         self.active_effects
@@ -265,6 +263,8 @@ impl LivingEntity {
             .collect()
     }
 
+    /// Drops every modifier but those of active effects, as a vanilla respawn keeps only
+    /// base values.
     pub fn clear_attribute_modifiers(&self) {
         // The powder snow slow is gone too, so it is set again on the next tick.
         self.powder_snow_slow_ticks.store(0, Ordering::Relaxed);
@@ -376,10 +376,11 @@ impl LivingEntity {
     ) {
         let hand_over = updates.iter().all(|update| update.only.is_none());
         for (index, update) in updates.iter().enumerate() {
-            if self.equipment_update_superseded(update) {
-                continue;
-            }
             for previous in &previous[index] {
+                // Also when a listener just asked about this slot took it over.
+                if self.equipment_update_superseded(update) {
+                    break;
+                }
                 if !update.concerns(previous.attribute, &previous.id) {
                     answers.kept.push((index, previous.clone()));
                     continue;
@@ -409,10 +410,10 @@ impl LivingEntity {
     ) {
         let hand_over = updates.iter().all(|update| update.only.is_none());
         for (index, update) in updates.iter().enumerate() {
-            if self.equipment_update_superseded(update) {
-                continue;
-            }
             for (attribute, modifier, cause) in desired[index].iter().cloned() {
+                if self.equipment_update_superseded(update) {
+                    break;
+                }
                 if !update.concerns(attribute.id, &modifier.id) {
                     continue;
                 }
@@ -2124,20 +2125,27 @@ mod tests {
     }
 
     fn hand_item_with_id(id: &'static str, amount: f64) -> ItemStack {
+        hand_item_with_ids(&[id], amount)
+    }
+
+    fn hand_item_with_ids(ids: &[&'static str], amount: f64) -> ItemStack {
         use pumpkin_data::AttributeModifierSlot;
         use pumpkin_data::data_component_impl::{Modifier as ItemModifier, ModifierDisplay};
 
         let mut stack = ItemStack::new(1, &pumpkin_data::item::Item::STICK);
         stack.set_data_component(AttributeModifiersImpl {
-            attribute_modifiers: vec![ItemModifier {
-                r#type: &Attributes::ARMOR,
-                id: id.into(),
-                amount,
-                operation: ModifierOperation::AddValue,
-                slot: AttributeModifierSlot::Hand,
-                display: ModifierDisplay::Default,
-            }]
-            .into(),
+            attribute_modifiers: ids
+                .iter()
+                .map(|&id| ItemModifier {
+                    r#type: &Attributes::ARMOR,
+                    id: id.into(),
+                    amount,
+                    operation: ModifierOperation::AddValue,
+                    slot: AttributeModifierSlot::Hand,
+                    display: ModifierDisplay::Default,
+                })
+                .collect::<Vec<_>>()
+                .into(),
         });
         stack
     }
@@ -2537,6 +2545,59 @@ mod tests {
         hold(&living, ItemStack::EMPTY, ItemStack::EMPTY);
         assert!(old().is_none());
         assert_eq!(hand_modifier(&living), None);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slot_taken_over_asks_about_no_further_modifiers() -> TestResult {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+        const FIRST: &str = "test:first";
+        const SECOND: &str = "test:second";
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = Arc::new(test_support::living(&world, &EntityType::PLAYER));
+        let (take_over, asked) = (
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let (inner, armed, counter) = (living.clone(), take_over.clone(), asked.clone());
+        let item = hand_item_with_ids(&[FIRST, SECOND], 2.0);
+        let back = item.clone();
+        // Asked about the first modifier, a listener undoes the change of the slot.
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                if event.modifier_id.as_deref() == Some(SECOND) {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                } else if armed.swap(false, Ordering::Relaxed) {
+                    let stack = match event.action {
+                        AttributeAction::RemoveModifier => back.clone(),
+                        _ => ItemStack::EMPTY.clone(),
+                    };
+                    inner.apply_equipment_attribute_modifiers(&[(EquipmentSlot::MAIN_HAND, stack)]);
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        let put = |stack: &ItemStack| {
+            living.apply_equipment_attribute_modifiers(&[(EquipmentSlot::MAIN_HAND, stack.clone())])
+        };
+        let second = || living.get_attribute_modifier(&Attributes::ARMOR, SECOND);
+
+        assert_eq!(put(&item), [false]);
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        assert!(second().is_none());
+
+        assert_eq!(put(&item), [true]);
+        assert!(second().is_some());
+        asked.store(0, Ordering::Relaxed);
+        take_over.store(true, Ordering::Relaxed);
+        assert_eq!(put(ItemStack::EMPTY), [false]);
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        assert!(second().is_some());
         server.shutdown().await;
         Ok(())
     }
