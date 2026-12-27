@@ -44,6 +44,10 @@ pub struct ChunkDensities {
 }
 
 impl ChunkDensities {
+    pub(crate) const fn has_veins(&self) -> bool {
+        self.veins.is_some()
+    }
+
     #[must_use]
     pub fn vein_sample(&self, index: usize) -> Option<VeinSample> {
         self.veins.as_ref().map(|[toggle, ridged]| VeinSample {
@@ -188,6 +192,14 @@ impl<'a> ChunkNoiseGenerator<'a> {
     #[must_use]
     pub const fn volume(&self) -> &DensityVolume {
         &self.volume
+    }
+
+    /// The height from which every block that isn't solid is air.
+    pub(crate) fn air_from_y(&mut self, height_estimator: &mut SurfaceHeightEstimateSampler) -> i32 {
+        match self.state_sampler.samplers.first_mut() {
+            Some(BlockStateSampler::Aquifer(aquifer)) => aquifer.air_from_y(height_estimator),
+            _ => i32::MAX,
+        }
     }
 
     pub fn sample_density(&mut self) -> ChunkDensities {

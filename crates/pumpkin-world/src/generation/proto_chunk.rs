@@ -170,6 +170,13 @@ impl StandardChunkFluidLevelSampler {
             bottom_y,
         }
     }
+
+    /// The height from which there is no fluid.
+    pub(crate) fn max_fluid_y(&self) -> i32 {
+        self.top_fluid
+            .max_y_exclusive()
+            .max(self.bottom_fluid.max_y_exclusive())
+    }
 }
 
 impl FluidLevelSamplerImpl for StandardChunkFluidLevelSampler {
@@ -1669,6 +1676,8 @@ impl ProtoChunk {
     ) {
         let volume = *noise_sampler.volume();
         let densities = noise_sampler.sample_density();
+        let has_ore_veins = densities.has_veins();
+        let air_from_y = noise_sampler.air_from_y(surface_height_estimate_sampler);
 
         for z in 0..volume.size_z {
             let block_z = volume.block_z(z);
@@ -1677,15 +1686,23 @@ impl ProtoChunk {
                 for y in (0..volume.size_y).rev() {
                     let block_y = volume.block_y(y);
                     let index = volume.index_unchecked(x, y, z);
-                    let block_state = noise_sampler
-                        .sample_block_state(
-                            ore_random_deriver,
-                            &Vector3::new(block_x, block_y, block_z),
-                            densities.density[index],
-                            densities.vein_sample(index).as_ref(),
-                            surface_height_estimate_sampler,
-                        )
-                        .unwrap_or(generator.default_block);
+                    let density = densities.density[index];
+                    if density <= 0.0 && block_y >= air_from_y {
+                        continue;
+                    }
+                    let block_state = if density > 0.0 && !has_ore_veins {
+                        generator.default_block
+                    } else {
+                        noise_sampler
+                            .sample_block_state(
+                                ore_random_deriver,
+                                &Vector3::new(block_x, block_y, block_z),
+                                density,
+                                densities.vein_sample(index).as_ref(),
+                                surface_height_estimate_sampler,
+                            )
+                            .unwrap_or(generator.default_block)
+                    };
                     // Noise is the first stage to place blocks, so air is already there.
                     if block_state.id != BlockStateId::AIR {
                         self.set_block_state(block_x, block_y, block_z, block_state);
