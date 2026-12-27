@@ -10161,6 +10161,9 @@ impl EntityBase for Player {
     }
 
     fn get_experience_reward(&self, _killer: Option<&dyn EntityBase>) -> u32 {
+        if self.is_spectator() || self.world().level_info.load().game_rules.keep_inventory {
+            return 0;
+        }
         // vanilla: min(level * 7, 100)
         let level = self.experience_level.load(Ordering::Relaxed);
         level.saturating_mul(7).clamp(0, 100) as u32
