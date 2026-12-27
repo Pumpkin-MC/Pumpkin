@@ -8729,6 +8729,10 @@ impl Player {
         let Some(window_type) = handler.window_type() else {
             return false;
         };
+        // sync_state doesn't resend merchant offers.
+        if window_type == WindowType::Merchant {
+            return false;
+        }
         self.try_send_client_packet(&COpenScreen::new(
             handler.sync_id().into(),
             (window_type as i32).into(),
