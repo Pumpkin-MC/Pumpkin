@@ -1,3 +1,4 @@
+use rand::seq::SliceRandom;
 use rustc_hash::FxHashSet;
 
 use crate::block::{
@@ -118,33 +119,84 @@ impl BlockBehaviour for MultifaceBlock {
     }
 
     fn is_valid_bonemeal_target(&self, args: BonemealArgs<'_>) -> bool {
-        if args.block != &Block::GLOW_LICHEN {
-            return false;
-        }
-        let props = GlowLichenLikeProperties::from_state_id(args.state_id);
-        let active = active_directions(props);
-        active.len() < 6
+        args.block == &Block::GLOW_LICHEN && spread_target(&args, false).is_some()
     }
 
     fn perform_bonemeal(&self, args: BonemealArgs<'_>) {
-        if args.block != &Block::GLOW_LICHEN {
-            return;
+        if args.block == &Block::GLOW_LICHEN
+            && args.world.get_block_state_id(args.position) == args.state_id
+            && let Some((pos, state)) = spread_target(&args, true)
+        {
+            args.world
+                .set_block_state(&pos, state, BlockFlags::NOTIFY_LISTENERS);
         }
-        let mut props = GlowLichenLikeProperties::from_state_id(args.state_id);
-        for dir in BlockDirection::all() {
-            let support_state = args
-                .world
-                .get_block_state(&args.position.offset(dir.to_offset()));
-            if can_attach_to(support_state, dir) {
-                set_face(&mut props, dir);
+    }
+}
+
+fn spread_target(args: &BonemealArgs<'_>, randomize: bool) -> Option<(BlockPos, BlockStateId)> {
+    let active = active_directions(GlowLichenLikeProperties::from_state_id(args.state_id));
+    let mut faces = BlockDirection::all();
+    if randomize {
+        faces.shuffle(&mut rand::rng());
+    }
+    for face in faces {
+        if !active.contains(&face) {
+            continue;
+        }
+        let mut directions = BlockDirection::all();
+        if randomize {
+            directions.shuffle(&mut rand::rng());
+        }
+        for dir in directions {
+            if dir.to_axis() == face.to_axis() || active.contains(&dir) {
+                continue;
+            }
+            let adjacent = args.position.offset(dir.to_offset());
+            // Try the same block, the same plane, then wrap around the edge.
+            for (pos, side) in [
+                (*args.position, dir),
+                (adjacent, face),
+                (adjacent.offset(face.to_offset()), dir.opposite()),
+            ] {
+                if let Some(state) = spread_state(args.world, &pos, side) {
+                    return Some((pos, state));
+                }
             }
         }
-        args.world.set_block_state(
-            args.position,
-            props.to_state_id(args.block),
-            BlockFlags::NOTIFY_ALL,
-        );
     }
+    None
+}
+
+fn spread_state(
+    world: &crate::world::World,
+    pos: &BlockPos,
+    side: BlockDirection,
+) -> Option<BlockStateId> {
+    if !world.is_in_build_limit(*pos) || !world.is_loaded(pos) {
+        return None;
+    }
+    let (block, state) = world.get_block_and_state(pos);
+    let mut props = if block == &Block::GLOW_LICHEN {
+        let props = GlowLichenLikeProperties::from_state_id(state.id);
+        if active_directions(props).contains(&side) {
+            return None;
+        }
+        props
+    } else {
+        let water = block == &Block::WATER && Fluid::fluid_state_of(state.id).1.is_source;
+        if !state.is_air() && !water {
+            return None;
+        }
+        let mut props = GlowLichenLikeProperties::default(&Block::GLOW_LICHEN);
+        props.waterlogged = water;
+        props
+    };
+    let support = pos.offset(side.to_offset());
+    if !world.is_loaded(&support) || !can_attach_to(world.get_block_state(&support), side) {
+        return None;
+    }
+    set_face(&mut props, side);
+    Some(props.to_state_id(&Block::GLOW_LICHEN))
 }
 
 fn get_attach_direction(
@@ -198,8 +250,9 @@ fn get_attach_direction(
     (None, false)
 }
 
-const fn can_attach_to(support_state: &BlockState, direction: BlockDirection) -> bool {
-    support_state.is_side_solid(direction.opposite())
+fn can_attach_to(support_state: &BlockState, direction: BlockDirection) -> bool {
+    let face = direction.opposite();
+    support_state.is_side_solid(face) || support_state.is_collision_face_full(face)
 }
 
 fn active_directions(props: GlowLichenLikeProperties) -> FxHashSet<BlockDirection> {
