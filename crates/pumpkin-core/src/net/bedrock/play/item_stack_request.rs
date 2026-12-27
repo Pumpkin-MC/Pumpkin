@@ -1,5 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::plugin::api::events::inventory::InventoryContentsChangeEvent;
+use crate::plugin::api::gui::PluginScreenHandler;
 use pumpkin_data::screen::WindowType;
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_inventory::{
@@ -71,7 +73,7 @@ impl BedrockClient {
         };
         use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction;
 
-        let (responses, inventory_updated) = {
+        let (responses, inventory_updated, change) = {
             let current_screen_handler = player
                 .current_screen_handler
                 .lock()
@@ -81,6 +83,25 @@ impl BedrockClient {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+            let inventory = screen_handler
+                .as_any()
+                .downcast_ref::<PluginScreenHandler>()
+                .map(|menu| menu.inventory.clone());
+            let interaction = inventory
+                .as_ref()
+                .map(|inv| inv.interaction.try_lock())
+                .transpose();
+            let rejected = interaction.is_err()
+                || screen_handler.get_behaviour().view_id == 0
+                || player.client.closed();
+            let before = player
+                .world()
+                .server
+                .upgrade()
+                .filter(|_| !rejected)
+                .and_then(|server| {
+                    InventoryContentsChangeEvent::snapshot(&server, &*screen_handler)
+                });
             let mut responses = Vec::with_capacity(packet.requests.len());
 
             for mut request in packet.requests {
@@ -89,12 +110,13 @@ impl BedrockClient {
                 let mut updates = Vec::new();
                 let mut result = 0u8; // 0 = Success, 1 = Error
 
-                if request
-                    .actions
-                    .iter()
-                    .any(|action| touches_unroutable_slot(&*screen_handler, action))
+                if rejected
+                    || request
+                        .actions
+                        .iter()
+                        .any(|action| touches_restricted_slot(&*screen_handler, action))
                 {
-                    tracing::debug!("Item stack request targets a slot outside the open screen");
+                    tracing::debug!("Item stack request targets an unavailable or locked slot");
                     result = 1;
                     request.actions.clear();
                 }
@@ -283,7 +305,11 @@ impl BedrockClient {
                                         result = 1;
                                         break;
                                     }
-                                    slot.on_take_item(player.as_ref(), &source_stack);
+                                    slot.on_take_item(
+                                        player.as_ref(),
+                                        &source_stack
+                                            .copy_with_count(count.min(source_stack.item_count)),
+                                    );
                                     record_specialized_container_input_updates(
                                         &*screen_handler,
                                         &mut updates,
@@ -389,7 +415,11 @@ impl BedrockClient {
                                     result = 1;
                                     break;
                                 }
-                                slot.on_take_item(player.as_ref(), &source_stack);
+                                slot.on_take_item(
+                                    player.as_ref(),
+                                    &source_stack
+                                        .copy_with_count(count.min(source_stack.item_count)),
+                                );
                                 record_specialized_container_input_updates(
                                     &*screen_handler,
                                     &mut updates,
@@ -908,7 +938,8 @@ impl BedrockClient {
                 }
             }
 
-            (responses, inventory_updated)
+            let change = InventoryContentsChangeEvent::changes(player, &*screen_handler, before);
+            (responses, inventory_updated, change)
         };
 
         // Send Bedrock specific responses and updates
@@ -934,17 +965,37 @@ impl BedrockClient {
                 storage_item: NetworkItemStackDescriptor::default(),
             });
         }
+        if let Some(change) = change
+            && let Some(server) = player.world().server.upgrade()
+        {
+            server.plugin_manager.fire_blocking(&server, change);
+        }
     }
 }
 
-/// Whether an equipment or beacon payment slot is unavailable on the open screen.
-/// Such requests are rejected whole, before any stack changes.
-fn touches_unroutable_slot(
+/// Reject the whole request before earlier actions can change the cursor or inventory.
+fn touches_restricted_slot(
     screen_handler: &dyn ScreenHandler,
     action: &pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction,
 ) -> bool {
     use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction as A;
-    let slots = match action {
+    let behaviour = screen_handler.get_behaviour();
+    let blocked = |slot: &ItemStackRequestSlotInfo, take: bool, put: bool| {
+        let name = slot.container_name.container_name;
+        let Some(index) = map_bedrock_container_slot(screen_handler, name, slot.slot_id) else {
+            return matches!(
+                name,
+                ContainerName::Armor | ContainerName::Offhand | ContainerName::BeaconPayment
+            );
+        };
+        index >= behaviour.slots.len()
+            || (take && !behaviour.can_grab_from_slot(index))
+            || (put && !behaviour.can_put_in_slot(index))
+    };
+    match action {
+        A::CraftRecipe { .. } | A::CraftRecipeAuto { .. } => {
+            screen_handler.as_any().is::<PluginScreenHandler>()
+        }
         A::Take {
             source,
             destination,
@@ -954,20 +1005,13 @@ fn touches_unroutable_slot(
             source,
             destination,
             ..
-        } => [Some(source), Some(destination)],
-        A::Swap { slot1, slot2 } => [Some(slot1), Some(slot2)],
+        } => blocked(source, true, false) || blocked(destination, false, true),
+        A::Swap { slot1, slot2 } => blocked(slot1, true, true) || blocked(slot2, true, true),
         A::Drop { source, .. } | A::Destroy { source, .. } | A::Consume { source, .. } => {
-            [Some(source), None]
+            blocked(source, true, false)
         }
-        _ => [None, None],
-    };
-    slots.into_iter().flatten().any(|slot| {
-        let name = slot.container_name.container_name;
-        matches!(
-            name,
-            ContainerName::Armor | ContainerName::Offhand | ContainerName::BeaconPayment
-        ) && map_bedrock_container_slot(screen_handler, name, slot.slot_id).is_none()
-    })
+        _ => false,
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1737,6 +1781,72 @@ mod tests {
             map_bedrock_container_slot(&handler, ContainerName::CraftingInput, 40),
             Some(9)
         );
+    }
+
+    #[test]
+    fn deposit_only_menu_allows_put_but_rejects_removal_and_swap() {
+        use crate::plugin::api::gui::{PluginInventory, PluginScreenHandler};
+        use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction as A;
+
+        let inventory = Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(build_equipment_slots()),
+        ));
+        let menu = PluginScreenHandler::new(
+            1,
+            WindowType::Generic9x1,
+            &inventory,
+            &Arc::new(PluginInventory::new(9)),
+            false,
+            true,
+        );
+        let slot = |container_name| ItemStackRequestSlotInfo {
+            container_name: FullContainerName {
+                container_name,
+                dynamic_id: None,
+            },
+            slot_id: 0,
+            stack_id: 0,
+        };
+        assert!(touches_restricted_slot(
+            &menu,
+            &A::CraftRecipe {
+                recipe_id: VarUInt(1),
+                repetitions: 1
+            }
+        ));
+        let top = || slot(ContainerName::LevelEntity);
+        let bottom = || slot(ContainerName::HotBar);
+        assert!(!touches_restricted_slot(
+            &menu,
+            &A::Place {
+                count: 1,
+                source: bottom(),
+                destination: top(),
+            }
+        ));
+        assert!(touches_restricted_slot(
+            &menu,
+            &A::Take {
+                count: 1,
+                source: top(),
+                destination: bottom(),
+            }
+        ));
+        assert!(touches_restricted_slot(
+            &menu,
+            &A::Swap {
+                slot1: bottom(),
+                slot2: top()
+            }
+        ));
+        assert!(touches_restricted_slot(
+            &menu,
+            &A::Destroy {
+                count: 1,
+                source: top()
+            }
+        ));
     }
 
     #[test]

@@ -186,6 +186,9 @@ macro_rules! impl_event_getter_setter {
             event: Resource<pumpkin::plugin::event::Event>,
             data: pumpkin::plugin::event::$record,
         ) -> wasmtime::Result<Result<(), ()>> {
+            if !<$event_type as EventExtension<pumpkin::plugin::event::$record>>::WRITABLE {
+                return Ok(Err(()));
+            }
             set_event_inner(
                 self,
                 &event,
@@ -246,6 +249,8 @@ pub struct WasmPluginEventHandler {
 
 /// Fields added to a published event, read and written through their own record.
 pub trait EventExtension<W> {
+    const WRITABLE: bool;
+
     fn to_wasm_extension(&self, state: &mut PluginHostState) -> wasmtime::Result<W>;
 
     fn apply_wasm_extension(

@@ -97,17 +97,18 @@ pub(crate) fn generate(
                 .get(&extension.name)
                 .ok_or_else(|| format!("missing extension record {}", extension.name))?;
             let info = types.get(*id);
-            if info.has_borrow_handle || info.has_list || info.has_own_handle {
+            if info.has_borrow_handle || info.has_own_handle {
                 return Err(format!(
-                    "{}: extension records hold plain values",
+                    "{}: extension records cannot contain resource handles",
                     extension.name
                 ));
             }
             let name = extension.name.to_snake_case();
             writeln!(
                 extensions,
-                "        {record} => {name}, set_{name}, {};",
-                extension.name.to_upper_camel_case()
+                "        {record} => {name}, set_{name}, {}{};",
+                extension.name.to_upper_camel_case(),
+                if info.has_list { ", &" } else { "" }
             )
             .unwrap();
         }

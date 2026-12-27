@@ -289,5 +289,6 @@
   "lightning-strike",
   "player-chat-render",
   "player-chat-viewer",
-  "player-authentication-failed"
+  "player-authentication-failed",
+  "inventory-contents-change"
 ]

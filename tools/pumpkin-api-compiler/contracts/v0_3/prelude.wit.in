@@ -95,6 +95,34 @@ interface event {
         unknown,
     }
 
+    /// Requested inventory operation before checking slot restrictions.
+    enum inventory-action {
+        pickup,
+        place,
+        exchange,
+        quick-move,
+        hotbar-swap,
+        offhand-swap,
+        clone-stack,
+        drop,
+        drag,
+        collect,
+        nothing,
+    }
+
+    enum inventory-target {
+        container,
+        player,
+        outside,
+    }
+
+    enum inventory-close-reason {
+        player,
+        server,
+        replacement,
+        disconnect,
+    }
+
     /// Why a player is teleported.
     enum teleport-cause {
         ender-pearl,

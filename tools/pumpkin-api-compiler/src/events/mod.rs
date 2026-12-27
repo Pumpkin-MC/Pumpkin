@@ -47,6 +47,8 @@ pub struct Field {
     /// Fields added to a published event go into a separate record with its own accessors.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extension: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub read_only_extension: bool,
 }
 
 /// Inputs for a development contract. Frozen packages keep their published WIT.
@@ -277,7 +279,10 @@ fn writeback(
             syn::Meta::Path(key) if key.is_ident("writable") && selective => {
                 writable.push(resolved.name.clone())
             }
-            syn::Meta::NameValue(meta) if meta.path.is_ident("extension") => {
+            syn::Meta::NameValue(meta)
+                if meta.path.is_ident("extension") || meta.path.is_ident("read_only_extension") =>
+            {
+                resolved.read_only_extension = meta.path.is_ident("read_only_extension");
                 let syn::Expr::Lit(syn::ExprLit {
                     lit: syn::Lit::Str(value),
                     ..
@@ -354,6 +359,7 @@ fn parse_event(item: &ItemStruct, path: String, names: &Names) -> Result<Event, 
             default: None,
             hidden: false,
             extension: None,
+            read_only_extension: false,
             name,
             docs: extract_doc_comments(&field.attrs),
             ty,
@@ -365,6 +371,7 @@ fn parse_event(item: &ItemStruct, path: String, names: &Names) -> Result<Event, 
             default: None,
             hidden: false,
             extension: None,
+            read_only_extension: false,
             name: "cancelled".into(),
             docs: None,
             ty: Type::named("bool"),

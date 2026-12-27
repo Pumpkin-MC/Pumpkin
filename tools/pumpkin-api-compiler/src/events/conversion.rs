@@ -226,6 +226,12 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
         .fields
         .iter()
         .any(|field| field.conversion == Conversion::PlayerWorldEntityId);
+    // Reconstructing the record would erase read-only snapshots for later listeners.
+    let selective = matches!(event.core.writeback, Writeback::Only(_))
+        || event
+            .defaults
+            .values()
+            .any(|d| matches!(d, FieldDefault::None));
     let mut lookup = None;
     let mut retarget = None;
     let mut encode = Vec::new();
@@ -253,7 +259,7 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
     }
     for field in &event.fields {
         if field.writable
-            && matches!(event.core.writeback, Writeback::Only(_))
+            && selective
             && matches!(
                 field.conversion,
                 Conversion::ServerboundPacket
@@ -453,8 +459,9 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
     } else {
         quote!(_state)
     };
-    let from = if matches!(event.core.writeback, Writeback::Replace) && !event.extensions.is_empty()
-    {
+    let from = if selective {
+        quote!()
+    } else if !event.extensions.is_empty() {
         if !reconstruct {
             return Err(format!("{} cannot reconstruct the event", event.record));
         }
@@ -479,7 +486,7 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
                 Ok(())
             }
         }
-    } else if matches!(event.core.writeback, Writeback::Replace) {
+    } else {
         if !reconstruct {
             return Err(format!("{} cannot reconstruct the event", event.record));
         }
@@ -490,10 +497,8 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
                 Ok(Self { #(#decode),* })
             }
         }
-    } else {
-        quote!()
     };
-    let apply = if matches!(event.core.writeback, Writeback::Only(_)) {
+    let apply = if selective {
         // Evaluate every fallible conversion before changing any field.
         let (names, values): (Vec<_>, Vec<_>) = assignments.into_iter().unzip();
         let state = if updates.is_empty() {
@@ -531,15 +536,24 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
                 ));
             };
             encode.push(quote!(#wire: #outgoing));
-            names.push(core);
-            values.push(incoming);
+            if field.writable {
+                names.push(core);
+                values.push(incoming);
+            }
         }
+        let writable = !names.is_empty();
+        let data = if names.is_empty() {
+            quote!(_data)
+        } else {
+            quote!(data)
+        };
         extensions.push(quote! {
             impl EventExtension<pumpkin::plugin::event::#record> for #payload {
+                const WRITABLE: bool = #writable;
                 fn to_wasm_extension(&self, _state: &mut PluginHostState) -> wasmtime::Result<pumpkin::plugin::event::#record> {
                     Ok(pumpkin::plugin::event::#record { #(#encode),* })
                 }
-                fn apply_wasm_extension(&mut self, data: pumpkin::plugin::event::#record, _state: &mut PluginHostState) -> wasmtime::Result<()> {
+                fn apply_wasm_extension(&mut self, #data: pumpkin::plugin::event::#record, _state: &mut PluginHostState) -> wasmtime::Result<()> {
                     (#(self.#names,)*) = (#(#values,)*);
                     Ok(())
                 }

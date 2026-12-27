@@ -1,4 +1,4 @@
-use pumpkin_core::entity::player::Player;
+use pumpkin_core::{entity::player::Player, plugin::api::gui::PluginInventory};
 use pumpkin_data::item_stack::ItemStack as Stack;
 use pumpkin_inventory::{
     Clearable, Inventory as Storage, player::player_inventory::PlayerInventory as Slots,
@@ -9,7 +9,7 @@ use pumpkin_protocol::{
     java::client::play::{CSetContainerSlot, CSetCursorItem, CSetPlayerInventory},
 };
 use ref_cast::RefCast;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use tokio::sync::Mutex;
 
 pub const API_SINCE: &str = "0.1.0";
@@ -18,6 +18,39 @@ pub const API_SINCE: &str = "0.1.0";
 pub type ItemStack = crate::item_stack::SharedStack;
 #[api(import = "common")]
 pub type Hand = crate::event_types::Hand;
+
+/// A checked slot replacement. None expects or writes an empty slot.
+#[api(since = "0.3.0")]
+pub struct SlotChange {
+    pub slot: u32,
+    pub expected: Option<ItemStack>,
+    pub replacement: Option<ItemStack>,
+}
+
+/// Both snapshots include the exact count and components before the transfer.
+#[api(since = "0.3.0")]
+pub struct InventoryTransfer {
+    pub source_slot: u32,
+    pub expected_source: ItemStack,
+    pub destination_slot: u32,
+    pub expected_destination: Option<ItemStack>,
+    pub amount: u8,
+}
+
+/// A rejected operation leaves all involved slots untouched.
+#[api(since = "0.3.0")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransactionError {
+    UnsupportedInventory,
+    Disconnected,
+    Busy,
+    InvalidSlot,
+    DuplicateSlot,
+    InvalidStack,
+    InvalidAmount,
+    Mismatch,
+    NoSpace,
+}
 
 #[derive(Clone)]
 pub enum InventoryProvider {
@@ -60,7 +93,113 @@ fn item_id_matches(registry_key: &str, item_id: &str) -> bool {
     registry_key == normalized || registry_key.strip_prefix("minecraft:") == Some(normalized)
 }
 
+fn edit_slots<T: AsMut<[Stack]>>(
+    storage: &RwLock<T>,
+    edit: impl FnOnce(&mut [Stack]) -> Result<(), TransactionError>,
+) -> Result<(), TransactionError> {
+    // Another transfer can hold the destination while targeting this inventory.
+    let mut guard = storage.try_write().map_err(|_| TransactionError::Busy)?;
+    edit(guard.as_mut())
+}
+
+async fn checked_stack(item: Option<ItemStack>) -> Result<Stack, TransactionError> {
+    let Some(item) = item else {
+        return Ok(Stack::EMPTY.clone());
+    };
+    let stack = item.lock().await;
+    if stack.is_empty() {
+        return Err(TransactionError::InvalidStack);
+    }
+    Ok(stack.clone())
+}
+
+fn matches_snapshot(stack: &Stack, expected: &Stack) -> bool {
+    (stack.is_empty() && expected.is_empty()) || stack.are_equal(expected)
+}
+
+fn plugin_storage(inv: &dyn Storage) -> Result<&PluginInventory, TransactionError> {
+    inv.as_any()
+        .downcast_ref::<PluginInventory>()
+        .ok_or(TransactionError::UnsupportedInventory)
+}
+
 impl Inventory {
+    fn checked_size(&self) -> Result<usize, TransactionError> {
+        if let InventoryProvider::Generic(inv) = &self.0 {
+            let storage = plugin_storage(inv.as_ref())?;
+            if !storage.is_live() {
+                return Err(TransactionError::Disconnected);
+            }
+            return storage
+                .slots
+                .try_read()
+                .map(|slots| slots.len())
+                .map_err(|_| TransactionError::Busy);
+        }
+        Ok(self.size())
+    }
+
+    fn edit_storage(
+        &self,
+        edit: impl FnOnce(&mut [Stack]) -> Result<(), TransactionError>,
+    ) -> Result<(), TransactionError> {
+        match &self.0 {
+            InventoryProvider::PlayerMain(player) | InventoryProvider::PlayerEnderChest(player)
+                if player.client.closed() =>
+            {
+                Err(TransactionError::Disconnected)
+            }
+            InventoryProvider::PlayerMain(player) => {
+                edit_slots(&player.inventory().main_inventory, edit)
+            }
+            InventoryProvider::PlayerEnderChest(player) => {
+                edit_slots(&player.ender_chest_inventory().items, edit)
+            }
+            InventoryProvider::Generic(inv) => {
+                let storage = plugin_storage(inv.as_ref())?;
+                let _interaction = storage
+                    .interaction
+                    .try_lock()
+                    .map_err(|_| TransactionError::Busy)?;
+                edit_slots(storage.slots.as_ref(), |slots| {
+                    if !storage.is_live() {
+                        return Err(TransactionError::Disconnected);
+                    }
+                    edit(slots)
+                })
+            }
+        }
+    }
+
+    fn same_storage(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (InventoryProvider::Generic(a), InventoryProvider::Generic(b)) => {
+                matches!((plugin_storage(a.as_ref()), plugin_storage(b.as_ref())),
+                    (Ok(a), Ok(b)) if Arc::ptr_eq(&a.slots, &b.slots))
+            }
+            (InventoryProvider::PlayerMain(a), InventoryProvider::PlayerMain(b))
+            | (InventoryProvider::PlayerEnderChest(a), InventoryProvider::PlayerEnderChest(b)) => {
+                Arc::ptr_eq(a, b)
+            }
+            _ => false,
+        }
+    }
+
+    fn sync_changes(&self, mut slots: impl Iterator<Item = usize>) {
+        match &self.0 {
+            InventoryProvider::PlayerMain(player) => {
+                let held = player.inventory().get_selected_slot() as usize;
+                if slots.any(|slot| slot == held) {
+                    player.sync_hand_slot(held, player.inventory().get_stack(held));
+                } else {
+                    player.sync_inventory_to_client();
+                }
+            }
+            InventoryProvider::PlayerEnderChest(player) => player.sync_inventory_to_client(),
+            InventoryProvider::Generic(_) => {}
+        }
+    }
+
     fn size(&self) -> usize {
         match &self.0 {
             InventoryProvider::Generic(inv) => inv.size(),
@@ -159,6 +298,122 @@ impl Inventory {
     #[must_use]
     pub fn get_size(&self) -> u32 {
         self.size() as u32
+    }
+
+    /// Atomically replace distinct slots if all snapshots still match.
+    /// Supports player storage, ender chests and plugin GUI inventories.
+    #[api(since = "0.3.0")]
+    pub async fn apply_checked(&self, changes: Vec<SlotChange>) -> Result<(), TransactionError> {
+        let size = self.checked_size()?;
+        if changes.len() > size {
+            return Err(TransactionError::InvalidSlot);
+        }
+        let limit = self.get_max_stack_size();
+        let mut edits = Vec::with_capacity(changes.len());
+        for change in changes {
+            let slot = change.slot as usize;
+            if slot >= size {
+                return Err(TransactionError::InvalidSlot);
+            }
+            if edits.iter().any(|(index, _, _)| *index == slot) {
+                return Err(TransactionError::DuplicateSlot);
+            }
+            let expected = checked_stack(change.expected).await?;
+            let replacement = checked_stack(change.replacement).await?;
+            if replacement.item_count > limit.min(replacement.get_max_stack_size()) {
+                return Err(TransactionError::InvalidStack);
+            }
+            edits.push((slot, expected, replacement));
+        }
+        self.edit_storage(|slots| {
+            for (slot, expected, _) in &edits {
+                let current = slots.get(*slot).ok_or(TransactionError::InvalidSlot)?;
+                if !matches_snapshot(current, expected) {
+                    return Err(TransactionError::Mismatch);
+                }
+            }
+            for (slot, _, replacement) in &mut edits {
+                std::mem::swap(&mut slots[*slot], replacement);
+            }
+            Ok(())
+        })?;
+        self.sync_changes(edits.iter().map(|(slot, _, _)| *slot));
+        Ok(())
+    }
+
+    /// Move the entire requested amount only if both slots still match and it fits.
+    /// Supports player storage, ender chests and plugin GUI inventories.
+    #[api(since = "0.3.0")]
+    pub async fn transfer_to(
+        &self,
+        destination: &Self,
+        transfer: InventoryTransfer,
+    ) -> Result<(), TransactionError> {
+        let from = transfer.source_slot as usize;
+        let to = transfer.destination_slot as usize;
+        let same = self.same_storage(destination);
+        if same && from == to {
+            return Err(TransactionError::DuplicateSlot);
+        }
+        let expected = checked_stack(Some(transfer.expected_source)).await?;
+        let target = checked_stack(transfer.expected_destination).await?;
+        let amount = transfer.amount;
+        if amount == 0 || amount > expected.item_count {
+            return Err(TransactionError::InvalidAmount);
+        }
+        let limit = destination
+            .get_max_stack_size()
+            .min(expected.get_max_stack_size());
+        let move_items = |source: &mut Stack, dest: &mut Stack| {
+            if !source.are_equal(&expected) || !matches_snapshot(dest, &target) {
+                return Err(TransactionError::Mismatch);
+            }
+            if amount > limit
+                || (!dest.is_empty()
+                    && (!dest.are_items_and_components_equal(source)
+                        || dest.item_count > limit - amount))
+            {
+                return Err(TransactionError::NoSpace);
+            }
+            if dest.is_empty() {
+                *dest = source.split(amount);
+            } else {
+                source.decrement(amount);
+                dest.increment(amount);
+            }
+            if source.is_empty() {
+                *source = Stack::EMPTY.clone();
+            }
+            Ok(())
+        };
+        self.edit_storage(|slots| {
+            if same {
+                if let InventoryProvider::Generic(inv) = &destination.0
+                    && !plugin_storage(inv.as_ref())?.is_live()
+                {
+                    return Err(TransactionError::Disconnected);
+                }
+                let [source, dest] = slots
+                    .get_disjoint_mut([from, to])
+                    .map_err(|_| TransactionError::InvalidSlot)?;
+                move_items(source, dest)
+            } else {
+                let source = slots.get_mut(from).ok_or(TransactionError::InvalidSlot)?;
+                destination.edit_storage(|other| {
+                    move_items(
+                        source,
+                        other.get_mut(to).ok_or(TransactionError::InvalidSlot)?,
+                    )
+                })
+            }
+        })?;
+        if same {
+            self.sync_changes([from, to].into_iter());
+        } else {
+            self.sync_changes(std::iter::once(from));
+            destination.sync_changes(std::iter::once(to));
+        }
+        Ok(())
     }
 
     /// Returns true if all slots in this inventory are empty.
@@ -854,5 +1109,104 @@ impl PlayerInventory {
         self.clear_main();
         self.clear_armor().await;
         self.set_off_hand(None).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::item::Item;
+
+    fn gui() -> Inventory {
+        let storage = Arc::new(PluginInventory::new(9));
+        Inventory(InventoryProvider::Generic(storage))
+    }
+
+    #[tokio::test]
+    async fn rejected_reward_leaves_payment_in_place() {
+        let inventory = gui();
+        let payment = Stack::new(4, &Item::EMERALD);
+        let mut named = Stack::new(1, &Item::DIAMOND);
+        named.set_custom_name("Already claimed".into());
+        inventory.set_slot(0, payment.clone());
+        inventory.set_slot(1, named.clone());
+        let purchase = |expected| {
+            vec![
+                SlotChange {
+                    slot: 0,
+                    expected: snapshot(payment.clone()),
+                    replacement: None,
+                },
+                SlotChange {
+                    slot: 1,
+                    expected,
+                    replacement: snapshot(Stack::new(2, &Item::DIAMOND)),
+                },
+            ]
+        };
+        let stale = purchase(snapshot(Stack::new(1, &Item::DIAMOND)));
+        assert_eq!(
+            inventory.apply_checked(stale).await,
+            Err(TransactionError::Mismatch)
+        );
+        assert!(inventory.get_slot(0).are_equal(&payment));
+        assert!(inventory.get_slot(1).are_equal(&named));
+
+        let valid = purchase(snapshot(named));
+        assert_eq!(inventory.apply_checked(valid).await, Ok(()));
+        assert!(inventory.get_slot(0).is_empty());
+        assert!(
+            inventory
+                .get_slot(1)
+                .are_equal(&Stack::new(2, &Item::DIAMOND))
+        );
+    }
+
+    #[tokio::test]
+    async fn transfer_checks_capacity_and_rejects_replaying_the_same_snapshot() {
+        let source = gui();
+        let destination = gui();
+        source.set_slot(0, Stack::new(3, &Item::EMERALD));
+        destination.set_slot(1, Stack::new(63, &Item::EMERALD));
+        let request = |amount| InventoryTransfer {
+            source_slot: 0,
+            expected_source: Arc::new(Mutex::new(Stack::new(3, &Item::EMERALD))),
+            destination_slot: 1,
+            expected_destination: snapshot(Stack::new(63, &Item::EMERALD)),
+            amount,
+        };
+        assert_eq!(
+            source.transfer_to(&destination, request(2)).await,
+            Err(TransactionError::NoSpace)
+        );
+        assert_eq!(source.transfer_to(&destination, request(1)).await, Ok(()));
+        assert_eq!(
+            source.transfer_to(&destination, request(1)).await,
+            Err(TransactionError::Mismatch)
+        );
+        assert_eq!(source.get_slot(0).item_count, 2);
+        assert_eq!(destination.get_slot(1).item_count, 64);
+    }
+
+    #[tokio::test]
+    async fn two_handles_to_the_same_gui_share_one_transfer_lock() {
+        let source = gui();
+        let destination = Inventory(source.0.clone());
+        let stack = Stack::new(2, &Item::EMERALD);
+        source.set_slot(0, stack.clone());
+        let request = |destination_slot| InventoryTransfer {
+            source_slot: 0,
+            expected_source: Arc::new(Mutex::new(stack.clone())),
+            destination_slot,
+            expected_destination: None,
+            amount: 2,
+        };
+        assert_eq!(
+            source.transfer_to(&destination, request(0)).await,
+            Err(TransactionError::DuplicateSlot)
+        );
+        assert_eq!(source.transfer_to(&destination, request(1)).await, Ok(()));
+        assert!(source.get_slot(0).is_empty());
+        assert!(destination.get_slot(1).are_equal(&stack));
     }
 }

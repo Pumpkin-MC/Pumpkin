@@ -244,6 +244,7 @@ event_kinds! {
         PlayerChatRenderEvent => PlayerChatRender, get_player_chat_render, set_player_chat_render;
         PlayerChatViewerEvent => PlayerChatViewer, get_player_chat_viewer, set_player_chat_viewer;
         PlayerAuthenticationFailedEvent => PlayerAuthenticationFailed, get_player_authentication_failed, set_player_authentication_failed;
+        InventoryContentsChangeEvent => InventoryContentsChange, get_inventory_contents_change, set_inventory_contents_change;
     }
     by_ref {
         ServerCommandEvent => ServerCommand, get_server_command, set_server_command;
@@ -293,5 +294,10 @@ event_kinds! {
     }
     extensions {
         PlayerTeleportEvent => teleport_details, set_teleport_details, TeleportDetails;
+        InventoryClickEvent => inventory_click_details, set_inventory_click_details, InventoryClickDetails;
+        InventoryCloseEvent => inventory_close_details, set_inventory_close_details, InventoryCloseDetails;
+        InventoryOpenEvent => inventory_open_details, set_inventory_open_details, InventoryOpenDetails;
+        InventoryDragEvent => inventory_drag_details, set_inventory_drag_details, InventoryDragDetails, &;
+        InventoryInteractEvent => inventory_interact_details, set_inventory_interact_details, InventoryInteractDetails;
     }
 }

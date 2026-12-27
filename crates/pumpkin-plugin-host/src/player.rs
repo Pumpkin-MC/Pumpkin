@@ -27,7 +27,7 @@ use pumpkin_core::{
                 dialog::{dialog_clear::DialogClearEvent, dialog_show::DialogShowEvent},
                 player::player_kick::PlayerKickEvent,
             },
-            gui::{PluginGui, PluginScreenHandler},
+            gui::PluginGui,
         },
         player::player_teleport::TeleportCause,
     },
@@ -106,6 +106,8 @@ pub type Entity = Arc<dyn EntityBase>;
 pub type TextComponent = pumpkin_util::text::TextComponent;
 #[api(import = "gui")]
 pub type Gui = Arc<tokio::sync::Mutex<PluginGui>>;
+#[api(import = "gui")]
+pub type InventoryView = crate::gui::InventoryViewState;
 #[api(import = "scoreboard")]
 pub type Scoreboard = crate::scoreboard::ScoreboardProvider;
 #[api(import = "scoreboard")]
@@ -2002,28 +2004,32 @@ impl Player {
         reason = "The v0.2 WIT signature takes an owned gui handle"
     )]
     pub fn open_gui(&self, gui_ref: Gui) {
-        let (window_type, inventory, allow_grab_items, allow_put_items, title) = {
-            let gui = gui_ref.blocking_lock();
+        self.try_open_gui(&gui_ref);
+    }
+
+    /// Opens a shared GUI and returns this player's view unless opening was cancelled.
+    #[api(blocking, since = "0.3.0")]
+    pub fn try_open_gui(&self, gui_ref: &Gui) -> Option<InventoryView> {
+        if self.0.client.closed() {
+            return None;
+        }
+        self.0.increment_screen_handler_sync_id();
+        let sync_id = self.0.screen_handler_sync_id.load(Ordering::Relaxed);
+        let (handler, title) = {
+            let mut gui = gui_ref.blocking_lock();
             (
-                gui.window_type,
-                gui.inventory.clone(),
-                gui.allow_grab_items,
-                gui.allow_put_items,
+                gui.create_view(sync_id, self.0.inventory())?,
                 gui.title.clone(),
             )
         };
-        self.0.increment_screen_handler_sync_id();
-        let sync_id = self.0.screen_handler_sync_id.load(Ordering::Relaxed);
-        let screen_handler: Arc<Mutex<dyn ScreenHandler>> =
-            Arc::new(Mutex::new(PluginScreenHandler::new(
-                sync_id,
-                window_type,
-                self.0.inventory(),
-                &inventory,
-                allow_grab_items,
-                allow_put_items,
-            )));
-        self.0.open_handled_screen_direct(screen_handler, &title);
+        InventoryView::open(&self.0, &handler, &title).ok()
+    }
+
+    /// Returns the current container or personal inventory view.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn inventory_view(&self) -> Option<InventoryView> {
+        InventoryView::current(&self.0)
     }
 
     /// Closes the player's currently open container or GUI screen.

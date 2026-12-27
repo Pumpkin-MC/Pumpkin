@@ -7,6 +7,29 @@ use pumpkin_macros::{Event, cancellable};
 
 use super::PlayerEvent;
 
+/// The requested operation, before checking the slot's restrictions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InventoryAction {
+    Pickup,
+    Place,
+    Exchange,
+    QuickMove,
+    HotbarSwap,
+    OffhandSwap,
+    CloneStack,
+    Drop,
+    Drag,
+    Collect,
+    Nothing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InventoryTarget {
+    Container,
+    Player,
+    Outside,
+}
+
 /// Event that is triggered when a player clicks in an inventory.
 #[cancellable]
 #[derive(Event, Clone)]
@@ -37,6 +60,19 @@ pub struct InventoryClickEvent {
 
     /// If the `ClickType` is `NUMBER_KEY`, this field will return the index of the pressed key (0-8).
     pub hotbar_button: i32,
+
+    #[event(read_only_extension = "inventory-click-details")]
+    pub view_id: u64,
+    #[event(read_only_extension = "inventory-click-details")]
+    pub slot_target: InventoryTarget,
+    /// Index in the underlying inventory. The legacy slot field remains a raw index.
+    #[event(read_only_extension = "inventory-click-details")]
+    pub local_slot: Option<u32>,
+    #[event(read_only_extension = "inventory-click-details")]
+    pub action: InventoryAction,
+    /// Plugin-defined button ID, when present.
+    #[event(read_only_extension = "inventory-click-details")]
+    pub button_id: Option<u32>,
 }
 
 impl InventoryClickEvent {
@@ -76,6 +112,11 @@ impl InventoryClickEvent {
             clicked_item,
             cursor,
             hotbar_button,
+            view_id: 0,
+            slot_target: InventoryTarget::Outside,
+            local_slot: None,
+            action: InventoryAction::Nothing,
+            button_id: None,
             cancelled: false,
         }
     }

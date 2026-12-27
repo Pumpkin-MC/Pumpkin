@@ -5151,6 +5151,34 @@ interface event {
         unknown,
     }
 
+    /// Requested inventory operation before checking slot restrictions.
+    enum inventory-action {
+        pickup,
+        place,
+        exchange,
+        quick-move,
+        hotbar-swap,
+        offhand-swap,
+        clone-stack,
+        drop,
+        drag,
+        collect,
+        nothing,
+    }
+
+    enum inventory-target {
+        container,
+        player,
+        outside,
+    }
+
+    enum inventory-close-reason {
+        player,
+        server,
+        replacement,
+        disconnect,
+    }
+
     /// Why a player is teleported.
     enum teleport-cause {
         ender-pearl,
@@ -5577,12 +5605,27 @@ interface event {
         cancelled: bool
     }
 
+    record inventory-click-details {
+        view-id: u64,
+        slot-target: inventory-target,
+        /// Index in the underlying inventory. The legacy slot field remains a raw index.
+        local-slot: option<u32>,
+        action: inventory-action,
+        /// Plugin-defined button ID, when present.
+        button-id: option<u32>
+    }
+
     /// Event that is triggered when a player closes an inventory.
     record inventory-close-event {
         /// The player who closed the inventory.
         player: player,
         /// The window type of the inventory that was closed.
         window-type: option<screen>
+    }
+
+    record inventory-close-details {
+        view-id: u64,
+        reason: inventory-close-reason
     }
 
     /// An event that occurs when a block's redstone level changes.
@@ -6513,11 +6556,21 @@ interface event {
         cancelled: bool
     }
 
+    record inventory-open-details {
+        view-id: u64
+    }
+
     /// An event that occurs when a player drags items across inventory slots.
     record inventory-drag-event {
         /// The player dragging items.
         player: player,
         cancelled: bool
+    }
+
+    record inventory-drag-details {
+        view-id: u64,
+        /// Selected raw slots at the end of a drag.
+        raw-slots: list<u32>
     }
 
     /// An event that occurs when a player crafts an item.
@@ -6621,6 +6674,12 @@ interface event {
         /// The player interacting with the inventory.
         player: player,
         cancelled: bool
+    }
+
+    record inventory-interact-details {
+        view-id: u64,
+        /// Native menu button ID. None for slot clicks.
+        menu-button: option<u32>
     }
 
     /// An event that occurs when an item is moved between inventories.
@@ -8217,6 +8276,15 @@ interface event {
         kick-message: text-component
     }
 
+    /// Slots observed to change during a player interaction with a plugin menu.
+    /// Direct plugin writes do not trigger this event but can overlap the interaction.
+    record inventory-contents-change-event {
+        player: player,
+        view-id: u64,
+        /// Changed slots in the plugin inventory, in ascending order.
+        slots: list<u32>
+    }
+
     enum event-type {
         player-join,
         player-leave,
@@ -8506,6 +8574,7 @@ interface event {
         player-chat-render,
         player-chat-viewer,
         player-authentication-failed,
+        inventory-contents-change,
     }
 
     resource event {
@@ -8586,9 +8655,15 @@ interface event {
 
         get-inventory-click: func() -> result<inventory-click-event>;
         set-inventory-click: func(data: inventory-click-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        inventory-click-details: func() -> result<inventory-click-details>;
+        set-inventory-click-details: func(data: inventory-click-details) -> result;
 
         get-inventory-close: func() -> result<inventory-close-event>;
         set-inventory-close: func(data: inventory-close-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        inventory-close-details: func() -> result<inventory-close-details>;
+        set-inventory-close-details: func(data: inventory-close-details) -> result;
 
         get-block-redstone: func() -> result<block-redstone-event>;
         set-block-redstone: func(data: block-redstone-event) -> result;
@@ -8868,9 +8943,15 @@ interface event {
 
         get-inventory-open: func() -> result<inventory-open-event>;
         set-inventory-open: func(data: inventory-open-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        inventory-open-details: func() -> result<inventory-open-details>;
+        set-inventory-open-details: func(data: inventory-open-details) -> result;
 
         get-inventory-drag: func() -> result<inventory-drag-event>;
         set-inventory-drag: func(data: inventory-drag-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        inventory-drag-details: func() -> result<inventory-drag-details>;
+        set-inventory-drag-details: func(data: inventory-drag-details) -> result;
 
         get-craft-item: func() -> result<craft-item-event>;
         set-craft-item: func(data: craft-item-event) -> result;
@@ -8901,6 +8982,9 @@ interface event {
 
         get-inventory-interact: func() -> result<inventory-interact-event>;
         set-inventory-interact: func(data: inventory-interact-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        inventory-interact-details: func() -> result<inventory-interact-details>;
+        set-inventory-interact-details: func(data: inventory-interact-details) -> result;
 
         get-inventory-move-item: func() -> result<inventory-move-item-event>;
         set-inventory-move-item: func(data: inventory-move-item-event) -> result;
@@ -9375,6 +9459,9 @@ interface event {
 
         get-player-authentication-failed: func() -> result<player-authentication-failed-event>;
         set-player-authentication-failed: func(data: player-authentication-failed-event) -> result;
+
+        get-inventory-contents-change: func() -> result<inventory-contents-change-event>;
+        set-inventory-contents-change: func(data: inventory-contents-change-event) -> result;
     }
 }
 
@@ -10002,6 +10089,21 @@ interface gui {
     use item-stack.{item-stack};
     use text.{text-component};
 
+    @since(version = 0.3.0)
+    record gui-change {
+        slot: u32,
+        /// None clears the slot.
+        item: option<item-stack>,
+    }
+
+    @since(version = 0.3.0)
+    record view-slot {
+        /// True for the player's storage or equipment.
+        player-inventory: bool,
+        /// None for synthetic slots without a backing inventory index.
+        local-slot: option<u32>,
+    }
+
     resource gui {
         constructor(%type: screen, title: text-component);
         /// Returns the underlying inventory handle for this GUI.
@@ -10024,6 +10126,55 @@ interface gui {
         set-allow-put-items: async func(allow: bool);
         /// Returns whether players can put items into the inventory from their own.
         get-allow-put-items: async func() -> bool;
+        /// Overrides take and put permissions for one GUI slot on future opens.
+        @since(version = 0.3.0)
+        set-slot-rule: async func(slot: u32, take: bool, put: bool) -> bool;
+        /// Returns the slot's contents to its viewer on close. Use false for a take-only output.
+        /// The slot must start empty. A menu with return slots allows one viewer at a time.
+        @since(version = 0.3.0)
+        set-return-slot: async func(slot: u32, allow-put: bool) -> bool;
+        /// View IDs can be matched against click and close event details.
+        @since(version = 0.3.0)
+        view-ids: async func() -> list<u64>;
+        /// Makes the slot read-only and attaches a button ID to click details.
+        @since(version = 0.3.0)
+        set-button: async func(slot: u32, button: u32) -> bool;
+    }
+
+    resource inventory-view {
+        /// Identifies this session even if the client reuses a window ID.
+        @since(version = 0.3.0)
+        id: func() -> u64;
+        /// False when the player left, switched views or the handler is busy.
+        @since(version = 0.3.0)
+        is-current: func() -> bool;
+        /// Client synchronization counter. This wraps and is not a storage version.
+        @since(version = 0.3.0)
+        revision: func() -> option<u32>;
+        @since(version = 0.3.0)
+        screen: func() -> option<screen>;
+        @since(version = 0.3.0)
+        slot-count: func() -> option<u32>;
+        /// Resolves a raw menu slot using its actual backing inventory.
+        @since(version = 0.3.0)
+        resolve-slot: func(raw-slot: u32) -> option<view-slot>;
+        /// The upper inventory for plugin menus or containers backed by one inventory.
+        /// Plugin menu handles expire on close. Use the GUI inventory for persistent access.
+        @since(version = 0.3.0)
+        top: func() -> option<inventory>;
+        /// The player's main inventory, including the hotbar.
+        @since(version = 0.3.0)
+        bottom: func() -> option<inventory>;
+        @since(version = 0.3.0)
+        item: func(raw-slot: u32) -> option<item-stack>;
+        @since(version = 0.3.0)
+        cursor: func() -> option<item-stack>;
+        /// Updates locked icons for this viewer only. Rejects duplicate, interactive or invalid slots.
+        @since(version = 0.3.0)
+        patch: async func(changes: list<gui-change>) -> bool;
+        /// Retitles a Java plugin menu without replacing the session or cursor.
+        @since(version = 0.3.0)
+        set-title: func(title: text-component) -> bool;
     }
 }
 
@@ -10054,9 +10205,49 @@ interface inventory {
     use common.{hand};
     use item-stack.{item-stack};
 
+    /// A checked slot replacement. None expects or writes an empty slot.
+    @since(version = 0.3.0)
+    record slot-change {
+        slot: u32,
+        expected: option<item-stack>,
+        replacement: option<item-stack>,
+    }
+
+    /// Both snapshots include the exact count and components before the transfer.
+    @since(version = 0.3.0)
+    record inventory-transfer {
+        source-slot: u32,
+        expected-source: item-stack,
+        destination-slot: u32,
+        expected-destination: option<item-stack>,
+        amount: u8,
+    }
+
+    /// A rejected operation leaves all involved slots untouched.
+    @since(version = 0.3.0)
+    enum transaction-error {
+        unsupported-inventory,
+        disconnected,
+        busy,
+        invalid-slot,
+        duplicate-slot,
+        invalid-stack,
+        invalid-amount,
+        mismatch,
+        no-space,
+    }
+
     resource inventory {
         /// Returns the number of slots in this inventory.
         get-size: func() -> u32;
+        /// Atomically replace distinct slots if all snapshots still match.
+        /// Supports player storage, ender chests and plugin GUI inventories.
+        @since(version = 0.3.0)
+        apply-checked: async func(changes: list<slot-change>) -> result<_, transaction-error>;
+        /// Move the entire requested amount only if both slots still match and it fits.
+        /// Supports player storage, ender chests and plugin GUI inventories.
+        @since(version = 0.3.0)
+        transfer-to: async func(destination: borrow<inventory>, transfer: inventory-transfer) -> result<_, transaction-error>;
         /// Returns true if all slots in this inventory are empty.
         is-empty: func() -> bool;
         /// Returns the item in the specified slot index, or none if empty.
@@ -13721,6 +13912,7 @@ interface player {
     use %world.{ray-trace-block-result};
     use %world.{ray-trace-entity-result};
     use gui.{gui};
+    use gui.{inventory-view};
     use inventory.{inventory};
     use inventory.{player-inventory};
     use item-stack.{item-stack};
@@ -14898,6 +15090,12 @@ interface player {
         respawn: async func();
         /// Opens a GUI for the player.
         open-gui: async func(gui-ref: gui);
+        /// Opens a shared GUI and returns this player's view unless opening was cancelled.
+        @since(version = 0.3.0)
+        try-open-gui: async func(gui-ref: borrow<gui>) -> option<inventory-view>;
+        /// Returns the current container or personal inventory view.
+        @since(version = 0.3.0)
+        inventory-view: func() -> option<inventory-view>;
         /// Closes the player's currently open container or GUI screen.
         close-inventory: async func();
         /// Returns whether the player currently has an external container or GUI screen open.

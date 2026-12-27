@@ -4,9 +4,49 @@ interface inventory {
     use common.{hand};
     use item-stack.{item-stack};
 
+    /// A checked slot replacement. None expects or writes an empty slot.
+    @since(version = 0.3.0)
+    record slot-change {
+        slot: u32,
+        expected: option<item-stack>,
+        replacement: option<item-stack>,
+    }
+
+    /// Both snapshots include the exact count and components before the transfer.
+    @since(version = 0.3.0)
+    record inventory-transfer {
+        source-slot: u32,
+        expected-source: item-stack,
+        destination-slot: u32,
+        expected-destination: option<item-stack>,
+        amount: u8,
+    }
+
+    /// A rejected operation leaves all involved slots untouched.
+    @since(version = 0.3.0)
+    enum transaction-error {
+        unsupported-inventory,
+        disconnected,
+        busy,
+        invalid-slot,
+        duplicate-slot,
+        invalid-stack,
+        invalid-amount,
+        mismatch,
+        no-space,
+    }
+
     resource inventory {
         /// Returns the number of slots in this inventory.
         get-size: func() -> u32;
+        /// Atomically replace distinct slots if all snapshots still match.
+        /// Supports player storage, ender chests and plugin GUI inventories.
+        @since(version = 0.3.0)
+        apply-checked: async func(changes: list<slot-change>) -> result<_, transaction-error>;
+        /// Move the entire requested amount only if both slots still match and it fits.
+        /// Supports player storage, ender chests and plugin GUI inventories.
+        @since(version = 0.3.0)
+        transfer-to: async func(destination: borrow<inventory>, transfer: inventory-transfer) -> result<_, transaction-error>;
         /// Returns true if all slots in this inventory are empty.
         is-empty: func() -> bool;
         /// Returns the item in the specified slot index, or none if empty.
