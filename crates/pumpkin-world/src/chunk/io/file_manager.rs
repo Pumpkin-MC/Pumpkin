@@ -143,7 +143,7 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             })
     }
 
-    fn flush(&self, sync: bool, only_due: bool) -> std::io::Result<()> {
+    fn flush(&self, sync: bool, only_due: bool, indices: Option<&[usize]>) -> std::io::Result<()> {
         let Some(state) = self.state() else {
             return Ok(());
         };
@@ -157,7 +157,11 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
         {
             return Ok(());
         }
-        state.file.flush(sync)?;
+        if let Some(indices) = indices {
+            state.file.sync_chunks(indices)?;
+        } else {
+            state.file.flush(sync)?;
+        }
         if sync {
             state.needs_sync = false;
         }
@@ -476,19 +480,29 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
     }
 
     async fn sync_regions(&self, positions: &[Vector2<i32>]) -> Result<(), ChunkWritingError> {
-        let regions: rustc_hash::FxHashSet<_> = positions.iter().copied().map(region_of).collect();
+        let mut regions = FxHashMap::<_, Vec<usize>>::default();
+        for &pos in positions {
+            regions
+                .entry(region_of(pos))
+                .or_default()
+                .push(region_chunk_index(pos));
+        }
         let entries: Vec<_> = self
             .entries()
             .into_iter()
-            .filter(|entry| regions.contains(&entry.region))
+            .filter_map(|entry| {
+                regions
+                    .remove(&entry.region)
+                    .map(|indices| (entry, indices))
+            })
             .collect();
-        for entry in &entries {
+        for (entry, _) in &entries {
             entry.save_pending(self.config.clone()).await?;
         }
         run_io(move || {
             entries
                 .iter()
-                .try_for_each(|entry| entry.flush(true, false))
+                .try_for_each(|(entry, indices)| entry.flush(true, false, Some(indices)))
         })
         .await
         .map_err(|err| ChunkWritingError::IoError(std::io::Error::other(err.to_string())))?
@@ -510,7 +524,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         }))
         .await;
         run_io(move || {
-            entries.retain(|entry| match entry.flush(sync, !sync) {
+            entries.retain(|entry| match entry.flush(sync, !sync, None) {
                 Ok(()) => sync,
                 Err(err) => {
                     error!("Failed writing region file: {err}");
@@ -1066,7 +1080,7 @@ mod tests {
             .await
             .unwrap();
         // Write the staged chunk, as a periodic flush would once it is due.
-        manager.entries()[0].flush(false, false).unwrap();
+        manager.entries()[0].flush(false, false, None).unwrap();
         manager.created -= REGION_IDLE_TIMEOUT;
 
         let path = folder.entities_folder.join(LinearV2File::file_name(pos));
@@ -1191,7 +1205,9 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let folder = folder(dir.path());
         let entities = &folder.entities_folder;
-        std::fs::write(entities, b"not a directory").unwrap();
+        // Block the file itself: a non-directory parent can report NotFound on Windows.
+        let path = entities.join(AnvilRegion::file_name(Vector2::new(0, 0)));
+        std::fs::create_dir_all(&path).unwrap();
         let manager =
             ChunkFileManager::<AnvilRegion, ChunkEntityData>::new(AnvilChunkConfig::default());
         let chunk = Arc::new(entity_chunk(0));
@@ -1208,8 +1224,7 @@ mod tests {
         assert!(chunk.is_dirty());
         drop(chunk);
         assert!(!manager.delete_chunk(&folder, Vector2::new(0, 0)).await);
-        std::fs::remove_file(entities).unwrap();
-        std::fs::create_dir(entities).unwrap();
+        std::fs::remove_dir(&path).unwrap();
         let (tx, mut rx) = mpsc::channel(1);
         manager
             .fetch_chunks(&folder, &[Vector2::new(0, 0)], tx)
@@ -1224,7 +1239,7 @@ mod tests {
         drop(chunk);
         manager.flush_all().await;
 
-        let reopened = AnvilRegion::open(&entities.join("r.0.0.mca"), Vector2::new(0, 0)).unwrap();
+        let reopened = AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
         let nbt = AnvilRegion::decode_chunk(reopened.read_chunk(0).unwrap().unwrap()).unwrap();
         let chunk = ChunkEntityData::from_bytes(&nbt, Vector2::new(0, 0)).unwrap();
         assert_eq!(*chunk.data.lock().unwrap(), vec![entity]);

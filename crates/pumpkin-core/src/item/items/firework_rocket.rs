@@ -17,8 +17,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
 use super::vehicle_placement::{
-    block_use_cooldown, commit_placement_item, finish_consumed_inventory,
-    publish_placement_cooldown,
+    block_use_cooldown, commit_vehicle_placement, publish_placement_cooldown,
 };
 
 pub struct FireworkRocketItem;
@@ -83,23 +82,20 @@ impl FireworkRocketItem {
         if player.is_on_cooldown(group) {
             return BlockActionResult::Pass;
         }
-        let inventory = player.inventory();
         let rocket = Self::rocket_at_block(stack, world, location, *hit.face, *hit.cursor_pos);
-        let Ok((consumed, cooldown, mode)) = world.spawn_placed_vehicle(&rocket, || {
+        let Ok((debit, cooldown)) = world.spawn_placed_vehicle(&rocket, || {
             let mode = player.gamemode.load();
             if mode == GameMode::Spectator || player.get_entity().is_fall_flying() || !can_commit()
             {
                 return None;
             }
-            let (consumed, cooldown) =
-                commit_placement_item(player, slot, stack, mode, group, duration)?;
-            Some((consumed, cooldown, mode))
+            commit_vehicle_placement(player, slot, stack, mode, group, duration, true)
         }) else {
             return BlockActionResult::Fail;
         };
         player.increment_stat(StatisticCategory::Used, i32::from(stack.get_item().id), 1);
-        if !finish_consumed_inventory(player, slot, stack, &consumed, mode) {
-            player.sync_hand_slot(slot, inventory.get_slot(slot));
+        if !debit.finish(player, slot) {
+            player.sync_hand_slot(slot, player.inventory().get_slot(slot));
         }
         if let Some(cooldown) = cooldown {
             publish_placement_cooldown(player, group, cooldown);

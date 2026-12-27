@@ -11981,7 +11981,17 @@ async fn minecart_placement_saves_remainder_on_departure() -> TestResult {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn block_rocket_saves_remainder_on_departure() -> TestResult {
+    for path in [DeparturePath::BedrockRocket, DeparturePath::Rocket] {
+        verify_vehicle_departure(path, Some((1, false))).await?;
+    }
+    Ok(())
+}
+
 enum DeparturePath {
+    Rocket,
+    BedrockRocket,
     Boat,
     Cart,
     Bedrock,
@@ -12001,20 +12011,24 @@ async fn verify_vehicle_departure(
     use pumpkin_inventory::player::player_inventory::PlayerInventory;
 
     let boat = matches!(path, DeparturePath::Boat);
+    let rocket = matches!(path, DeparturePath::Rocket | DeparturePath::BedrockRocket);
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;
-    let (player, _java, _bedrock) = if matches!(path, DeparturePath::Bedrock) {
-        let (player, peer) = bedrock_rider(&server, &world, "Notch").await?;
-        (player, None, Some(peer))
-    } else {
-        let (player, peer) = java_rider(&server, &world, "Notch")?;
-        (player, Some(peer), None)
-    };
+    let (player, _java, _bedrock) =
+        if matches!(path, DeparturePath::Bedrock | DeparturePath::BedrockRocket) {
+            let (player, peer) = bedrock_rider(&server, &world, "Notch").await?;
+            (player, None, Some(peer))
+        } else {
+            let (player, peer) = java_rider(&server, &world, "Notch")?;
+            (player, Some(peer), None)
+        };
     let (count, full) = after_debit.unwrap_or((1, false));
     let mut stack = ItemStack::new(
         count,
         if boat {
             &Item::OAK_BOAT
+        } else if rocket {
+            &Item::FIREWORK_ROCKET
         } else {
             &Item::MINECART
         },
@@ -12027,12 +12041,17 @@ async fn verify_vehicle_departure(
         });
     }
     register_placement_departure(&server, &player, after_debit.is_some());
-    player.inventory().set_held_item(stack.clone());
+    let inventory = player.inventory();
+    let offhand = matches!(path, DeparturePath::BedrockRocket);
+    if offhand {
+        inventory.set_held_item(ItemStack::new(1, &Item::OAK_BOAT));
+        inventory.set_slot(PlayerInventory::OFF_HAND_SLOT, stack.clone());
+    } else {
+        inventory.set_held_item(stack.clone());
+    }
     if full {
         for slot in 1..PlayerInventory::MAIN_SIZE {
-            player
-                .inventory()
-                .set_slot(slot, ItemStack::new(64, &Item::DIRT));
+            inventory.set_slot(slot, ItemStack::new(64, &Item::DIRT));
         }
     }
     path.place(&server, &world, &player, &stack)?;
@@ -12045,21 +12064,24 @@ async fn verify_vehicle_departure(
         .ok_or("missing departure snapshot")?;
     let inventory = saved.get_list("Inventory").ok_or("missing inventory")?;
     let mut expected = Vec::new();
-    let mut save_slot = |slot: usize, item: &ItemStack| -> TestResult {
+    let mut save_slot = |slot: i8, item: &ItemStack| -> TestResult {
         let mut data = item.to_nbt().ok_or("missing item")?;
-        data.put_byte("Slot", slot as i8);
+        data.put_byte("Slot", slot);
         expected.push(pumpkin_nbt::tag::NbtTag::Compound(data));
         Ok(())
     };
     if after_debit.is_some() {
-        if count == 1 {
+        if offhand {
+            save_slot(0, &ItemStack::new(1, &Item::OAK_BOAT))?;
+            save_slot(-106, &stick)?;
+        } else if count == 1 {
             save_slot(0, &stick)?;
         } else {
             stack.set_count(1);
             save_slot(0, &stack)?;
             if full {
                 for slot in 1..PlayerInventory::MAIN_SIZE {
-                    save_slot(slot, &ItemStack::new(64, &Item::DIRT))?;
+                    save_slot(slot as i8, &ItemStack::new(64, &Item::DIRT))?;
                 }
             } else {
                 save_slot(1, &stick)?;
@@ -12067,7 +12089,7 @@ async fn verify_vehicle_departure(
         }
         assert_eq!(dropped_boat_remainders(&world), usize::from(full));
         assert_eq!(boat_placement_actors(&world).len(), usize::from(boat));
-        assert_eq!(placed_minecarts(&world), usize::from(!boat));
+        assert_eq!(placed_minecarts(&world), usize::from(!boat && !rocket));
     } else {
         save_slot(0, &stack)?;
         assert!(boat_placement_actors(&world).is_empty());
@@ -12171,6 +12193,10 @@ impl DeparturePath {
                 let TransactionData::UseItem(data) = &mut packet.transaction_data else {
                     return Err("missing transaction".into());
                 };
+                if matches!(self, Self::BedrockRocket) {
+                    data.hand =
+                        pumpkin_protocol::bedrock::server::inventory_transaction::HandSlot::Offhand;
+                }
                 data.block_position = rail;
                 data.item_in_hand_network_id = Some(stack.uid);
                 client.handle_inventory_action(player, packet);

@@ -64,7 +64,7 @@ impl JavaClient {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         if revision != entity.riding_revision() {
-                            player.retire_riding_teleport(&mut pending, confirm.teleport_id, false);
+                            player.retire_riding_teleport(&mut pending, confirm.teleport_id);
                             return;
                         }
                         let previous = entity.pos.load();

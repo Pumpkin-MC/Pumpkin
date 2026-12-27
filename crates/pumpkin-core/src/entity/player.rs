@@ -725,40 +725,6 @@ pub enum SpamType {
 /// Center chunk and levels of the view and simulation tickets a player holds.
 pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Option<i8>);
 
-// The attachment can change before its replacement reserves a position.
-// Keep undelivered angles through nested mount and dismount callbacks.
-pub(super) struct LegacyAttachmentChange<P: std::ops::Deref<Target = Player>>(P);
-
-impl<P: std::ops::Deref<Target = Player>> LegacyAttachmentChange<P> {
-    pub(super) fn begin(player: P) -> Option<Self> {
-        player.needs_legacy_rotation().then(|| {
-            player
-                .legacy_attachment_changes
-                .fetch_add(1, Ordering::AcqRel);
-            Self(player)
-        })
-    }
-}
-
-impl<P: std::ops::Deref<Target = Player>> Drop for LegacyAttachmentChange<P> {
-    fn drop(&mut self) {
-        let player = &self.0;
-        let awaiting = player
-            .awaiting_teleport
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if player
-            .legacy_attachment_changes
-            .fetch_sub(1, Ordering::AcqRel)
-            == 1
-            && awaiting.is_none()
-            && player.riding_teleport.load() == RidingTeleport::Retired
-        {
-            player.clear_legacy_look();
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RidingTeleport {
     Ordinary,
@@ -805,7 +771,6 @@ struct CommittedTeleport {
 
 /// Ownership of a portal entrant or detached passenger until the dimension changes.
 pub(crate) struct VehicleTransfer {
-    pub(super) handoff: Option<LegacyAttachmentChange<Arc<Player>>>,
     destination_vehicle: Option<i32>,
     source: Arc<World>,
     revision: u64,
@@ -815,7 +780,6 @@ pub(crate) struct VehicleTransfer {
 impl VehicleTransfer {
     pub(crate) fn capture(player: &Player, source: &Arc<World>, revision: u64) -> Self {
         Self {
-            handoff: None,
             destination_vehicle: None,
             source: source.clone(),
             revision,
@@ -979,7 +943,6 @@ pub struct Player {
     // Protected by awaiting_teleport. Writer acceptance, not a client
     // acknowledgement, ends the need to carry a legacy turn forward.
     pending_legacy_look: AtomicCell<(Option<f32>, Option<f32>)>,
-    legacy_attachment_changes: AtomicU32,
     /// The coordinates of the chunk section the player is currently watching.
     pub watched_section: AtomicCell<Cylindrical>,
     /// The last time the player performed an action (for idle timeout).
@@ -1311,7 +1274,6 @@ impl Player {
             awaiting_teleport: Mutex::new(None),
             riding_teleport: AtomicCell::new(RidingTeleport::Ordinary),
             pending_legacy_look: AtomicCell::default(),
-            legacy_attachment_changes: AtomicU32::new(0),
             breath_manager: BreathManager::default(),
             // TODO: Load this from previous instance
             hunger_manager: HungerManager::default(),
@@ -7057,7 +7019,6 @@ impl Player {
                     super::RidingGuard(&entity.transferring_riders)
                 };
                 let rider = self.get_entity();
-                let _handoff = self.begin_legacy_attachment_change();
                 if let Some(vehicle) = rider.get_vehicle() {
                     // A transferring carrier already detached its passengers.
                     // A newer ride supersedes that pending transfer.
@@ -7361,10 +7322,6 @@ impl Player {
         id
     }
 
-    pub(super) fn begin_legacy_attachment_change(&self) -> Option<LegacyAttachmentChange<&Self>> {
-        LegacyAttachmentChange::begin(self)
-    }
-
     pub(crate) fn clear_legacy_look(&self) {
         self.pending_legacy_look.store((None, None));
     }
@@ -7424,26 +7381,7 @@ impl Player {
             self.riding_teleport
                 .store(RidingTeleport::Accepted(revision));
         } else {
-            self.retire_riding_teleport(awaiting, id, false);
-        }
-    }
-
-    pub(crate) fn reject_riding_position(
-        &self,
-        awaiting: &mut Option<(VarInt, Vector3<f64>)>,
-        id: VarInt,
-        revision: u64,
-    ) {
-        if awaiting.as_ref().is_none_or(|(pending, _)| *pending != id) {
-            return;
-        }
-        let handoff = self.get_entity().riding_revision() != revision
-            && self.legacy_attachment_changes.load(Ordering::Acquire) != 0;
-        if handoff {
-            self.mark_teleport_issued();
-            self.retire_riding_teleport(awaiting, id, true);
-        } else {
-            self.finish_riding_teleport(awaiting, id, None);
+            self.retire_riding_teleport(awaiting, id);
         }
     }
 
@@ -7451,7 +7389,6 @@ impl Player {
         &self,
         awaiting: &mut Option<(VarInt, Vector3<f64>)>,
         id: VarInt,
-        handoff: bool,
     ) {
         // Keep the generation stable for racing teleports. A dimension change still
         // needs a fresh confirmation before the player can take damage again.
@@ -7460,9 +7397,6 @@ impl Player {
             .is_changing_dimension
             .load(Ordering::Relaxed)
             .then(|| (id, self.get_entity().pos.load()));
-        if awaiting.is_none() && !handoff {
-            self.clear_legacy_look();
-        }
     }
 
     /// Allocates the next teleport id and records `position` as the teleport the client
@@ -7826,9 +7760,6 @@ impl Player {
         // A replacement teleport may run from the exit writer after detach.
         // It owns the observer update even if the rider is already on foot.
         let before = entity.pos.load();
-        let _handoff = detach
-            .as_ref()
-            .and_then(|_| self.begin_legacy_attachment_change());
         if let Some(vehicle) = &detach {
             vehicle.get_entity().remove_passenger_internal(
                 entity.entity_id,

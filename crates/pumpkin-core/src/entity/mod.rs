@@ -2075,7 +2075,7 @@ impl<T: std::ops::Deref<Target: EntityBase>> Drop for PendingTeleport<T> {
                 }
                 return;
             }
-            player.reject_riding_position(&mut awaiting, self.id, self.revision);
+            player.finish_riding_teleport(&mut awaiting, self.id, None);
         }
     }
 }
@@ -7458,27 +7458,12 @@ impl Entity {
             .passengers_with_revisions()
             .into_iter()
             .filter_map(|(passenger, revision)| {
-                // The carrier detaches before the player's transfer task starts.
-                // Keep an unsent turn through this gap, even if the writer retires
-                // the old seat while dispatching the unlink.
-                let handoff = passenger.get_player().and_then(|player| {
-                    if !player.needs_legacy_rotation() {
-                        return None;
-                    }
-                    source_world
-                        .get_player_by_uuid(player.gameprofile.id)
-                        .filter(|registered| std::ptr::eq(registered.as_ref(), player))
-                        .and_then(player::LegacyAttachmentChange::begin)
-                });
-                let (revision, mut origin) = self.detach_passenger_if_current(
+                let (revision, origin) = self.detach_passenger_if_current(
                     passenger.get_entity().entity_id,
                     None,
                     Some(revision),
                     &|| true,
                 )?;
-                if let Some(origin) = &mut origin {
-                    origin.handoff = handoff;
-                }
                 Some((passenger, revision, origin))
             })
             .collect();
@@ -9123,9 +9108,6 @@ impl Entity {
             None
         };
         let world = self.world.load_full();
-        let _handoff = passenger
-            .get_player()
-            .and_then(Player::begin_legacy_attachment_change);
         // Scoreboard packet callbacks may take the riding lock. Automatic boarding
         // reads the team rules first and retains the guard through the two-link commit.
         let boarding_scoreboard = if mount == PassengerMount::Automatic {
@@ -9518,7 +9500,7 @@ impl Entity {
                 .awaiting_teleport
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            player.reject_riding_position(&mut awaiting, id, revision);
+            player.finish_riding_teleport(&mut awaiting, id, None);
         }
     }
 
@@ -10344,9 +10326,6 @@ impl Entity {
             return false;
         }
         let reposition = reason != PassengerRemoval::Teleport;
-        let _handoff = previous_rider
-            .get_player()
-            .and_then(Player::begin_legacy_attachment_change);
 
         let world = self.world.load_full();
         let (removed_passenger, passenger_ids, previous_first) = {

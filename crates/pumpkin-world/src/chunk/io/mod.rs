@@ -149,6 +149,12 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
 
     /// Writes the staged chunks to disk, and syncs the file when `sync` is set.
     fn flush(&mut self, sync: bool) -> std::io::Result<()>;
+
+    /// Make the requested slots durable. Independent repairs elsewhere in a
+    /// region may remain pending, but storage errors must still propagate.
+    fn sync_chunks(&mut self, _indices: &[usize]) -> std::io::Result<()> {
+        self.flush(true)
+    }
 }
 
 /// Index of a chunk inside its 32x32 region.

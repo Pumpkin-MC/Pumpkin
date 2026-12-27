@@ -119,7 +119,7 @@ pub fn publish_placement_cooldown(player: &Player, group: &str, cooldown: ItemCo
     });
 }
 
-pub(super) fn commit_placement_item(
+fn commit_placement_item(
     player: &Player,
     slot_index: usize,
     stack: &ItemStack,
@@ -279,7 +279,8 @@ pub(super) fn commit_with_remainder(
 }
 
 impl PlacementDebit {
-    pub(super) fn finish(self, player: &Player, slot: usize) {
+    /// Returns whether the used slot was settled without a callback replacing it.
+    pub(super) fn finish(self, player: &Player, slot: usize) -> bool {
         match self {
             Self::Plain(consumed) => {
                 if player
@@ -287,7 +288,9 @@ impl PlacementDebit {
                     .replace_slot_if_same(slot, &consumed, consumed.clone())
                 {
                     player.sync_hand_slot(slot, consumed);
+                    return true;
                 }
+                false
             }
             Self::Pending(entry) => player.placement_remainders.settle(player, Some(&entry)),
         }
@@ -320,14 +323,15 @@ impl PlacementRemainders {
 
     // Normally the statistic callback sees the consumed stack first. Departure
     // inside that callback settles all outstanding uses before saving the player.
-    fn settle(&self, player: &Player, target: Option<&Arc<PlacementRemainder>>) {
+    fn settle(&self, player: &Player, target: Option<&Arc<PlacementRemainder>>) -> bool {
         loop {
             let mut pending = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(index) = pending
                 .iter()
                 .position(|entry| target.is_none_or(|t| Arc::ptr_eq(t, entry)))
             else {
-                return;
+                // A departure may already have settled this entry.
+                return true;
             };
             let entry = pending.remove(index);
             let updated = player.inventory.replace_slot_if_same(
@@ -353,33 +357,10 @@ impl PlacementRemainders {
                 player.drop_item(stack);
             }
             if target.is_some() {
-                return;
+                return updated;
             }
         }
     }
-}
-
-pub(super) fn finish_consumed_inventory(
-    player: &Player,
-    slot_index: usize,
-    stack: &ItemStack,
-    consumed: &ItemStack,
-    gamemode: GameMode,
-) -> bool {
-    let (remaining, mut extra) = use_remainder(stack, consumed.clone(), gamemode);
-    let updated = player
-        .inventory
-        .replace_slot_if_same(slot_index, consumed, remaining.clone());
-    if updated {
-        player.sync_hand_slot(slot_index, remaining);
-    } else if consumed.is_empty() && !remaining.is_empty() {
-        // The placement earned this remainder before a callback refilled the hand.
-        extra = Some(remaining);
-    }
-    if let Some(extra) = extra {
-        player.inventory().offer(extra, false, player);
-    }
-    updated
 }
 
 pub(super) fn use_remainder(

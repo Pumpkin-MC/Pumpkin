@@ -1633,6 +1633,7 @@ enum ExitPacketAction {
 }
 
 struct TranslateLegacyVehicleExit {
+    cancel: AtomicBool,
     version: pumpkin_util::version::JavaMinecraftVersion,
     rewrite_teleport_id: bool,
 }
@@ -1651,6 +1652,15 @@ impl EventRwHandler<crate::plugin::server::packet::PacketSentEvent> for Translat
         use pumpkin_util::version::JavaMinecraftVersion;
 
         Box::pin(async move {
+            if event.packet_id
+                == pumpkin_protocol::java::client::play::CKeepAlive::to_id(CURRENT_MC_VERSION)
+            {
+                return;
+            }
+            if self.cancel.load(Ordering::Acquire) {
+                event.cancelled = true;
+                return;
+            }
             if event.packet_id != CPlayerPosition::to_id(CURRENT_MC_VERSION) {
                 event.cancelled = true;
                 return;
@@ -1717,6 +1727,68 @@ async fn vehicle_rotation_and_exit_before_java_1_9_require_no_confirmation() -> 
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_legacy_turn_survives_until_ordinary_delivery() -> TestResult {
+    use pumpkin_protocol::{
+        ServerPacket,
+        java::{client::play::CPlayerPosition, packet_decoder::TCPNetworkDecoder},
+    };
+    use pumpkin_util::version::JavaMinecraftVersion;
+    for mounted in [true, false] {
+        let directory = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&directory).await?;
+        let (rider, peer) = java_rider(&server, &world, "jeb_")?;
+        let client = rider.client.java().ok_or("Missing Java client")?;
+        let boat = mounted.then(|| mounted_java_boat(&world, &rider, CENTER));
+        client.player.store(Arc::new(Some(rider.clone())));
+        let version = JavaMinecraftVersion::V_1_8;
+        client.version.store(version);
+        let translator = Arc::new(TranslateLegacyVehicleExit {
+            cancel: AtomicBool::new(true),
+            version,
+            rewrite_teleport_id: false,
+        });
+        server
+            .plugin_manager
+            .register_blocking::<PacketSentEvent, _>(
+                translator.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        rider.force_set_rotation(45.0, 10.0);
+        java_writer_fence(client).await?;
+        assert!(!rider.is_awaiting_teleport());
+        if let Some(boat) = boat {
+            boat.get_entity().remove_passenger(rider.entity_id());
+            java_writer_fence(client).await?;
+            assert!(!rider.get_entity().has_vehicle());
+        }
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        translator.cancel.store(false, Ordering::Release);
+        rider.get_entity().set_rotation(12.0, 3.0);
+        rider.teleport(CENTER.add_raw(2.0, 0.0, 0.0), None, None, world.clone());
+        let outbound = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let packet = decoder.get_raw_packet().await?;
+                if packet.id == 0x08 {
+                    return Ok::<_, Box<dyn std::error::Error>>(packet);
+                }
+            }
+        })
+        .await??;
+        let packet = CPlayerPosition::read(&mut outbound.payload.as_ref(), &version)?;
+        assert_eq!(
+            (packet.yaw, packet.pitch),
+            (45.0, 10.0),
+            "mounted={mounted}"
+        );
+        rider.get_entity().set_rotation(21.0, 4.0);
+        assert!(!rider.apply_legacy_look());
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
 async fn translated_vehicle_position(
     version: pumpkin_util::version::JavaMinecraftVersion,
     rewrite_teleport_id: bool,
@@ -1740,6 +1812,7 @@ async fn translated_vehicle_position(
         .plugin_manager
         .register_blocking::<crate::plugin::server::packet::PacketSentEvent, _>(
             Arc::new(TranslateLegacyVehicleExit {
+                cancel: AtomicBool::new(false),
                 version,
                 rewrite_teleport_id,
             }),

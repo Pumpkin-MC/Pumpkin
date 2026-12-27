@@ -1362,7 +1362,7 @@ impl JavaClient {
                     return accepted.map(|(index, _)| index);
                 }
                 let changed = accepted.is_some() && rider.apply_legacy_look();
-                if accepted.is_some() || version < JavaMinecraftVersion::V_1_9 {
+                if accepted.is_some() {
                     rider.clear_legacy_look();
                 }
                 drop(pending);
@@ -1448,7 +1448,7 @@ impl JavaClient {
                 let entity = rider.get_entity();
                 let Some(vehicle) = placement.lock_current(&rider, revision, before, original)
                 else {
-                    rider.reject_riding_position(&mut awaiting, id, revision);
+                    rider.finish_riding_teleport(&mut awaiting, id, None);
                     if placement != RidingPosition::Seat {
                         rider.sync_detached_exit(&exit_world, id.0, revision);
                         drop(awaiting);

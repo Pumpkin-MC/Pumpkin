@@ -445,8 +445,17 @@ impl LinearV2File {
             .any(|repair| !repair.replaced.is_empty())
     }
 
-    fn check_repairs(&self) -> std::io::Result<()> {
-        if self.pending_repair() {
+    fn check_repairs(&self, indices: Option<&[usize]>) -> std::io::Result<()> {
+        let incomplete = indices.map_or_else(
+            || self.pending_repair(),
+            |indices| {
+                indices.iter().any(|&index| {
+                    self.damaged
+                        .contains_key(&Self::chunk_bucket_index(index, self.grid_size))
+                })
+            },
+        );
+        if incomplete {
             return Err(std::io::Error::new(
                 ErrorKind::InvalidData,
                 "Incomplete replacement of a damaged Linear bucket",
@@ -681,16 +690,26 @@ impl RegionFile for LinearV2File {
     fn flush(&mut self, sync: bool) -> std::io::Result<()> {
         self.flush_with_limit(sync, MAX_DECOMPRESSED_REGION_BYTES)
     }
+
+    fn sync_chunks(&mut self, indices: &[usize]) -> std::io::Result<()> {
+        self.persist(true, MAX_DECOMPRESSED_REGION_BYTES)?;
+        self.check_repairs(Some(indices))
+    }
 }
 
 impl LinearV2File {
     fn flush_with_limit(&mut self, sync: bool, limit: usize) -> std::io::Result<()> {
+        self.persist(sync, limit)?;
+        self.check_repairs(None)
+    }
+
+    fn persist(&mut self, sync: bool, limit: usize) -> std::io::Result<()> {
         if !self.staged {
             if sync && self.unsynced {
                 sync_file(&self.path)?;
                 self.unsynced = false;
             }
-            return self.check_repairs();
+            return Ok(());
         }
         let mut remaining = limit;
         for bucket_idx in 0..self.buckets.len() {
@@ -759,7 +778,7 @@ impl LinearV2File {
         self.staged = false;
         self.unsynced = !sync;
         self.damaged.retain(|_, repair| !repair.complete());
-        self.check_repairs()
+        Ok(())
     }
 }
 
@@ -819,6 +838,57 @@ mod tests {
 
         let reopened = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
         assert_eq!(reopened.read_chunk(0).unwrap().unwrap(), fake_nbt(2));
+    }
+
+    #[tokio::test]
+    async fn checkpoint_only_requires_repairs_in_requested_buckets() {
+        use crate::{
+            chunk::{
+                ChunkEntityData,
+                io::{
+                    FileIO,
+                    file_manager::{ChunkFileManager, LevelFileIO},
+                },
+            },
+            level::LevelFolder,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let folder = LevelFolder {
+            root_folder: root.into(),
+            dim_folder: root.into(),
+            region_folder: root.join("region"),
+            entities_folder: root.join("entities"),
+            poi_folder: root.join("poi"),
+        };
+        let damaged = Vector2::new(0, 0);
+        let healthy = Vector2::new(31, 31);
+        let path = folder
+            .entities_folder
+            .join(LinearV2File::file_name(damaged));
+        let open = || LinearV2File::open(&path, damaged).unwrap();
+        let mut file = open();
+        for index in [0, 1, CHUNK_COUNT - 1] {
+            file.stage_chunk(index, fake_nbt(1));
+        }
+        file.flush(true).unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[LinearV2Superblock::SIZE + ChunkBitmap::SIZE + 6] ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+        assert!(open().read_entity_chunk(0).is_err());
+        let manager = LevelFileIO::<ChunkEntityData>::Linear(ChunkFileManager::new(()));
+        assert!(manager.delete_chunk(&folder, damaged).await);
+        assert!(manager.delete_chunk(&folder, healthy).await);
+        manager.sync_regions(&[healthy]).await.unwrap();
+        assert!(open().read_entity_chunk(CHUNK_COUNT - 1).unwrap().is_none());
+        assert!(open().read_entity_chunk(0).is_err());
+        for positions in [[healthy, damaged], [damaged, healthy]] {
+            assert!(manager.sync_regions(&positions).await.is_err());
+        }
+        manager.sync_regions(&[healthy]).await.unwrap();
+        assert!(manager.delete_chunk(&folder, Vector2::new(1, 0)).await);
+        manager.sync_regions(&[damaged]).await.unwrap();
+        assert!(open().read_entity_chunk(0).unwrap().is_none());
     }
 
     #[test]
