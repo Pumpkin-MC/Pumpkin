@@ -2,16 +2,17 @@ use super::physics;
 use crate::block::fluid::flowing_trait::FlowingFluid;
 use crate::world::World;
 use pumpkin_data::{
-    Block, BlockDirection,
+    Block, BlockDirection, BlockState,
     fluid::{Falling, FlowingFluidProperties, Fluid, Level},
 };
 use pumpkin_util::math::position::BlockPos;
 use std::sync::Arc;
 
 /// Checks if a position has a hole (downward flow opportunity) below it.
-fn is_hole(world: &Arc<World>, pos: &BlockPos) -> bool {
-    let below_pos = pos.down();
-    physics::can_be_replaced(world.get_block(&below_pos))
+pub(super) fn is_hole(world: &Arc<World>, pos: &BlockPos, state: &BlockState) -> bool {
+    let (below_block, below_state) = world.get_block_and_state(&pos.down());
+    physics::can_be_replaced(below_block)
+        && physics::can_pass_through_wall(BlockDirection::Down, state, below_state)
 }
 
 /// Determines valid spread directions for fluid flow using hole-first priority.
@@ -25,6 +26,7 @@ pub fn get_spread<T: FlowingFluid + Sync + ?Sized>(
     fluid: &'static Fluid,
     block_pos: &BlockPos,
 ) -> [Option<(BlockDirection, FlowingFluidProperties)>; 4] {
+    let state = world.get_block_state(block_pos);
     let mut min_dist = 1000;
     let mut result = [None; 4];
 
@@ -46,6 +48,7 @@ pub fn get_spread<T: FlowingFluid + Sync + ?Sized>(
 
         // Check if we can pass through (not a solid source block or waterlogged)
         if !physics::can_be_replaced(side_block)
+            || !physics::can_pass_through_wall(direction, state, side_state)
             || side_fluid_props
                 .as_ref()
                 .is_some_and(|p| p.level == Level::L8 && p.falling != Falling::True)
@@ -59,7 +62,7 @@ pub fn get_spread<T: FlowingFluid + Sync + ?Sized>(
         };
 
         // Holes get distance 0
-        let slope_dist = if is_hole(world, &side_pos) {
+        let slope_dist = if is_hole(world, &side_pos, side_state) {
             0
         } else {
             get_in_flow_down_distance_iterative(
@@ -67,6 +70,7 @@ pub fn get_spread<T: FlowingFluid + Sync + ?Sized>(
                 world,
                 fluid,
                 side_pos,
+                side_state,
                 direction.opposite(),
             )
         };
@@ -110,6 +114,7 @@ pub fn get_in_flow_down_distance_iterative<T: FlowingFluid + Sync + ?Sized>(
     world: &Arc<World>,
     fluid: &'static Fluid,
     start_pos: BlockPos,
+    start_state: &'static BlockState,
     initial_exclude_dir: BlockDirection,
 ) -> i32 {
     let reach = fluid_impl.get_max_flow_distance(world);
@@ -122,15 +127,15 @@ pub fn get_in_flow_down_distance_iterative<T: FlowingFluid + Sync + ?Sized>(
     // the spreading block itself is never part of a path
     visited[cell(start_pos.offset(initial_exclude_dir.to_offset()))] = true;
     visited[cell(start_pos)] = true;
-    let mut queue = [(start_pos, 0); CELLS];
-    queue[0] = (start_pos, 1);
+    let mut queue = [(start_pos, start_state, 0); CELLS];
+    queue[0] = (start_pos, start_state, 1);
     let (mut head, mut tail) = (0, 1);
 
     while head < tail {
-        let (pos, distance) = queue[head];
+        let (pos, state, distance) = queue[head];
         head += 1;
 
-        if physics::can_be_replaced(world.get_block(&pos.down())) {
+        if is_hole(world, &pos, state) {
             return distance;
         }
         if distance == reach {
@@ -150,7 +155,9 @@ pub fn get_in_flow_down_distance_iterative<T: FlowingFluid + Sync + ?Sized>(
 
             let next_state = world.get_block_state(&next_pos);
             let next_block = Block::from_state_id(next_state.id);
-            if !physics::can_be_replaced(next_block) {
+            if !physics::can_be_replaced(next_block)
+                || !physics::can_pass_through_wall(direction, state, next_state)
+            {
                 continue;
             }
 
@@ -163,7 +170,7 @@ pub fn get_in_flow_down_distance_iterative<T: FlowingFluid + Sync + ?Sized>(
             }
 
             visited[cell(next_pos)] = true;
-            queue[tail] = (next_pos, distance + 1);
+            queue[tail] = (next_pos, next_state, distance + 1);
             tail += 1;
         }
     }

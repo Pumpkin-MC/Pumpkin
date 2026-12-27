@@ -2,7 +2,7 @@ use super::{pathfinder, physics};
 use crate::world::World;
 pub use pumpkin_data::fluid::FlowingFluidProperties;
 use pumpkin_data::{
-    Block, BlockDirection, BlockStateId,
+    Block, BlockDirection, BlockState, BlockStateId,
     fluid::{Falling, Fluid, FluidFlow, Level},
 };
 use pumpkin_util::math::position::BlockPos;
@@ -158,7 +158,7 @@ pub trait FlowingFluid: Send + Sync {
         props: &FlowingFluidProperties,
     ) {
         let below_pos = block_pos.down();
-        let is_hole = physics::can_be_replaced(world.get_block(&below_pos));
+        let is_hole = pathfinder::is_hole(world, block_pos, world.get_block_state(block_pos));
 
         // Try to flow down first
         if is_hole {
@@ -229,6 +229,8 @@ pub trait FlowingFluid: Send + Sync {
             return Some(current_props);
         }
 
+        let current_state = BlockState::from_id(current_state_id);
+
         // First: check horizontal neighbors for infinite source formation
         let mut highest_neighbor = 0;
         let mut neighbor_source_count = 0;
@@ -243,6 +245,13 @@ pub trait FlowingFluid: Send + Sync {
             let Some(neighbor_props) = self.get_effective_props(fluid, neighbor_state_id) else {
                 continue;
             };
+            if !physics::can_pass_through_wall(
+                direction,
+                current_state,
+                BlockState::from_id(neighbor_state_id),
+            ) {
+                continue;
+            }
 
             // Count horizontal non-falling sources for infinite source formation
             if neighbor_props.level == Level::L8 && neighbor_props.falling == Falling::False {
@@ -281,7 +290,13 @@ pub trait FlowingFluid: Send + Sync {
         let above_pos = block_pos.up();
         let above_state_id = world.get_block_state_id(&above_pos);
 
-        if self.has_fluid_at(fluid, above_state_id) {
+        if self.has_fluid_at(fluid, above_state_id)
+            && physics::can_pass_through_wall(
+                BlockDirection::Up,
+                current_state,
+                BlockState::from_id(above_state_id),
+            )
+        {
             return Some(self.get_flowing(Level::L8, true));
         }
 
@@ -406,6 +421,8 @@ pub trait FlowingFluid: Send + Sync {
         fluid: &'static Fluid,
         pos: &BlockPos,
     ) -> bool {
+        let state = world.get_block_state(pos);
+
         // Count adjacent horizontal source blocks
         let mut source_count = 0;
         for direction in [
@@ -420,6 +437,11 @@ pub trait FlowingFluid: Send + Sync {
             if self
                 .get_effective_props(fluid, neighbor_state_id)
                 .is_some_and(|p| p.level == Level::L8 && p.falling == Falling::False)
+                && physics::can_pass_through_wall(
+                    direction,
+                    state,
+                    BlockState::from_id(neighbor_state_id),
+                )
             {
                 source_count += 1;
             }

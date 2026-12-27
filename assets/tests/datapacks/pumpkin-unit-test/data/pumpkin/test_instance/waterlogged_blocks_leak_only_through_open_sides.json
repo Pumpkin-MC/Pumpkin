@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:waterlogged_blocks_leak_only_through_open_sides",
+  "max_ticks": 20,
+  "setup_ticks": 0
+}

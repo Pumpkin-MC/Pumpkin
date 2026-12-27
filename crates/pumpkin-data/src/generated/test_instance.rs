@@ -1008,6 +1008,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:water_lava_interactions" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/water_lava_interactions.json"
         )),
+        "pumpkin:waterlogged_blocks_leak_only_through_open_sides" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/waterlogged_blocks_leak_only_through_open_sides.json"
+        )),
         "pumpkin:waxed_copper_bulb_variants_toggle_and_remember_lit" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/waxed_copper_bulb_variants_toggle_and_remember_lit.json"
         )),
@@ -1373,6 +1376,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:water_flows_downward_into_hole",
         "pumpkin:water_flows_horizontally_to_neighbors",
         "pumpkin:water_lava_interactions",
+        "pumpkin:waterlogged_blocks_leak_only_through_open_sides",
         "pumpkin:waxed_copper_bulb_variants_toggle_and_remember_lit",
         "pumpkin:wither_pattern_spawns",
         "pumpkin:wither_summoning",
