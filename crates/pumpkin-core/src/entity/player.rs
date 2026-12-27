@@ -8715,6 +8715,29 @@ impl Player {
         self.open_container_pos.store(None);
     }
 
+    /// Retitles the open screen (Java only). Returns false if no screen is open.
+    pub fn set_open_screen_title(&self, title: &TextComponent) -> bool {
+        let handler = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut handler = handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let Some(window_type) = handler.window_type() else {
+            return false;
+        };
+        self.try_send_client_packet(&COpenScreen::new(
+            handler.sync_id().into(),
+            (window_type as i32).into(),
+            title,
+        ));
+        handler.sync_state();
+        true
+    }
+
     #[allow(clippy::too_many_lines)]
     pub fn on_slot_click(self: &Arc<Self>, packet: SClickSlot, server: &Arc<Server>) {
         self.update_last_action_time();

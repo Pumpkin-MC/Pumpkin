@@ -1164,6 +1164,8 @@ interface player {
         respawn: async func();
         /// Opens a GUI for the player.
         open-gui: async func(gui-ref: gui);
+        /// Sets the name of the player's open inventory.
+        set-open-inventory-title: async func(title: borrow<text-component>) -> bool;
         /// Closes the player's currently open container or GUI screen.
         close-inventory: async func();
         /// Returns whether the player currently has an external container or GUI screen open.

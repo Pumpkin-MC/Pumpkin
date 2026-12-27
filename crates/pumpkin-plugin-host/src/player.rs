@@ -1958,6 +1958,13 @@ impl Player {
         self.0.open_handled_screen_direct(screen_handler, &title);
     }
 
+    /// Sets the name of the player's open inventory.
+    #[api(blocking)]
+    #[must_use]
+    pub fn set_open_inventory_title(&self, title: &TextComponent) -> bool {
+        self.0.set_open_screen_title(title)
+    }
+
     /// Closes the player's currently open container or GUI screen.
     #[api(blocking)]
     pub fn close_inventory(&self) {
