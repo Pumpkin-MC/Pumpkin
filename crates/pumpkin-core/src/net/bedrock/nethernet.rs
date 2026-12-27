@@ -51,7 +51,10 @@ mod scoreboard_tests {
     use crate::command::CommandSender;
     use crate::data::VanillaData;
     use crate::entity::player::Player;
-    use crate::net::bedrock::{BedrockClient, OutgoingPacket, scope_packet_writer};
+    use crate::net::bedrock::{
+        BedrockClient, OutgoingPacket, current_packet_writer, scope_packet_writer,
+        sync_scope_packet_writer,
+    };
     use crate::net::{
         ClientPlatform, DisconnectReason, GameProfile, PacketRateLimiter, PlayerConfig,
     };
@@ -93,6 +96,31 @@ mod scoreboard_tests {
                 let _ = self
                     .0
                     .send(!private && shared.get_objective("kills").is_some());
+            })
+        }
+    }
+
+    /// Respawns the player on a blocking thread, as a plugin's blocking call does.
+    struct RespawnOnRemoveObjective;
+
+    impl EventRwHandler<PacketSentEvent> for RespawnOnRemoveObjective {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id != CRemoveObjective::PACKET_ID {
+                    return;
+                }
+                let player = event.player.clone();
+                let writer = current_packet_writer().expect("a packet writer");
+                let runtime = tokio::runtime::Handle::current();
+                tokio::task::spawn_blocking(move || {
+                    sync_scope_packet_writer(writer, || runtime.block_on(player.respawn()));
+                })
+                .await
+                .expect("the respawn");
             })
         }
     }
@@ -203,6 +231,74 @@ mod scoreboard_tests {
         for world in server.worlds.load().iter() {
             world.level.shutdown().await;
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn scoreboard_callback_can_respawn_its_player() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = Server::new(
+            BasicConfiguration {
+                default_level_name: folder.path().to_string_lossy().into_owned(),
+                allow_nether: false,
+                allow_end: false,
+                ..Default::default()
+            },
+            AdvancedConfiguration::default(),
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            Vec::new(),
+        )
+        .await?;
+        let world = server
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("an overworld")?;
+        let client = test_client(&server).await?;
+        let player = Arc::new(Player::new(
+            Arc::new(ClientPlatform::Bedrock(client.clone())),
+            GameProfile {
+                id: uuid::Uuid::from_u128(1),
+                name: "bedrock".to_owned(),
+                properties: arc_swap::ArcSwap::default(),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            &world,
+            GameMode::Survival,
+        ));
+        assert!(server.admit_player(&world, &player));
+        client.set_player(player);
+        server.plugin_manager.register_blocking(
+            Arc::new(RespawnOnRemoveObjective),
+            EventPriority::Normal,
+            None,
+        );
+
+        client.try_enqueue_scoreboard_packet(&CRemoveObjective {
+            objective_name: "kills".to_owned(),
+        });
+        // Nothing writes this queue, so a respawn that waits for a write times out here.
+        // Dropping it then releases that respawn.
+        let mut queue = client
+            .outgoing_packet_queue_recv
+            .lock()
+            .await
+            .take()
+            .ok_or("an outgoing packet queue")?;
+        let packet = queue.try_recv()?;
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            client.prepare_queued_packet(&packet),
+        )
+        .await?;
+
+        client.clear_player();
+        client.session.close().await;
+        world.level.shutdown().await;
         Ok(())
     }
 
