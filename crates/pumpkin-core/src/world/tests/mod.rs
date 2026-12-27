@@ -2070,6 +2070,15 @@ async fn observer_pulse_survives_a_save_and_reload_mid_tick()
     Ok(())
 }
 
+fn activate_heart_chunk(world: &Arc<super::World>, chunk_pos: Vector2<i32>) {
+    world
+        .forced_chunks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(chunk_pos);
+    world.update_active_chunks();
+}
+
 #[tokio::test]
 async fn reloaded_heart_retry_runs_without_another_neighbor_update()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -2156,13 +2165,10 @@ async fn reloaded_heart_retry_runs_without_another_neighbor_update()
             .level
             .loaded_chunks
             .insert(chunk_pos, std::sync::Arc::new(chunk));
-        world
-            .forced_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(chunk_pos);
-        world.update_active_chunks();
+        activate_heart_chunk(&world, chunk_pos);
         load_entities(&world, chunk_pos);
+        let active = rustc_hash::FxHashSet::from_iter([chunk_pos]);
+        assert!(world.block_entities_to_tick(&active).is_empty());
         let neighbor = ChunkData::empty_sync(1, 0);
         neighbor.set_block_absolute_y(0, 64, 8, log);
         world
@@ -2174,6 +2180,9 @@ async fn reloaded_heart_retry_runs_without_another_neighbor_update()
         }
         let state = CreakingHeartLikeProperties::from_state_id(world.get_block_state_id(&pos));
         assert_eq!(state.creaking_heart_state, CreakingHeartState::Dormant);
+        let ticking = world.block_entities_to_tick(&active);
+        assert_eq!(ticking.len(), 1);
+        assert_eq!(ticking[0].get_position(), pos);
         world.level.shutdown().await;
     }
     Ok(())
@@ -2224,19 +2233,17 @@ async fn recovered_natural_heart_ticks_without_a_block_entity_lookup()
     assert_eq!(world.get_block(&position.up()), &Block::AIR);
     assert_eq!(world.get_block(&position.down()), &Block::AIR);
 
-    world
-        .forced_chunks
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(chunk_pos);
-    world.update_active_chunks();
+    activate_heart_chunk(&world, chunk_pos);
     let heart = world
         .block_entities
         .get(&chunk_pos)
         .and_then(|entities| entities.get(&position).cloned())
         .ok_or("migration must register the heart before any lookup")?;
+    let active = rustc_hash::FxHashSet::from_iter([chunk_pos]);
+    assert_eq!(world.block_entities_to_tick(&active).len(), 1);
     heart.tick(&world);
     heart.tick(&world);
+    assert!(world.block_entities_to_tick(&active).is_empty());
     let updated = world.get_block_state_id(&position);
     assert_eq!(
         CreakingHeartLikeProperties::from_state_id(updated).creaking_heart_state,
