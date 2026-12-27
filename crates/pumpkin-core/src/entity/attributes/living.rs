@@ -63,6 +63,8 @@ struct EquipmentUpdate<'a> {
     slot: &'a EquipmentSlot,
     stack: &'a ItemStack,
     request: u64,
+    /// The newest request of its batch; what a later one sets came from a listener.
+    batch: u64,
     /// The modifiers to settle, when only these are asked about again.
     only: Option<Vec<(u8, ModifierId)>>,
 }
@@ -171,15 +173,18 @@ impl LivingEntity {
                 .equipment_attribute_modifier_ids
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let count = equipment.len() as u64;
+            let before = NEXT_EQUIPMENT_REQUEST.fetch_add(count, Ordering::Relaxed);
             equipment
                 .iter()
-                .map(|(slot, stack)| {
-                    let request = NEXT_EQUIPMENT_REQUEST.fetch_add(1, Ordering::Relaxed) + 1;
+                .zip(before + 1..)
+                .map(|((slot, stack), request)| {
                     map.entry(slot.clone()).or_default().request = request;
                     EquipmentUpdate {
                         slot,
                         stack,
                         request,
+                        batch: before + count,
                         only: None,
                     }
                 })
@@ -209,6 +214,23 @@ impl LivingEntity {
         request: u64,
     ) -> bool {
         map.get(slot).is_some_and(|entry| entry.request == request)
+    }
+
+    /// Whether a listener put `id` in another slot while this batch was asked about; it then
+    /// belongs to that slot, as if its change came after the batch.
+    fn listener_holds_modifier(
+        map: &crate::entity::living::EquipmentModifierIds,
+        update: &EquipmentUpdate<'_>,
+        attribute: u8,
+        id: &str,
+    ) -> bool {
+        map.values().any(|entry| {
+            entry.request > update.batch
+                && entry
+                    .modifiers
+                    .iter()
+                    .any(|modifier| modifier.installed.is_some() && modifier.is(attribute, id))
+        })
     }
 
     /// Every slot, like vanilla `collectEquipmentChanges`: empty slots still holding modifiers
@@ -367,6 +389,19 @@ impl LivingEntity {
         !Self::owns_equipment_slot(&map, update.slot, update.request)
     }
 
+    fn equipment_modifier_taken(
+        &self,
+        update: &EquipmentUpdate<'_>,
+        attribute: u8,
+        id: &str,
+    ) -> bool {
+        let map = self
+            .equipment_attribute_modifier_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::listener_holds_modifier(&map, update, attribute, id)
+    }
+
     fn ask_equipment_removals(
         &self,
         updates: &[EquipmentUpdate<'_>],
@@ -385,7 +420,10 @@ impl LivingEntity {
                     answers.kept.push((index, previous.clone()));
                     continue;
                 }
-                if previous.installed.is_none() || previous.wanted_in(&desired[index]) {
+                if previous.installed.is_none()
+                    || previous.wanted_in(&desired[index])
+                    || self.equipment_modifier_taken(update, previous.attribute, &previous.id)
+                {
                     continue;
                 }
                 if hand_over && desired.iter().any(|desired| previous.wanted_in(desired)) {
@@ -446,13 +484,19 @@ impl LivingEntity {
                 if !self.has_attribute(attribute) {
                     continue;
                 }
-                let tracked = EquipmentModifier {
+                let mut tracked = EquipmentModifier {
                     attribute: attribute.id,
                     id: modifier.id.clone(),
                     requested,
                     installed: None,
                     cause,
                 };
+                // Already replaced by a listener's later change, so there is nothing to ask.
+                if self.equipment_modifier_taken(update, attribute.id, &tracked.id) {
+                    tracked.installed = Some(requested);
+                    answers.kept.push((index, tracked));
+                    continue;
+                }
                 // Moved here from another slot, the same request keeps its outcome as well.
                 let moved = previous
                     .iter()
@@ -510,7 +554,14 @@ impl LivingEntity {
         }
         // A removal a plugin cancels stays tracked, so the next change can still take it off.
         for (index, previous, attribute, approval) in answers.removals {
-            if !owned[index] {
+            if !owned[index]
+                || Self::listener_holds_modifier(
+                    &map,
+                    &updates[index],
+                    previous.attribute,
+                    &previous.id,
+                )
+            {
                 continue;
             }
             if let Some(approval) = approval {
@@ -548,6 +599,12 @@ impl LivingEntity {
                 continue;
             }
             committed[position] = true;
+            if Self::listener_holds_modifier(&map, &updates[index], attribute.id, &tracked.id) {
+                tracked.installed =
+                    approved.map(|modifier| modifier_value(modifier.amount, modifier.operation));
+                applied[index].push(tracked);
+                continue;
+            }
             // A cancelled change may leave an amount these slots set in place; it stays
             // tracked. One they never set is not theirs to remove.
             let ours = approved.is_some()
@@ -2492,8 +2549,13 @@ mod tests {
 
         // Only the main hand's item wears down.
         hold(&living, &four, &six);
-        living.apply_equipment_attribute_modifiers(&[(EquipmentSlot::MAIN_HAND, four)]);
+        living.apply_equipment_attribute_modifiers(&[(EquipmentSlot::MAIN_HAND, four.clone())]);
         assert_eq!(hand_modifier(&living), Some(4.0));
+
+        // Only the main hand's item goes: vanilla removes by id, also the off hand's.
+        hold(&living, &four, &six);
+        living.apply_equipment_attribute_modifiers(&[(EquipmentSlot::MAIN_HAND, empty)]);
+        assert_eq!(hand_modifier(&living), None);
         server.shutdown().await;
         Ok(())
     }
@@ -2599,6 +2661,90 @@ mod tests {
         assert_eq!(asked.load(Ordering::Relaxed), 0);
         assert!(second().is_some());
         server.shutdown().await;
+        Ok(())
+    }
+
+    /// Asked about `action` in the main hand, a listener puts `amount` in the off hand. The
+    /// main hand changes from `before` to `after`; returns how often the shared id was asked
+    /// about.
+    async fn off_hand_taken_by_a_listener(
+        action: AttributeAction,
+        amount: f64,
+        [before, after]: [&ItemStack; 2],
+    ) -> Result<usize, Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = Arc::new(test_support::living(&world, &EntityType::PLAYER));
+        let (armed, asked) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let (inner, listening, counter) = (living.clone(), armed.clone(), asked.clone());
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                if event.modifier_id.as_deref() == Some(HAND_MODIFIER) {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+                if event.action == action && listening.swap(false, Ordering::Relaxed) {
+                    inner.apply_equipment_attribute_modifiers(&[(
+                        EquipmentSlot::OFF_HAND,
+                        hand_item(amount),
+                    )]);
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        let put = |slot: EquipmentSlot, stack: &ItemStack| {
+            living.apply_equipment_attribute_modifiers(&[(slot, stack.clone())]);
+        };
+        put(EquipmentSlot::MAIN_HAND, before);
+        asked.store(0, Ordering::Relaxed);
+        armed.store(true, Ordering::Relaxed);
+        put(EquipmentSlot::MAIN_HAND, after);
+        assert_eq!(hand_modifier(&living), Some(amount));
+        let count = asked.load(Ordering::Relaxed);
+
+        // It goes with the off hand's item, not with the main hand's next change.
+        if after.is_empty() {
+            put(EquipmentSlot::MAIN_HAND, ItemStack::EMPTY);
+            assert_eq!(hand_modifier(&living), Some(amount));
+        }
+        put(EquipmentSlot::OFF_HAND, ItemStack::EMPTY);
+        assert_eq!(hand_modifier(&living), None);
+        server.shutdown().await;
+        Ok(count)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_leaves_what_a_listener_put_in_another_slot() -> TestResult {
+        let item = hand_item(4.0);
+        // The same value as the one removed, and another.
+        for amount in [4.0, 6.0] {
+            let change = [&item, ItemStack::EMPTY];
+            off_hand_taken_by_a_listener(AttributeAction::RemoveModifier, amount, change).await?;
+        }
+        // Taken before the main hand's was asked about: only the off hand asks.
+        let item = hand_item_with_ids(&["test:first", HAND_MODIFIER], 4.0);
+        let change = [&item, ItemStack::EMPTY];
+        let asked =
+            off_hand_taken_by_a_listener(AttributeAction::RemoveModifier, 6.0, change).await?;
+        assert_eq!(asked, 1);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_addition_leaves_what_a_listener_put_in_another_slot() -> TestResult {
+        let item = hand_item(4.0);
+        let change = [ItemStack::EMPTY, &item];
+        off_hand_taken_by_a_listener(AttributeAction::AddModifier, 6.0, change).await?;
+        let item = hand_item_with_ids(&["test:first", HAND_MODIFIER], 4.0);
+        let change = [ItemStack::EMPTY, &item];
+        let asked = off_hand_taken_by_a_listener(AttributeAction::AddModifier, 6.0, change).await?;
+        assert_eq!(asked, 1);
         Ok(())
     }
 }
