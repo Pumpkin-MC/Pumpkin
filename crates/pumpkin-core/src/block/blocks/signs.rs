@@ -722,4 +722,32 @@ mod tests {
             Vector3::new(0.5, 0.5, 0.98)
         ));
     }
+
+    #[test]
+    fn sign_sound_types_match_the_extracted_wood_type() {
+        for (block, expected) in [
+            (&Block::OAK_SIGN, "minecraft:wood"),
+            (&Block::OAK_HANGING_SIGN, "minecraft:hanging_sign"),
+            (&Block::CHERRY_SIGN, "minecraft:cherry_wood"),
+            (
+                &Block::CHERRY_HANGING_SIGN,
+                "minecraft:cherry_wood_hanging_sign",
+            ),
+        ] {
+            assert_eq!(
+                block.default_state.get_sound_type().name,
+                expected,
+                "{} block sound",
+                block.name
+            );
+            let wood_sound = block.wood_type.map(|wood_type| {
+                if block.name.contains("hanging") {
+                    wood_type.hanging_sign_sound_type
+                } else {
+                    wood_type.sound_type
+                }
+            });
+            assert_eq!(wood_sound, Some(expected), "{} wood type", block.name);
+        }
+    }
 }
