@@ -6,10 +6,12 @@ use std::sync::Arc;
 /// An event that occurs when a plugin channel is unregistered for a player.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerUnregisterChannelEvent {
     /// The player.
     pub player: Arc<Player>,
     /// Channel name.
+    #[event(writable)]
     pub channel: String,
 }
 

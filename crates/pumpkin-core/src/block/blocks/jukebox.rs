@@ -1,11 +1,9 @@
-use std::sync::Arc;
-
 use crate::block::entities::jukebox::JukeboxBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, EmitsRedstonePowerArgs, GetComparatorOutputArgs, GetRedstonePowerArgs,
     GetStateForNeighborUpdateArgs, NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs,
-    OnStateReplacedArgs, PlacedArgs, PlayerPlacedArgs, UseWithItemArgs,
+    OnStateReplacedArgs, PlayerPlacedArgs, UseWithItemArgs,
 };
 use crate::world::World;
 use pumpkin_data::data_component_impl::JukeboxPlayableImpl;
@@ -48,12 +46,6 @@ impl BlockBehaviour for JukeboxBlock {
         let mut props = JukeboxLikeProperties::default(args.block);
         props.playlist_mode = JukeboxBlockEntity::is_in_playlist_mode(args.world, args.position);
         props.to_state_id(args.block)
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        if let Some(entity) = args.block_entity {
-            entity.set_world(Arc::downgrade(args.world));
-        }
     }
 
     fn player_placed(&self, args: PlayerPlacedArgs<'_>) {

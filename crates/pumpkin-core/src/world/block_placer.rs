@@ -30,14 +30,9 @@ impl World {
     }
 }
 
-struct ComparatorUpdate {
-    owner: Weak<dyn BlockEntity>,
-    reset_inventory: bool,
-}
-
 pub struct WorldBlockPlacer<'a> {
     world: &'a World,
-    comparator_updates: Vec<ComparatorUpdate>,
+    comparator_updates: Vec<Weak<dyn BlockEntity>>,
     pub structure_entity_nbts: Vec<(NbtCompound, bool)>,
     pub changed_positions: Vec<(BlockPos, BlockStateId)>,
 }
@@ -84,10 +79,7 @@ impl<'a> WorldBlockPlacer<'a> {
                     && change.previous.to_block_id() == state.id.to_block_id()
                     && change.previous.has_analog_output_signal();
                 if tagged || reset_inventory {
-                    self.comparator_updates.push(ComparatorUpdate {
-                        owner: Arc::downgrade(&entity),
-                        reset_inventory,
-                    });
+                    self.comparator_updates.push(Arc::downgrade(&entity));
                 }
                 self.world.broadcast_block_entity(&entity);
             }
@@ -99,20 +91,13 @@ impl<'a> WorldBlockPlacer<'a> {
         // StructureTemplate calls setChanged for tagged cells after placement.
         // A callback or a later cell may already have replaced this entity.
         for update in &self.comparator_updates {
-            let Some(entity) = update.owner.upgrade() else {
+            let Some(entity) = update.upgrade() else {
                 continue;
             };
             if !self.world.is_registered_block_entity(&entity) {
                 continue;
             }
-            if update.reset_inventory {
-                self.world.refresh_input_comparators(&entity.get_position());
-            } else {
-                self.world
-                    .for_each_comparator(&entity.get_position(), |target| {
-                        self.world.refresh_comparator(target);
-                    });
-            }
+            self.world.refresh_input_comparators(&entity.get_position());
         }
         if let Some(world) = self.world.weak_self().and_then(|weak| weak.upgrade()) {
             for (nbt, finalize) in &self.structure_entity_nbts {

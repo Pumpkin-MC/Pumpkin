@@ -6,6 +6,7 @@ use uuid::Uuid;
 /// An asynchronous event that occurs when a connection attempts to pre-login.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct AsyncPlayerPreLoginEvent {
     /// The player username.
     pub player_name: String,
@@ -17,5 +18,6 @@ pub struct AsyncPlayerPreLoginEvent {
     pub ip_address: SocketAddr,
 
     /// The kick message if the connection is rejected.
+    #[event(writable)]
     pub kick_message: TextComponent,
 }

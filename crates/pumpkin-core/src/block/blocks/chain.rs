@@ -1,25 +1,15 @@
+use crate::block::blocks::weathering_copper::change_over_time;
 use crate::block::{
-    BlockBehaviour, BlockMetadata, GetStateForNeighborUpdateArgs, OnPlaceArgs, PathComputationType,
+    BlockBehaviour, GetStateForNeighborUpdateArgs, OnPlaceArgs, PathComputationType, RandomTickArgs,
 };
 use pumpkin_data::block_properties::{Axis, IronChainLikeProperties};
 use pumpkin_data::fluid::Fluid;
-use pumpkin_data::{BlockDirection, BlockId, BlockState, BlockStateId};
+use pumpkin_data::{BlockDirection, BlockState, BlockStateId};
+use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_world::tick::TickPriority;
 
+#[pumpkin_block_from_tag("minecraft:chains")]
 pub struct ChainBlock;
-
-impl BlockMetadata for ChainBlock {
-    fn ids() -> Box<[BlockId]> {
-        [
-            BlockId::IRON_CHAIN,
-            BlockId::WAXED_COPPER_CHAIN,
-            BlockId::WAXED_EXPOSED_COPPER_CHAIN,
-            BlockId::WAXED_WEATHERED_COPPER_CHAIN,
-            BlockId::WAXED_OXIDIZED_COPPER_CHAIN,
-        ]
-        .into()
-    }
-}
 
 impl BlockBehaviour for ChainBlock {
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
@@ -48,6 +38,10 @@ impl BlockBehaviour for ChainBlock {
             );
         }
         args.state_id
+    }
+
+    fn random_tick(&self, args: RandomTickArgs<'_>) {
+        change_over_time(args.world, args.position, args.block);
     }
 
     fn is_pathfindable(&self, _state: &BlockState, _computation_type: PathComputationType) -> bool {

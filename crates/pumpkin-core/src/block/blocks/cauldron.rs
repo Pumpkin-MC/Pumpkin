@@ -786,7 +786,9 @@ impl BlockBehaviour for CauldronBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pumpkin_data::data_component_impl::{BannerPatternLayer, CustomNameImpl};
+    use pumpkin_data::data_component_impl::{
+        BannerPatternHolder, BannerPatternLayer, CustomNameImpl,
+    };
     use pumpkin_data::dye_color::DyeColor;
     use pumpkin_util::text::TextComponent;
 
@@ -814,11 +816,15 @@ mod tests {
         patterned.set_data_component(BannerPatternsImpl {
             layers: vec![
                 BannerPatternLayer {
-                    pattern: "minecraft:stripe_bottom".to_string(),
+                    pattern: BannerPatternHolder::Reference(
+                        pumpkin_data::banner_pattern::BannerPattern::StripeBottom,
+                    ),
                     color: DyeColor::Red,
                 },
                 BannerPatternLayer {
-                    pattern: "minecraft:cross".to_string(),
+                    pattern: BannerPatternHolder::Reference(
+                        pumpkin_data::banner_pattern::BannerPattern::Cross,
+                    ),
                     color: DyeColor::Blue,
                 },
             ],
@@ -831,7 +837,12 @@ mod tests {
             .expect("patterns component present")
             .layers;
         assert_eq!(first_layers.len(), 1);
-        assert_eq!(first_layers[0].pattern, "minecraft:stripe_bottom");
+        assert_eq!(
+            first_layers[0].pattern,
+            BannerPatternHolder::Reference(
+                pumpkin_data::banner_pattern::BannerPattern::StripeBottom
+            )
+        );
 
         let after_second =
             clean_banner_single_layer(&after_first).expect("one-layer banner cleans");

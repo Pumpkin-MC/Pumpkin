@@ -23,6 +23,8 @@ pumpkin-world.workspace = true
 
 rayon.workspace = true
 clap.workspace = true
+colored.workspace = true
+terminal_size.workspace = true
 zip.workspace = true
 rustls.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }

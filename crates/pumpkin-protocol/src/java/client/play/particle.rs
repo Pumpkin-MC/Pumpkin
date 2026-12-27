@@ -328,11 +328,7 @@ impl<'a> ServerPacket<'a> for CParticle<'a> {
             (id, important, false)
         } else {
             let important = bytebuf.get_bool()?;
-            let force_spawn = if *version >= JavaMinecraftVersion::V_1_21_4 {
-                bytebuf.get_bool()?
-            } else {
-                false
-            };
+            let force_spawn = *version >= JavaMinecraftVersion::V_1_21_4 && bytebuf.get_bool()?;
             (VarInt(0), important, force_spawn)
         };
 
@@ -492,6 +488,42 @@ mod tests {
         let mut cursor = Cursor::new(bytes);
         let id = VarInt::decode(&mut cursor).unwrap();
         assert_eq!(id, VarInt(Particle::ExplosionEmitter as i32));
+    }
+
+    #[test]
+    fn force_spawn_follows_important_in_1_21_4() {
+        use crate::ServerPacket;
+
+        let packet = CParticle::new(
+            true,
+            false,
+            Vector3::new(1.0, 2.0, 3.0),
+            Vector3::default(),
+            0.5,
+            10,
+            VarInt(i32::from(Particle::ExplosionEmitter.to_id())),
+            &[],
+        );
+        for (version, force_spawn) in [
+            (JavaMinecraftVersion::V_1_21_2, false),
+            (JavaMinecraftVersion::V_1_21_4, true),
+        ] {
+            let mut bytes = Vec::new();
+            packet.write_packet_data(&mut bytes, &version).unwrap();
+            if force_spawn {
+                assert_eq!(&bytes[..2], &[0, 1]);
+            }
+            let mut input = bytes.as_slice();
+            let decoded = CParticle::read(&mut input, &version).unwrap();
+            assert_eq!(
+                decoded,
+                CParticle {
+                    force_spawn,
+                    ..packet.clone()
+                }
+            );
+            assert!(input.is_empty());
+        }
     }
 
     #[test]

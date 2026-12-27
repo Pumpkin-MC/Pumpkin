@@ -73,11 +73,7 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
             .len()
             .saturating_add(packet_data.len() / 16)
             .saturating_add(64);
-        let current_capacity = self.compression_scratch.capacity();
-        if reserve_hint > current_capacity {
-            self.compression_scratch
-                .reserve(reserve_hint.saturating_sub(current_capacity));
-        }
+        self.compression_scratch.reserve(reserve_hint);
 
         let needs_new_compressor = match self.compressor.as_ref() {
             Some((level, _)) => *level != compression_level,

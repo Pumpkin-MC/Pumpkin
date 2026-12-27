@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::TestWorld;
 
 #[test]
 fn alternatives_use_the_first_matching_child() {
@@ -66,8 +67,7 @@ fn assert_drops(
 
 #[tokio::test]
 async fn component_predicates_select_chicken_and_mooshroom_variants() {
-    let folder = tempfile::tempdir().unwrap();
-    let world = world(&folder);
+    let world = TestWorld::new();
     let chicken = ChickenEntity::new(Entity::new(
         world.clone(),
         Vector3::default(),
@@ -121,8 +121,7 @@ async fn component_predicates_select_chicken_and_mooshroom_variants() {
 
 #[tokio::test]
 async fn chicken_variant_set_and_nbt_roundtrip() {
-    let folder = tempfile::tempdir().unwrap();
-    let world = world(&folder);
+    let world = TestWorld::new();
     let chicken = ChickenEntity::new(Entity::new(
         world.clone(),
         Vector3::default(),
@@ -138,7 +137,11 @@ async fn chicken_variant_set_and_nbt_roundtrip() {
     chicken.mob_write_nbt(&mut nbt);
     assert_eq!(nbt.get_string("variant"), Some("minecraft:warm"));
 
-    let chicken2 = ChickenEntity::new(Entity::new(world, Vector3::default(), &EntityType::CHICKEN));
+    let chicken2 = ChickenEntity::new(Entity::new(
+        world.clone(),
+        Vector3::default(),
+        &EntityType::CHICKEN,
+    ));
     chicken2.mob_read_nbt(&nbt);
     assert_eq!(
         chicken2.variant.load(std::sync::atomic::Ordering::Relaxed),
@@ -148,8 +151,7 @@ async fn chicken_variant_set_and_nbt_roundtrip() {
 
 #[tokio::test]
 async fn component_predicates_use_the_current_entity_color() {
-    let folder = tempfile::tempdir().unwrap();
-    let world = world(&folder);
+    let world = TestWorld::new();
     let sheep = SheepEntity::new(Entity::new(
         world.clone(),
         Vector3::default(),
@@ -200,8 +202,7 @@ async fn component_predicates_use_the_current_entity_color() {
 
 #[tokio::test]
 async fn damage_source_predicates_use_the_attackers_components() {
-    let folder = tempfile::tempdir().unwrap();
-    let world = world(&folder);
+    let world = TestWorld::new();
     let cube = MagmaCubeEntity::new(Entity::new(
         world.clone(),
         Vector3::default(),
@@ -514,9 +515,12 @@ fn count_limit_precedes_explosion_decay() {
 #[tokio::test]
 async fn enchanted_count_uses_the_attackers_allowed_equipment_and_float_rounding() {
     use pumpkin_data::{Enchantment, data_component_impl::EquipmentSlot};
-    let folder = tempfile::tempdir().unwrap();
-    let world = world(&folder);
-    let attacker = SheepEntity::new(Entity::new(world, Vector3::default(), &EntityType::SHEEP));
+    let world = TestWorld::new();
+    let attacker = SheepEntity::new(Entity::new(
+        world.clone(),
+        Vector3::default(),
+        &EntityType::SHEEP,
+    ));
     let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
     sword.add_enchantment(&Enchantment::LOOTING, 3);
     attacker
@@ -613,9 +617,12 @@ fn match_tool_distinguishes_missing_and_present_empty_tools() {
 
 #[tokio::test]
 async fn component_predicates_do_not_discard_the_existing_fire_condition() {
-    let folder = tempfile::tempdir().unwrap();
-    let world = world(&folder);
-    let chicken = ChickenEntity::new(Entity::new(world, Vector3::default(), &EntityType::CHICKEN));
+    let world = TestWorld::new();
+    let chicken = ChickenEntity::new(Entity::new(
+        world.clone(),
+        Vector3::default(),
+        &EntityType::CHICKEN,
+    ));
     let table = parse_loot_table(r#"{"pools":[{"entries":[{"type":"minecraft:alternatives","children":[{"type":"minecraft:item","name":"minecraft:diamond","condition":{"type":"minecraft:entity_properties","entity":"this","predicate":{"minecraft:flags":{"is_on_fire":true},"minecraft:components":{"minecraft:chicken/variant":"minecraft:warm"}}}},{"type":"minecraft:item","name":"minecraft:stone"}]}]}]}"#).unwrap();
     for (variant, on_fire, expected) in [
         (ChickenVariant::Warm, false, &Item::STONE),
@@ -788,9 +795,12 @@ fn empty_location_and_state_predicates_preserve_their_context_requirements() {
 async fn random_chance_with_looting_respects_level_and_multiplier() {
     use pumpkin_data::{Enchantment, data_component_impl::EquipmentSlot};
 
-    let folder = tempfile::tempdir().unwrap();
-    let world = world(&folder);
-    let attacker = SheepEntity::new(Entity::new(world, Vector3::default(), &EntityType::SHEEP));
+    let world = TestWorld::new();
+    let attacker = SheepEntity::new(Entity::new(
+        world.clone(),
+        Vector3::default(),
+        &EntityType::SHEEP,
+    ));
     let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
     sword.add_enchantment(&Enchantment::LOOTING, 2);
     attacker
@@ -846,15 +856,14 @@ fn survives_explosion_and_decay_at_or_below_one_radius_preserves_drops() {
 async fn entity_properties_evaluates_flags_distance_and_type_specific() {
     use std::sync::atomic::Ordering;
 
-    let folder = tempfile::tempdir().unwrap();
-    let world = world(&folder);
+    let world = TestWorld::new();
     let sheep = SheepEntity::new(Entity::new(
         world.clone(),
         Vector3::default(),
         &EntityType::SHEEP,
     ));
     let cube = MagmaCubeEntity::new(Entity::new(
-        world,
+        world.clone(),
         Vector3::new(10.0, 0.0, 0.0),
         &EntityType::MAGMA_CUBE,
     ));

@@ -108,6 +108,7 @@ bitflags = { workspace = true }
 png = { version = "0.18.1", default-features = false }
 
 indexmap.workspace = true
+ringmap.workspace = true
 xxhash-rust.workspace = true
 
 [target.'cfg(unix)'.dependencies]

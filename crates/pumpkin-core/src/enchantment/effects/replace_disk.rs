@@ -3,11 +3,13 @@ use std::sync::Arc;
 use pumpkin_data::BlockState;
 use pumpkin_data::enchantment::{LevelBasedValue, ReplaceDiskPredicate};
 use pumpkin_data::game_event::GameEvent;
+use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::BlockFlags;
 
 use crate::world::World;
+use crate::world::game_event::GameEventContext;
 
 /// Enchantment entity effect that replaces a disk of blocks around an offset position.
 pub struct ReplaceDisk {
@@ -51,7 +53,10 @@ impl ReplaceDiskPredicateExt for ReplaceDiskPredicate {
                     stripped == fluid.name
                 }) && (!source_only || state.is_source)
             }
-            Self::Unobstructed => true,
+            Self::Unobstructed => world
+                .get_all_at_box(&BoundingBox::from_block(pos))
+                .iter()
+                .all(|other| other.is_spectator() || !other.get_entity().blocks_building),
             Self::AllOf(predicates) => predicates.iter().all(|p| p.test_world(world, pos)),
         }
     }
@@ -136,10 +141,18 @@ impl ReplaceDisk {
         &self,
         world: &Arc<World>,
         enchantment_level: i32,
-        _entity: Option<&crate::entity::Entity>,
+        entity: Option<&crate::entity::Entity>,
         position: Vector3<f64>,
     ) {
         let mut changed = false;
+        let source = entity.and_then(|entity| world.get_entity_by_id(entity.entity_id));
+        if source
+            .as_ref()
+            .is_some_and(|source| source.get_mob().is_some())
+            && !world.level_info.load().game_rules.mob_griefing
+        {
+            return;
+        }
         for pos in self.iterate_blocks(enchantment_level, position) {
             let passes_predicate = self
                 .predicate
@@ -154,7 +167,11 @@ impl ReplaceDisk {
             if old_state_id != new_state.id {
                 changed = true;
                 if let Some(event) = self.trigger_game_event {
-                    world.emit_game_event(event.name(), pos.to_centered_f64());
+                    world.emit_game_event_with_context(
+                        event.name(),
+                        pos.to_centered_f64(),
+                        &GameEventContext::new(source.as_deref(), None),
+                    );
                 }
             }
         }

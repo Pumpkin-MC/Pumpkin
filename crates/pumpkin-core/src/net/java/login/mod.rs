@@ -42,3 +42,6 @@ pub mod known_packs;
 pub mod login_acknowledged;
 pub mod login_start;
 pub mod plugin_response;
+
+#[cfg(test)]
+mod tests;

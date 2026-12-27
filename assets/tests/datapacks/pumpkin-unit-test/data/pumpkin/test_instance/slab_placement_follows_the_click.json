@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:slab_placement_follows_the_click",
+  "max_ticks": 20,
+  "setup_ticks": 0
+}

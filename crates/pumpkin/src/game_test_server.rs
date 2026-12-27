@@ -162,12 +162,17 @@ async fn run_tests(server: &Arc<Server>, options: &GameTestOptions) -> Result<()
         .get_test_instance_names()
         .into_iter()
         .filter(|name| {
-            options.tests.as_deref().is_none_or(|selector| {
-                selector.is_empty() || resource_selector_matches(selector, name)
-            }) && server
-                .datapack_manager
-                .get_test_instance(name)
-                .is_some_and(|test| !test.manual_only)
+            let selector = options
+                .tests
+                .as_deref()
+                .filter(|selector| !selector.is_empty());
+            // Like vanilla `/test run`, naming a manual test runs it; groups skip it.
+            let exact = selector.is_some_and(|selector| !selector.contains(['*', '?']));
+            selector.is_none_or(|selector| resource_selector_matches(selector, name))
+                && server
+                    .datapack_manager
+                    .get_test_instance(name)
+                    .is_some_and(|test| !test.manual_only || exact)
         })
         .collect();
     if names.is_empty() {

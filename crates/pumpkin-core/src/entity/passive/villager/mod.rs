@@ -1771,7 +1771,8 @@ impl Mob for VillagerEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 GossipContainer::from_entries(entries);
         }
-        self.mob_entity.request_refresh_brain();
+        // The first tick must validate the saved job site against the restored profession.
+        self.mob_entity.refresh_brain(self);
     }
 
     fn get_mob_entity(&self) -> &MobEntity {

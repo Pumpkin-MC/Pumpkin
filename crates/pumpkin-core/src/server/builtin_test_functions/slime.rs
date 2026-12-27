@@ -95,7 +95,8 @@ fn team(name: &str) -> Team {
         options: 0,
         nametag_visibility: NameTagVisibility::Always,
         collision_rule: CollisionRule::Always,
-        color: NamedColor::White,
+        color: Some(NamedColor::White),
+        death_message_visibility: NameTagVisibility::Always,
         player_prefix: TextComponent::empty(),
         player_suffix: TextComponent::empty(),
         players: Vec::new(),
@@ -294,10 +295,7 @@ pub(super) async fn test_trial_spawner_loads_slime_data(
         .ok_or_else(|| GameTestError::World("Missing rare slime spawn".to_string()))?
         .data
         .clone();
-    let slime = data
-        .raw_entity_nbt
-        .as_mut()
-        .ok_or_else(|| GameTestError::World("Missing trial chamber slime data".to_string()))?;
+    let slime = &mut data.entity;
     let pos = test.absolute_vec(CENTER);
     slime.put_list("Pos", vec![pos.x.into(), pos.y.into(), pos.z.into()]);
     slime.put_bool("NoAI", true);
@@ -318,6 +316,18 @@ pub(super) async fn test_trial_spawner_loads_slime_data(
     let world = server_world(&test)?;
     let spawner_pos = test.absolute_pos(&BlockPos::new(4, 1, 4));
     let mut spawner = TrialSpawner::default();
+    let mut rules = NbtCompound::new();
+    rules.put_int("block_light_limit", 15);
+    let mut spawn = data.to_nbt();
+    spawn.put_compound("custom_spawn_rules", rules);
+    let mut saved = NbtCompound::new();
+    saved.put_compound("spawn_data", spawn);
+    spawner.load(&saved);
+    test.assert_true(
+        spawner.spawn_mob(&world, spawner_pos).is_none(),
+        "A slime spawned below its required block light",
+    )?;
+
     spawner.data.next_spawn_data = Some(data);
     let slime = spawner
         .spawn_mob(&world, spawner_pos)

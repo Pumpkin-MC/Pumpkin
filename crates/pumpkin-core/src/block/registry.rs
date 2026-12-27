@@ -171,12 +171,11 @@ use crate::block::blocks::vine::VineBlock;
 use crate::block::blocks::walls::WallBlock;
 use crate::block::blocks::wither_skull::WitherSkeletonSkullBlock;
 use crate::block::entities::BlockEntity;
-use crate::block::entities::block_entity_path;
 use crate::block::fluid::lava::FlowingLava;
 use crate::block::fluid::water::FlowingWater;
 use crate::block::{
-    BlockBehaviour, BlockHitResult, BlockMetadata, BonemealArgs, BounceOnArgs, FluidMetadata,
-    GetInsideCollisionShapeArgs, GetScreenHandlerFactoryArgs, OnEntityCollisionArgs,
+    BlockBehaviour, BlockHitResult, BlockMetadata, BlockPlaceContext, BonemealArgs, BounceOnArgs,
+    FluidMetadata, GetInsideCollisionShapeArgs, GetScreenHandlerFactoryArgs, OnEntityCollisionArgs,
     OnEntityStepArgs, OnLandedUponArgs, OnProjectileHitArgs, PathComputationType,
 };
 use crate::entity::EntityBase;
@@ -184,16 +183,13 @@ use crate::entity::player::Player;
 use crate::server::Server;
 use crate::world::World;
 use pumpkin_data::BlockStateId;
-use pumpkin_data::block_properties::SnowLikeProperties;
 use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::fluid::Fluid;
-use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockState};
 use pumpkin_inventory::screen_handler::ScreenHandlerFactory;
-use pumpkin_protocol::java::server::play::SUseItemOn;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -205,11 +201,12 @@ use super::BlockIsReplacing;
 use super::blocks::plant::crop::gourds::attached_stem::AttachedStemBlock;
 use super::blocks::plant::crop::gourds::stem::StemBlock;
 use super::fluid::FluidBehaviour;
+pub use super::placement::BlockPlacingError;
 use super::{
     AttackArgs, BrokenArgs, CanPlaceAtArgs, CanUpdateAtArgs, EmitsRedstonePowerArgs, ExplodeArgs,
-    GetRedstonePowerArgs, GetStateForNeighborUpdateArgs, NormalUseArgs, OnNeighborUpdateArgs,
-    OnPlaceArgs, OnStateReplacedArgs, OnSyncedBlockEventArgs, PlacedArgs, PlayerPlacedArgs,
-    PrepareArgs, UseWithItemArgs,
+    GetRedstonePowerArgs, GetStateForNeighborUpdateArgs, NormalUseArgs, OnPlaceArgs,
+    OnStateReplacedArgs, OnSyncedBlockEventArgs, PlacedArgs, PlayerPlacedArgs, PrepareArgs,
+    UseWithItemArgs,
 };
 use crate::block::blocks::blast_furnace::BlastFurnaceBlock;
 use crate::block::blocks::chain::ChainBlock;
@@ -237,9 +234,7 @@ use crate::block::blocks::skull_block::SkullBlock;
 use crate::block::blocks::smoker::SmokerBlock;
 use crate::block::blocks::stonecutter::StonecutterBlock;
 use crate::block::blocks::weathering_copper::{
-    CopperGolemStatueBlock, WeatheringCopperBlock, WeatheringCopperChainBlock,
-    WeatheringCopperDoorBlock, WeatheringCopperGrateBlock, WeatheringCopperSlabBlock,
-    WeatheringCopperStairBlock, WeatheringCopperTrapDoorBlock,
+    CopperGolemStatueBlock, WeatheringCopperBlock, WeatheringCopperGrateBlock,
 };
 
 #[must_use]
@@ -253,7 +248,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(BedBlock);
     manager.register(StrawBedBlock);
     manager.register(SaplingBlock);
-    manager.register(MangrovePropaguleBlock);
+    manager.register_override(MangrovePropaguleBlock);
     manager.register(CactusBlock);
     manager.register(ChorusFlowerBlock);
     manager.register(ChorusPlantBlock);
@@ -265,7 +260,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(MossCarpetBlock);
     manager.register(PaleMossCarpetBlock);
     manager.register(ChestBlock);
-    manager.register(TrappedChestBlock);
+    manager.register_override(TrappedChestBlock);
     manager.register(CopperChestBlock);
     manager.register(EnderChestBlock);
     manager.register(CraftingTableBlock);
@@ -332,13 +327,13 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(BrushableBlock);
     manager.register(BushBlock);
     manager.register(FlowerBlock);
-    manager.register(EyeblossomBlock);
+    manager.register_override(EyeblossomBlock);
     manager.register(PotatoBlock);
     manager.register(BeetrootBlock);
     manager.register(TorchFlowerBlock);
     manager.register(PitcherCropBlock);
     manager.register(CaveVinesBlock);
-    manager.register(AzaleaBlock);
+    manager.register_override(AzaleaBlock);
     manager.register(HangingRootsBlock);
     manager.register(PaleHangingMossBlock);
     manager.register(CarrotBlock);
@@ -368,14 +363,8 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     // Weathering copper blocks
     manager.register(CopperGolemStatueBlock);
     manager.register(WeatheringCopperBlock);
-    manager.register(WeatheringCopperChainBlock);
-    manager.register(WeatheringCopperDoorBlock);
     manager.register(WeatheringCopperGrateBlock);
-    manager.register(WeatheringCopperSlabBlock);
-    manager.register(WeatheringCopperStairBlock);
-    manager.register(WeatheringCopperTrapDoorBlock);
     manager.register(CommandBlock);
-    manager.register(TestBlock);
     manager.register(JigsawBlock);
     manager.register(ComposterBlock);
     manager.register(CauldronBlock);
@@ -405,7 +394,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(MangroveRootsBlock);
     manager.register(LayeredSnowBlock);
     manager.register(CobwebBlock);
-    manager.register(WitherRoseBlock);
+    manager.register_override(WitherRoseBlock);
     manager.register(FungusBlock);
     manager.register(NetherSproutsBlock);
     manager.register(SporeBlossomBlock);
@@ -517,6 +506,12 @@ pub struct BlockRegistry {
     block_indices: [u16; pumpkin_data::BlockId::COUNT as usize],
     behaviours: Vec<Arc<dyn BlockBehaviour>>,
     fluids: FxHashMap<u16, Arc<dyn FluidBehaviour>>,
+    /// Type name of each entry in `behaviours`, so tests can check which family a block resolves to.
+    #[cfg(test)]
+    behaviour_names: Vec<&'static str>,
+    /// `register_override` calls that did not replace any earlier registration.
+    #[cfg(test)]
+    overrides_without_target: Vec<&'static str>,
 }
 
 impl Default for BlockRegistry {
@@ -525,23 +520,12 @@ impl Default for BlockRegistry {
             block_indices: [NO_BEHAVIOUR; pumpkin_data::BlockId::COUNT as usize],
             behaviours: Vec::new(),
             fluids: FxHashMap::default(),
+            #[cfg(test)]
+            behaviour_names: Vec::new(),
+            #[cfg(test)]
+            overrides_without_target: Vec::new(),
         }
     }
-}
-
-#[derive(Debug)]
-pub enum BlockPlacingError {
-    InvalidGamemode,
-    BlockOutOfWorld,
-}
-
-pub(crate) fn can_replace_with_other_block(block: &Block, state: &BlockState) -> bool {
-    // Vanilla SnowLayerBlock.canBeReplaced: only a single layer gives way to another item.
-    if block == &Block::SNOW {
-        return SnowLikeProperties::from_state_id(state.id).layers == 1;
-    }
-    // Sculk veins allow replacement by another block despite their state flag.
-    block == &Block::SCULK_VEIN || state.replaceable()
 }
 
 impl BlockRegistry {
@@ -583,402 +567,51 @@ impl BlockRegistry {
         true
     }
 
-    fn entity_blocks_block_placement(entity: &dyn EntityBase) -> bool {
-        let base_entity = entity.get_entity();
-        if base_entity.is_removed()
-            || base_entity
-                .no_physics
-                .load(std::sync::atomic::Ordering::Relaxed)
-            || entity.is_spectator()
-        {
-            return false;
-        }
-
-        if entity.get_living_entity().is_some() {
-            return true;
-        }
-
-        let entity_type = base_entity.entity_type;
-        let resource_name = entity_type.resource_name;
-        entity_type == &pumpkin_data::entity::EntityType::END_CRYSTAL
-            || entity_type == &pumpkin_data::entity::EntityType::FALLING_BLOCK
-            || entity_type == &pumpkin_data::entity::EntityType::TNT
-            || resource_name.ends_with("_minecart")
-            || resource_name.ends_with("_boat")
-            || resource_name.ends_with("_raft")
+    #[allow(clippy::expect_used)]
+    pub fn register<T: BlockBehaviour + BlockMetadata + 'static>(&mut self, block: T) {
+        self.register_inner(block, false);
     }
 
-    fn has_blocking_entity_in_box(world: &World, placed_box: &BoundingBox) -> bool {
-        let players = world.players.load();
-        if players.iter().any(|player| {
-            Self::entity_blocks_block_placement(player.as_ref())
-                && player
-                    .get_entity()
-                    .bounding_box
-                    .load()
-                    .intersects(placed_box)
-        }) {
-            return true;
-        }
-
-        world.entities.load().iter().any(|entity| {
-            Self::entity_blocks_block_placement(entity.as_ref())
-                && entity
-                    .get_entity()
-                    .bounding_box
-                    .load()
-                    .intersects(placed_box)
-        })
-    }
-
-    /// Mirrors vanilla `BlockPlaceContext`: where the placed block would go, or `None` when `canPlace()` is false.
-    pub fn placement_target(
-        &self,
-        world: &World,
-        player: &Player,
-        placed_block: &Block,
-        use_item_on: &SUseItemOn,
-        location: BlockPos,
-        face: BlockDirection,
-    ) -> Option<(BlockPos, BlockDirection, BlockIsReplacing)> {
-        self.placement_target_with_state(world, player, placed_block, use_item_on, location, face)
-            .map(|(pos, face, replacing, _)| (pos, face, replacing))
-    }
-
-    fn placement_target_with_state(
-        &self,
-        world: &World,
-        player: &Player,
-        placed_block: &Block,
-        use_item_on: &SUseItemOn,
-        location: BlockPos,
-        face: BlockDirection,
-    ) -> Option<(BlockPos, BlockDirection, BlockIsReplacing, BlockStateId)> {
-        let clicked_block_pos = BlockPos(location.0);
-        let (clicked_block, clicked_block_state) = world.get_block_and_state(&clicked_block_pos);
-
-        let replace_clicked_block = if clicked_block == placed_block {
-            self.can_update_at(
-                world,
-                clicked_block,
-                clicked_block_state.id,
-                &clicked_block_pos,
-                face,
-                use_item_on,
-                player,
-            )
-            .then_some(BlockIsReplacing::Itself(clicked_block_state.id))
-        } else if can_replace_with_other_block(clicked_block, clicked_block_state) {
-            if clicked_block == &Block::WATER {
-                use pumpkin_data::block_properties::WaterLikeProperties;
-                let water_props = WaterLikeProperties::from_state_id(clicked_block_state.id);
-                Some(BlockIsReplacing::Water(water_props.level))
-            } else {
-                Some(BlockIsReplacing::Other)
-            }
-        } else {
-            None
-        };
-
-        if let Some(replacing) = replace_clicked_block {
-            return Some((
-                clicked_block_pos,
-                face.opposite(),
-                replacing,
-                clicked_block_state.id,
-            ));
-        }
-
-        let block_pos = BlockPos(location.0 + face.to_offset());
-        let (previous_block, previous_block_state) = world.get_block_and_state(&block_pos);
-
-        let replace_previous_block = if previous_block == placed_block {
-            self.can_update_at(
-                world,
-                previous_block,
-                previous_block_state.id,
-                &block_pos,
-                face.opposite(),
-                use_item_on,
-                player,
-            )
-            .then_some(BlockIsReplacing::Itself(previous_block_state.id))
-        } else {
-            can_replace_with_other_block(previous_block, previous_block_state).then(|| {
-                if previous_block == &Block::WATER {
-                    use pumpkin_data::block_properties::WaterLikeProperties;
-                    let water_props = WaterLikeProperties::from_state_id(previous_block_state.id);
-                    BlockIsReplacing::Water(water_props.level)
-                } else {
-                    BlockIsReplacing::None
-                }
-            })
-        };
-
-        replace_previous_block.map(|replacing| {
-            (
-                block_pos,
-                face.opposite(),
-                replacing,
-                previous_block_state.id,
-            )
-        })
-    }
-
-    #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
-    pub fn place_block(
-        &self,
-        player: &Arc<Player>,
-        placed_block: &'static Block,
-        server: &Arc<Server>,
-        use_item_on: &SUseItemOn,
-        location: BlockPos,
-        face: BlockDirection,
-        held_stack: &ItemStack,
-    ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
-        let entity = &player.get_entity();
-        let clicked_block_pos = BlockPos(location.0);
-        let world = entity.world.load_full();
-        let clicked_block = world.get_block(&clicked_block_pos);
-
-        match player.gamemode.load() {
-            pumpkin_util::GameMode::Spectator => {
-                return Err(BlockPlacingError::InvalidGamemode);
-            }
-            pumpkin_util::GameMode::Adventure => {
-                let can_place = held_stack
-                    .get_data_component::<pumpkin_data::data_component_impl::CanPlaceOnImpl>()
-                    .is_some_and(|comp| comp.matches_block(clicked_block));
-                if !can_place {
-                    return Err(BlockPlacingError::InvalidGamemode);
-                }
-            }
-            _ => {}
-        }
-
-        if location.0.y + face.to_offset().y < world.get_bottom_y() {
-            return Err(BlockPlacingError::BlockOutOfWorld);
-        }
-
-        if location.0.y + face.to_offset().y > world.get_top_y() {
-            player.send_system_message_raw(
-                &pumpkin_util::text::TextComponent::translate_cross(
-                    pumpkin_data::translation::java::BUILD_TOOHIGH,
-                    pumpkin_data::translation::bedrock::BUILD_TOOHIGH,
-                    vec![pumpkin_util::text::TextComponent::text(
-                        (world.get_top_y()).to_string(),
-                    )],
-                )
-                .color_named(pumpkin_util::text::color::NamedColor::Red),
-                true,
-            );
-            return Err(BlockPlacingError::BlockOutOfWorld);
-        }
-
-        let Some((final_block_pos, final_face, replacing, expected)) = self
-            .placement_target_with_state(&world, player, placed_block, use_item_on, location, face)
-        else {
-            return Ok(None);
-        };
-
-        if world.is_in_spawn_protection(player, &final_block_pos) {
-            player.send_system_message(&pumpkin_util::text::TextComponent::translate_cross(
-                pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
-                pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
-                [pumpkin_util::text::TextComponent::text(
-                    player.gameprofile.name.clone(),
-                )],
-            ));
-            return Ok(None);
-        }
-
-        if !self.can_place_at(
-            Some(server),
-            Some(&*world),
-            &*world,
-            Some(player),
-            placed_block,
-            placed_block.default_state,
-            &final_block_pos,
-            Some(final_face),
-            Some(use_item_on),
-        ) {
-            return Ok(None);
-        }
-
-        let mut new_state = self.on_place(
-            server,
-            &world,
-            player,
-            placed_block,
-            &final_block_pos,
-            final_face,
-            replacing,
-            use_item_on,
-        );
-
-        if let Some(block_state_comp) =
-            held_stack.get_data_component::<pumpkin_data::data_component_impl::BlockStateImpl>()
-            && let Some(props) = placed_block.properties(new_state)
-        {
-            let mut prop_list = props.to_props();
-            for (k, v) in block_state_comp.properties.iter() {
-                for p in &mut prop_list {
-                    if p.key().to_str() == k.as_ref() {
-                        for state_entry in placed_block.states {
-                            if let Some(sp) = placed_block.properties(state_entry.id)
-                                && let Some(candidate) = sp
-                                    .to_props()
-                                    .into_iter()
-                                    .find(|cp| cp.key() == p.key() && cp.value_str() == v.as_ref())
-                            {
-                                *p = candidate;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            new_state = placed_block
-                .from_properties(&prop_list)
-                .to_state_id(placed_block);
-        }
-
-        // Mirror vanilla obstruction checks: only entities that block building should prevent
-        // placement. (e.g. arrows/xp orbs/displays/markers should not)
-        let state = BlockState::from_id(new_state);
-        let mut buildable = true;
-        for shape in state.get_block_collision_shapes_at(&final_block_pos) {
-            let placed_box = shape.at_pos(final_block_pos);
-
-            if Self::has_blocking_entity_in_box(world.as_ref(), &placed_box) {
-                buildable = false;
-                break;
-            }
-        }
-
-        let mut can_build_event = crate::plugin::block::block_can_build::BlockCanBuildEvent {
-            block_to_build: placed_block,
-            buildable,
-            player: player.clone(),
-            block: clicked_block,
-            cancelled: false,
-        };
-        can_build_event = server.plugin_manager.fire_blocking(server, can_build_event);
-        if can_build_event.cancelled
-            || !can_build_event.buildable
-            || !Arc::ptr_eq(&player.world(), &world)
-        {
-            return Ok(None);
-        }
-
-        let mut event = crate::plugin::block::block_place::BlockPlaceEvent::new(
-            player.clone(),
-            placed_block,
-            clicked_block,
-            final_block_pos,
-            true,
-        );
-        event = server.plugin_manager.fire_blocking(server, event);
-        if event.cancelled || !Arc::ptr_eq(&player.world(), &world) {
-            return Ok(None);
-        }
-
-        if !Self::place_block_with_item_data(
-            &world,
-            &final_block_pos,
-            new_state,
-            expected,
-            (!held_stack.is_empty()).then_some(held_stack),
-        ) {
-            return Ok(None);
-        }
-        let (actual, current) = world.get_block_and_state_id(&final_block_pos);
-        if actual == new_state.to_block() {
-            self.player_placed(&world, actual, current, &final_block_pos, face, player);
-            player.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::PlacedBlock {
-                    block_id: format!("minecraft:{}", actual.name),
-                },
-            );
-        }
-        world.emit_game_event_with_context(
-            pumpkin_data::game_event::GameEvent::BlockPlace.name(),
-            final_block_pos.to_centered_f64(),
-            &crate::world::game_event::GameEventContext::new(
-                Some(player.as_ref()),
-                Some(world.get_block_state(&final_block_pos)),
-            ),
-        );
-        Ok(Some((
-            final_block_pos,
-            world.get_block_state_id(&final_block_pos),
-        )))
-    }
-
-    fn place_block_with_item_data(
-        world: &Arc<World>,
-        position: &BlockPos,
-        state: BlockStateId,
-        expected: BlockStateId,
-        stack: Option<&ItemStack>,
-    ) -> bool {
-        let Some(placement) =
-            world.place_block_state_if(position, state, BlockFlags::NOTIFY_ALL, |current| {
-                current == expected && current != state
-            })
-        else {
-            return false;
-        };
-        world.play_bedrock_level_sound(
-            "place",
-            &position.to_centered_f64(),
-            BlockState::to_be_network_id(state) as i32,
-        );
-        if let (Some(mut entity), Some(stack)) = (placement.entity, stack)
-            && world.is_registered_block_entity(&entity)
-        {
-            if let Some(data) =
-                stack.get_data_component::<pumpkin_data::data_component_impl::BlockEntityDataImpl>()
-                && let Some(expected) = block_entity_path(entity.resource_location())
-            {
-                let id_matches = data
-                    .nbt
-                    .get_string("id")
-                    .is_none_or(|id| block_entity_path(id) == Some(expected));
-                if id_matches {
-                    let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
-                    entity.write_internal(&mut nbt);
-                    for (key, value) in &data.nbt.child_tags {
-                        if !matches!(key.as_ref(), "x" | "y" | "z" | "id") {
-                            nbt.child_tags.insert(key.clone(), value.clone());
-                        }
-                    }
-                    if let Some(reloaded) = crate::block::entities::block_entity_from_nbt(&nbt) {
-                        if !world.replace_block_entity(&entity, reloaded.clone()) {
-                            return true;
-                        }
-                        entity = reloaded;
-                    }
-                }
-            }
-            if world.is_registered_block_entity(&entity) {
-                entity.apply_item_components(stack);
-            }
-        }
-        true
+    /// Registers a block behaviour that intentionally replaces a broader tag-based registration
+    /// (for example a specific flower or sapling registered after its tag family).
+    #[allow(clippy::expect_used)]
+    pub fn register_override<T: BlockBehaviour + BlockMetadata + 'static>(&mut self, block: T) {
+        self.register_inner(block, true);
     }
 
     #[allow(clippy::expect_used)]
-    pub fn register<T: BlockBehaviour + BlockMetadata + 'static>(&mut self, block: T) {
+    fn register_inner<T: BlockBehaviour + BlockMetadata + 'static>(
+        &mut self,
+        block: T,
+        allow_override: bool,
+    ) {
         let ids = T::ids();
         let idx = u16::try_from(self.behaviours.len())
             .ok()
             .filter(|idx| *idx != NO_BEHAVIOUR)
             .expect("Too many block behaviours for the index table");
         self.behaviours.push(Arc::new(block));
+        #[cfg(test)]
+        {
+            self.behaviour_names.push(std::any::type_name::<T>());
+            if allow_override
+                && ids
+                    .iter()
+                    .all(|i| self.block_indices[i.as_u16() as usize] == NO_BEHAVIOUR)
+            {
+                self.overrides_without_target
+                    .push(std::any::type_name::<T>());
+            }
+        }
         for i in ids {
-            self.block_indices[i.as_u16() as usize] = idx;
+            let slot = &mut self.block_indices[i.as_u16() as usize];
+            debug_assert!(
+                allow_override || *slot == NO_BEHAVIOUR,
+                "Duplicate block behaviour registration for block `{}` (type `{}`); use `register_override` if intentional",
+                i.to_block().name,
+                std::any::type_name::<T>(),
+            );
+            *slot = idx;
         }
     }
 
@@ -1174,22 +807,6 @@ impl BlockRegistry {
         BlockActionResult::Pass
     }
 
-    pub fn use_with_item_fluid(
-        &self,
-        fluid: &'static Fluid,
-        player: &Arc<Player>,
-        position: BlockPos,
-        item: &Item,
-        server: &Server,
-        world: &Arc<World>,
-    ) -> BlockActionResult {
-        let pumpkin_fluid = self.get_pumpkin_fluid(fluid.id);
-        if let Some(pumpkin_fluid) = pumpkin_fluid {
-            return pumpkin_fluid.use_with_item(fluid, player, position, item, server, world);
-        }
-        BlockActionResult::Pass
-    }
-
     #[expect(clippy::too_many_arguments)]
     pub fn can_place_at(
         &self,
@@ -1201,7 +818,7 @@ impl BlockRegistry {
         state: &BlockState,
         position: &BlockPos,
         direction: Option<BlockDirection>,
-        use_item_on: Option<&SUseItemOn>,
+        place_context: Option<&BlockPlaceContext>,
     ) -> bool {
         let pumpkin_block = self.get_pumpkin_block(block.id);
         if let Some(pumpkin_block) = pumpkin_block {
@@ -1214,7 +831,7 @@ impl BlockRegistry {
                 position,
                 direction,
                 player,
-                use_item_on,
+                place_context,
             });
         }
         true
@@ -1228,7 +845,7 @@ impl BlockRegistry {
         state_id: BlockStateId,
         position: &BlockPos,
         direction: BlockDirection,
-        use_item_on: &SUseItemOn,
+        place_context: &BlockPlaceContext,
         player: &Player,
     ) -> bool {
         let pumpkin_block = self.get_pumpkin_block(block.id);
@@ -1240,7 +857,7 @@ impl BlockRegistry {
                 position,
                 direction,
                 player,
-                use_item_on,
+                place_context,
             });
         }
         false
@@ -1256,7 +873,7 @@ impl BlockRegistry {
         position: &BlockPos,
         direction: BlockDirection,
         replacing: BlockIsReplacing,
-        use_item_on: &SUseItemOn,
+        place_context: &BlockPlaceContext,
     ) -> BlockStateId {
         let pumpkin_block = self.get_pumpkin_block(block.id);
         if let Some(pumpkin_block) = pumpkin_block {
@@ -1268,7 +885,7 @@ impl BlockRegistry {
                 direction,
                 player,
                 replacing,
-                use_item_on,
+                place_context,
             });
         }
         block.default_state.id
@@ -1312,14 +929,13 @@ impl BlockRegistry {
 
         let pumpkin_block = self.get_pumpkin_block(block.id);
         if let Some(pumpkin_block) = pumpkin_block {
-            pumpkin_block.placed(PlacedArgs {
+            pumpkin_block.on_state_placed(PlacedArgs {
                 world,
                 block,
                 state_id,
                 old_state_id,
                 position,
                 notify,
-                block_entity,
             });
         }
         if let Some(entity) = block_entity {
@@ -1451,35 +1067,6 @@ impl BlockRegistry {
         }
     }
 
-    /// Updates state of all neighbors of the block
-    pub fn post_process_state(
-        &self,
-        world: &Arc<World>,
-        position: &BlockPos,
-        block: &Block,
-        flags: BlockFlags,
-    ) {
-        let state_id = world.get_block_state_id(position);
-        for direction in BlockDirection::all() {
-            let neighbor_pos = position.offset(direction.to_offset());
-            let neighbor_state_id = world.get_block_state_id(&neighbor_pos);
-            let pumpkin_block = self.get_pumpkin_block(block.id);
-            if let Some(pumpkin_block) = pumpkin_block {
-                let new_state =
-                    pumpkin_block.get_state_for_neighbor_update(GetStateForNeighborUpdateArgs {
-                        world,
-                        block,
-                        state_id,
-                        position,
-                        direction: direction.opposite(),
-                        neighbor_position: &neighbor_pos,
-                        neighbor_state_id,
-                    });
-                world.set_block_state(&neighbor_pos, new_state, flags);
-            }
-        }
-    }
-
     pub fn prepare(
         &self,
         world: &Arc<World>,
@@ -1503,7 +1090,7 @@ impl BlockRegistry {
     #[expect(clippy::too_many_arguments)]
     pub fn get_state_for_neighbor_update(
         &self,
-        world: &World,
+        world: &Arc<World>,
         block: &Block,
         state_id: BlockStateId,
         position: &BlockPos,
@@ -1531,26 +1118,6 @@ impl BlockRegistry {
             let pos = position.offset(direction.to_offset());
 
             world.replace_with_state_for_neighbor_update(&pos, direction.opposite(), flags);
-        }
-    }
-
-    pub fn on_neighbor_update(
-        &self,
-        world: &Arc<World>,
-        block: &Block,
-        position: &BlockPos,
-        source_block: &Block,
-        notify: bool,
-    ) {
-        let pumpkin_block = self.get_pumpkin_block(block.id);
-        if let Some(pumpkin_block) = pumpkin_block {
-            pumpkin_block.on_neighbor_update(OnNeighborUpdateArgs {
-                world,
-                block,
-                position,
-                source_block,
-                notify,
-            });
         }
     }
 
@@ -1742,12 +1309,9 @@ impl BlockRegistry {
 }
 
 #[cfg(test)]
-mod replacement_tests {
-    use super::can_replace_with_other_block;
-    use pumpkin_data::{
-        Block, BlockState,
-        block_properties::{GlowLichenLikeProperties, SnowLikeProperties},
-    };
+mod tests {
+    use pumpkin_data::tag::{self, Taggable};
+    use pumpkin_data::{Block, BlockId};
 
     fn barrel_item() -> pumpkin_data::item_stack::ItemStack {
         use pumpkin_data::{
@@ -1805,7 +1369,7 @@ mod replacement_tests {
         assert!(world.get_existing_block_entity(&pos).is_none());
         let hand = player.player().inventory();
         hand.set_stack_in_hand(Hand::Right, barrel_item());
-        player.use_block(&clicked, Hand::Right)?;
+        player.use_block_face(&clicked, pumpkin_data::BlockDirection::North, Hand::Right)?;
         assert_eq!(world.get_block(&pos), &Block::BARREL);
         assert!(hand.get_stack_in_hand(Hand::Right).is_empty());
         let configured = world
@@ -1830,7 +1394,7 @@ mod replacement_tests {
             Hand::Right,
             pumpkin_data::item_stack::ItemStack::new(1, &Item::OAK_SIGN),
         );
-        player.use_block(&support, Hand::Right)?;
+        player.use_block_face(&support, pumpkin_data::BlockDirection::North, Hand::Right)?;
         let sign_pos = support.north();
         assert_eq!(world.get_block(&sign_pos), &Block::OAK_WALL_SIGN);
         let owner = world
@@ -1847,6 +1411,46 @@ mod replacement_tests {
         );
         player.disconnect().await?;
         server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn command_block_item_applies_feedback_rule() -> Result<(), Box<dyn std::error::Error>> {
+        use super::BlockRegistry;
+        use pumpkin_data::{item::Item, item_stack::ItemStack};
+        use pumpkin_util::math::position::BlockPos;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.game_rules.send_command_feedback = false;
+            info
+        });
+        let state = Block::COMMAND_BLOCK.default_state.id;
+        world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+        let track_output = |pos| {
+            world
+                .get_block_entity_nbt(pos)
+                .and_then(|nbt| nbt.get_bool("TrackOutput"))
+        };
+        assert_eq!(track_output(&pos), Some(true));
+        assert!(BlockRegistry::place_block_with_item_data(
+            &world,
+            &pos.east(),
+            state,
+            Block::AIR.default_state.id,
+            Some(&ItemStack::new(1, &Item::COMMAND_BLOCK)),
+            true,
+        ));
+        assert_eq!(track_output(&pos.east()), Some(false));
+        world.level.shutdown().await;
         Ok(())
     }
 
@@ -1908,7 +1512,8 @@ mod replacement_tests {
             &BlockPos::new(8, i32::MAX, 8),
             Block::BARREL.default_state.id,
             Block::AIR.default_state.id,
-            Some(&stack)
+            Some(&stack),
+            false
         ));
         for command in [false, true] {
             world.set_block_state(
@@ -1932,6 +1537,7 @@ mod replacement_tests {
                     Block::BARREL.default_state.id,
                     Block::FURNACE.default_state.id,
                     Some(&stack),
+                    false,
                 ));
             }
             let replacement = world
@@ -1950,47 +1556,113 @@ mod replacement_tests {
         world.level.shutdown().await;
         Ok(())
     }
+    fn all_blocks() -> impl Iterator<Item = &'static Block> {
+        (0..BlockId::COUNT)
+            .filter_map(BlockId::new)
+            .map(BlockId::to_block)
+    }
 
-    #[test]
-    fn sculk_vein_can_be_replaced_when_dry_or_waterlogged() {
-        let block = &Block::SCULK_VEIN;
-        for waterlogged in [false, true] {
-            let mut properties = GlowLichenLikeProperties::default(block);
-            properties.down = true;
-            properties.waterlogged = waterlogged;
-            let state = BlockState::from_id(properties.to_state_id(block));
-            assert!(!state.replaceable());
-            assert!(can_replace_with_other_block(block, state));
-        }
+    /// Short type name (`DoorBlock`) of the behaviour `block` resolves to.
+    fn behaviour_of(registry: &super::BlockRegistry, block: &Block) -> Option<&'static str> {
+        let idx = registry.block_indices[block.id.as_u16() as usize];
+        (idx != super::NO_BEHAVIOUR).then(|| {
+            let name = registry.behaviour_names[idx as usize];
+            name.rsplit("::").next().unwrap_or(name)
+        })
     }
 
     #[test]
-    fn only_single_layer_snow_can_be_replaced() {
-        let block = &Block::SNOW;
-        for (layers, expected) in [(1, true), (2, false), (8, false)] {
-            let mut properties = SnowLikeProperties::default(block);
-            properties.layers = layers;
-            let state = BlockState::from_id(properties.to_state_id(block));
-            assert!(state.replaceable());
-            assert_eq!(can_replace_with_other_block(block, state), expected);
-        }
+    fn default_registry_has_no_unintended_duplicate_registrations() {
+        let _registry = super::default_registry();
     }
 
     #[test]
-    fn other_blocks_keep_their_replacement_flags() {
-        for (block, expected) in [
-            (&Block::AIR, true),
-            (&Block::WATER, true),
-            (&Block::SHORT_GRASS, true),
-            (&Block::GLOW_LICHEN, true),
-            (&Block::RESIN_CLUMP, true),
-            (&Block::STONE, false),
-            (&Block::OAK_SLAB, false),
-        ] {
+    fn every_override_replaces_an_earlier_registration() {
+        let registry = super::default_registry();
+        assert!(
+            registry.overrides_without_target.is_empty(),
+            "register_override without a broader registration to replace: {:?}",
+            registry.overrides_without_target
+        );
+    }
+
+    /// Vanilla uses one class per family (copper variants extend it), so every member
+    /// must resolve to the family behaviour.
+    #[test]
+    fn block_families_resolve_to_their_vanilla_behaviour() {
+        let registry = super::default_registry();
+        let families: [(&tag::Tag, &str); 5] = [
+            (&tag::Block::MINECRAFT_DOORS, "DoorBlock"),
+            (&tag::Block::MINECRAFT_TRAPDOORS, "TrapDoorBlock"),
+            (&tag::Block::MINECRAFT_STAIRS, "StairBlock"),
+            (&tag::Block::MINECRAFT_SLABS, "SlabBlock"),
+            (&tag::Block::MINECRAFT_CHAINS, "ChainBlock"),
+        ];
+        let mut mismatches = Vec::new();
+        for (family, expected) in families {
+            for block in all_blocks().filter(|block| block.has_tag(family)) {
+                let actual = behaviour_of(&registry, block);
+                if actual != Some(expected) {
+                    mismatches.push(format!("{}: {actual:?}, expected {expected}", block.name));
+                }
+            }
+        }
+        assert!(mismatches.is_empty(), "{mismatches:#?}");
+    }
+
+    /// Vanilla `BrushableBlock`, `CopperChestBlock`, `CopperGolemStatueBlock` and
+    /// `TrappedChestBlock` are their own classes, not the falling or chest family.
+    #[test]
+    fn special_blocks_are_not_shadowed_by_broader_families() {
+        let registry = super::default_registry();
+        let mut expected: Vec<(&Block, &str)> = vec![
+            (&Block::SUSPICIOUS_SAND, "BrushableBlock"),
+            (&Block::SUSPICIOUS_GRAVEL, "BrushableBlock"),
+            (&Block::TRAPPED_CHEST, "TrappedChestBlock"),
+            (&Block::CHEST, "ChestBlock"),
+        ];
+        for block in all_blocks() {
+            if block.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS) {
+                expected.push((block, "CopperChestBlock"));
+            }
+            if block.has_tag(&tag::Block::MINECRAFT_COPPER_GOLEM_STATUES) {
+                expected.push((block, "CopperGolemStatueBlock"));
+            }
+        }
+        for (block, behaviour) in expected {
             assert_eq!(
-                can_replace_with_other_block(block, block.default_state),
-                expected
+                behaviour_of(&registry, block),
+                Some(behaviour),
+                "{} resolves to the wrong behaviour",
+                block.name
             );
         }
+    }
+
+    /// Vanilla `shouldChangedStateKeepBlockEntity` is only true within `#copper_chests`
+    /// and within `#copper_golem_statues`.
+    #[test]
+    fn only_copper_chests_and_statues_keep_block_entities_across_block_changes() {
+        let registry = super::default_registry();
+        let with_entity: Vec<&Block> = all_blocks().filter(|b| b.has_block_entity()).collect();
+        let mut mismatches = Vec::new();
+        for new in &with_entity {
+            let behaviour = registry.get_pumpkin_block(new.id);
+            for old in &with_entity {
+                if new.id == old.id {
+                    continue;
+                }
+                let both_in =
+                    |family: &'static tag::Tag| new.has_tag(family) && old.has_tag(family);
+                let expected = both_in(&tag::Block::MINECRAFT_COPPER_CHESTS)
+                    || both_in(&tag::Block::MINECRAFT_COPPER_GOLEM_STATUES);
+                let actual =
+                    behaviour.is_some_and(|b| b.should_changed_state_keep_block_entity(old));
+                if actual != expected {
+                    mismatches.push(format!("{} -> {}: {actual}", old.name, new.name));
+                }
+            }
+        }
+        assert!(mismatches.is_empty(), "{mismatches:#?}");
     }
 }

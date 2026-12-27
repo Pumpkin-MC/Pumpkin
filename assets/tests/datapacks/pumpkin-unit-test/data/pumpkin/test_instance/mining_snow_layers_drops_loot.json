@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:mining_snow_layers_drops_loot",
+  "max_ticks": 20,
+  "setup_ticks": 0
+}

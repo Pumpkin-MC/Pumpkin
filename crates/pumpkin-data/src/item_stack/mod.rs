@@ -619,11 +619,38 @@ impl ItemStack {
     }
 
     #[must_use]
+    pub fn translated_name(&self) -> pumpkin_util::text::TextComponent {
+        self.get_custom_name()
+            .cloned()
+            .or_else(|| self.named_player_head())
+            .unwrap_or_else(|| self.item.translated_name())
+    }
+
+    #[allow(deprecated, reason = "pumpkin-data cannot depend on pumpkin-macros")]
+    fn named_player_head(&self) -> Option<pumpkin_util::text::TextComponent> {
+        use pumpkin_util::text::TextComponent;
+
+        if self.item != &Item::PLAYER_HEAD {
+            return None;
+        }
+        let profile = self.get_data_component::<crate::data_component_impl::ProfileImpl>()?;
+        let key = crate::translation::java::BLOCK_MINECRAFT_PLAYER_HEAD_NAMED;
+        Some(TextComponent::translate_cross(
+            key,
+            key,
+            [TextComponent::text(profile.name.clone()?)],
+        ))
+    }
+
+    #[must_use]
     pub fn get_hover_name(&self) -> String {
         if let Some(custom_name) =
             self.get_data_component::<crate::data_component_impl::CustomNameImpl>()
         {
             return custom_name.name.clone().get_text();
+        }
+        if let Some(name) = self.named_player_head() {
+            return name.get_text();
         }
         if let Some(item_name) =
             self.get_data_component::<crate::data_component_impl::ItemNameImpl>()

@@ -291,30 +291,9 @@ impl GenerationCache for Cache {
         }
     }
     fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
-        let dx = (pos.x >> 4) - self.x;
-        let dz = (pos.z >> 4) - self.z;
-        // debug_assert!(dx < self.size && dz < self.size);
-        // debug_assert!(dx >= 0 && dz >= 0);
-        if !(dx < self.size && dz < self.size && dx >= 0 && dz >= 0) {
-            // breakpoint here
-            debug!(
-                "illegal set_block_state {pos:?} cache pos ({}, {}) size {}",
-                self.x, self.z, self.size
-            );
-            return;
-        }
-        match &mut self.chunks[(dx * self.size + dz) as usize] {
-            Chunk::Level(data) => {
-                data.set_block_absolute_y(
-                    (pos.x & 15) as usize,
-                    pos.y,
-                    (pos.z & 15) as usize,
-                    block_state.id,
-                );
-            }
-            Chunk::Proto(data) => {
-                data.set_block_state(pos.x, pos.y, pos.z, block_state);
-            }
+        // Vanilla ImposterProtoChunk exposes finished neighbors for reads only.
+        if let Some(chunk) = self.get_chunk_mut(pos.x >> 4, pos.z >> 4) {
+            chunk.set_block_state(pos.x, pos.y, pos.z, block_state);
         }
     }
 
@@ -819,6 +798,21 @@ mod tests {
     use super::{Chunk, SurfaceBiomeNeighborhood};
     use crate::chunk::ChunkData;
     use pumpkin_data::biome::Biome;
+
+    #[test]
+    fn decoration_reads_but_cannot_carve_a_loaded_neighbor() {
+        use crate::generation::proto_chunk::GenerationCache;
+        use pumpkin_data::Block;
+        use pumpkin_util::math::position::BlockPos;
+
+        let chunk = ChunkData::empty_sync(-1, 0);
+        let pos = BlockPos::new(-1, 64, 8);
+        chunk.set_block_absolute_y(15, 64, 8, Block::STONE.default_state.id);
+        let mut cache = super::Cache::new(-1, 0, 1);
+        cache.chunks.push(Chunk::Level(chunk));
+        cache.set_block_state(&pos.0, Block::CAVE_AIR.default_state);
+        assert_eq!(cache.get_block_state(&pos.0), Block::STONE.default_state.id);
+    }
 
     #[test]
     fn surface_biome_snapshot_copies_level_chunk_palettes() {

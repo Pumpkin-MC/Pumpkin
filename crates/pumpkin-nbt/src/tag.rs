@@ -10,6 +10,34 @@ use crate::{
     LIST_ID, LONG_ARRAY_ID, LONG_ID, SHORT_ID, STRING_ID, compound, deserializer, serializer,
 };
 
+/// Tests a partial compound match using vanilla's unordered list comparison.
+#[must_use]
+pub fn compare_compound(pattern: &NbtCompound, target: &NbtCompound) -> bool {
+    pattern.child_tags.iter().all(|(key, expected)| {
+        target
+            .get(key)
+            .is_some_and(|actual| compare_nbt(expected, actual))
+    })
+}
+
+/// Recursively compares whether `target` satisfies the `pattern`.
+#[must_use]
+pub fn compare_nbt(pattern: &NbtTag, target: &NbtTag) -> bool {
+    match (pattern, target) {
+        (NbtTag::Compound(expected), NbtTag::Compound(actual)) => {
+            compare_compound(expected, actual)
+        }
+        (NbtTag::List(expected), NbtTag::List(actual)) => {
+            expected.is_empty() == actual.is_empty()
+                && expected.len() <= actual.len()
+                && expected
+                    .iter()
+                    .all(|entry| actual.iter().any(|value| compare_nbt(entry, value)))
+        }
+        _ => pattern == target,
+    }
+}
+
 /// A value represented by one of the tag types defined by the NBT format.
 #[derive(Clone, Debug, PartialEq)]
 #[repr(u8)]
@@ -496,6 +524,21 @@ impl NbtTag {
             Self::Long(long) => Some(long as i32),
             Self::Float(float) => Some(float.floor() as i32),
             Self::Double(double) => Some(double.floor() as i32),
+            _ => None,
+        }
+    }
+
+    /// Converts any numeric tag to a long, `NumericTag.longValue`.
+    #[must_use]
+    #[expect(clippy::cast_possible_truncation)]
+    pub fn as_numeric_long(&self) -> Option<i64> {
+        match *self {
+            Self::Byte(byte) => Some(byte.into()),
+            Self::Short(short) => Some(short.into()),
+            Self::Int(int) => Some(int.into()),
+            Self::Long(long) => Some(long),
+            Self::Float(float) => Some(float.floor() as i64),
+            Self::Double(double) => Some(double.floor() as i64),
             _ => None,
         }
     }

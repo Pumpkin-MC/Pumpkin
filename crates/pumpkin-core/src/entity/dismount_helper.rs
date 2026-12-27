@@ -12,6 +12,11 @@ use crate::entity::{Entity, EntityBase};
 use crate::world::World;
 use crate::world::natural_spawner::is_block_dangerous;
 
+pub(crate) fn look_at_yaw(position: Vector3<f64>, block: &BlockPos) -> f32 {
+    let direction = (block.to_f64() - position).normalize();
+    pumpkin_util::math::wrap_degrees(direction.z.atan2(direction.x).to_degrees() as f32 - 90.0)
+}
+
 pub fn find_safe_dismount_location(
     entity_type: &'static EntityType,
     world: &World,

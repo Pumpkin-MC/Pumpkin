@@ -55,6 +55,9 @@ pub enum LootCondition {
         raining: Option<bool>,
         thundering: Option<bool>,
     },
+    EnchantmentActiveCheck {
+        active: bool,
+    },
     DamageSourceTag {
         tag: &'static str,
         expected: bool,
@@ -256,6 +259,9 @@ pub enum DynamicLootCondition {
         raining: Option<bool>,
         thundering: Option<bool>,
     },
+    EnchantmentActiveCheck {
+        active: bool,
+    },
     DamageSourceTag {
         tag: String,
         expected: bool,
@@ -345,6 +351,9 @@ impl From<LootCondition> for DynamicLootCondition {
                 raining,
                 thundering,
             },
+            LootCondition::EnchantmentActiveCheck { active } => {
+                Self::EnchantmentActiveCheck { active }
+            }
             LootCondition::DamageSourceTag { tag, expected } => Self::DamageSourceTag {
                 tag: tag.into(),
                 expected,
@@ -474,6 +483,7 @@ impl From<LootPool> for DynamicLootPool {
 
 #[derive(Clone, Debug, Default)]
 pub struct DynamicLootTable {
+    pub random_sequence: Option<crate::identifier::Identifier>,
     pub pools: Vec<DynamicLootPool>,
     pub functions: Vec<DynamicLootFunction>,
 }
@@ -481,6 +491,7 @@ pub struct DynamicLootTable {
 impl From<&LootTable> for DynamicLootTable {
     fn from(table: &LootTable) -> Self {
         Self {
+            random_sequence: None,
             pools: table
                 .pools
                 .iter()

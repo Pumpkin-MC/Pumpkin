@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use async_trait::async_trait;
-use pumpkin_data::{BlockState, BlockStateId, dye_color::DyeColor, item::Item};
+use pumpkin_data::{BlockDirection, BlockState, BlockStateId, dye_color::DyeColor, item::Item};
 use pumpkin_data::{item_stack::ItemStack, translation::java};
 use pumpkin_gametest::{
     BlockBasedTest, GameTestContext, GameTestEntity, GameTestError, GameTestManager,
@@ -1330,8 +1330,13 @@ impl GameTestSimulatedPlayer for ServerGameTestSimulatedPlayer {
         )
     }
 
-    fn use_block(&self, position: &BlockPos, hand: Hand) -> GameTestResult<()> {
-        simulated_player_result(self.simulated_player.use_block(position, hand))
+    fn use_block_face(
+        &self,
+        position: &BlockPos,
+        face: BlockDirection,
+        hand: Hand,
+    ) -> GameTestResult<()> {
+        simulated_player_result(self.simulated_player.use_block_face(position, face, hand))
     }
 
     fn break_block(&self, position: &BlockPos) -> GameTestResult<bool> {
@@ -1698,12 +1703,8 @@ impl GameTestWorld for ServerGameTestWorld {
                 let chunk_pos = Vector2::new(chunk_x, chunk_z);
                 if let Some(chunk) = self.world.level.loaded_chunks.get(&chunk_pos) {
                     chunk.block_ticks.clear_area(min, max);
-                    if !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks() {
-                        self.world
-                            .level
-                            .chunks_with_scheduled_ticks
-                            .remove(&chunk_pos);
-                    }
+                    drop(chunk);
+                    self.world.level.untrack_idle_chunk(chunk_pos);
                 }
             }
         }
@@ -2121,6 +2122,7 @@ impl GameTestWorld for ServerGameTestWorld {
             pumpkin_block.random_tick(crate::block::RandomTickArgs {
                 world: &self.world,
                 block,
+                state_id,
                 position,
             });
         }

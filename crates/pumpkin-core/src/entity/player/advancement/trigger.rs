@@ -131,6 +131,7 @@ pub enum AdvancementTrigger {
     AvoidVibration,
     BeeNestDestroyed {
         block_id: String,
+        tool: ItemStack,
         num_bees_inside: i32,
     },
     ChanneledLightning {
@@ -889,17 +890,38 @@ impl Player {
 
             AdvancementTrigger::BeeNestDestroyed {
                 block_id,
+                tool,
                 num_bees_inside,
             } => {
+                let enchants: Vec<(&str, u32)> = tool
+                    .get_data_component::<pumpkin_data::data_component_impl::EnchantmentsImpl>()
+                    .map_or_else(Vec::new, |e| {
+                        e.enchantment
+                            .iter()
+                            .filter_map(|(ench, lvl)| {
+                                u32::try_from(*lvl).ok().map(|l| (ench.name, l))
+                            })
+                            .collect()
+                    });
                 self.trigger_criterion_event("minecraft:bee_nest_destroyed", |cond| match cond {
                     CriterionConditions::BeeNestDestroyed {
                         block,
+                        item,
                         num_bees_inside: req_bees,
                     } => {
                         block
                             .as_ref()
                             .is_none_or(|b| predicate::matches_id(b, &block_id))
-                            && req_bees.is_none_or(|r| num_bees_inside >= r)
+                            && item.as_ref().is_none_or(|pred| {
+                                pred.matches(
+                                    tool.item.registry_key,
+                                    u32::from(tool.item_count),
+                                    &enchants,
+                                )
+                            })
+                            && req_bees
+                                .as_ref()
+                                .is_none_or(|r| r.matches(i64::from(num_bees_inside)))
                     }
                     CriterionConditions::Custom { .. } => true,
                     _ => false,
