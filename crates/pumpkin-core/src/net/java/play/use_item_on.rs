@@ -75,7 +75,9 @@ impl JavaClient {
 
         let was_spectator = player.gamemode.load() == GameMode::Spectator;
         let block = world.get_block(&position);
-        let original_pot = if !was_spectator && block == &Block::DECORATED_POT {
+        let default_pot = server.block_registry.uses_default_pot();
+        let using_pot = default_pot && block == &Block::DECORATED_POT;
+        let original_pot = if !was_spectator && using_pot {
             world.get_block_entity(&position)
         } else {
             None
@@ -84,7 +86,7 @@ impl JavaClient {
         let correct_hand = || {
             if placement_item {
                 repair_placement_slot(player, source.slot);
-            } else if block == &Block::DECORATED_POT {
+            } else if using_pot {
                 source.sync(player);
             }
         };
@@ -109,7 +111,7 @@ impl JavaClient {
 
         // Pots accept non-block items too. A callback must not redirect a transfer
         // to a replacement stack or a newly installed pot.
-        let guard_source = placement_item || block == &Block::DECORATED_POT;
+        let guard_source = placement_item || using_pot;
         let can_continue = || {
             if was_spectator
                 || player.gamemode.load() == GameMode::Spectator
@@ -118,7 +120,7 @@ impl JavaClient {
                 return false;
             }
             let current = world.get_block(&position);
-            if current == &Block::DECORATED_POT {
+            if default_pot && current == &Block::DECORATED_POT {
                 return original_pot.as_ref().is_some_and(|pot| {
                     world
                         .get_live_block_entity(&position)
@@ -177,7 +179,7 @@ impl JavaClient {
         } else {
             world.get_block(&position)
         };
-        if block == &Block::DECORATED_POT && original_pot.is_none() {
+        if default_pot && block == &Block::DECORATED_POT && original_pot.is_none() {
             return Ok(());
         }
         item = if guard_source {
@@ -235,7 +237,7 @@ impl JavaClient {
                         player, &world, &position, block, &before,
                     );
                 }
-                if block == &Block::DECORATED_POT && item.are_equal(&before) {
+                if using_pot && item.are_equal(&before) {
                     // The pot commits the transfer before it notifies statistic listeners.
                     source.sync(player);
                 } else {

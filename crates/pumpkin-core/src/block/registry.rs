@@ -27,7 +27,7 @@ use crate::block::blocks::coral::coral_block::CoralBlock;
 use crate::block::blocks::coral::coral_fan::CoralFanBlock;
 use crate::block::blocks::coral::coral_plant::CoralPlantBlock;
 use crate::block::blocks::creaking_heart::CreakingHeartBlock;
-use crate::block::blocks::decorated_pot::DecoratedPotBlock;
+use crate::block::blocks::decorated_pot::{DecoratedPotBlock, PotSource};
 use crate::block::blocks::dirt_path::DirtPathBlock;
 use crate::block::blocks::doors::DoorBlock;
 use crate::block::blocks::end_gateway::EndGatewayBlock;
@@ -240,6 +240,11 @@ use crate::block::blocks::weathering_copper::{
 // keep their normal dispatch and the public block behaviour API stays unchanged.
 static DEFAULT_POT: LazyLock<Arc<dyn BlockBehaviour>> =
     LazyLock::new(|| Arc::new(DecoratedPotBlock));
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CONFIGURE_REGISTRY: std::cell::Cell<Option<fn(&mut BlockRegistry)>> = const { std::cell::Cell::new(None) };
+}
 
 #[must_use]
 #[expect(clippy::too_many_lines)]
@@ -476,6 +481,10 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     // Fluids
     manager.register_fluid(FlowingWater);
     manager.register_fluid(FlowingLava);
+    #[cfg(test)]
+    if let Some(configure) = CONFIGURE_REGISTRY.take() {
+        configure(&mut manager);
+    }
     Arc::new(manager)
 }
 
@@ -811,10 +820,15 @@ impl BlockRegistry {
         BlockActionResult::Pass
     }
 
+    pub(crate) fn uses_default_pot(&self) -> bool {
+        self.get_pumpkin_block(Block::DECORATED_POT.id)
+            .is_some_and(|behaviour| Arc::ptr_eq(behaviour, &DEFAULT_POT))
+    }
+
     /// None means the transfer became stale. Stop without fallback or use credit.
     pub(crate) fn use_with_item_at(
         &self,
-        args: UseWithItemArgs<'_>,
+        mut args: UseWithItemArgs<'_>,
         source: &super::placement::PlacementSource,
         original_pot: Option<&Arc<dyn super::entities::BlockEntity>>,
     ) -> Option<BlockActionResult> {
@@ -822,7 +836,11 @@ impl BlockRegistry {
             return Some(BlockActionResult::Pass);
         };
         if args.block == &Block::DECORATED_POT && Arc::ptr_eq(behaviour, &DEFAULT_POT) {
-            return DecoratedPotBlock::use_on_pot(&args, original_pot?, source);
+            return DecoratedPotBlock::use_on_pot(
+                &mut args,
+                original_pot?,
+                PotSource::Hand(source),
+            );
         }
         Some(behaviour.use_with_item(args))
     }

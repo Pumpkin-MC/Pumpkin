@@ -43,18 +43,24 @@ enum PotInsertion {
     Stale,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum PotSource<'a> {
+    Hand(&'a PlacementSource),
+    Supplied(Option<&'a PlacementSource>),
+}
+
 impl DecoratedPotBlock {
     pub(crate) fn use_on_pot(
-        args: &UseWithItemArgs<'_>,
+        args: &mut UseWithItemArgs<'_>,
         block_entity: &Arc<dyn BlockEntity>,
-        source: &PlacementSource,
+        source: PotSource<'_>,
     ) -> Option<BlockActionResult> {
+        let used_item_id = i32::from(args.item_stack.item.id);
         let pitch_bend = match Self::insert_item(args, block_entity, source) {
             PotInsertion::Inserted(pitch) => pitch,
             PotInsertion::Fallback => return Some(BlockActionResult::PassToDefaultBlockAction),
             PotInsertion::Stale => return None,
         };
-        let used_item_id = i32::from(args.item_stack.item.id);
         args.world.add_synced_block_event(
             *args.position,
             args.block,
@@ -93,9 +99,9 @@ impl DecoratedPotBlock {
     }
 
     fn insert_item(
-        args: &UseWithItemArgs<'_>,
+        args: &mut UseWithItemArgs<'_>,
         block_entity: &Arc<dyn BlockEntity>,
-        source: &PlacementSource,
+        source: PotSource<'_>,
     ) -> PotInsertion {
         let Some(pot_entity) = block_entity
             .as_any()
@@ -104,13 +110,28 @@ impl DecoratedPotBlock {
             return PotInsertion::Stale;
         };
 
-        if args.player.gamemode.load() == GameMode::Spectator
-            || !Arc::ptr_eq(&args.player.world(), args.world)
-            || !source.is_current(args.player)
+        let mode = args.player.gamemode.load();
+        if mode == GameMode::Spectator || !Arc::ptr_eq(&args.player.world(), args.world) {
+            return PotInsertion::Stale;
+        }
+        let hand = match source {
+            PotSource::Hand(hand) => Some(hand),
+            PotSource::Supplied(hand) => hand.filter(|hand| hand.stack.uid == args.item_stack.uid),
+        };
+        if hand.is_some_and(|hand| {
+            !hand.stack.are_equal(args.item_stack) || !hand.is_current(args.player)
+        }) {
+            return PotInsertion::Stale;
+        }
+        // Loot generation can change the hand before the supplied stack is split.
+        if pot_entity.unpack_loot_table()
+            && let PotSource::Supplied(snapshot) = source
+            && snapshot.is_none_or(|snapshot| {
+                !snapshot.stack.are_equal(args.item_stack) || !snapshot.is_current(args.player)
+            })
         {
             return PotInsertion::Stale;
         }
-        pot_entity.unpack_loot_table();
         let _hold = args.world.level.hold_unloads();
         let chunk = args.position.chunk_position();
         if !args.world.level.is_chunk_loaded(&chunk) {
@@ -126,7 +147,9 @@ impl DecoratedPotBlock {
             if !live
                 .get(args.position)
                 .is_some_and(|entity| Arc::ptr_eq(entity, block_entity))
-                || !source.is_current(args.player)
+                || args.player.gamemode.load() != mode
+                || !Arc::ptr_eq(&args.player.world(), args.world)
+                || hand.is_some_and(|hand| !hand.is_current(args.player))
             {
                 return false;
             }
@@ -138,13 +161,17 @@ impl DecoratedPotBlock {
                 outcome = PotInsertion::Fallback;
                 return false;
             }
-            // Commit the hand while the pot slot is locked. The caller's copy stays
-            // unchanged so it cannot charge the same transfer again after callbacks.
-            if !source.commit(args.player) {
-                return false;
-            }
+            let inserted = match source {
+                PotSource::Hand(hand) => {
+                    if !hand.commit(args.player) {
+                        return false;
+                    }
+                    args.item_stack.copy_with_count(1)
+                }
+                PotSource::Supplied(_) => args.item_stack.split_unless_creative(mode, 1),
+            };
             if stored.is_empty() {
-                *stored = args.item_stack.copy_with_count(1);
+                *stored = inserted;
             } else {
                 stored.increment(1);
             }
@@ -227,29 +254,18 @@ impl BlockBehaviour for DecoratedPotBlock {
         args.state_id
     }
 
-    fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
+    fn use_with_item(&self, mut args: UseWithItemArgs<'_>) -> BlockActionResult {
         let Some(pot) = args.world.get_block_entity(args.position) else {
             return BlockActionResult::Fail;
         };
-        let Some(slot) = args
+        // The public registry caller reconciles the supplied remainder with its own inventory.
+        let snapshot = args
             .player
             .inventory()
             .equipment_slot_index(args.equipment_slot)
-        else {
-            return BlockActionResult::Fail;
-        };
-        let source = PlacementSource::from_slot(args.player, slot);
-        if source.stack.uid != args.item_stack.uid || !source.stack.are_equal(args.item_stack) {
-            return BlockActionResult::Fail;
-        }
-        let Some(result) = Self::use_on_pot(&args, &pot, &source) else {
-            return BlockActionResult::Fail;
-        };
-        if result == BlockActionResult::Success {
-            // Public callers reconcile this copy after the statistic callbacks have run.
-            *args.item_stack = args.player.inventory().get_slot(slot);
-        }
-        result
+            .map(|slot| PlacementSource::from_slot(args.player, slot));
+        Self::use_on_pot(&mut args, &pot, PotSource::Supplied(snapshot.as_ref()))
+            .unwrap_or(BlockActionResult::Fail)
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {

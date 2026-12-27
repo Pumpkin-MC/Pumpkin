@@ -677,7 +677,16 @@ async fn spectator_switch_during_interaction_stops_composting() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn public_pot_insertion_returns_the_live_remainder_and_refuses_stale_copies() -> TestResult {
+async fn public_pot_insertion_charges_the_hand_once_after_reconciliation() -> TestResult {
+    check_public_pot_insertion(false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn public_pot_insertion_accepts_an_independent_stack() -> TestResult {
+    check_public_pot_insertion(true).await
+}
+
+async fn check_public_pot_insertion(detached: bool) -> TestResult {
     use crate::block::{BlockHitResult, registry::BlockActionResult};
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
@@ -691,7 +700,11 @@ async fn public_pot_insertion_returns_the_live_remainder_and_refuses_stale_copie
     prepare_player(&player);
     let mut arrows = ItemStack::new(3, &Item::ARROW);
     player.inventory().set_held_item(arrows.clone());
-    let mut stale = arrows.clone();
+    let before = arrows.clone();
+    if detached {
+        arrows = ItemStack::new(3, &Item::ARROW);
+        assert_ne!(before.uid, arrows.uid);
+    }
     let insert = |stack: &mut ItemStack| {
         server.block_registry.use_with_item(
             &Block::DECORATED_POT,
@@ -728,10 +741,20 @@ async fn public_pot_insertion_returns_the_live_remainder_and_refuses_stale_copie
     );
     assert!(matches!(insert(&mut arrows), BlockActionResult::Success));
     assert_eq!(arrows.item_count, 2);
-    assert!(arrows.are_equal(&player.inventory().held_item()));
-    player.inventory().set_held_item(arrows);
-    assert!(matches!(insert(&mut stale), BlockActionResult::Fail));
-    assert_eq!(player.inventory().held_item().item_count, 2);
+    let live = player.inventory().held_item();
+    if detached {
+        assert_eq!(live.uid, before.uid);
+        assert!(live.are_equal(&before));
+    } else {
+        let remainder =
+            Player::used_hand_stack(&live, &before, &arrows).ok_or("missing remainder")?;
+        assert_eq!(remainder.item_count, 2);
+        assert!(live.are_equal(&before));
+        player.inventory().set_held_item(remainder);
+        let mut stale = before;
+        assert!(matches!(insert(&mut stale), BlockActionResult::Fail));
+        assert_eq!(player.inventory().held_item().item_count, 2);
+    }
     let pot = world
         .get_block_entity(&SUPPORT)
         .and_then(crate::block::entities::BlockEntity::get_inventory)
@@ -819,6 +842,69 @@ async fn java_pot_insertion_rechecks_non_block_items_after_interaction() -> Test
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn java_pot_insertion_rechecks_destination_after_interaction() -> TestResult {
     check_pot_interaction(true).await
+}
+
+struct CustomPot;
+
+impl BlockMetadata for CustomPot {
+    fn ids() -> Box<[BlockId]> {
+        Box::new([Block::DECORATED_POT.id])
+    }
+}
+
+impl BlockBehaviour for CustomPot {
+    fn use_with_item(
+        &self,
+        args: crate::block::UseWithItemArgs<'_>,
+    ) -> crate::block::registry::BlockActionResult {
+        args.item_stack.decrement(1);
+        crate::block::registry::BlockActionResult::Success
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn java_pot_insertion_defers_to_custom_behavior_after_replacement() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    crate::block::registry::CONFIGURE_REGISTRY
+        .set(Some(|registry| registry.register_override(CustomPot)));
+    let server = test_support::server(&folder).await?;
+    let world = placement_world(&server);
+    world.set_block_state(
+        &SUPPORT,
+        Block::DECORATED_POT.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    let original = world
+        .get_block_entity(&SUPPORT)
+        .ok_or("missing original pot")?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "CustomPot")?;
+    prepare_player(&player);
+    player
+        .inventory()
+        .set_held_item(ItemStack::new(3, &Item::ARROW));
+    server.plugin_manager.register_blocking(
+        Arc::new(SwapPotInteractionOnce {
+            pending: AtomicBool::new(true),
+            replace_pot: true,
+        }),
+        EventPriority::Normal,
+        None,
+    );
+    let java = player.client.java().ok_or("missing Java client")?;
+    java.handle_use_item_on(&player, &use_item_on(SUPPORT, Hand::Right), &server)?;
+    let replacement = world
+        .get_block_entity(&SUPPORT)
+        .ok_or("missing replacement pot")?;
+    assert!(!Arc::ptr_eq(&original, &replacement));
+    assert!(
+        replacement
+            .get_inventory()
+            .ok_or("missing inventory")?
+            .is_empty()
+    );
+    assert_eq!(player.inventory().held_item().item_count, 2);
+    server.shutdown().await;
+    Ok(())
 }
 
 async fn check_pot_interaction(replace_pot: bool) -> TestResult {
