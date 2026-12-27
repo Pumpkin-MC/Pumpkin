@@ -52,6 +52,16 @@ fn toggle_door(player: &Player, world: &Arc<World>, block_pos: &BlockPos) {
     let mut other_door_props = DoorProperties::from_state_id(other_state_id);
     other_door_props.open = door_props.open;
 
+    world.set_block_state(
+        block_pos,
+        door_props.to_state_id(block),
+        BlockFlags::NOTIFY_LISTENERS,
+    );
+    world.set_block_state(
+        &other_pos,
+        other_door_props.to_state_id(other_block),
+        BlockFlags::NOTIFY_LISTENERS,
+    );
     world.play_block_sound_expect(
         player,
         get_sound(block, door_props.open),
@@ -64,18 +74,7 @@ fn toggle_door(player: &Player, world: &Arc<World>, block_pos: &BlockPos) {
     } else {
         pumpkin_data::game_event::GameEvent::BlockClose
     };
-    world.emit_game_event(game_event.name(), block_pos.to_centered_f64());
-
-    world.set_block_state(
-        block_pos,
-        door_props.to_state_id(block),
-        BlockFlags::NOTIFY_LISTENERS,
-    );
-    world.set_block_state(
-        &other_pos,
-        other_door_props.to_state_id(other_block),
-        BlockFlags::NOTIFY_LISTENERS,
-    );
+    world.game_event(Some(player), game_event, block_pos.to_centered_f64());
 }
 
 fn can_open_door(block: &Block) -> bool {

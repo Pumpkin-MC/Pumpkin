@@ -450,9 +450,8 @@ impl ScreenHandler for SmithingTableScreenHandler {
         clicked
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
-        self.drop_inventory(player, self.input_inventory.clone());
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
+        self.take_close_items(self.input_inventory.as_ref(), self.input_inventory.size())
     }
 }
 

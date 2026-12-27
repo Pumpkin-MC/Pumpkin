@@ -178,14 +178,14 @@ impl CopperGolemEntity {
     }
 
     pub fn open_chest(&self, pos: BlockPos, container: Arc<dyn Inventory>) {
-        container.on_open();
+        crate::block::viewer::change_viewers(self, container.as_ref(), true);
         let previous = self
             .opened_chest
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .replace((pos, container));
         if let Some((_, previous)) = previous {
-            previous.on_close();
+            crate::block::viewer::change_viewers(self, previous.as_ref(), false);
         }
     }
 
@@ -196,7 +196,7 @@ impl CopperGolemEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some((_, container)) = opened {
-            container.on_close();
+            crate::block::viewer::change_viewers(self, container.as_ref(), false);
         }
     }
 

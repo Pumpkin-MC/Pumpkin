@@ -112,13 +112,18 @@ impl TNTBlock {
 
     fn ignite(world: &Arc<World>, location: &BlockPos, tnt: Arc<TNTEntity>) {
         let pos = tnt.get_entity().pos.load();
+        let source = tnt.owner.get(world);
         world.spawn_entity(tnt);
         world.play_sound(
             pumpkin_data::sound::Sound::EntityTntPrimed,
             SoundCategory::Blocks,
             &pos,
         );
-        world.emit_game_event(GameEvent::PrimeFuse.name(), location.to_centered_f64());
+        world.game_event(
+            source.as_deref(),
+            GameEvent::PrimeFuse,
+            location.to_centered_f64(),
+        );
     }
 }
 

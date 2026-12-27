@@ -13,7 +13,6 @@ use pumpkin_data::data_component_impl::{
 };
 use pumpkin_data::entity::{EntityStatus, EntityType};
 pub use pumpkin_data::entity_variant::FoxVariant;
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
@@ -797,13 +796,24 @@ impl Mob for FoxEntity {
                 if ticks > MIN_TICKS_BEFORE_EAT {
                     let world = entity.world.load();
                     living.consume_food_and_effects(self, &mouth);
+                    if !living.held_item(self).are_equal(&mouth) {
+                        return;
+                    }
                     let remaining =
                         LivingEntity::apply_use_remainder(&mouth, mouth.clone(), false, |extra| {
                             world.drop_stack(&entity.block_pos.load(), extra);
                         });
-                    self.mob_entity
-                        .set_item_slot(&EquipmentSlot::MAIN_HAND, remaining);
-                    entity.emit_own_game_event(self, GameEvent::Eat);
+                    if remaining.is_empty() {
+                        living
+                            .entity_equipment
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .put(&EquipmentSlot::MAIN_HAND, remaining.clone());
+                        living.sync_equipment_mutation(&EquipmentSlot::MAIN_HAND, remaining);
+                    } else {
+                        self.mob_entity
+                            .set_item_slot(&EquipmentSlot::MAIN_HAND, remaining);
+                    }
                     self.ticks_since_eaten.store(0, Ordering::Relaxed);
                 } else if ticks > EAT_SOUND_START_TICKS && self.get_random().random::<f32>() < 0.1 {
                     self.play_eating_sound();
