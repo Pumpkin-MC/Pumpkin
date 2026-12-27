@@ -1,6 +1,7 @@
 //! Data pack tags, merged and resolved the way vanilla's `TagLoader` does.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::path::Path;
@@ -209,10 +210,11 @@ fn read_tag_dir(
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
+        // Joined by component: a `\` in a Unix file name is no separator.
         let Some(name) = path.strip_prefix(base_dir).ok().and_then(|rel| {
-            rel.with_extension("")
-                .to_str()
-                .map(|s| s.replace('\\', "/"))
+            let rel = rel.with_extension("");
+            let parts: Option<Vec<&str>> = rel.iter().map(OsStr::to_str).collect();
+            parts.map(|parts| parts.join("/"))
         }) else {
             continue;
         };
@@ -365,6 +367,10 @@ fn acyclic_dependencies<'a>(
     names: &[&'a str],
     builders: &'a HashMap<String, Vec<EntryWithSource>>,
 ) -> HashMap<&'a str, Vec<&'a str>> {
+    let references = references(names, builders);
+    if is_acyclic(names, &references) {
+        return references;
+    }
     let mut dependencies: HashMap<&str, Vec<&str>> = HashMap::new();
     for required in [true, false] {
         for &name in names {
@@ -380,6 +386,35 @@ fn acyclic_dependencies<'a>(
         }
     }
     dependencies
+}
+
+/// Every tag the entries of each tag name.
+fn references<'a>(
+    names: &[&'a str],
+    builders: &'a HashMap<String, Vec<EntryWithSource>>,
+) -> HashMap<&'a str, Vec<&'a str>> {
+    let mut references: HashMap<&str, Vec<&str>> = HashMap::new();
+    for &name in names {
+        for e in &builders[name] {
+            if e.entry.tag
+                && let Some((reference, _)) = builders.get_key_value(&e.entry.id)
+            {
+                references.entry(name).or_default().push(reference);
+            }
+        }
+    }
+    references
+}
+
+/// Whether no reference closes a cycle, found in one pass instead of one walk per reference.
+fn is_acyclic(names: &[&str], references: &HashMap<&str, Vec<&str>>) -> bool {
+    let order = build_order(names, references);
+    let positions: HashMap<&str, usize> = order.iter().zip(0..).map(|(&n, i)| (n, i)).collect();
+    references.iter().all(|(name, references)| {
+        references
+            .iter()
+            .all(|reference| positions[reference] < positions[name])
+    })
 }
 
 /// Whether `from` is `on`, or is built after it through any number of tags.
@@ -583,6 +618,13 @@ mod tests {
         }
         pack_file(dir.path(), "block", "no_json", "{");
         pack_file(dir.path(), "block", "Invalid", r#"{"values": ["stone"]}"#);
+        #[cfg(unix)]
+        pack_file(
+            dir.path(),
+            "block",
+            r"mineable\axe",
+            r#"{"replace": true, "values": []}"#,
+        );
         let mut packs = PackTags::default();
         assert_eq!(packs.load_dir("minecraft", dir.path(), "test"), 0);
         let tags = packs.resolve(&DynamicRegistryManager::default());
@@ -599,6 +641,7 @@ mod tests {
         assert!(block_tags["minecraft:custom"].ids.is_empty());
         assert!(!block_tags.contains_key("minecraft:no_json"));
         assert!(!block_tags.contains_key("minecraft:Invalid"));
+        assert!(!block_tags["minecraft:mineable/axe"].ids.is_empty());
     }
 
     #[test]
@@ -685,16 +728,17 @@ mod tests {
     #[test]
     fn deeply_nested_tags_are_built() {
         let depth = 50_000;
-        let mut builders: HashMap<_, _> = (0..depth)
-            .map(|i| {
-                let next = format!("#test:{:05}", i + 1);
-                (format!("test:{i:05}"), entries("test", &[&next]))
-            })
-            .collect();
-        builders.insert(format!("test:{depth:05}"), entries("test", &["test:one"]));
-        let built = build(&builders, |_| Some(()));
-        assert_eq!(built.len(), depth + 1);
-        assert_eq!(built["test:00000"], [("test:one".to_owned(), ())]);
+        // Each tag names the next one, then the one before.
+        for reversed in [false, true] {
+            let name = |i: usize| format!("test:{:05}", if reversed { depth - i } else { i });
+            let mut builders: HashMap<_, _> = (0..depth)
+                .map(|i| (name(i), entries("test", &[&format!("#{}", name(i + 1))])))
+                .collect();
+            builders.insert(name(depth), entries("test", &["test:one"]));
+            let built = build(&builders, |_| Some(()));
+            assert_eq!(built.len(), depth + 1);
+            assert_eq!(built[&name(0)], [("test:one".to_owned(), ())]);
+        }
     }
 
     #[test]

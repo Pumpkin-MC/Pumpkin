@@ -2891,7 +2891,7 @@ impl World {
             client.send_game_packet(data).await;
         }
 
-        let recipes = crate::net::bedrock::recipe::crafting_data(&server.recipe_manager);
+        let recipes = server.bedrock_crafting_data();
         let stonecutter_recipes = crate::net::bedrock::recipe::stonecutter_recipes(&recipes);
         let crafting_data = pumpkin_protocol::bedrock::client::CCraftingData {
             recipes,

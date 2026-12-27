@@ -1125,6 +1125,17 @@ impl Server {
         )
     }
 
+    /// The data pack recipes a joining Bedrock client gets, with the tags of the same load.
+    pub(crate) fn bedrock_crafting_data(
+        &self,
+    ) -> Vec<pumpkin_protocol::bedrock::client::BedrockRecipe> {
+        let _reloading = self
+            .datapack_reload
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::net::bedrock::recipe::crafting_data(&self.recipe_manager)
+    }
+
     /// Sends the loaded tags to a joining client, never after those of a newer load.
     pub(crate) fn send_tags(&self, client: &JavaClient) {
         let _reloading = self
