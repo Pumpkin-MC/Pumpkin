@@ -38,13 +38,13 @@ pub struct LeverBlock;
 
 impl BlockBehaviour for LeverBlock {
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
-        Self::pull(args.world, args.position);
+        Self::pull(args.world, args.position, Some(args.player.as_ref()));
         BlockActionResult::Success
     }
 
     fn explode(&self, args: ExplodeArgs<'_>) {
         if args.explosion.can_trigger_blocks(args.world) {
-            Self::pull(args.world, args.position);
+            Self::pull(args.world, args.position, None);
         }
     }
 
@@ -107,7 +107,11 @@ impl WallMountedBlock for LeverBlock {
 }
 
 impl LeverBlock {
-    pub(crate) fn pull(world: &Arc<World>, block_pos: &BlockPos) {
+    pub(crate) fn pull(
+        world: &Arc<World>,
+        block_pos: &BlockPos,
+        source: Option<&dyn crate::entity::EntityBase>,
+    ) {
         let (block, state) = world.get_block_and_state_id(block_pos);
         if block != &Block::LEVER {
             return;
@@ -136,7 +140,7 @@ impl LeverBlock {
         } else {
             GameEvent::BlockDeactivate
         };
-        world.emit_game_event(game_event.name(), block_pos.to_centered_f64());
+        world.game_event(source, game_event, block_pos.to_centered_f64());
     }
 
     fn update_neighbors(

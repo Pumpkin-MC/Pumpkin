@@ -250,19 +250,22 @@ impl ItemRegistry {
         &self,
         stack: &mut ItemStack,
         player: &Player,
-        entity: Arc<dyn EntityBase>,
+        entity: &Arc<dyn EntityBase>,
     ) -> bool {
-        if let Some(mob) = entity.get_mob()
-            && equip_on_target(mob, player, stack)
-        {
-            return true;
+        let used = entity
+            .get_mob()
+            .is_some_and(|mob| equip_on_target(mob, player, stack))
+            || self
+                .get_pumpkin_item(stack.item.id)
+                .is_some_and(|item| item.use_on_entity(stack, player, entity.clone()));
+        if used && entity.get_living_entity().is_some() {
+            player.world().game_event(
+                Some(player),
+                pumpkin_data::game_event::GameEvent::EntityInteract,
+                entity.get_entity().pos.load(),
+            );
         }
-
-        let pumpkin_item = self.get_pumpkin_item(stack.item.id);
-        if let Some(pumpkin_item) = pumpkin_item {
-            return pumpkin_item.use_on_entity(stack, player, entity);
-        }
-        false
+        used
     }
 
     pub fn can_mine(&self, item: &Item, player: &Player) -> bool {

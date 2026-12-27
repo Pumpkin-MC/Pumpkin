@@ -269,7 +269,7 @@ impl Player {
         trigger: AdvancementTrigger,
     ) {
         if let Some(adv) = self.try_kill_advancements() {
-            self.award_kill(adv, trigger);
+            Self::award_kill(adv, trigger);
         } else {
             pending.push(trigger);
         }
@@ -292,13 +292,12 @@ impl Player {
                 break;
             };
             if let Some(trigger) = pending.pop() {
-                self.award_kill(adv, trigger);
+                Self::award_kill(adv, trigger);
             }
         }
     }
 
     pub(in crate::entity::player) fn award_kill(
-        &self,
         adv: std::sync::MutexGuard<'_, PlayerAdvancement>,
         trigger: AdvancementTrigger,
     ) {
@@ -318,21 +317,7 @@ impl Player {
             }
 
             AdvancementTrigger::KillMobNearSculkCatalyst => {
-                Self::evaluate_criteria(adv, "minecraft:kill_mob_near_sculk_catalyst", |_cond| {
-                    let pos = self.position().to_block_pos();
-                    let world = self.world();
-                    for dx in -8..=8 {
-                        for dy in -8..=8 {
-                            for dz in -8..=8 {
-                                let check = BlockPos::new(pos.0.x + dx, pos.0.y + dy, pos.0.z + dz);
-                                if world.get_block(&check) == &pumpkin_data::Block::SCULK_CATALYST {
-                                    return true;
-                                }
-                            }
-                        }
-                    }
-                    false
-                });
+                Self::evaluate_criteria(adv, "minecraft:kill_mob_near_sculk_catalyst", |_| true);
             }
 
             AdvancementTrigger::PlayerKilledEntity {

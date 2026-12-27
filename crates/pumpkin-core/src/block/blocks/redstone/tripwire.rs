@@ -101,8 +101,9 @@ impl BlockBehaviour for TripwireBlock {
                 props.to_state_id(args.block),
                 BlockFlags::empty(),
             );
-            args.world.emit_game_event(
-                pumpkin_data::game_event::GameEvent::Shear.name(),
+            args.world.game_event(
+                Some(args.player.as_ref()),
+                pumpkin_data::game_event::GameEvent::Shear,
                 args.position.to_centered_f64(),
             );
             // TODO: Deduct 1 durability from held shears (skip in Creative mode).
