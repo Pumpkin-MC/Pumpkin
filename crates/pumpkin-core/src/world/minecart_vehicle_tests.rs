@@ -2768,9 +2768,10 @@ async fn detached_hulls_cannot_drop_while_their_chunk_is_being_written() -> Test
         assert!(hull.get_entity().removal_reason.load() == Some(RemovalReason::UnloadedToChunk));
         assert!(world.entities.load().is_empty());
     }
-    world
-        .save_entities_by_chunk(snapshots, &selected, true)
+    let destinations = world
+        .prepare_entity_destinations(&mut snapshots, &mut rustc_hash::FxHashSet::default())
         .await;
+    world.save_entities_by_chunk(destinations, snapshots, &selected, true);
     let chunk = world.level.get_entity_chunk(pos).await;
     let restored = world
         .activate_entity_chunk(&chunk)

@@ -155,6 +155,19 @@ pub(super) async fn vehicle_world_with_spawn_protection(
     folder: &tempfile::TempDir,
     spawn_protection: u32,
 ) -> Result<(Arc<Server>, Arc<World>), Box<dyn std::error::Error>> {
+    vehicle_world_with_storage(
+        folder,
+        spawn_protection,
+        pumpkin_config::chunk::ChunkConfig::default(),
+    )
+    .await
+}
+
+pub async fn vehicle_world_with_storage(
+    folder: &tempfile::TempDir,
+    spawn_protection: u32,
+    storage: pumpkin_config::chunk::ChunkConfig,
+) -> Result<(Arc<Server>, Arc<World>), Box<dyn std::error::Error>> {
     let basic = BasicConfiguration {
         default_level_name: folder.path().join("world").to_string_lossy().into_owned(),
         spawn_protection,
@@ -164,6 +177,7 @@ pub(super) async fn vehicle_world_with_spawn_protection(
         ..Default::default()
     };
     let mut advanced = AdvancedConfiguration::default();
+    advanced.world.chunk = storage;
     advanced.networking.bedrock.online_mode = false;
     let server = Server::new(
         basic,
@@ -612,7 +626,7 @@ pub fn java_rider(
     java_rider_with_uuid(server, world, name, uuid::Uuid::new_v4())
 }
 
-pub(super) fn java_rider_with_uuid(
+pub fn java_rider_with_uuid(
     server: &Arc<Server>,
     world: &Arc<World>,
     name: &str,
@@ -4804,6 +4818,102 @@ fn bedrock_exit_positions(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn absolute_move_yields_to_an_observer_teleport() -> TestResult {
+    use pumpkin_protocol::{bedrock::client::CMovePlayer, packet::Packet};
+
+    use std::sync::atomic::AtomicU8;
+    struct Redirect(Arc<crate::entity::player::Player>, AtomicU8);
+    impl EventRwHandler<PacketSentEvent> for Redirect {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == CMovePlayer::PACKET_ID
+                    && read_bedrock_move(&event.payload).is_ok_and(|(id, _, mode)| {
+                        id == self.0.entity_id() as u64 && mode == CMovePlayer::MODE_NORMAL
+                    })
+                {
+                    match self.1.load(Ordering::Relaxed) {
+                        1 => {
+                            self.1.store(0, Ordering::Relaxed);
+                            self.0.teleport(
+                                CENTER.add_raw(3.0, 0.0, 0.0),
+                                None,
+                                None,
+                                self.0.world(),
+                            );
+                        }
+                        2 => {
+                            self.1.store(0, Ordering::Relaxed);
+                            self.0.get_entity().yaw.store(37.0);
+                        }
+                        3 => event.cancelled = true,
+                        _ => {}
+                    }
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (player, _own) = bedrock_rider(&server, &world, "Mover").await?;
+    let (a, mut first) = bedrock_rider(&server, &world, "First").await?;
+    let (b, mut second) = bedrock_rider(&server, &world, "Second").await?;
+    for viewer in [&a, &b] {
+        mark_origin_chunk_sent(viewer);
+    }
+    world
+        .entity_tracker
+        .add_entity(&(player.clone() as Arc<dyn EntityBase>), &world);
+    let redirect = Arc::new(Redirect(player.clone(), AtomicU8::new(0)));
+    server
+        .plugin_manager
+        .register_blocking::<PacketSentEvent, _>(redirect.clone(), EventPriority::Normal, None);
+    for queue in [&mut first, &mut second] {
+        while queue.try_recv().is_ok() {}
+    }
+    for (x, action) in [(1.0, 1), (4.0, 2), (5.0, 3), (6.0, 0)] {
+        redirect.1.store(action, Ordering::Relaxed);
+        let before = player.position();
+        player.get_entity().set_pos(CENTER.add_raw(x, 0.0, 0.0));
+        player.finish_absolute_move(before, false);
+        if action != 3 {
+            assert_eq!(redirect.1.load(Ordering::Relaxed), 0);
+        }
+        for queue in [&mut first, &mut second] {
+            let mut positions = Vec::new();
+            while let Ok(packet) = queue.try_recv() {
+                if let Some((id, payload)) = crate::net::bedrock::split_raw_packet(&packet.data)
+                    && i32::from(id) == CMovePlayer::PACKET_ID
+                {
+                    let (actor, position, mode) = read_bedrock_move(&payload)?;
+                    if actor == player.entity_id() as u64 && mode == CMovePlayer::MODE_NORMAL {
+                        use pumpkin_protocol::{codec::var_ulong::VarULong, serial::PacketRead};
+                        let mut bytes = payload.as_ref();
+                        VarULong::read(&mut bytes)?;
+                        Vector3::<f32>::read(&mut bytes)?;
+                        f32::read(&mut bytes)?;
+                        let yaw = f32::read(&mut bytes)?;
+                        assert_eq!(yaw, player.get_entity().yaw.load());
+                        positions.push(position);
+                    }
+                }
+            }
+            if action == 3 {
+                assert!(positions.is_empty());
+            } else {
+                assert_eq!(positions, [player.bedrock_pos().to_f32_lossy()]);
+            }
+        }
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_vehicle_dismount_discards_a_superseded_pig_exit() -> TestResult {
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;
@@ -8750,9 +8860,10 @@ async fn detached_horse_cannot_drop_saved_saddle_before_chunk_write() -> TestRes
     assert_eq!(world.detach_saved_entities(&mut snapshots).len(), 1);
     assert!(horse.get_entity().is_removed());
     assert!(horse.mob_entity.is_slot_empty(&EquipmentSlot::SADDLE));
-    world
-        .save_entities_by_chunk(snapshots, &selected, true)
+    let destinations = world
+        .prepare_entity_destinations(&mut snapshots, &mut rustc_hash::FxHashSet::default())
         .await;
+    world.save_entities_by_chunk(destinations, snapshots, &selected, true);
     let chunk = world.level.get_entity_chunk(pos).await;
     let loaded = world
         .activate_entity_chunk(&chunk)
@@ -9501,48 +9612,609 @@ async fn check_cart_use_departure(equip: bool) -> TestResult {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn empty_cart_retries_portal_during_temporary_unload() -> TestResult {
+    use super::portal::{PortalDestination, TeleportTransition};
+    use pumpkin_data::dimension::Dimension;
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let other = tempfile::tempdir()?;
+    let target = test_support::world_in_dimension(&other, Dimension::THE_NETHER);
+    let cart = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        CENTER,
+        MinecartType::Rideable,
+    ));
+    assert!(world.spawn_entity(cart.clone()));
+    server
+        .plugin_manager
+        .register_blocking::<EntityTeleportEvent, _>(
+            Arc::new(ShiftExit),
+            EventPriority::Normal,
+            None,
+        );
+    let entity = cart.get_entity();
+    world.queue_portal_teleport(
+        entity.entity_id,
+        super::TeleportCause::NetherPortal,
+        PortalDestination::Ready(TeleportTransition::absolute(
+            target.clone(),
+            CENTER,
+            None,
+            None,
+        )),
+    );
+    let closing = target.transfers_open.try_write().unwrap();
+    world.drain_pending_portal_teleports();
+    assert!(!entity.is_removed());
+    assert_eq!(world.pending_portal_teleports.len(), 1);
+    drop(closing);
+    world.drain_pending_portal_teleports();
+    let moved = target
+        .get_entity_by_uuid(entity.entity_uuid)
+        .ok_or("missing empty cart")?;
+    assert_eq!(moved.get_entity().pos.load(), CENTER.add_raw(1.0, 0.0, 0.0));
+    assert!(world.pending_portal_teleports.is_empty());
+    target.level.shutdown().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delayed_bedrock_rider_rejects_unloaded_destination() -> TestResult {
+    check_delayed_rider(DelayedRider::Closed).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delayed_java_rider_resumes_after_failed_unload() -> TestResult {
+    check_delayed_rider(DelayedRider::Java).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delayed_bedrock_rider_resumes_after_failed_unload() -> TestResult {
+    check_delayed_rider(DelayedRider::Bedrock).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delayed_portal_yields_to_newer_teleport_or_disconnect() -> TestResult {
+    check_delayed_rider(DelayedRider::Superseded).await?;
+    check_delayed_rider(DelayedRider::Disconnected).await
+}
+
+enum DelayedRider {
+    Closed,
+    Java,
+    Bedrock,
+    Superseded,
+    Disconnected,
+}
+
+#[derive(Default)]
+struct CountTransferEvent(std::sync::atomic::AtomicUsize);
+impl<E: Payload> EventRwHandler<E> for CountTransferEvent {
+    fn handle<'a>(&'a self, _: &'a Arc<Server>, _: &'a mut E) -> BoxFuture<'a, ()> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async {})
+    }
+}
+
+async fn finish_delayed_transfer(
+    mut transfer: impl Future<Output = ()> + Unpin,
+    java_peer: Option<tokio::io::DuplexStream>,
+) {
+    if let Some(mut peer) = java_peer {
+        let mut sink = tokio::io::sink();
+        tokio::select! {
+            () = &mut transfer => {}
+            result = tokio::io::copy(&mut peer, &mut sink) => panic!("Java transport closed: {result:?}"),
+        }
+    } else {
+        transfer.await;
+    }
+}
+
+fn count_transfer_events(server: &Server) -> (Arc<CountTransferEvent>, Arc<CountTransferEvent>) {
+    use crate::plugin::api::events::player::{
+        player_change_world::PlayerChangeWorldEvent, player_teleport::PlayerTeleportEvent,
+    };
+    let change = Arc::new(CountTransferEvent::default());
+    let teleport = Arc::new(CountTransferEvent::default());
+    server
+        .plugin_manager
+        .register_blocking::<PlayerChangeWorldEvent, _>(
+            change.clone(),
+            EventPriority::Normal,
+            None,
+        );
+    server
+        .plugin_manager
+        .register_blocking::<PlayerTeleportEvent, _>(teleport.clone(), EventPriority::Normal, None);
+    (change, teleport)
+}
+
+async fn check_delayed_rider(case: DelayedRider) -> TestResult {
+    use crate::entity::player::VehicleTransfer;
+    use pumpkin_data::dimension::Dimension;
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let target = server.create_world("other".to_owned(), Dimension::THE_NETHER);
+    activate_origin_chunk(&target);
+    let (player, java_peer, _bedrock_peer) = if matches!(case, DelayedRider::Java) {
+        let (rider, peer) = java_rider(&server, &world, "LateJava")?;
+        rider
+            .client
+            .java()
+            .ok_or("missing client")?
+            .set_player(rider.clone());
+        (rider, Some(peer), None)
+    } else {
+        let (rider, packets) = bedrock_rider(&server, &world, "LateRider").await?;
+        (rider, None, Some(packets))
+    };
+    let (change, teleport) = count_transfer_events(&server);
+    let cart = Arc::new(AbstractMinecart::new(
+        target.clone(),
+        CENTER,
+        MinecartType::Rideable,
+    ));
+    assert!(target.spawn_entity(cart.clone()));
+    let transfer = player
+        .transfer_with_vehicle(
+            target.clone(),
+            CENTER,
+            None,
+            None,
+            super::TeleportCause::NetherPortal,
+            matches!(
+                case,
+                DelayedRider::Java | DelayedRider::Bedrock | DelayedRider::Closed
+            )
+            .then_some(cart.get_entity().entity_id),
+            VehicleTransfer::capture(&player, &world, player.get_entity().riding_revision()),
+        )
+        .ok_or("missing source rider")?;
+    if matches!(case, DelayedRider::Closed) {
+        server.unload_world("other").await?;
+        transfer.await;
+        assert!(Arc::ptr_eq(&player.world(), &world));
+        assert!(
+            world
+                .get_online_player_by_uuid(player.gameprofile.id)
+                .is_some_and(|registered| Arc::ptr_eq(&registered, &player))
+        );
+        assert!(target.get_player_by_uuid(player.gameprofile.id).is_none());
+    } else {
+        let closing = target.transfers_open.write().await;
+        let mut transfer = std::pin::pin!(transfer);
+        assert!(futures::poll!(&mut transfer).is_pending());
+        assert!(Arc::ptr_eq(&player.world(), &world));
+        assert_eq!(change.0.load(Ordering::Relaxed), 1);
+        assert_eq!(teleport.0.load(Ordering::Relaxed), 1);
+        match case {
+            DelayedRider::Superseded => {
+                player.request_teleport(CENTER.add_raw(4.0, 0.0, 0.0), 0.0, 0.0);
+            }
+            DelayedRider::Disconnected => player.remove().await,
+            _ => {}
+        }
+        drop(closing);
+        finish_delayed_transfer(transfer, java_peer).await;
+        if matches!(case, DelayedRider::Java | DelayedRider::Bedrock) {
+            assert!(Arc::ptr_eq(&player.world(), &target));
+            assert!(world.get_player_by_uuid(player.gameprofile.id).is_none());
+            assert_eq!(change.0.load(Ordering::Relaxed), 1);
+            assert_eq!(teleport.0.load(Ordering::Relaxed), 1);
+            target.drain_pending_portal_teleports();
+            assert_mounted(cart.get_entity(), player.get_entity());
+        } else {
+            assert!(target.get_player_by_uuid(player.gameprofile.id).is_none());
+            assert!(Arc::ptr_eq(&player.world(), &world));
+        }
+        target.level.shutdown().await;
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn passenger_retries_cargo_opened_by_teleport_listener() -> TestResult {
+    use crate::entity::passive::{abstract_horse::AbstractHorse, donkey::DonkeyEntity};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_inventory::inventory::SimpleInventory;
+
+    struct HoldCargo(
+        Arc<DonkeyEntity>,
+        Mutex<Option<Arc<SimpleInventory>>>,
+        AtomicBool,
+    );
+    impl EventRwHandler<EntityTeleportEvent> for HoldCargo {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut EntityTeleportEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.entity_id == self.0.get_entity().entity_id {
+                    assert!(!self.2.swap(true, Ordering::SeqCst));
+                    *self.1.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some(self.0.inventory());
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let other = tempfile::tempdir()?;
+    let target = test_support::world_in_dimension(&other, Dimension::THE_NETHER);
+    let donkey = cargo_donkey(&world);
+    donkey.mob_entity.read_legacy_saddle(true);
+    assert!(world.spawn_entity(donkey.clone()));
+    let cart = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        CENTER,
+        MinecartType::Rideable,
+    ));
+    assert!(world.spawn_entity(cart.clone()));
+    assert!(
+        cart.get_entity()
+            .add_passenger_forced(cart.clone(), donkey.clone())
+    );
+    let listener = Arc::new(HoldCargo(
+        donkey.clone(),
+        Mutex::new(None),
+        AtomicBool::new(false),
+    ));
+    server
+        .plugin_manager
+        .register_blocking(listener.clone(), EventPriority::Normal, None);
+    cart.get_entity().teleport_and_return(
+        CENTER,
+        None,
+        None,
+        &target,
+        super::TeleportCause::Command,
+    );
+    assert!(!donkey.get_entity().is_removed());
+    assert!(
+        listener
+            .1
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .is_some()
+    );
+    world.drain_pending_portal_teleports();
+    let moved = target
+        .get_entity_by_uuid(donkey.get_entity().entity_uuid)
+        .ok_or("missing passenger")?;
+    let carrier = target
+        .get_entity_by_uuid(cart.get_entity().entity_uuid)
+        .ok_or("missing cart")?;
+    assert_mounted(carrier.get_entity(), moved.get_entity());
+    assert_donkey_cargo(moved.as_ref())?;
+    assert!(world.pending_portal_teleports.is_empty());
+    target.level.shutdown().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
-async fn busy_donkey_cargo_prevents_dimension_transfer() -> TestResult {
+async fn command_moves_donkey_with_open_mount_menus() -> TestResult {
+    check_donkey_menu_transfer(false, DonkeyRide::Alone).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn portal_moves_donkey_with_open_mount_menus() -> TestResult {
+    check_donkey_menu_transfer(true, DonkeyRide::Alone).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cart_moves_donkey_with_open_mount_menus() -> TestResult {
+    for portal in [true, false] {
+        check_donkey_menu_transfer(portal, DonkeyRide::Passenger).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cart_waits_for_donkey_cargo_before_detachment() -> TestResult {
+    for portal in [true, false] {
+        check_donkey_menu_transfer(portal, DonkeyRide::BusyPassenger).await?;
+    }
+    Ok(())
+}
+
+fn has_mount_menu(player: &crate::entity::player::Player) -> bool {
+    let active = player
+        .current_screen_handler
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let handler = active.lock().unwrap_or_else(PoisonError::into_inner);
+    handler.sync_id() != 0
+}
+
+enum DonkeyRide {
+    Alone,
+    Passenger,
+    BusyPassenger,
+}
+
+fn assert_donkey_cargo(moved: &dyn EntityBase) -> TestResult {
+    use pumpkin_data::{data_component_impl::EquipmentSlot, item::Item};
+    use pumpkin_inventory::Inventory;
+    assert!(
+        !moved
+            .get_mob()
+            .ok_or("missing mob")?
+            .get_mob_entity()
+            .is_slot_empty(&EquipmentSlot::SADDLE)
+    );
+    let horse = moved
+        .get_mob()
+        .and_then(|mob| mob.as_abstract_horse())
+        .ok_or("missing mount")?;
+    let cargo = horse.inventory().get_stack(0);
+    assert_eq!((cargo.item, cargo.item_count), (&Item::DIAMOND, 1));
+    Ok(())
+}
+
+async fn check_donkey_menu_transfer(portal: bool, ride: DonkeyRide) -> TestResult {
+    use super::portal::{PortalDestination, TeleportTransition};
     use crate::entity::{
         ai::test_support::world_in_dimension, passive::abstract_horse::AbstractHorse,
     };
-    use crate::plugin::api::events::player::player_teleport::TeleportCause;
-    use pumpkin_data::{dimension::Dimension, item::Item};
-    use pumpkin_inventory::Inventory;
+    use pumpkin_data::dimension::Dimension;
+    let seated = !matches!(ride, DonkeyRide::Alone);
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let other = tempfile::tempdir()?;
+    let destination = world_in_dimension(&other, Dimension::THE_NETHER);
+    let (java, _peer) = java_rider(&server, &world, "HorseJava")?;
+    let (bedrock, _packets) = bedrock_rider(&server, &world, "HorseBedrock").await?;
+    let donkey = cargo_donkey(&world);
+    donkey.mob_entity.read_legacy_saddle(true);
+    assert!(world.spawn_entity(donkey.clone()));
+    let root: Arc<dyn EntityBase> = if seated {
+        let cart: Arc<dyn EntityBase> = Arc::new(AbstractMinecart::new(
+            world.clone(),
+            CENTER,
+            MinecartType::Rideable,
+        ));
+        assert!(world.spawn_entity(cart.clone()));
+        assert!(
+            cart.get_entity()
+                .add_passenger_forced(cart.clone(), donkey.clone())
+        );
+        cart
+    } else {
+        donkey.clone()
+    };
+    for viewer in [&java, &bedrock] {
+        viewer.get_entity().set_pos(CENTER);
+        donkey.open_custom_inventory_screen(viewer);
+        assert!(has_mount_menu(viewer));
+    }
+    let base = root.get_entity();
+    let direct = || {
+        base.teleport_and_return(
+            CENTER,
+            None,
+            None,
+            &destination,
+            super::TeleportCause::Command,
+        )
+    };
+    if portal {
+        world.queue_portal_teleport(
+            base.entity_id,
+            super::TeleportCause::NetherPortal,
+            PortalDestination::Ready(TeleportTransition::absolute(
+                destination.clone(),
+                CENTER,
+                None,
+                None,
+            )),
+        );
+    }
+    if matches!(ride, DonkeyRide::BusyPassenger) {
+        let blocked = || {
+            if portal {
+                world.drain_pending_portal_teleports();
+            } else {
+                assert!(direct().is_none());
+            }
+            assert!(!base.is_removed());
+            assert_mounted(base, donkey.get_entity());
+        };
+        let handle = donkey.inventory();
+        blocked();
+        drop(handle);
+        with_reserved_uuid(&destination, donkey.get_entity().entity_uuid, blocked);
+    }
+    if portal {
+        world.drain_pending_portal_teleports();
+    } else {
+        assert!(direct().is_some());
+    }
+    let moved = destination
+        .get_entity_by_uuid(donkey.get_entity().entity_uuid)
+        .ok_or("missing donkey")?;
+    if seated {
+        let vehicle = destination
+            .get_entity_by_uuid(base.entity_uuid)
+            .ok_or("missing cart")?;
+        assert_mounted(vehicle.get_entity(), moved.get_entity());
+    }
+    assert!(!has_mount_menu(&java) && !has_mount_menu(&bedrock));
+    assert!(donkey.get_entity().is_removed());
+    assert_donkey_cargo(moved.as_ref())?;
+    destination.level.shutdown().await;
+    world.level.shutdown().await;
+    Ok(())
+}
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reserved_donkey_portal_transfer_preserves_saddle_and_cargo() -> TestResult {
+    use super::portal::{PortalDestination, TeleportTransition};
+    use crate::entity::{
+        ai::test_support::world_in_dimension, passive::abstract_horse::AbstractHorse,
+    };
+    use pumpkin_data::{data_component_impl::EquipmentSlot, dimension::Dimension, item::Item};
+    use pumpkin_inventory::Inventory;
     let folder = tempfile::tempdir()?;
     let (_server, world) = vehicle_world(&folder).await?;
     let other = tempfile::tempdir()?;
     let destination = world_in_dimension(&other, Dimension::THE_NETHER);
     let donkey = cargo_donkey(&world);
+    donkey.mob_entity.read_legacy_saddle(true);
+    assert!(world.spawn_entity(donkey.clone()));
+    let entity = donkey.get_entity();
+    entity.portal_cooldown.store(300, Ordering::Relaxed);
+    world.queue_portal_teleport(
+        entity.entity_id,
+        super::TeleportCause::NetherPortal,
+        PortalDestination::Ready(TeleportTransition::absolute(
+            destination.clone(),
+            CENTER,
+            None,
+            None,
+        )),
+    );
+    with_reserved_uuid(&destination, entity.entity_uuid, || {
+        world.drain_pending_portal_teleports();
+        assert!(!entity.is_removed());
+        assert_eq!(donkey.inventory().get_stack(0).item, &Item::DIAMOND);
+        assert!(!donkey.mob_entity.is_slot_empty(&EquipmentSlot::SADDLE));
+        assert_eq!(world.pending_portal_teleports.len(), 1);
+    });
+    world.drain_pending_portal_teleports();
+    assert!(entity.is_removed());
+    assert!(world.pending_portal_teleports.is_empty());
+    let moved = destination
+        .get_entity_by_uuid(entity.entity_uuid)
+        .ok_or("missing transferred donkey")?;
+    let mob = moved.get_mob().ok_or("missing mob")?;
+    assert!(!mob.get_mob_entity().is_slot_empty(&EquipmentSlot::SADDLE));
+    let stack = mob
+        .as_abstract_horse()
+        .ok_or("missing mount")?
+        .inventory()
+        .get_stack(0);
+    assert_eq!((stack.item, stack.item_count), (&Item::DIAMOND, 1));
+    destination.level.shutdown().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn busy_donkey_cargo_prevents_dimension_transfer() -> TestResult {
+    check_donkey_portal_motion(false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_world_teleport_cancels_the_busy_donkey_retry() -> TestResult {
+    check_donkey_portal_motion(true).await
+}
+
+async fn check_donkey_portal_motion(leave: bool) -> TestResult {
+    use super::portal::NetherPortal;
+    use crate::entity::{
+        ai::test_support::world_in_dimension, passive::abstract_horse::AbstractHorse,
+    };
+    use crate::plugin::api::events::player::player_teleport::TeleportCause;
+    use pumpkin_data::{block_properties::HorizontalAxis, data_component_impl::EquipmentSlot};
+    use pumpkin_data::{dimension::Dimension, item::Item};
+    use pumpkin_inventory::Inventory;
+    use pumpkin_util::math::position::BlockPos;
+
+    let folder = tempfile::tempdir()?;
+    let (_server, world) = vehicle_world(&folder).await?;
+    let other = tempfile::tempdir()?;
+    let destination = world_in_dimension(&other, Dimension::THE_NETHER);
+    activate_origin_chunk(&world);
+    let origin = BlockPos::floored_v(CENTER);
+    NetherPortal::build_portal_frame(&world, origin, HorizontalAxis::X, false);
+    assert!(
+        NetherPortal::get_on_axis(&world, &origin, HorizontalAxis::X)
+            .is_some_and(|portal| portal.was_already_valid())
+    );
+    let donkey = cargo_donkey(&world);
+    donkey.mob_entity.read_legacy_saddle(true);
     assert!(world.spawn_entity(donkey.clone()));
     let inventory = donkey.inventory();
     let entity = donkey.get_entity();
-    assert!(
-        entity
-            .teleport_and_return(
-                CENTER,
-                None,
-                None,
-                &destination,
-                TeleportCause::NetherPortal
-            )
-            .is_none()
+    entity.portal_cooldown.store(300, Ordering::Relaxed);
+    world.queue_portal_teleport(
+        entity.entity_id,
+        TeleportCause::NetherPortal,
+        super::portal::PortalDestination::Ready(super::portal::TeleportTransition::absolute(
+            destination.clone(),
+            CENTER,
+            None,
+            None,
+        )),
     );
+    world.drain_pending_portal_teleports();
     assert!(!entity.is_removed());
     assert_eq!(inventory.get_stack(0).item, &Item::DIAMOND);
+    assert_eq!(world.pending_portal_teleports.len(), 1);
+    if leave {
+        assert!(
+            entity
+                .teleport_and_return(
+                    CENTER.add_raw(0.2, 0.0, 0.0),
+                    None,
+                    None,
+                    &world,
+                    TeleportCause::Command
+                )
+                .is_some()
+        );
+    } else {
+        entity.set_pos(CENTER.add_raw(1.0, 0.0, 0.0));
+    }
     drop(inventory);
+    if leave {
+        world.drain_pending_portal_teleports();
+        assert!(!entity.is_removed());
+        assert!(world.pending_portal_teleports.is_empty());
+        assert!(destination.get_entity_by_uuid(entity.entity_uuid).is_none());
+        assert_eq!(donkey.inventory().get_stack(0).item, &Item::DIAMOND);
+        destination.level.shutdown().await;
+        world.level.shutdown().await;
+        return Ok(());
+    }
+    let equipment = donkey
+        .get_living_entity()
+        .ok_or("missing donkey equipment")?
+        .entity_equipment
+        .clone();
+    world.drain_pending_portal_teleports();
+    assert!(!entity.is_removed());
+    assert_eq!(world.pending_portal_teleports.len(), 1);
+    drop(equipment);
+    world.drain_pending_portal_teleports();
+    assert!(entity.is_removed());
+    assert!(world.pending_portal_teleports.is_empty());
+    let moved = destination
+        .get_entity_by_uuid(entity.entity_uuid)
+        .ok_or("missing transferred donkey")?;
     assert!(
-        entity
-            .teleport_and_return(
-                CENTER,
-                None,
-                None,
-                &destination,
-                TeleportCause::NetherPortal
-            )
-            .is_some()
+        !moved
+            .get_mob()
+            .ok_or("missing mob")?
+            .get_mob_entity()
+            .is_slot_empty(&EquipmentSlot::SADDLE)
     );
+    let horse = moved
+        .get_mob()
+        .and_then(|mob| mob.as_abstract_horse())
+        .ok_or("missing mount")?;
+    let stack = horse.inventory().get_stack(0);
+    assert_eq!((stack.item, stack.item_count), (&Item::DIAMOND, 1));
     destination.level.shutdown().await;
     world.level.shutdown().await;
     Ok(())
@@ -9904,9 +10576,12 @@ async fn chunk_activation_keeps_rejected_marker_passengers_as_separate_roots() -
     let pos = Vector2::new(0, 0);
     let live = std::iter::once(pos).collect();
     world.begin_cargo_capture();
-    let (groups, busy) = world.capture_entity_chunks(&entities, &live, None, false);
+    let (mut groups, busy) = world.capture_entity_chunks(&entities, &live, None, false);
     assert!(busy.is_empty());
-    world.save_entities_by_chunk(groups, &live, false).await;
+    let destinations = world
+        .prepare_entity_destinations(&mut groups, &mut rustc_hash::FxHashSet::default())
+        .await;
+    world.save_entities_by_chunk(destinations, groups, &live, false);
     let chunk = world.level.get_entity_chunk(pos).await;
     let saved = chunk
         .data
@@ -10710,6 +11385,140 @@ async fn world_change_excludes_remount_until_the_player_arrives() -> TestResult 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn end_platform_callback_supersedes_cargo_teleport() -> TestResult {
+    use crate::world::{BlockFlags, portal::PortalType};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::math::position::BlockPos;
+
+    struct Redirect(Arc<dyn EntityBase>, Arc<World>);
+    impl EventRwHandler<BlockBreakEvent> for Redirect {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut BlockBreakEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                assert!(
+                    self.0
+                        .get_entity()
+                        .teleport_and_return(
+                            CENTER.add_raw(4.0, 0.0, 0.0),
+                            None,
+                            None,
+                            &self.1,
+                            super::TeleportCause::Command
+                        )
+                        .is_some()
+                );
+            })
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let server = portal_server(&folder, true).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let end = server.get_world_from_dimension(&Dimension::THE_END);
+    let cart: Arc<dyn EntityBase> = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        CENTER,
+        MinecartType::Chest,
+    ));
+    assert!(world.spawn_entity(cart.clone()));
+    let spawn = BlockPos::new(100, 50, 0);
+    for pos in [spawn, spawn.add(0, 0, -2)] {
+        let chunk = pos.chunk_position();
+        end.level
+            .loaded_chunks
+            .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+    }
+    end.set_block_state(&spawn, Block::STONE.default_state.id, BlockFlags::empty());
+    let transition = PortalType::end_destination(&world, end.clone(), cart.as_ref())
+        .await
+        .ok_or("missing End destination")?;
+    server.plugin_manager.register_blocking(
+        Arc::new(Redirect(cart.clone(), world.clone())),
+        EventPriority::Normal,
+        None,
+    );
+    Entity::complete_portal_teleport(&world, &cart, super::TeleportCause::EndPortal, transition);
+    let base = cart.get_entity();
+    assert_eq!(base.pos.load(), CENTER.add_raw(4.0, 0.0, 0.0));
+    assert!(world.get_entity_by_uuid(base.entity_uuid).is_some());
+    assert!(end.get_entity_by_uuid(base.entity_uuid).is_none());
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deferred_cart_rejects_replaced_portal_world() -> TestResult {
+    use super::portal::{PortalDestination, TeleportTransition};
+    use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let nether = || {
+        let server = server.clone();
+        tokio::task::spawn_blocking(move || {
+            server.try_create_world_with_seed("other".into(), Dimension::THE_NETHER, Some(12))
+        })
+    };
+    let other = nether().await??;
+    let cart: Arc<dyn EntityBase> = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        CENTER,
+        MinecartType::Chest,
+    ));
+    assert!(world.spawn_entity(cart.clone()));
+    let base = cart.get_entity();
+    let id = base.entity_uuid;
+    let handle = cart.get_container_inventory().ok_or("missing inventory")?;
+    handle.set_stack(0, ItemStack::new(2, &Item::EMERALD));
+    world.queue_portal_teleport(
+        base.entity_id,
+        super::TeleportCause::NetherPortal,
+        PortalDestination::Ready(TeleportTransition::absolute(
+            other.clone(),
+            CENTER,
+            None,
+            None,
+        )),
+    );
+    assert!(handle.update_stack(0, &mut |_| {
+        world.drain_pending_portal_teleports();
+        true
+    }));
+    drop(handle);
+    assert_eq!(world.pending_portal_teleports.len(), 1);
+    let closing = other.transfers_open.try_write().unwrap();
+    world.drain_pending_portal_teleports();
+    assert_eq!(world.pending_portal_teleports.len(), 1);
+    drop(closing);
+    let admission = other.transfers_open.read().await;
+    assert!(server.unload_world("other").await.is_err());
+    drop(admission);
+    server.unload_world("other").await?;
+    let new_world = nether().await??;
+    world.drain_pending_portal_teleports();
+    assert!(world.pending_portal_teleports.is_empty());
+    assert!(world.get_entity_by_uuid(id).is_some());
+    assert!(other.get_entity_by_uuid(id).is_none());
+    assert!(new_world.get_entity_by_uuid(id).is_none());
+    world.save().await?;
+    new_world.level.shutdown().await;
+    world.level.shutdown().await;
+    let (_reader, reopened) = vehicle_world(&folder).await?;
+    let chunk = reopened.level.get_entity_chunk(base.chunk_pos.load()).await;
+    reopened
+        .activate_entity_chunk(&chunk)
+        .ok_or("already active")?;
+    let saved = reopened
+        .get_entity_by_uuid(id)
+        .ok_or("missing source cart")?;
+    let cargo = saved.get_container_inventory().unwrap().get_stack(0);
+    assert_eq!((cargo.item, cargo.item_count), (&Item::EMERALD, 2));
+    reopened.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn end_platform_creation_keeps_a_new_seat_in_the_source_world() -> TestResult {
     use crate::plugin::api::events::{
         block::block_break::BlockBreakEvent, player::player_teleport::TeleportCause,
@@ -11443,5 +12252,104 @@ async fn check_link_retry(action: LinkRetry) -> TestResult {
     world.entity_tracker.update_all(&world);
     assert!(!bedrock_link_sequence(&mut packets)?.iter().any(rear_link));
     shutdown_vehicle_world(&world).await;
+    Ok(())
+}
+
+pub async fn return_boat_after_capture(world: &World, boat: Arc<dyn EntityBase>) -> TestResult {
+    let source = Vector2::new(0, 0);
+    let refused_pos = boat.get_entity().chunk_pos.load();
+    let live = std::iter::once(source).collect();
+    world.begin_cargo_capture();
+    let (mut groups, busy) =
+        world.capture_entity_chunks(&world.entities.load_full(), &live, None, false);
+    assert!(busy.is_empty());
+    assert_eq!(groups[&refused_pos].len(), 1);
+    let mut refused = rustc_hash::FxHashSet::default();
+    let destinations = world
+        .prepare_entity_destinations(&mut groups, &mut refused)
+        .await;
+    assert!(refused.contains(&refused_pos));
+    boat.get_entity().set_pos(CENTER);
+    world.save_entities_by_chunk(destinations, groups, &live, false);
+    world
+        .level
+        .sync_entity_chunks(&[source])
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+pub fn with_reserved_uuid(world: &World, id: uuid::Uuid, check: impl FnOnce()) {
+    let _reservation = world.try_claim_entity_uuid(id).unwrap();
+    check();
+}
+
+struct ShiftExit;
+impl EventRwHandler<EntityTeleportEvent> for ShiftExit {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut EntityTeleportEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            event.to_position.x += 1.0;
+        })
+    }
+}
+
+pub fn transfer_cart_through_portal(
+    source: &Arc<World>,
+    target: &Arc<World>,
+    cart: &Arc<dyn EntityBase>,
+    editing: bool,
+) -> TestResult {
+    use super::portal::{PortalDestination, TeleportTransition};
+    if editing {
+        source
+            .server
+            .upgrade()
+            .ok_or("missing server")?
+            .plugin_manager
+            .register_blocking::<EntityTeleportEvent, _>(
+                Arc::new(ShiftExit),
+                EventPriority::Normal,
+                None,
+            );
+    }
+    let entity = cart.get_entity();
+    let handle = cart.get_container_inventory().ok_or("missing menu")?;
+    entity.portal_cooldown.store(300, Ordering::Relaxed);
+    source.queue_portal_teleport(
+        entity.entity_id,
+        super::TeleportCause::NetherPortal,
+        PortalDestination::Ready(TeleportTransition::absolute(
+            target.clone(),
+            CENTER,
+            None,
+            None,
+        )),
+    );
+    if editing {
+        assert!(handle.update_stack(0, &mut |_| {
+            source.drain_pending_portal_teleports();
+            assert!(!entity.is_removed());
+            true
+        }));
+        entity.set_pos(CENTER.add_raw(1.0, 0.0, 0.0));
+        assert_eq!(source.pending_portal_teleports.len(), 1);
+    }
+    source.drain_pending_portal_teleports();
+    assert!(entity.is_removed());
+    if editing {
+        let arrived = target
+            .get_entity_by_uuid(entity.entity_uuid)
+            .ok_or("missing transferred cart")?;
+        assert_eq!(
+            arrived.get_entity().pos.load(),
+            CENTER.add_raw(1.0, 0.0, 0.0)
+        );
+    }
+    assert!(handle.is_empty());
+    assert!(source.pending_portal_teleports.is_empty());
     Ok(())
 }

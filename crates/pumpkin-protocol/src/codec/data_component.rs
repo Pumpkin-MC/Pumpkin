@@ -1854,6 +1854,17 @@ fn adventure_predicate_type(name: &str) -> Option<usize> {
         .position(|&kind| kind == name)
 }
 
+// Java NbtPredicate uses TagParser.LENIENT_CODEC. The wire value can be
+// either a compound or a flattened SNBT compound.
+fn valid_adventure_payload(name: &str, tag: &NbtTag) -> bool {
+    if name.strip_prefix("minecraft:").unwrap_or(name) == "custom_data" {
+        // Check the wire type here. Parsing flattened SNBT belongs to the shared item codec.
+        matches!(tag, NbtTag::Compound(_) | NbtTag::String(_))
+    } else {
+        !matches!(tag, NbtTag::End)
+    }
+}
+
 fn write_adventure_matchers(
     predicate: &NbtCompound,
     seq: &mut impl NetworkWriteExt,
@@ -1905,9 +1916,9 @@ fn write_adventure_matchers(
             seq.write_bool(false)?;
             seq.write_var_int(&VarInt(i32::from(component.to_id())))?;
         }
-        if matches!(data, NbtTag::End) {
+        if !valid_adventure_payload(name, data) {
             return Err(WritingError::Message(format!(
-                "Missing Adventure partial matcher payload for {name}"
+                "Invalid Adventure partial matcher payload for {name}"
             )));
         }
         seq.write_nbt_with_version(Some(data), &pumpkin_data::packet::CURRENT_MC_VERSION)?;
@@ -1936,28 +1947,80 @@ fn exact_adventure_component_survives_storage(
     let Some(restored) = read_data(component, tag) else {
         return false;
     };
+    stored_component_matches(component, original, restored.as_ref())
+}
+
+fn stored_stack_matches(
+    original: &pumpkin_data::item_stack::ItemStack,
+    restored: &pumpkin_data::item_stack::ItemStack,
+) -> bool {
+    original.item == restored.item
+        && original.item_count == restored.item_count
+        && original.patch.len() == restored.patch.len()
+        && original.patch.iter().all(|(id, data)| {
+            restored.patch.iter().any(|(other, value)| {
+                id == other
+                    && match (data, value) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => stored_component_matches(*id, a.as_ref(), b.as_ref()),
+                        _ => false,
+                    }
+            })
+        })
+}
+
+fn stored_component_matches(
+    component: DataComponent,
+    original: &dyn DataComponentImpl,
+    restored: &dyn DataComponentImpl,
+) -> bool {
     // Java enchantments are maps. Pumpkin's vectors may change order when read
     // back from NBT, so compare the distinct saved entries with the originals.
     let (expected, stored) = match component {
+        DataComponent::SulfurCubeContent => {
+            return stored_stack_matches(
+                &get::<SulfurCubeContentImpl>(original).item,
+                &get::<SulfurCubeContentImpl>(restored).item,
+            );
+        }
+        DataComponent::UseRemainder => {
+            return match (
+                &get::<UseRemainderImpl>(original).remainder,
+                &get::<UseRemainderImpl>(restored).remainder,
+            ) {
+                (Some(a), Some(b)) => stored_stack_matches(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+        }
         DataComponent::Container => {
             let original = &get::<ContainerImpl>(original).items;
-            let restored = &get::<ContainerImpl>(restored.as_ref()).items;
+            let restored = &get::<ContainerImpl>(restored).items;
             return original.len() == restored.len()
                 && original.iter().zip(restored).all(
                     |((slot, stack), (restored_slot, restored_stack))| {
-                        slot == restored_slot && stack.are_equal(restored_stack)
+                        slot == restored_slot && stored_stack_matches(stack, restored_stack)
                     },
                 );
         }
+        DataComponent::BundleContents => {
+            let original = &get::<BundleContentsImpl>(original).items;
+            let restored = &get::<BundleContentsImpl>(restored).items;
+            return original.len() == restored.len()
+                && original
+                    .iter()
+                    .zip(restored)
+                    .all(|(a, b)| stored_stack_matches(a, b));
+        }
         DataComponent::Enchantments => (
             &get::<EnchantmentsImpl>(original).enchantment,
-            &get::<EnchantmentsImpl>(restored.as_ref()).enchantment,
+            &get::<EnchantmentsImpl>(restored).enchantment,
         ),
         DataComponent::StoredEnchantments => (
             &get::<StoredEnchantmentsImpl>(original).enchantment,
-            &get::<StoredEnchantmentsImpl>(restored.as_ref()).enchantment,
+            &get::<StoredEnchantmentsImpl>(restored).enchantment,
         ),
-        _ => return original.equal(restored.as_ref()),
+        _ => return original.equal(restored),
     };
     expected.len() == stored.len() && stored.iter().all(|entry| expected.contains(entry))
 }
@@ -2028,9 +2091,11 @@ fn read_adventure_partial_matchers(
                     "Missing Adventure partial matcher payload for {name}"
                 ))
             })?;
-        if !typed && !matches!(&tag, NbtTag::Compound(compound) if compound.is_empty()) {
+        if !valid_adventure_payload(&name, &tag)
+            || (!typed && !matches!(&tag, NbtTag::Compound(compound) if compound.is_empty()))
+        {
             return Err(ReadingError::Message(format!(
-                "Invalid Adventure component presence matcher payload for {name}"
+                "Invalid Adventure partial matcher payload for {name}"
             )));
         }
         partial.put(&name, tag);
@@ -4060,6 +4125,100 @@ impl DataComponentCodec<Self> for WaxedImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_custom_data_checks_wire_type_in_both_directions() {
+        for (tag, valid) in [
+            (NbtTag::Int(1), false),
+            (NbtTag::List(Vec::new()), false),
+            (NbtTag::Compound(NbtCompound::new()), true),
+            (NbtTag::String("{key:1}".into()), true),
+        ] {
+            let mut input = vec![1, 1, 4];
+            input
+                .write_nbt_with_version(Some(&tag), &pumpkin_data::packet::CURRENT_MC_VERSION)
+                .unwrap();
+            let read = read_adventure_partial_matchers(&mut input.as_slice()).is_ok();
+            let mut partial = NbtCompound::new();
+            partial.put("minecraft:custom_data", tag);
+            let mut predicate = NbtCompound::new();
+            predicate.put_compound("predicates", partial);
+            let written = write_adventure_matchers(&predicate, &mut Vec::new()).is_ok();
+            assert_eq!((read, written), (valid, valid), "{predicate:?}");
+        }
+    }
+
+    #[test]
+    fn exact_container_compares_nested_enchantments_by_key() {
+        use pumpkin_data::{item::Item, item_stack::ItemStack};
+        let mut sword = ItemStack::new(1, &Item::IRON_SWORD);
+        sword.set_data_component(EnchantmentsImpl {
+            enchantment: Cow::Owned(vec![
+                (&Enchantment::SHARPNESS, 2),
+                (&Enchantment::UNBREAKING, 1),
+            ]),
+        });
+        let mut cube = SulfurCubeContentImpl {
+            item: sword.clone(),
+        };
+        let cube_tag = cube.write_data();
+        let mut remainder = UseRemainderImpl {
+            remainder: Some(sword.clone()),
+        };
+        let mut container = ContainerImpl {
+            items: vec![(2, sword)],
+        };
+        let tag = container.write_data();
+        let remainder_tag = remainder.write_data();
+        // One of the two orders necessarily differs from each fixed NBT map.
+        for _ in 0..2 {
+            assert!(exact_adventure_component_survives_storage(
+                DataComponent::Container,
+                &container,
+                &tag
+            ));
+            assert!(exact_adventure_component_survives_storage(
+                DataComponent::UseRemainder,
+                &remainder,
+                &remainder_tag
+            ));
+            assert!(exact_adventure_component_survives_storage(
+                DataComponent::SulfurCubeContent,
+                &cube,
+                &cube_tag
+            ));
+            for stack in [
+                &mut cube.item,
+                &mut container.items[0].1,
+                remainder.remainder.as_mut().unwrap(),
+            ] {
+                stack
+                    .get_data_component_mut::<EnchantmentsImpl>()
+                    .unwrap()
+                    .enchantment
+                    .to_mut()
+                    .reverse();
+            }
+        }
+        cube.item.item_count = 2;
+        assert!(!exact_adventure_component_survives_storage(
+            DataComponent::SulfurCubeContent,
+            &cube,
+            &cube_tag
+        ));
+        container.items[0].1.item_count = 2;
+        remainder.remainder.as_mut().unwrap().item_count = 2;
+        assert!(!exact_adventure_component_survives_storage(
+            DataComponent::Container,
+            &container,
+            &tag
+        ));
+        assert!(!exact_adventure_component_survives_storage(
+            DataComponent::UseRemainder,
+            &remainder,
+            &remainder_tag
+        ));
+    }
 
     #[test]
     fn exact_container_preserves_sparse_slot_indices() -> Result<(), Box<dyn std::error::Error>> {

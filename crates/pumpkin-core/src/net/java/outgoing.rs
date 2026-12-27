@@ -325,8 +325,7 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
 ) -> Option<()> {
     // A handler sending to this client cannot wait on its own writer.
     // Assembling an unobserved bundle cannot reenter the writer.
-    // Reservation callbacks can also invoke packet handlers on this writer.
-    let _active = (!matches!(packet.group, PacketGroup::Bundle { observed: false }))
+    let active = (!matches!(packet.group, PacketGroup::Bundle { observed: false }))
         .then(|| ActiveTransform::new(&ctx.in_transform));
     let transformed = transform(std::mem::take(&mut packet.data));
     tokio::pin!(transformed);
@@ -343,6 +342,11 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
         }
         result = &mut transformed => result,
     };
+    // A discarded packet wakes its sender, which may immediately retry. Only a
+    // reservation callback can still reenter the writer after the transform.
+    if on_reserved.is_none() {
+        drop(active);
+    }
     if matches!(packet.group, PacketGroup::Bundle { .. }) {
         debug_assert!(packet.completion.is_none() && packet.chunk_batch.is_none());
         // Reserve the entire transformed group before emitting its opening delimiter.

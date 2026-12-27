@@ -729,7 +729,7 @@ pub fn resolve(
     budget.spend(reports.len())?;
     let mut pushers = Grid::default();
     let mut threats = Grid::default();
-    let mut earlier_hulls = Grid::default();
+
     let mut hull_query = Query::new(reports.len());
     for report in &mut reports {
         let reach = match report {
@@ -741,7 +741,9 @@ pub fn resolve(
                 world,
             } => {
                 let mut count = 0;
-                earlier_hulls
+                // Earlier fast rideable carts can push a boat too. The threat
+                // grid includes their contact range and earlier expanded hulls.
+                threats
                     .for_each_overlapping(&mut hull_query, start, &mut budget, |_| count += 1)?;
                 if count > 0 {
                     let distance = PUSH_SPEED * f64::from(count);
@@ -755,7 +757,7 @@ pub fn resolve(
                 if vehicle_can_drop_leash(world, &reach.body) {
                     return None;
                 }
-                earlier_hulls.insert(earlier_hulls.boxes.len(), reach.entities, &mut budget)?;
+
                 reach
             }
         };
@@ -2902,6 +2904,49 @@ mod tests {
             .is_none()
         );
         assert!(reaches.iter().all(|reach| reach.block_writes.is_some()));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn earlier_cart_pushes_extend_boat_reach_at_zero_margin()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let config = EntityIslandsConfig {
+            unaudited_reach: 0.0,
+            knockback_reach: 0.0,
+        };
+        let boat = BoatEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::OAK_BOAT,
+        ));
+        let carts: Vec<_> = (0..6)
+            .map(|i| {
+                let cart = AbstractMinecart::from_entity(Entity::new(
+                    world.clone(),
+                    Vector3::new(-1.0, 64.0, 0.01 * f64::from(i)),
+                    &EntityType::MINECART,
+                ));
+                cart.get_entity()
+                    .velocity
+                    .store(Vector3::new(0.35, 0.0, 0.0));
+                cart
+            })
+            .collect();
+        let reach = |earlier: bool| {
+            let mut reports = carts
+                .iter()
+                .map(|cart| EntityReach::of(cart, &config))
+                .collect::<Vec<_>>();
+            let index = if earlier { reports.len() } else { 0 };
+            reports.insert(index, EntityReach::of(&boat, &config));
+            resolve(reports, &config).map(|reaches| reaches[index].body.max.x)
+        };
+        let before = reach(false).ok_or("later carts forced serial planning")?;
+        let after = reach(true).ok_or("earlier carts forced serial planning")?;
+        assert!(after > before + PICKUP_RANGE);
         world.level.shutdown().await;
         Ok(())
     }

@@ -318,6 +318,7 @@ pub struct LinearV2File {
     /// The compressed bytes, compression level and xxhash64 of each bucket as last compressed.
     /// `None` marks a bucket with staged chunks, the only ones a flush compresses again.
     buckets: Vec<Option<CompressedBucket>>,
+    invalid_buckets: Vec<bool>,
     staged: bool,
     /// The file was written without a sync since the last sync.
     unsynced: bool,
@@ -333,6 +334,7 @@ impl LinearV2File {
             timestamps: vec![0; CHUNK_COUNT].into_boxed_slice(),
             chunks_data: vec![None; CHUNK_COUNT].into_boxed_slice(),
             buckets: vec![None; Self::bucket_count(DEFAULT_GRID_SIZE)],
+            invalid_buckets: vec![false; Self::bucket_count(DEFAULT_GRID_SIZE)],
             staged: false,
             unsynced: false,
         }
@@ -442,6 +444,7 @@ impl LinearV2File {
         let mut timestamps = vec![0u64; CHUNK_COUNT].into_boxed_slice();
         let mut chunks_data: Box<[Option<Bytes>]> = vec![None; CHUNK_COUNT].into_boxed_slice();
         let mut buckets = vec![None; bucket_count];
+        let mut invalid_buckets = vec![false; bucket_count];
         let mut decompressed_budget = MAX_DECOMPRESSED_REGION_BYTES;
 
         for (bucket_idx, entry) in bucket_entries.iter().enumerate() {
@@ -459,6 +462,7 @@ impl LinearV2File {
             // xxhash64 integrity check.
             let actual_hash = xxh64(compressed_slice, 0);
             if actual_hash != entry.xxhash {
+                invalid_buckets[bucket_idx] = true;
                 error!(
                     "Linear v2: xxhash mismatch for bucket {bucket_idx} \
                      (expected {:#x}, got {:#x})",
@@ -494,6 +498,7 @@ impl LinearV2File {
             timestamps,
             chunks_data,
             buckets,
+            invalid_buckets,
             staged: false,
             unsynced: false,
         })
@@ -539,6 +544,13 @@ impl RegionFile for LinearV2File {
 
     fn read_chunk(&self, index: usize) -> Result<Option<Bytes>, ChunkReadingError> {
         Ok(self.chunks_data[index].clone())
+    }
+
+    fn read_entity_chunk(&self, index: usize) -> Result<Option<Bytes>, ChunkReadingError> {
+        if self.invalid_buckets[Self::chunk_bucket_index(index, self.grid_size)] {
+            return Err(ChunkReadingError::RegionIsInvalid);
+        }
+        self.read_chunk(index)
     }
 
     fn decode_chunk(raw: Bytes) -> Result<Bytes, ChunkReadingError> {

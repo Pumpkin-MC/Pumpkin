@@ -130,6 +130,14 @@ impl AbstractHorseData {
         }
     }
 
+    pub(crate) fn lock_checkpoint_inventory(
+        &self,
+        saved: &NbtCompound,
+    ) -> Option<std::sync::MutexGuard<'_, Arc<SimpleInventory>>> {
+        let inventory = self.inventory.try_lock().ok()?;
+        (saved.get_bool("ChestedHorse") == Some(self.has_chest.load(Relaxed))).then_some(inventory)
+    }
+
     /// Keep the inventory owner locked until removal. A retained menu or
     /// transaction can still modify its handle, so defer retirement in that case.
     pub(crate) fn lock_saved_cargo(

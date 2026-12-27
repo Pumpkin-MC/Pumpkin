@@ -321,20 +321,22 @@ impl JukeboxBlockEntity {
     pub(crate) fn transfer_record(
         &self,
         approved: &ItemStack,
-        offer: impl FnOnce(&ItemStack) -> bool,
+        offer: impl FnOnce(ItemStack) -> ItemStack,
     ) -> Result<bool, ItemStack> {
         let Some(world) = self.world() else {
             return Ok(false);
         };
         let Some(disc) = self.with_live_item(&world, |item| {
-            (item.item_count == 1 && item.uid == approved.uid && item.are_equal(approved))
+            (!item.is_empty() && item.uid == approved.uid && item.are_equal(approved))
                 .then(|| std::mem::replace(item, ItemStack::EMPTY.clone()))
         }) else {
             return Ok(false);
         };
         self.mark_dirty();
         self.notify_item_changed_in_jukebox(&world, false);
-        if offer(&disc) {
+        let count = disc.item_count;
+        let remainder = offer(disc);
+        if remainder.is_empty() {
             if self
                 .with_live_item(&world, |item| item.is_empty().then_some(()))
                 .is_some()
@@ -344,7 +346,8 @@ impl JukeboxBlockEntity {
             return Ok(true);
         }
 
-        let mut leftover = Some(disc);
+        let moved = remainder.item_count < count;
+        let mut leftover = Some(remainder);
         if self
             .with_live_item(&world, |item| {
                 if !item.is_empty() {
@@ -358,7 +361,7 @@ impl JukeboxBlockEntity {
             self.mark_dirty();
             self.notify_item_changed_in_jukebox(&world, true);
         }
-        leftover.map_or(Ok(false), Err)
+        leftover.map_or(Ok(moved), Err)
     }
 
     pub(crate) fn try_insert_from_slot(

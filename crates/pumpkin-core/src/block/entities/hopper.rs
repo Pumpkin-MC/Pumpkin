@@ -397,11 +397,6 @@ impl HopperBlockEntity {
             if !ready() {
                 return Ok(false);
             }
-            if let Some(jukebox) = source.as_any().downcast_ref::<JukeboxBlockEntity>() {
-                return jukebox.transfer_record(&item, |disc| {
-                    ready() && Self::add_item(Some(source), into, disc.clone(), None).is_empty()
-                });
-            }
             if Self::transfer_one(source, slot, &item, into, &ready)? {
                 return Ok(true);
             }
@@ -417,6 +412,15 @@ impl HopperBlockEntity {
         into: &dyn Inventory,
         ready: impl Fn() -> bool,
     ) -> Result<bool, ItemStack> {
+        if let Some(jukebox) = source.as_any().downcast_ref::<JukeboxBlockEntity>() {
+            return jukebox.transfer_record(approved, |disc| {
+                if ready() {
+                    Self::add_item(Some(source), into, disc, None)
+                } else {
+                    disc
+                }
+            });
+        }
         let Some(taken) = Self::take_one(source, slot, approved) else {
             return Ok(false);
         };
@@ -708,6 +712,16 @@ impl HopperBlockEntity {
         if !Self::can_place_item_in_container(to, stack, slot, direction) {
             return;
         }
+        // A jukebox removes its entire stack, including oversized RecordItem
+        // data. Java assigns it to the first empty slot and limits it there.
+        let mut insert = |dst: &mut ItemStack, limit: u8| {
+            if dst.is_empty()
+                && from.is_some_and(|source| source.as_any().is::<JukeboxBlockEntity>())
+            {
+                stack.item_count = stack.item_count.min(limit).min(stack.get_max_stack_size());
+            }
+            Self::merge_into_slot(dst, stack, limit)
+        };
         // Vanilla `wasEmpty` only matters for a hopper target. Read under the same lock as the
         // insert and the cooldown, so two sources filling one empty hopper can't both see it empty.
         if let Some(hopper) = to.as_any().downcast_ref::<Self>() {
@@ -716,15 +730,13 @@ impl HopperBlockEntity {
             let Some(dst) = items.get_mut(slot) else {
                 return;
             };
-            if !Self::merge_into_slot(dst, stack, hopper.get_max_count_per_stack()) {
+            if !insert(dst, hopper.get_max_count_per_stack()) {
                 return;
             }
             if was_empty {
                 hopper.set_cooldown_after_insert(from);
             }
-        } else if !to.update_stack(slot, &mut |dst| {
-            Self::merge_into_slot(dst, stack, to.get_max_count_per_stack())
-        }) {
+        } else if !to.update_stack(slot, &mut |dst| insert(dst, to.get_max_count_per_stack())) {
             // One lock for read and write: a parallel write would otherwise be overwritten by a stale copy.
             return;
         }

@@ -2736,19 +2736,20 @@ async fn watching_during_entity_unload_restores_mobs_once() -> Result<(), Box<dy
     world.spawn_entity_non_save(cow.clone());
 
     let save = world.dimension_data_save_lock.lock().await;
-    let mut unload = std::pin::pin!(world.remove_entities_in_chunks([pos]));
-    assert!(futures::poll!(&mut unload).is_pending());
-    assert!(
-        world
-            .entities
-            .load()
-            .iter()
-            .any(|e| e.get_entity().entity_uuid == uuid)
+    assert!(futures::poll!(std::pin::pin!(world.remove_entities_in_chunks([pos]))).is_pending());
+    assert!(world.get_entity_by_uuid(uuid).is_some());
+    // Start watching after detach, independent of how fast the first disk read completes.
+    let selected = std::iter::once(pos).collect();
+    world.begin_cargo_capture();
+    let (mut snapshots, busy) = world.capture_entity_chunks(
+        &world.entities.load_full(),
+        &selected,
+        Some(&selected),
+        true,
     );
-    drop(save);
-
-    // Pause the unload at the first read of the uncached entity chunk.
-    assert!(futures::poll!(&mut unload).is_pending());
+    assert!(busy.is_empty());
+    let detached = world.detach_saved_entities(&mut snapshots);
+    assert_eq!(detached.len(), 1);
     // Unload has already released the registration, even though its
     // removal reason is not visible until the chunk write completes.
     assert!(!cow.get_entity().is_removed());
@@ -2761,7 +2762,12 @@ async fn watching_during_entity_unload_restores_mobs_once() -> Result<(), Box<dy
         .get_entity_chunk_sync(&pos)
         .ok_or("missing chunk")?;
     world.activate_entity_chunk(&chunk);
-    unload.await;
+    let destinations = world
+        .prepare_entity_destinations(&mut snapshots, &mut rustc_hash::FxHashSet::default())
+        .await;
+    world
+        .finish_entity_unload(save, destinations, &selected, snapshots, detached)
+        .await;
     assert!(
         cow.get_entity().removal_reason.load()
             == Some(crate::entity::RemovalReason::UnloadedToChunk)
@@ -3731,4 +3737,139 @@ async fn generated_shape_removal_respects_cancellation_and_retries_replacements(
     );
     server.shutdown().await;
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn busy_departure_keeps_previous_owner_until_checkpoint()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{Entity, EntityBase, vehicle::boat::BoatEntity};
+    use crate::world::vehicle_tests::{CENTER, activate_origin_chunk, java_rider, vehicle_world};
+    use pumpkin_data::entity::EntityType;
+    for unsynced in [false, true] {
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        activate_origin_chunk(&world);
+        let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+        let boat = std::sync::Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::OAK_BOAT,
+        )));
+        assert!(world.spawn_entity(boat.clone()));
+        assert!(
+            boat.get_entity()
+                .add_passenger_forced(boat.clone(), owner.clone())
+        );
+        let disk = &server.player_data_storage;
+        let id = owner.gameprofile.id;
+        if unsynced {
+            disk.fail_next_vehicle_sync();
+            assert!(disk.extract_data_and_save_player(&owner).is_err());
+        } else {
+            disk.extract_data_and_save_player(&owner)?;
+        }
+        assert!(boat.get_entity().remove_passenger(owner.entity_id()));
+        owner
+            .inventory()
+            .set_held_item(pumpkin_data::item_stack::ItemStack::new(
+                1,
+                &pumpkin_data::item::Item::DIAMOND,
+            ));
+        owner.remove().await;
+        let busy = world.dimension_data_save_lock.lock().await;
+        assert!(disk.handle_player_leave(&owner).is_err());
+        assert!(disk.settle_departure(&server, id).await.is_err());
+        assert!(disk.load_data(&id)?.unwrap().get("RootVehicle").is_some());
+        drop(busy);
+        disk.settle_departure(&server, id).await?;
+        assert!(disk.load_data(&id)?.unwrap().get("RootVehicle").is_none());
+        assert_eq!(
+            disk.load_data(&id)?
+                .unwrap()
+                .get_list("Inventory")
+                .unwrap()
+                .len(),
+            1
+        );
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handback_reserves_the_graph_across_dimensions() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{Entity, EntityBase, vehicle::boat::BoatEntity};
+    use crate::world::vehicle_tests::{
+        CENTER, activate_origin_chunk, java_rider, java_rider_with_uuid, vehicle_world,
+    };
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let other = tokio::task::spawn_blocking({
+        let server = server.clone();
+        move || server.try_create_world_with_seed("other".into(), Dimension::THE_NETHER, Some(12))
+    })
+    .await??;
+    let disk = &server.player_data_storage;
+    let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    assert!(world.spawn_entity(boat.clone()));
+    assert!(
+        boat.get_entity()
+            .add_passenger_forced(boat.clone(), owner.clone())
+    );
+    let id = owner.gameprofile.id;
+    owner.remove().await;
+    disk.handle_player_leave(&owner)?;
+    let (rider, _peer) = java_rider_with_uuid(&server, &world, "Owner", id)?;
+    rider.read_custom_nbt(&disk.load_data(&id)?.unwrap());
+    let busy = world.dimension_data_save_lock.lock().await;
+    let mut handback = std::pin::pin!(world.hand_back_vehicle(&rider, disk));
+    assert!(futures::poll!(&mut handback).is_pending());
+    assert!(
+        other
+            .try_claim_entity_uuid(boat.get_entity().entity_uuid)
+            .is_none()
+    );
+    drop(busy);
+    handback.await?;
+    assert!(
+        other
+            .try_claim_entity_uuid(boat.get_entity().entity_uuid)
+            .is_some()
+    );
+    other.level.shutdown().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+impl super::World {
+    pub(crate) async fn activate_before_entity_sync(
+        self: &std::sync::Arc<Self>,
+        pos: pumpkin_util::math::vector2::Vector2<i32>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = self.dimension_data_save_lock.lock().await;
+        self.begin_cargo_capture();
+        let live = rustc_hash::FxHashSet::default();
+        let (mut groups, busy) =
+            self.capture_entity_chunks(&self.entities.load_full(), &live, None, false);
+        assert!(busy.is_empty());
+        let destinations = self
+            .prepare_entity_destinations(&mut groups, &mut rustc_hash::FxHashSet::default())
+            .await;
+        self.save_entities_by_chunk(destinations, groups, &live, false);
+        let chunk = self.level.get_entity_chunk(pos).await;
+        assert!(
+            self.activate_entity_chunk(&chunk)
+                .ok_or("already active")?
+                .is_empty()
+        );
+        self.level.sync_entity_chunks(&[pos]).await?;
+        Ok(())
+    }
 }

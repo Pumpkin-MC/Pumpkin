@@ -33,7 +33,20 @@ use super::{FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_c
 const REGION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) trait PathFromLevelFolder {
+    const ENTITY_STORAGE: bool = false;
+
     fn file_path(folder: &LevelFolder, file_name: &str) -> PathBuf;
+}
+
+// A decoder operates on bytes already read. Codec I/O errors indicate
+// malformed input, unlike a failed read from the region file.
+fn decode_error(error: ChunkReadingError) -> ChunkReadingError {
+    match error {
+        ChunkReadingError::IoError(err) => {
+            ChunkReadingError::IoError(std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+        }
+        other => other,
+    }
 }
 
 struct RegionState<R> {
@@ -47,11 +60,14 @@ struct RegionEntry<R, D> {
     path: PathBuf,
     region: Vector2<i32>,
     pending: Mutex<FxHashMap<usize, Arc<D>>>,
-    save_lock: tokio::sync::Mutex<()>,
+    save_lock: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(test)]
+    before_stage: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     state: OnceCell<RwLock<RegionState<R>>>,
     /// xxh64 of the NBT last read or staged for each chunk, 0 when unknown. Saving a chunk whose
     /// NBT hashes the same is skipped, which catches chunks marked dirty without a real change.
     hashes: Box<[AtomicU64]>,
+    force_write: Mutex<rustc_hash::FxHashSet<usize>>,
     /// Milliseconds since the manager was created.
     last_used: AtomicU64,
 }
@@ -62,8 +78,11 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             path,
             region,
             pending: Mutex::new(FxHashMap::default()),
-            save_lock: tokio::sync::Mutex::new(()),
+            save_lock: Arc::default(),
+            #[cfg(test)]
+            before_stage: Mutex::default(),
             state: OnceCell::new(),
+            force_write: Mutex::default(),
             hashes: (0..CHUNK_COUNT).map(|_| AtomicU64::new(0)).collect(),
             last_used: AtomicU64::new(now),
         }
@@ -130,6 +149,24 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
     }
 }
 
+type EncodedChunk<T> = Result<Option<(usize, u64, T)>, ChunkWritingError>;
+
+// A cancelled await does not stop a Rayon worker. Move the lock and retry data
+// through both jobs so a newer save cannot finish before this batch is resolved.
+struct RegionSave<R: RegionFile, D: SingleChunkDataSerializer> {
+    entry: Arc<RegionEntry<R, D>>,
+    retry: FxHashMap<usize, Arc<D>>,
+    _lock: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl<R: RegionFile, D: SingleChunkDataSerializer> Drop for RegionSave<R, D> {
+    fn drop(&mut self) {
+        if !self.retry.is_empty() {
+            self.entry.requeue_failed(std::mem::take(&mut self.retry));
+        }
+    }
+}
+
 impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
     async fn read_pending(
         &self,
@@ -185,7 +222,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
     }
 
     async fn save_pending(self: &Arc<Self>, config: R::Config) -> Result<(), ChunkWritingError> {
-        let _save = self.save_lock.lock().await;
+        let lock = self.save_lock.clone().lock_owned().await;
         if self
             .pending
             .lock()
@@ -204,10 +241,14 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        let retry = chunks.clone();
-        let entry = self.clone();
+        let batch = RegionSave {
+            entry: self.clone(),
+            retry: chunks.clone(),
+            _lock: lock,
+        };
         let encoded = run_cpu(move || {
-            chunks
+            let entry = &batch.entry;
+            let encoded = chunks
                 .into_par_iter()
                 .map(|(index, chunk)| {
                     // A mutation during serialization must mark the chunk dirty again.
@@ -215,72 +256,103 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                     let nbt = R::serialize_chunk(&*chunk)
                         .map_err(|err| ChunkWritingError::ChunkSerializingError(err.to_string()))?;
                     let hash = xxh64(&nbt, 0);
-                    if entry.hashes[index].load(Ordering::Relaxed) == hash {
+                    if entry.hashes[index].load(Ordering::Relaxed) == hash
+                        && !entry
+                            .force_write
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .contains(&index)
+                    {
                         return Ok(None);
                     }
                     R::encode_chunk(nbt, &config).map(|chunk| Some((index, hash, chunk)))
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (batch, encoded)
         })
         .await;
-        let entry = self.clone();
         let staged = match encoded {
-            Ok(encoded) => {
+            Ok((mut batch, encoded)) => {
                 run_io(move || {
-                    let Some(state) = entry.state() else {
-                        return Ok(());
-                    };
-                    let mut state = state
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let mut error = None;
-                    for chunk in encoded {
-                        match chunk {
-                            Ok(Some((index, hash, chunk))) => {
-                                state.file.stage_chunk(index, chunk);
-                                entry.hashes[index].store(hash, Ordering::Relaxed);
-                            }
-                            Ok(None) => {}
-                            Err(err) => {
-                                error.get_or_insert(err);
-                            }
-                        }
-                    }
-                    // A failed flush leaves staged chunks even if every retry hash matched.
-                    if state.file.has_staged() {
-                        state.needs_sync = true;
-                        state.staged_since.get_or_insert_with(Instant::now);
-                        if R::FLUSH_DELAY.is_zero() {
-                            state
-                                .file
-                                .flush(false)
-                                .map_err(ChunkWritingError::IoError)?;
-                            state.staged_since = None;
-                        }
-                    }
-                    error.map_or(Ok(()), Err)
+                    batch.entry.stage_encoded(encoded)?;
+                    batch.retry.clear();
+                    Ok(())
                 })
                 .await
             }
             Err(err) => Err(err),
         };
-        let result = staged.unwrap_or_else(|_| {
+        staged.unwrap_or_else(|_| {
             Err(ChunkWritingError::IoError(std::io::Error::other(
                 "chunk save task failed",
             )))
-        });
-        if result.is_err() {
-            let mut pending = self
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (index, chunk) in retry {
-                chunk.mark_dirty(true);
-                // A later save may already have queued a newer chunk at this position.
-                pending.entry(index).or_insert(chunk);
+        })
+    }
+
+    fn stage_encoded(
+        &self,
+        encoded: Vec<EncodedChunk<R::Encoded>>,
+    ) -> Result<(), ChunkWritingError> {
+        #[cfg(test)]
+        {
+            let hook = self.before_stage.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
             }
         }
-        result
+        let Some(state) = self.state() else {
+            return Err(ChunkWritingError::IoError(std::io::Error::other(
+                "region not open",
+            )));
+        };
+        let mut state = state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut error = None;
+        for chunk in encoded {
+            match chunk {
+                Ok(Some((index, hash, chunk))) => {
+                    state.file.stage_chunk(index, chunk);
+                    self.force_write
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&index);
+                    self.hashes[index].store(hash, Ordering::Relaxed);
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    error.get_or_insert(err);
+                }
+            }
+        }
+        // A failed flush leaves staged chunks even if every retry hash matched.
+        if state.file.has_staged() {
+            state.needs_sync = true;
+            state.staged_since.get_or_insert_with(Instant::now);
+            if R::FLUSH_DELAY.is_zero() {
+                state
+                    .file
+                    .flush(false)
+                    .map_err(ChunkWritingError::IoError)?;
+                state.staged_since = None;
+            }
+        }
+        if let Some(err) = error {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn requeue_failed(&self, retry: FxHashMap<usize, Arc<D>>) {
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (index, chunk) in retry {
+            chunk.mark_dirty(true);
+            // A later save may already have queued a newer chunk at this position.
+            pending.entry(index).or_insert(chunk);
+        }
     }
 }
 
@@ -375,6 +447,21 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         }
     }
 
+    fn forget_chunk_hash(&self, pos: Vector2<i32>) {
+        if let Some(entry) = self
+            .regions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&region_of(pos))
+        {
+            entry
+                .force_write
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(region_chunk_index(pos));
+        }
+    }
+
     async fn sync_regions(&self, positions: &[Vector2<i32>]) -> Result<(), ChunkWritingError> {
         let regions: rustc_hash::FxHashSet<_> = positions.iter().copied().map(region_of).collect();
         let entries: Vec<_> = self
@@ -463,9 +550,13 @@ where
                 if let Err(err) = entry.open().await {
                     error!("Failed to open region file {}: {err}", path.display());
                     for pos in disk_chunks {
-                        let err = ChunkReadingError::IoError(std::io::Error::other(
-                            "region file could not be opened",
-                        ));
+                        let err = if err.is_invalid_chunk_data() {
+                            ChunkReadingError::RegionIsInvalid
+                        } else {
+                            ChunkReadingError::IoError(std::io::Error::other(
+                                "region file could not be opened",
+                            ))
+                        };
                         if stream.send(LoadedData::Error((pos, err))).await.is_err() {
                             return;
                         }
@@ -483,7 +574,15 @@ where
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     disk_chunks
                         .into_iter()
-                        .map(|pos| (pos, state.file.read_chunk(region_chunk_index(pos))))
+                        .map(|pos| {
+                            let index = region_chunk_index(pos);
+                            let result = if D::ENTITY_STORAGE {
+                                state.file.read_entity_chunk(index)
+                            } else {
+                                state.file.read_chunk(index)
+                            };
+                            (pos, result)
+                        })
                         .collect::<Vec<_>>()
                 })
                 .await
@@ -498,7 +597,7 @@ where
                     raw_chunks.into_par_iter().for_each(|(pos, nbt)| {
                         let loaded = match nbt {
                             Ok(None) => LoadedData::Missing(pos),
-                            Ok(Some(raw)) => match R::decode_chunk(raw) {
+                            Ok(Some(raw)) => match R::decode_chunk(raw).map_err(decode_error) {
                                 Err(err) => LoadedData::Error((pos, err)),
                                 Ok(nbt) => {
                                     // Keep a hash a concurrent save already recorded.
@@ -645,7 +744,7 @@ where
             self.entry(region, path.clone())
         };
 
-        let _save = entry.save_lock.lock().await;
+        let save = entry.save_lock.clone().lock_owned().await;
         let removed_pending = entry
             .pending
             .lock()
@@ -664,6 +763,7 @@ where
 
         let delete_entry = entry.clone();
         let deleted_from_file = run_io(move || {
+            let _save = save;
             let Some(state) = delete_entry.state() else {
                 return false;
             };
@@ -699,6 +799,14 @@ pub enum LevelFileIO<D> {
 }
 
 impl<D: SingleChunkDataSerializer> LevelFileIO<D> {
+    pub(crate) fn forget_chunk_hash(&self, pos: Vector2<i32>) {
+        match self {
+            Self::Linear(io) => io.forget_chunk_hash(pos),
+            Self::Anvil(io) => io.forget_chunk_hash(pos),
+            Self::Pump(io) => io.forget_chunk_hash(pos),
+        }
+    }
+
     pub(crate) async fn sync_regions(
         &self,
         positions: &[Vector2<i32>],
@@ -858,6 +966,55 @@ mod tests {
         fn position(&self) -> (i32, i32) {
             self.chunk.position()
         }
+    }
+
+    #[tokio::test]
+    async fn cancelled_vehicle_staging_cannot_overtake_newer_cargo() {
+        use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = folder(dir.path());
+        let manager =
+            ChunkFileManager::<AnvilRegion, ChunkEntityData>::new(AnvilChunkConfig::default());
+        let pos = Vector2::new(0, 0);
+        let entry = manager.entry(pos, folder.entities_folder.join("r.0.0.mca"));
+        let (paused, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        *entry.before_stage.lock().unwrap() = Some(Box::new(move || {
+            paused.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(10)).unwrap();
+        }));
+        let mut first =
+            Box::pin(manager.save_chunks(&folder, vec![(pos, Arc::new(entity_chunk(0)))]));
+        tokio::select! {
+            result = &mut first => panic!("save finished before staging: {result:?}"),
+            result = ready => result.unwrap(),
+        }
+        drop(first);
+        let serialized = entry.save_lock.try_lock().is_err();
+        let mut diamond = NbtCompound::new();
+        diamond.put_string("id", "minecraft:diamond".into());
+        diamond.put_int("count", 1);
+        diamond.put_byte("Slot", 0);
+        let mut boat = NbtCompound::new();
+        boat.put_string("id", "minecraft:oak_chest_boat".into());
+        boat.put_list("Items", vec![NbtTag::Compound(diamond)]);
+        let newer = Arc::new(entity_chunk(0));
+        newer.data.lock().unwrap().push(boat.clone());
+        let mut second = Box::pin(manager.save_chunks(&folder, vec![(pos, newer)]));
+        let result = tokio::select! {
+            biased;
+            result = &mut second => Some(result),
+            () = std::future::ready(()) => None,
+        };
+        release.send(()).unwrap();
+        assert!(serialized, "detached staging released the region lock");
+        assert!(result.is_none());
+        second.await.unwrap();
+        manager.sync_regions(&[pos]).await.unwrap();
+        let region = AnvilRegion::open(&entry.path, pos).unwrap();
+        let nbt = AnvilRegion::decode_chunk(region.read_chunk(0).unwrap().unwrap()).unwrap();
+        let chunk = ChunkEntityData::from_bytes(&nbt, pos).unwrap();
+        assert_eq!(*chunk.data.lock().unwrap(), vec![boat]);
     }
 
     #[tokio::test]

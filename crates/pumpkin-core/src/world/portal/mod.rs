@@ -45,6 +45,19 @@ pub enum PortalType {
 
 pub(crate) enum PortalDestination {
     Ready(TeleportTransition),
+    // Wait before platform creation and the entity-specific teleport hook.
+    AwaitAdmission {
+        transition: TeleportTransition,
+        revision: u64,
+        epoch: u64,
+    },
+    // The teleport event has already approved the absolute destination.
+    RetryCargo {
+        vehicle: Option<i32>,
+        transition: TeleportTransition,
+        revision: u64,
+        epoch: u64,
+    },
     Gateway(Arc<()>, Option<GatewayExit>),
 }
 

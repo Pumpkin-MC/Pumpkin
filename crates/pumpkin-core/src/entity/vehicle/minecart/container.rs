@@ -323,11 +323,15 @@ impl MinecartInventory {
         self: &Arc<Self>,
         saved: &NbtCompound,
     ) -> Option<CargoHandoff<'_>> {
+        let cargo = self.lock_matching_cargo(saved)?;
+        (Arc::strong_count(self) == 1).then_some(cargo)
+    }
+
+    pub(crate) fn lock_matching_cargo(&self, saved: &NbtCompound) -> Option<CargoHandoff<'_>> {
         let loot = self.loot_table.try_lock().ok()?;
         let items = self.items.try_write().ok()?;
         let retired = self.retired.try_write().ok()?;
         if *retired
-            || Arc::strong_count(self) != 1
             || loot.generating
             || loot.edits != 0
             || self.drops_claimed.load(Ordering::Acquire)

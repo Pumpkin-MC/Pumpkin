@@ -1966,6 +1966,8 @@ impl ChunkData {
 }
 
 impl PathFromLevelFolder for ChunkEntityData {
+    const ENTITY_STORAGE: bool = true;
+
     #[inline]
     fn file_path(folder: &LevelFolder, file_name: &str) -> PathBuf {
         folder.entities_folder.join(file_name)
@@ -2006,6 +2008,7 @@ impl ChunkEntityData {
         chunk_data: &[u8],
         position: Vector2<i32>,
     ) -> Result<Self, ChunkParsingError> {
+        use pumpkin_nbt::tag::NbtTag;
         let is_named = chunk_data.len() >= 3
             && chunk_data[0] == 0x0a
             && chunk_data[1] == 0x00
@@ -2059,15 +2062,24 @@ impl ChunkEntityData {
             )));
         }
 
-        let entities = match root_tag.get("Entities") {
-            Some(pumpkin_nbt::tag::NbtTag::List(list)) => list
-                .iter()
-                .filter_map(|t| match t {
-                    pumpkin_nbt::tag::NbtTag::Compound(c) => Some(c.clone()),
-                    _ => None,
+        // A missing or empty list has no entities. Never publish a replacement
+        // over a malformed collection that may still contain recoverable cargo.
+        let entities = match root_tag.child_tags.remove("Entities") {
+            None => Vec::new(),
+            Some(NbtTag::List(list)) => list
+                .into_iter()
+                .map(|tag| match tag {
+                    NbtTag::Compound(record) => Ok(record),
+                    _ => Err(ChunkParsingError::ErrorDeserializingChunk(
+                        "Expected a compound in Entities".into(),
+                    )),
                 })
-                .collect(),
-            _ => Vec::new(),
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(_) => {
+                return Err(ChunkParsingError::ErrorDeserializingChunk(
+                    "Expected Entities to be a list".into(),
+                ));
+            }
         };
 
         Ok(Self {

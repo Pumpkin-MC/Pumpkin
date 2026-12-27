@@ -424,6 +424,9 @@ pub struct AnvilRegion {
     file_len: u64,
     locations: Box<[u32]>,
     timestamps: Box<[u32]>,
+    // Keep malformed index entries and their potentially recoverable sectors
+    // intact when a neighboring chunk is saved.
+    invalid_entries: FxHashMap<usize, (u32, u32)>,
     used_sectors: SectorBitmap,
     staged: FxHashMap<usize, AnvilChunkData>,
     pending_external_deletes: Vec<PathBuf>,
@@ -606,6 +609,14 @@ impl AnvilRegion {
         for timestamp in &self.timestamps {
             header.put_u32(*timestamp);
         }
+        for (&index, &(location, timestamp)) in &self.invalid_entries {
+            if self.locations[index] == 0 {
+                let start = 4 * index;
+                header[start..start + 4].copy_from_slice(&location.to_be_bytes());
+                let start = start + SECTOR_BYTES;
+                header[start..start + 4].copy_from_slice(&timestamp.to_be_bytes());
+            }
+        }
         header
     }
 
@@ -650,6 +661,7 @@ impl RegionFile for AnvilRegion {
             file_len: 0,
             locations: vec![0; CHUNK_COUNT].into_boxed_slice(),
             timestamps: vec![0; CHUNK_COUNT].into_boxed_slice(),
+            invalid_entries: FxHashMap::default(),
             used_sectors: SectorBitmap::default(),
             staged: FxHashMap::default(),
             pending_external_deletes: Vec::new(),
@@ -688,6 +700,7 @@ impl RegionFile for AnvilRegion {
                     "Region file {} has an invalid sector at index {index}: offset {offset}, count {count}",
                     path.display()
                 );
+                this.invalid_entries.insert(index, (location, timestamp));
                 continue;
             }
             this.locations[index] = location;
@@ -695,6 +708,11 @@ impl RegionFile for AnvilRegion {
             this.used_sectors.set(offset, count, true);
         }
 
+        if !this.invalid_entries.is_empty() {
+            let sectors = u32::try_from(file_len.div_ceil(SECTOR_BYTES as u64))
+                .map_err(|_| ChunkReadingError::RegionIsInvalid)?;
+            this.used_sectors.set(0, sectors, true);
+        }
         this.file = Some(file);
         this.file_len = file_len;
         Ok(this)
@@ -792,6 +810,20 @@ impl RegionFile for AnvilRegion {
         }
 
         AnvilChunkData::from_bytes(record.into()).map(Some)
+    }
+
+    fn read_entity_chunk(&self, index: usize) -> Result<Option<Self::Raw>, ChunkReadingError> {
+        if self.invalid_entries.contains_key(&index) {
+            return Err(ChunkReadingError::RegionIsInvalid);
+        }
+        // A missing external payload is a broken reference, not a missing
+        // region. Other access failures can still be retried.
+        match self.read_chunk(index) {
+            Err(ChunkReadingError::IoError(err)) if err.kind() == std::io::ErrorKind::NotFound => {
+                Err(ChunkReadingError::RegionIsInvalid)
+            }
+            result => result,
+        }
     }
 
     fn decode_chunk(raw: AnvilChunkData) -> Result<Bytes, ChunkReadingError> {

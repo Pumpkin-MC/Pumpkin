@@ -1028,7 +1028,8 @@ pub struct Player {
     saved_vehicle: AtomicCell<Option<SavedVehicle>>,
     saved_vehicle_tree: arc_swap::ArcSwapOption<NbtCompound>,
     disconnect_tree: arc_swap::ArcSwapOption<PassengerTree>,
-    persisted_tree: arc_swap::ArcSwapOption<NbtCompound>,
+    pub(crate) persisted_tree: arc_swap::ArcSwapOption<NbtCompound>,
+    pub(crate) transferring_tree: std::sync::atomic::AtomicUsize,
     pub chat_session: Arc<Mutex<ChatSession>>,
     pub signature_cache: Mutex<MessageCache>,
     pending_item_refunds: Mutex<Vec<ItemStack>>,
@@ -1407,6 +1408,7 @@ impl Player {
             saved_vehicle_tree: arc_swap::ArcSwapOption::empty(),
             disconnect_tree: arc_swap::ArcSwapOption::empty(),
             persisted_tree: arc_swap::ArcSwapOption::empty(),
+            transferring_tree: std::sync::atomic::AtomicUsize::new(0),
             chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
             signature_cache: Mutex::new(MessageCache::default()),
             pending_item_refunds: Mutex::default(),
@@ -2115,6 +2117,13 @@ impl Player {
 
     pub(super) fn save_disconnected_vehicle(&self, attachment: Option<(Uuid, PassengerTree)>) {
         self.saved_vehicle.store(attachment.map(|(id, tree)| {
+            // The graph becomes available to other riders immediately after
+            // unlink. The save worker can start much later.
+            if self.client.can_save_player_data()
+                && let Some(server) = self.world().server.upgrade()
+            {
+                tree.track_vehicle(&server.player_data_storage);
+            }
             self.disconnect_tree.store(Some(Arc::new(tree)));
             SavedVehicle::Disconnected(id)
         }));
@@ -2128,33 +2137,41 @@ impl Player {
     }
 
     pub(crate) fn owns_saved_tree(&self, tree: &PassengerTree) -> bool {
-        self.persisted_tree.load().as_ref().is_some_and(|saved| {
-            tree.matches(saved) && tree.lock_cargo(saved, &mut Vec::new()).is_some()
-        })
+        self.transferring_tree.load(Ordering::Acquire) == 0
+            && self.persisted_tree.load().as_ref().is_some_and(|saved| {
+                tree.matches(saved) && tree.lock_cargo(saved, &mut Vec::new()).is_some()
+            })
     }
 
-    /// Only a graph loaded from player storage can replace a world save on login.
-    pub(crate) fn record_loaded_vehicle(&self) {
-        self.record_saved_tree(self.saved_vehicle_tree.load_full());
-    }
-
-    pub(crate) fn record_saved_tree(&self, tree: Option<Arc<NbtCompound>>) {
-        self.persisted_tree.store(tree);
-    }
-
-    /// False means the live world kept ownership and the player file must
-    /// be rewritten without the stale attachment.
-    pub(crate) fn finish_vehicle_disconnect(&self) -> bool {
-        let Some(tree) = self.disconnect_tree.swap(None) else {
-            return true;
-        };
-        // Entity serializers may run arbitrary code. Never call them under
-        // the riding lock. A busy inventory is not proof of an empty chest.
+    pub(crate) fn with_saved_vehicle<T>(
+        &self,
+        saved: &NbtCompound,
+        publish: impl FnOnce(&PassengerTree) -> T,
+    ) -> Option<T> {
+        let world = self.world();
+        let _guard = world
+            .riding_link_commits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (_, tree) = self.capture_vehicle()?;
+        if !tree.matches(saved) {
+            return None;
+        }
         let mut locked = Vec::new();
-        let saved = self
-            .persisted_tree
-            .load_full()
-            .filter(|saved| tree.matches(saved));
+        tree.lock_cargo(saved, &mut locked)?;
+        Some(publish(&tree))
+    }
+
+    pub(crate) fn claim_disconnect(
+        &self,
+        saved: &NbtCompound,
+        publish: impl FnOnce() -> bool,
+    ) -> Option<Vec<Arc<dyn EntityBase>>> {
+        let tree = self.disconnect_tree.load_full()?;
+        let mut locked = Vec::new();
+        if !tree.matches(saved) {
+            return None;
+        }
         let root = tree.entity.get_entity();
         let world = self.world();
         let nodes = {
@@ -2167,24 +2184,23 @@ impl Player {
             // order here and only try-lock the cargo, as chunk unload does.
             if root.has_vehicle()
                 || !tree.collect_attached_instances(&mut nodes)
-                || saved
-                    .as_ref()
-                    .and_then(|saved| tree.lock_cargo(saved, &mut locked))
-                    .is_none()
-                || !world.claim_vehicle_removal(&nodes)
+                || tree.lock_cargo(saved, &mut locked).is_none()
+                || !world.claim_vehicle_removal_if(&nodes, publish)
             {
-                self.clear_pending_vehicle();
-                return false;
+                return None;
             }
             nodes
         };
         for inventory in locked {
             inventory.retire();
         }
-        for node in nodes.iter().rev() {
-            world.finish_removal(node.as_ref(), RemovalReason::UnloadedWithPlayer);
-        }
-        true
+        self.disconnect_tree.store(None);
+        Some(nodes)
+    }
+
+    pub(crate) fn reject_disconnect_tree(&self) {
+        self.disconnect_tree.store(None);
+        self.clear_pending_vehicle();
     }
 
     fn write_respawn_point(&self, nbt: &mut NbtCompound) {
@@ -2277,6 +2293,21 @@ impl Player {
         {
             root.put_compound("Entity", tree);
         }
+    }
+
+    pub(crate) fn embedded_vehicle(&self) -> Option<(Option<Uuid>, Arc<NbtCompound>)> {
+        let tree = self.saved_vehicle_tree.load_full()?;
+        let attach = match self.saved_vehicle.load() {
+            Some(SavedVehicle::Embedded(id)) => Some(id),
+            None => None,
+            _ => return None,
+        };
+        Some((attach, tree))
+    }
+
+    pub(crate) fn await_world_vehicle(&self, id: Option<Uuid>) {
+        self.saved_vehicle_tree.store(None);
+        self.saved_vehicle.store(id.map(SavedVehicle::Pending));
     }
 
     /// Vanilla stores a complete, private graph. A live entity with the same
@@ -2394,6 +2425,17 @@ impl Player {
         revision: u64,
         before: Vector3<f64>,
     ) {
+        self.send_absolute_move_to_observers(world, generation, revision, before, true);
+    }
+
+    fn send_absolute_move_to_observers(
+        &self,
+        world: &World,
+        generation: i32,
+        revision: u64,
+        before: Vector3<f64>,
+        require_detached: bool,
+    ) {
         let entity = self.get_entity();
         let Some(tracked) = world.entity_tracker.get_tracked_entity(entity.entity_id) else {
             return;
@@ -2404,10 +2446,12 @@ impl Player {
             };
             let send = |mode| {
                 use pumpkin_protocol::{packet::Packet, serial::PacketRead};
-                // A listener may turn the rider while translating the exit.
-                // Rebuild once; a rotation alone does not carry the exit.
+                // A listener may turn the player while translating movement.
+                // Rebuild once; a rotation alone does not carry the position.
                 for _ in 0..2 {
-                    if entity.has_vehicle() || !self.owns_exit(world, generation, revision) {
+                    if (require_detached && entity.has_vehicle())
+                        || !self.owns_exit(world, generation, revision)
+                    {
                         break;
                     }
                     let packet =
@@ -2432,14 +2476,17 @@ impl Player {
                                 .vehicle
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            if vehicle.is_some() || !self.owns_exit(world, generation, revision) {
+                            if (require_detached && vehicle.is_some())
+                                || !self.owns_exit(world, generation, revision)
+                            {
                                 return None;
                             }
                             let pairing = tracked.lock_pairing_session(session)?;
                             changed = self.bedrock_pos().to_f32_lossy() != packet.position
                                 || entity.yaw.load() != packet.yaw
                                 || entity.pitch.load() != packet.pitch
-                                || entity.head_yaw.load() != packet.head_yaw;
+                                || entity.head_yaw.load() != packet.head_yaw
+                                || entity.on_ground.load(Ordering::Relaxed) != packet.on_ground;
                             (!changed).then_some((awaiting, vehicle, pairing))
                         },
                     );
@@ -6985,6 +7032,14 @@ impl Player {
                 else {
                     return false;
                 };
+                // The carrier may have finished its own transfer before this
+                // task ran. Protect the destination selected by the listener.
+                let Some(admission) = new_world.player_admission().await else {
+                    return false;
+                };
+                if !current(source_generation) {
+                    return false;
+                }
                 if !new_world.can_enter_chunk(self, position).await {
                     return false;
                 }
@@ -7073,6 +7128,7 @@ impl Player {
                     }
                     new_list
                 });
+                drop(admission);
                 new_world.update_sleeping_player_list();
                 let arrival_revision = mount.as_ref().map_or_else(|| rider.riding_revision(), |origin| origin.revision);
                 drop(transfer);
@@ -10238,6 +10294,31 @@ impl Player {
             .store(current_id % 100 + 1, Ordering::Relaxed);
     }
 
+    /// A mount transfer can be requested by a click callback. Never wait
+    /// on that click or close a replacement menu opened in the meantime.
+    pub(crate) fn close_mount_for_transfer(&self, inventory: &Arc<dyn Inventory>) {
+        let owner = {
+            let Ok(active) = self.current_screen_handler.try_lock() else {
+                return;
+            };
+            let Ok(handler) = active.try_lock() else {
+                return;
+            };
+            if !handler
+                .as_any()
+                .downcast_ref::<MountScreenHandler>()
+                .is_some_and(|menu| Arc::ptr_eq(&menu.mount_inventory, inventory))
+            {
+                return;
+            }
+            ScreenOwner {
+                handler: active.clone(),
+                generation: self.screen_handler_generation.load(Ordering::Relaxed),
+            }
+        };
+        let _ = self.close_screen_with_packet(&owner);
+    }
+
     pub fn close_handled_screen(&self) {
         let owner = self.screen_owner();
         let _ = self.close_screen_with_packet(&owner);
@@ -11614,67 +11695,102 @@ impl PartialEq for Player {
     }
 }
 
+fn inventory_items(stacks: &[ItemStack]) -> Vec<NbtTag> {
+    let mut items = Vec::with_capacity(stacks.len());
+    for (i, stack) in stacks.iter().enumerate() {
+        if let Some(mut item_compound) = stack.to_nbt() {
+            item_compound.put_byte("Slot", i as i8);
+            items.push(NbtTag::Compound(item_compound));
+        }
+    }
+
+    items
+}
+
+fn write_inventory_equipment(
+    nbt: &mut NbtCompound,
+    mut items: Vec<NbtTag>,
+    equipment_guard: &pumpkin_inventory::entity_equipment::EntityEquipment,
+) {
+    let mut equipment_compound = NbtCompound::new();
+    for (slot, stack) in &equipment_guard.equipment {
+        if let Some(item_compound) = stack.to_nbt() {
+            let vanilla_slot = match slot {
+                EquipmentSlot::Feet(_) => {
+                    equipment_compound.put_compound("feet", item_compound.clone());
+                    Some(100i8)
+                }
+                EquipmentSlot::Legs(_) => {
+                    equipment_compound.put_compound("legs", item_compound.clone());
+                    Some(101i8)
+                }
+                EquipmentSlot::Chest(_) => {
+                    equipment_compound.put_compound("chest", item_compound.clone());
+                    Some(102i8)
+                }
+                EquipmentSlot::Head(_) => {
+                    equipment_compound.put_compound("head", item_compound.clone());
+                    Some(103i8)
+                }
+                EquipmentSlot::OffHand(_) => {
+                    equipment_compound.put_compound("offhand", item_compound.clone());
+                    Some(-106i8)
+                }
+                _ => None,
+            };
+            if let Some(slot_byte) = vanilla_slot {
+                let mut inv_item_compound = item_compound;
+                inv_item_compound.put_byte("Slot", slot_byte);
+                items.push(NbtTag::Compound(inv_item_compound));
+            }
+        }
+    }
+    nbt.put_compound("equipment", equipment_compound);
+    nbt.put("Inventory", NbtTag::List(items));
+}
+
+impl Player {
+    // The caller holds the saved cargo guards. Never wait for a screen
+    // transfer that could be waiting for one of those same inventories.
+    pub(crate) fn matches_saved_inventories(&self, saved: &NbtCompound) -> bool {
+        let inventory = self.inventory();
+        let Ok(main) = inventory.main_inventory.try_read() else {
+            return false;
+        };
+        let Ok(equipment) = inventory.entity_equipment.try_lock() else {
+            return false;
+        };
+        let Ok(ender) = self.ender_chest_inventory.items.try_read() else {
+            return false;
+        };
+        let mut current = NbtCompound::new();
+        write_inventory_equipment(&mut current, inventory_items(&main[..]), &equipment);
+        current.put("EnderItems", NbtTag::List(inventory_items(&ender[..])));
+        ["Inventory", "EnderItems"].iter().all(|key| {
+            saved
+                .get(key)
+                .is_none_or(|value| current.get(key) == Some(value))
+        })
+    }
+}
+
 impl NBTStorage for PlayerInventory {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         // Save the selected slot (hotbar)
         nbt.put_int("SelectedItemSlot", i32::from(self.get_selected_slot()));
 
-        // Create inventory list with the correct capacity (inventory size)
-        let mut items: Vec<NbtTag> = Vec::with_capacity(41);
-        {
-            let main_inv = self
+        let items = {
+            let main = self
                 .main_inventory
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (i, stack) in main_inv.iter().enumerate() {
-                if let Some(mut item_compound) = stack.to_nbt() {
-                    item_compound.put_byte("Slot", i as i8);
-                    items.push(NbtTag::Compound(item_compound));
-                }
-            }
-        }
-
-        let mut equipment_compound = NbtCompound::new();
-        {
-            let equipment_guard = self
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (slot, stack) in &equipment_guard.equipment {
-                if let Some(item_compound) = stack.to_nbt() {
-                    let vanilla_slot = match slot {
-                        EquipmentSlot::Feet(_) => {
-                            equipment_compound.put_compound("feet", item_compound.clone());
-                            Some(100i8)
-                        }
-                        EquipmentSlot::Legs(_) => {
-                            equipment_compound.put_compound("legs", item_compound.clone());
-                            Some(101i8)
-                        }
-                        EquipmentSlot::Chest(_) => {
-                            equipment_compound.put_compound("chest", item_compound.clone());
-                            Some(102i8)
-                        }
-                        EquipmentSlot::Head(_) => {
-                            equipment_compound.put_compound("head", item_compound.clone());
-                            Some(103i8)
-                        }
-                        EquipmentSlot::OffHand(_) => {
-                            equipment_compound.put_compound("offhand", item_compound.clone());
-                            Some(-106i8)
-                        }
-                        _ => None,
-                    };
-                    if let Some(slot_byte) = vanilla_slot {
-                        let mut inv_item_compound = item_compound;
-                        inv_item_compound.put_byte("Slot", slot_byte);
-                        items.push(NbtTag::Compound(inv_item_compound));
-                    }
-                }
-            }
-        }
-        nbt.put_compound("equipment", equipment_compound);
-        nbt.put("Inventory", NbtTag::List(items));
+            inventory_items(&main[..])
+        };
+        let equipment = self
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        write_inventory_equipment(nbt, items, &equipment);
     }
 
     fn read_nbt_non_mut(&self, nbt: &NbtCompound) {
@@ -11755,20 +11871,11 @@ impl NBTStorageInit for PlayerInventory {}
 
 impl NBTStorage for EnderChestInventory {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        // Create item list with the correct capacity (inventory size)
-        let mut items: Vec<NbtTag> = Vec::with_capacity(Self::INVENTORY_SIZE);
-        let ec_items = self
+        let items = self
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (i, stack) in ec_items.iter().enumerate() {
-            if let Some(mut item_compound) = stack.to_nbt() {
-                item_compound.put_byte("Slot", i as i8);
-                items.push(NbtTag::Compound(item_compound));
-            }
-        }
-
-        nbt.put("EnderItems", NbtTag::List(items));
+        nbt.put("EnderItems", NbtTag::List(inventory_items(&items[..])));
     }
 
     fn read_nbt_non_mut(&self, nbt: &NbtCompound) {

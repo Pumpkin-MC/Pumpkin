@@ -255,11 +255,14 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
             java_client.spawn_pending.store(true, Ordering::Release);
             java_client.start_outgoing_packet_task();
 
-            if let Some((player, world)) = server.add_player(
-                Arc::new(ClientPlatform::Java(java_client)),
-                profile,
-                Some(config),
-            ) {
+            if let Some((player, world)) = server
+                .add_player(
+                    Arc::new(ClientPlatform::Java(java_client)),
+                    profile,
+                    Some(config),
+                )
+                .await
+            {
                 if let ClientPlatform::Java(client) = player.client.as_ref() {
                     let spawn = world.spawn_java_player(&server.basic_config, &player, &server);
                     client.progress_with_spawn(&player, &server, spawn).await;
@@ -735,11 +738,15 @@ impl PumpkinServer {
         tasks.spawn(async move {
             let admitted = match client.handle_login_sequence(&server).await {
                 PacketHandlerResult::Stop => None,
-                PacketHandlerResult::ReadyToPlay(profile, config) => server.add_player(
-                    Arc::new(ClientPlatform::Bedrock(client.clone())),
-                    profile,
-                    Some(config),
-                ),
+                PacketHandlerResult::ReadyToPlay(profile, config) => {
+                    server
+                        .add_player(
+                            Arc::new(ClientPlatform::Bedrock(client.clone())),
+                            profile,
+                            Some(config),
+                        )
+                        .await
+                }
             };
             if let Some((player, _)) = &admitted {
                 client.progress_player_packets(player).await;

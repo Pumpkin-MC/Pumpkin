@@ -379,7 +379,12 @@ fn block_predicate_matches(
         {
             return false;
         }
-        if state.is_some() && (p.get("components").is_some() || p.get("predicates").is_some()) {
+        if state.is_some()
+            && ["components", "predicates"].iter().any(|key| {
+                p.get(key)
+                    .is_some_and(|tag| !matches!(tag, NbtTag::Compound(c) if c.is_empty()))
+            })
+        {
             return false;
         }
         if let Some(properties) = p.get("state")
@@ -1789,5 +1794,24 @@ impl DataComponentImpl for DamageTypeImpl {
 impl Hash for DamageTypeImpl {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.damage_type.id.hash(state);
+    }
+}
+
+#[test]
+fn adventure_rail_ignores_only_empty_matcher_maps() {
+    for key in ["components", "predicates"] {
+        let mut p = NbtCompound::new();
+        p.put_string("blocks", "minecraft:rail".into());
+        for (value, allowed) in [
+            (NbtTag::Compound(NbtCompound::new()), true),
+            (NbtTag::Int(1), false),
+        ] {
+            p.put(key, value);
+            let item = CanPlaceOnImpl::read_data(&NbtTag::Compound(p.clone())).unwrap();
+            assert_eq!(
+                item.matches_block_state_without_entity(Block::RAIL.default_state.id),
+                allowed
+            );
+        }
     }
 }

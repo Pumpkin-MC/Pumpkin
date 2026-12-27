@@ -368,16 +368,12 @@ impl Player {
                 ),
             );
         }
-        let on_ground = entity.on_ground.load(Ordering::Relaxed);
-        if (entity.pos.load() - previous).length_squared() >= 64.0 {
-            self.world().send_to_tracking_players_bedrock(
-                entity,
-                &self.bedrock_move_packet(CMovePlayer::MODE_TELEPORT, on_ground, 0),
-            );
-        }
-        self.world().send_to_tracking_players_bedrock(
-            entity,
-            &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
+        self.send_absolute_move_to_observers(
+            &self.world(),
+            self.teleport_id_count.load(Ordering::Acquire),
+            entity.riding_revision(),
+            previous,
+            false,
         );
     }
 

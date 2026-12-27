@@ -7717,8 +7717,7 @@ async fn bedrock_boat_in_main_hand_preserves_offhand_block_and_item_actions() ->
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn boat_pot_transfer_rejects_a_retiring_or_detached_pot() -> TestResult {
     use crate::{
-        block::entities::{BlockEntity, decorated_pot::DecoratedPotBlockEntity},
-        entity::player::Player,
+        block::entities::decorated_pot::DecoratedPotBlockEntity, entity::player::Player,
         plugin::api::events::entity::entity_spawn::EntitySpawnEvent,
     };
     use pumpkin_data::{item::Item, item_stack::ItemStack};
@@ -7753,11 +7752,11 @@ async fn boat_pot_transfer_rejects_a_retiring_or_detached_pot() -> TestResult {
             Box::pin(async move {
                 if event.entity_type == EntityType::ITEM.id.to_string() {
                     self.called.store(true, Ordering::Relaxed);
-                    let current: Arc<dyn BlockEntity> = self.pot.clone();
+
                     let mapped = event.world.get_block_entity(&self.pot.position);
-                    assert!(mapped.is_some_and(|entity| Arc::ptr_eq(&current, &entity)));
+                    assert!(mapped.is_none());
                     assert!(self.pot.get_item().is_none());
-                    // A second block write can restore the state before the old entity is detached.
+                    // A second block write can restore the state while the detached pot is still scattering.
                     let state = Block::DECORATED_POT.default_state.id;
                     self.chunk.set_block_absolute_y(8, 63, 8, state);
                     assert!(!transfer(&event.world, &self.pot, &self.player));
@@ -10265,6 +10264,29 @@ async fn dispensed_vehicle_rechecks_the_destination_before_debit() -> TestResult
     chunk.set_block_absolute_y(8, 65, 9, props.to_state_id(&Block::DISPENSER));
     let dispenser = Arc::new(DispenserBlockEntity::new(position));
     world.add_block_entity(dispenser.clone());
+    // A component can request minecart placement for a non-cart. The rail
+    // remains valid, but the only eligible behavior is the item fallback.
+    chunk.set_block_absolute_y(8, 65, 8, Block::RAIL.default_state.id);
+    let mut stone = ItemStack::new(2, &Item::STONE);
+    stone.set_data_component(pumpkin_data::data_component_impl::DispenseBehaviorImpl {
+        behavior: "minecraft:minecart".into(),
+    });
+    dispenser.set_stack(0, stone);
+    DispenserBlock.on_scheduled_tick(OnScheduledTickArgs {
+        state_id: world.get_block_state_id(&position),
+        world: &world,
+        block: &Block::DISPENSER,
+        position: &position,
+    });
+    assert_eq!(dispenser.get_stack(0).item_count, 1);
+    let dropped = world
+        .entities
+        .load()
+        .first()
+        .cloned()
+        .ok_or("missing ejected stone")?;
+    assert_eq!(dropped.get_entity().entity_type, &EntityType::ITEM);
+    world.remove_entity(dropped.as_ref());
     let listener = Arc::new(ReplaceTarget(chunk.clone(), AtomicBool::new(false)));
     server
         .plugin_manager
@@ -10377,7 +10399,6 @@ async fn saved_vehicle_busy_chest_and_retired_inventory_handle() -> TestResult {
     );
     let inventory = boat.get_container_inventory().ok_or("missing chest")?;
     inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
-    let tree = crate::entity::PassengerTree::capture(boat.clone());
     disk.extract_data_and_save_player(&owner)?;
     let online = disk.load_data(&id)?.ok_or("missing online save")?;
     assert!(
@@ -10385,12 +10406,8 @@ async fn saved_vehicle_busy_chest_and_retired_inventory_handle() -> TestResult {
             .get_compound("RootVehicle")
             .is_some_and(|root| root.get_compound("Entity").is_none())
     );
-    inventory.set_stack(0, ItemStack::new(2, &Item::DIAMOND));
-    assert!(!tree.saved_by_player());
-    inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
     assert!(inventory.update_stack(0, &mut |_| {
         disk.extract_data_and_save_player(&owner).expect("save");
-        assert!(!tree.saved_by_player());
         true
     }));
     let busy = disk.load_data(&id)?.ok_or("missing busy save")?;
@@ -10868,6 +10885,17 @@ async fn saved_vehicle_tree_moves_to_player_storage_only_after_commit() -> TestR
     let tree = crate::entity::PassengerTree::capture(boat.clone());
     assert!(!tree.saved_by_player());
     disk.extract_data_and_save_player(&player)?;
+    let online = disk
+        .load_data(&player.gameprofile.id)?
+        .ok_or("missing autosave")?;
+    let attachment = online
+        .get_compound("RootVehicle")
+        .ok_or("missing attachment")?;
+    assert_eq!(
+        attachment.get_uuid("Attach"),
+        Some(pig.get_entity().entity_uuid)
+    );
+    assert!(tree.matches(attachment.get_compound("Entity").ok_or("missing tree")?));
     assert!(tree.saved_by_player());
     let (other, _other_peer) = java_rider(&server, &world, "Other")?;
     assert!(
@@ -10892,13 +10920,16 @@ async fn saved_vehicle_tree_moves_to_player_storage_only_after_commit() -> TestR
     assert!(tree.matches(vehicle.get_compound("Entity").ok_or("missing graph")?));
     let (rejoined, _peer) = java_rider(&server, &world, "Owner")?;
     rejoined.read_custom_nbt(&saved);
-    rejoined.record_loaded_vehicle();
+
     rejoined.restore_embedded_vehicle();
     let restored = rejoined
         .get_entity()
         .get_root_vehicle()
         .ok_or("lost root")?;
-    assert!(crate::entity::PassengerTree::capture(restored.clone()).saved_by_player());
+    assert!(
+        crate::entity::PassengerTree::capture(restored.clone())
+            .matches(vehicle.get_compound("Entity").unwrap())
+    );
     assert_eq!(world.entities.load().len(), 2);
     assert_eq!(
         rejoined

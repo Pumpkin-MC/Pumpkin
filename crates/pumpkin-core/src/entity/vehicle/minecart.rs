@@ -1135,6 +1135,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn loaded_record_stack_is_limited_in_the_first_empty_slot() -> TestResult {
+        use crate::block::entities::{
+            BlockEntity, hopper::HopperBlockEntity, jukebox::JukeboxBlockEntity,
+        };
+        use pumpkin_data::Block;
+        use pumpkin_world::chunk::ChunkData;
+        let folder = tempfile::tempdir()?;
+        let (_server, world) = crate::world::vehicle_tests::vehicle_world(&folder).await?;
+        let pos = BlockPos::new(8, 65, 8);
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(8, 65, 8, Block::JUKEBOX.default_state.id);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), chunk);
+        let mut saved = NbtCompound::new();
+        saved.put_compound(
+            "RecordItem",
+            ItemStack::new(3, &Item::MUSIC_DISC_13)
+                .to_nbt()
+                .ok_or("missing discs")?,
+        );
+        saved.put_long("ticks_since_song_started", 13);
+        let jukebox = Arc::new(JukeboxBlockEntity::from_nbt(&saved, pos));
+        world.add_block_entity(jukebox.clone());
+        assert_eq!(jukebox.get_the_item().item_count, 3);
+        assert!(jukebox.is_playing());
+        let cart = AbstractMinecart::new(
+            world.clone(),
+            Vector3::new(8.5, 64.0, 8.5),
+            MinecartType::Hopper,
+        );
+        let inventory = cart.container().ok_or("missing hopper")?;
+        let take = || {
+            HopperBlockEntity::try_take_from_source(inventory.as_ref(), jukebox.as_ref())
+                .map_err(|_| "record could not be restored")
+        };
+        assert!(take()?);
+        assert_eq!(inventory.get_stack(0).item, &Item::MUSIC_DISC_13);
+        assert_eq!(inventory.get_stack(0).item_count, 1);
+        assert!((1..inventory.size()).all(|slot| inventory.get_stack(slot).is_empty()));
+        assert!(jukebox.get_the_item().is_empty());
+        assert!(!jukebox.is_playing());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn hopper_minecart_resolves_its_own_loot_only_on_an_offer() -> TestResult {
         let folder = tempfile::tempdir()?;
         let world = world(&folder);

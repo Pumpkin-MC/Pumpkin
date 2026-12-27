@@ -204,6 +204,35 @@ use weather::Weather;
 
 type EntitySnapshots = FxHashMap<Vector2<i32>, Vec<(PassengerTree, NbtCompound)>>;
 
+pub(crate) struct VehicleReservation<'a> {
+    world: &'a World,
+    id: Uuid,
+    _reservation: entities::entity_index::PendingUuidGuard<'a>,
+}
+
+impl VehicleReservation<'_> {
+    pub(crate) fn publish(self, entity: &Arc<dyn EntityBase>) -> bool {
+        entity.get_entity().entity_uuid == self.id && self.world.publish_reserved_entity(entity)
+    }
+}
+
+struct PreparedEntities<'a> {
+    destinations: pumpkin_world::level::EntityChunkDestinations<'a>,
+    preserved: crate::data::player_server::VehicleSnapshot,
+}
+
+#[derive(Default)]
+struct IncompleteSnapshots {
+    busy: FxHashSet<Vector2<i32>>,
+    refused: FxHashSet<Vector2<i32>>,
+}
+
+impl IncompleteSnapshots {
+    fn contains(&self, pos: Vector2<i32>) -> bool {
+        self.busy.contains(&pos) || self.refused.contains(&pos)
+    }
+}
+
 pub(crate) const MAX_LIGHT_LEVEL: u8 = 15;
 pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
 /// Vanilla `ServerLevel.runBlockEvents` broadcast range.
@@ -502,6 +531,13 @@ pub struct World {
     /// Serializes `save_dimension_data` snapshot capture and disk replacement so concurrent saves
     /// cannot rename an older snapshot over a newer one.
     dimension_data_save_lock: tokio::sync::Mutex<()>,
+    /// Transfers hold read access through publication. Closure takes exclusive
+    /// access before the last snapshot and permanently disables admission.
+    pub(crate) transfers_open: tokio::sync::RwLock<bool>,
+    #[cfg(test)]
+    pub(crate) before_checkpoint_flush: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    pub(crate) fail_checkpoint_after_write: std::sync::atomic::AtomicBool,
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
     pub spawn_state: ArcSwap<SpawnState>,
@@ -622,6 +658,18 @@ impl World {
             .await
     }
 
+    fn activate_forced_chunks(level: &Level, forced_chunks: &FxHashSet<Vector2<i32>>) {
+        let mut chunk_loading = level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for &pos in forced_chunks {
+            chunk_loading.add_force_ticket(pos);
+        }
+        chunk_loading.send_change();
+        drop(chunk_loading);
+    }
+
     #[must_use]
     pub fn load(
         level: Arc<Level>,
@@ -650,15 +698,7 @@ impl World {
         let forced_chunks: FxHashSet<_> =
             read_forced_chunks(dimension_folder).into_iter().collect();
         let raids = raid::Raids::from_save_data(read_raids(dimension_folder));
-        let mut chunk_loading = level
-            .chunk_loading
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for &pos in &forced_chunks {
-            chunk_loading.add_force_ticket(pos);
-        }
-        chunk_loading.send_change();
-        drop(chunk_loading);
+        Self::activate_forced_chunks(&level, &forced_chunks);
 
         Self {
             uuid: Uuid::new_v4(),
@@ -710,7 +750,12 @@ impl World {
             village_siege: village_siege::VillageSiege::default(),
             raids: std::sync::Mutex::new(raids),
             raids_tick_lock: std::sync::Mutex::new(()),
+            #[cfg(test)]
+            before_checkpoint_flush: std::sync::Mutex::default(),
+            #[cfg(test)]
+            fail_checkpoint_after_write: std::sync::atomic::AtomicBool::new(false),
             dimension_data_save_lock: tokio::sync::Mutex::new(()),
+            transfers_open: tokio::sync::RwLock::new(true),
             dragon_fight,
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
@@ -1244,6 +1289,7 @@ impl World {
     }
 
     pub async fn shutdown(&self) -> Result<(), String> {
+        *self.transfers_open.write().await = false;
         let result = self.save_for_shutdown().await;
         self.close_storage().await;
         result
@@ -1422,12 +1468,44 @@ impl World {
     }
 
     fn drain_pending_portal_teleports(self: &Arc<Self>) {
-        while let Some(pending) = self.pending_portal_teleports.pop() {
+        // An inventory edit can defer a transfer to the next tick.
+        for _ in 0..self.pending_portal_teleports.len() {
+            let Some(pending) = self.pending_portal_teleports.pop() else {
+                break;
+            };
             let Some(entity_arc) = self.get_entity_by_id(pending.entity_id) else {
                 continue;
             };
             let transition = match pending.transition {
                 portal::PortalDestination::Ready(transition) => transition,
+                portal::PortalDestination::AwaitAdmission {
+                    transition,
+                    revision,
+                    epoch,
+                } => {
+                    let entity = entity_arc.get_entity();
+                    if !entity.transfer_current(revision, epoch) {
+                        continue;
+                    }
+                    transition
+                }
+                portal::PortalDestination::RetryCargo {
+                    vehicle,
+                    transition,
+                    revision,
+                    epoch,
+                } => {
+                    Entity::finish_cargo_portal(
+                        self,
+                        &entity_arc,
+                        pending.cause,
+                        &transition,
+                        revision,
+                        epoch,
+                        vehicle,
+                    );
+                    continue;
+                }
                 portal::PortalDestination::Gateway(request, exit) => {
                     let entity = entity_arc.get_entity();
                     let accepted = entity
@@ -1529,17 +1607,24 @@ impl World {
                     {
                         return None;
                     }
-                    if incomplete.contains(&pos) {
-                        // Registered roots can precede activation of their entity chunk.
-                        groups.entry(pos).or_default();
-                        return None;
-                    }
                     let tree = PassengerTree::capture(entity.clone());
-                    (unloading || !tree.saved_by_player()).then_some((pos, tree))
+                    (unloading || !tree.saved_by_player()).then_some((
+                        pos,
+                        tree,
+                        incomplete.contains(&pos),
+                    ))
                 })
                 .collect::<Vec<_>>()
         };
-        for (pos, root) in roots {
+        // Preserve the selected positions even if a callback moves the root
+        // again during serialization. Busy roots also link their old chunks.
+        let mut captured = Vec::with_capacity(roots.len());
+        for (pos, root, already_busy) in roots {
+            root.visit_uuids(&mut |id| captured.push((id, pos)));
+            if already_busy {
+                groups.entry(pos).or_default();
+                continue;
+            }
             let record = root.serialize();
             // The vehicle can move between reading its chunk and writing Pos.
             // Never replace either chunk with half of a crossing.
@@ -1575,26 +1660,146 @@ impl World {
                 incomplete.insert(pos);
             }
         }
+        if let Some(server) = self.server.upgrade() {
+            server
+                .player_data_storage
+                .extend_busy_chunks(self, &captured, &mut incomplete);
+        }
         groups.retain(|pos, _| !incomplete.contains(pos));
         (groups, incomplete)
     }
 
-    async fn save_entities_by_chunk(
+    async fn prepare_entity_destinations<'a>(
+        &'a self,
+        groups: &mut EntitySnapshots,
+        busy: &mut FxHashSet<Vector2<i32>>,
+    ) -> PreparedEntities<'a> {
+        let mut captured = FxHashMap::default();
+        let mut positions = Vec::new();
+        for (&pos, trees) in groups.iter() {
+            if !trees.is_empty() {
+                positions.push(pos);
+            }
+            for (tree, _) in trees {
+                tree.visit_uuids(&mut |id| {
+                    captured.insert(id, pos);
+                });
+            }
+        }
+        let unreadable = if let Some(server) = self.server.upgrade() {
+            server
+                .player_data_storage
+                .unreadable_transfers(self, |pos| groups.contains_key(&pos), &captured)
+                .await
+        } else {
+            FxHashSet::default()
+        };
+        let mut refused = FxHashSet::default();
+        let destinations = self
+            .level
+            .prepare_entity_chunks(positions, &mut refused)
+            .await;
+        let mut preserved = FxHashMap::default();
+        if let Some(server) = self.server.upgrade() {
+            // If a source cannot be read, it too loses its incoming replacements.
+            // Recompute until every remaining source can be carried forward.
+            loop {
+                preserved = server.player_data_storage.transfer_sources(
+                    self,
+                    |pos| groups.contains_key(&pos) && !refused.contains(&pos),
+                    unreadable.iter().copied().chain(
+                        captured
+                            .iter()
+                            .filter_map(|(&id, pos)| refused.contains(pos).then_some(id)),
+                    ),
+                );
+                let previous = refused.len();
+                Self::preserve_transfer_sources(&destinations, &preserved, &mut refused).await;
+                if previous == refused.len() {
+                    break;
+                }
+            }
+        }
+        groups.retain(|pos, _| !refused.contains(pos));
+        busy.extend(refused);
+        PreparedEntities {
+            destinations,
+            preserved,
+        }
+    }
+
+    async fn preserve_transfer_sources(
+        destinations: &pumpkin_world::level::EntityChunkDestinations<'_>,
+        sources: &crate::data::player_server::VehicleSnapshot,
+        refused: &mut FxHashSet<Vector2<i32>>,
+    ) {
+        // Keep only the affected records, not an entire connected component of
+        // otherwise healthy chunks. The regular transfer filter handles retries.
+        for (&pos, ids) in sources {
+            let Some(chunk) = destinations.chunk(&pos) else {
+                continue;
+            };
+            if !chunk.live.load(Ordering::Acquire) {
+                continue;
+            }
+            let mut cached = Vec::new();
+            for tree in chunk
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+            {
+                crate::data::player_server::vehicle_ids(tree, &mut cached);
+            }
+            let ids: FxHashSet<_> = ids
+                .iter()
+                .copied()
+                .filter(|id| !cached.contains(id))
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            let stored = match destinations.stored_chunk(pos).await {
+                Ok(Some(stored)) => stored,
+                Ok(None) => continue,
+                Err(_) => {
+                    refused.insert(pos);
+                    continue;
+                }
+            };
+            let mut records = stored
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            records.retain(|tree| tree.get_uuid("UUID").is_some());
+            crate::data::player_server::filter_vehicle_records(&mut records, |id| {
+                ids.contains(&id)
+            });
+            chunk
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .append(&mut records);
+        }
+    }
+
+    fn save_entities_by_chunk(
         &self,
+        destinations: PreparedEntities<'_>,
         groups: EntitySnapshots,
         live_chunks: &FxHashSet<Vector2<i32>>,
         unloading: bool,
-    ) {
+    ) -> crate::data::player_server::VehicleSnapshot {
+        let PreparedEntities {
+            destinations,
+            preserved,
+        } = destinations;
         for (pos, trees) in groups {
-            let records: Vec<_> = trees.into_iter().map(|(_, record)| record).collect();
-            let chunk = if records.is_empty() {
-                let Some(chunk) = self.level.get_entity_chunk_sync(&pos) else {
-                    continue;
-                };
-                chunk
-            } else {
-                self.level.get_entity_chunk(pos).await
+            let Some(chunk) = destinations.chunk(&pos) else {
+                debug_assert!(trees.is_empty());
+                continue;
             };
+            let mut records: Vec<_> = trees.into_iter().map(|(_, record)| record).collect();
             let mut data = chunk
                 .data
                 .lock()
@@ -1604,6 +1809,29 @@ impl World {
                 continue;
             }
             // Activation during the snapshot can publish entities absent from this list.
+            if let Some(server) = self.server.upgrade() {
+                server
+                    .player_data_storage
+                    .record_chunk(self, pos, &records, unloading);
+                if live && live_chunks.contains(&pos) && !data.is_empty() {
+                    // Carry an unconfirmed transfer forward without marking its
+                    // old chunk as the new dormant location.
+                    let mut fresh = Vec::new();
+                    for record in &records {
+                        crate::data::player_server::vehicle_ids(record, &mut fresh);
+                    }
+                    data.retain(|record| record.get_uuid("UUID").is_some());
+                    crate::data::player_server::filter_vehicle_records(&mut data, |id| {
+                        server.player_data_storage.pending_transfer(
+                            self,
+                            id,
+                            pos,
+                            preserved.get(&pos).is_some_and(|ids| ids.contains(&id)),
+                        ) && !fresh.contains(&id)
+                    });
+                    records.append(&mut data);
+                }
+            }
             merge_entity_records(&mut data, live && live_chunks.contains(&pos), records);
             chunk.mark_dirty(true);
             if unloading {
@@ -1612,6 +1840,9 @@ impl World {
                 self.level.queue_entity_tick_update(pos);
             }
         }
+        // Synchronization takes the same lock after the snapshot is installed.
+        drop(destinations);
+        preserved
     }
 
     pub fn attach_level_hooks(self: &Arc<Self>) {
@@ -4448,7 +4679,29 @@ impl World {
             return None;
         }
 
-        let entity_nbts = std::mem::take(&mut *data);
+        // An in-flight save still needs the unfiltered records until the
+        // writer freezes them. Activation filters out already registered UUIDs.
+        let server = self.server.upgrade();
+        let mut entity_nbts = if self.dimension_data_save_lock.try_lock().is_err()
+            || server.as_ref().is_some_and(|server| {
+                data.iter().any(|tree| {
+                    let mut ids = Vec::new();
+                    crate::data::player_server::vehicle_ids(tree, &mut ids);
+                    ids.into_iter()
+                        .any(|id| server.player_data_storage.has_vehicle_claim(id))
+                })
+            }) {
+            data.clone()
+        } else {
+            std::mem::take(&mut *data)
+        };
+        if let Some(server) = server {
+            server.player_data_storage.filter_claims(
+                self,
+                Vector2::new(chunk.x, chunk.z),
+                &mut entity_nbts,
+            );
+        }
         let mut entities = Vec::new();
         for entity_nbt in &entity_nbts {
             for entity in load_saved_entities(entity_nbt, self) {
@@ -4481,10 +4734,6 @@ impl World {
         chunk.live.store(true, Ordering::Release);
         self.level
             .queue_entity_tick_update(Vector2::new(chunk.x, chunk.z));
-        // An in-flight save may still need the dormant records or be flushing them.
-        if self.dimension_data_save_lock.try_lock().is_err() {
-            *data = entity_nbts;
-        }
         Some(entities)
     }
 
@@ -4574,6 +4823,18 @@ impl World {
         for client in recipients.filter_map(|recipient| recipient.client.bedrock()) {
             Self::enqueue_bedrock_player_list_entry(server, client, player, &packet);
         }
+    }
+
+    /// Keep a login or transfer in the active world through registration.
+    /// Bound reentry if an unload hook itself waits for player admission.
+    pub(crate) async fn player_admission(&self) -> Option<tokio::sync::RwLockReadGuard<'_, bool>> {
+        let open = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            self.transfers_open.read(),
+        )
+        .await
+        .ok()?;
+        (*open).then_some(open)
     }
 
     // A kick can be cancelled, so check the destination before detaching from the old world.
@@ -5081,6 +5342,348 @@ impl World {
         self.spawn_entity(entity)
     }
 
+    pub(crate) async fn prune_vehicle_records(
+        &self,
+        pos: Vector2<i32>,
+        ids: &[Uuid],
+    ) -> std::io::Result<()> {
+        let _guard = self.dimension_data_save_lock.try_lock().map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::WouldBlock, "Dimension save in progress")
+        })?;
+        self.prune_vehicle_records_locked(pos, ids).await
+    }
+
+    async fn prune_stale_vehicles(
+        &self,
+        server: &crate::server::Server,
+        stale: FxHashMap<(std::path::PathBuf, Vector2<i32>), Vec<Uuid>>,
+    ) -> Result<(), String> {
+        let worlds = server.worlds.load_full();
+        for ((folder, pos), ids) in stale {
+            if folder == self.level.level_folder.dim_folder {
+                self.prune_vehicle_records_locked(pos, &ids).await
+            } else if let Some(source) = worlds
+                .iter()
+                .find(|world| world.level.level_folder.dim_folder == folder)
+            {
+                source.prune_vehicle_records(pos, &ids).await
+            } else {
+                return Err("Previous vehicle dimension unavailable".into());
+            }
+            .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    async fn prune_vehicle_records_locked(
+        &self,
+        pos: Vector2<i32>,
+        ids: &[Uuid],
+    ) -> std::io::Result<()> {
+        // A cross-dimension cleanup can wait behind a return and unload.
+        // Recheck the dormant location under the source dimension's lock.
+        let server = self.server.upgrade();
+        if ids.iter().any(|id| {
+            server
+                .as_ref()
+                .is_some_and(|server| server.player_data_storage.dormant_at(self, *id, pos))
+                || self
+                    .get_entity_by_uuid(*id)
+                    .is_some_and(|entity| saved_chunk_pos(entity.as_ref()) == pos)
+        }) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "Vehicle returned during checkpoint",
+            ));
+        }
+        self.level
+            .checkpoint_vehicle(pos, |records| {
+                crate::data::player_server::filter_vehicle_records(records, |uuid| {
+                    !ids.contains(&uuid)
+                });
+            })
+            .await
+            .map_err(std::io::Error::other)?;
+        if let Some(server) = server {
+            for id in ids {
+                server
+                    .player_data_storage
+                    .forget_pruned_record(self, *id, pos);
+            }
+        }
+        Ok(())
+    }
+
+    /// Before a player-only checkpoint drops a previously saved tree, make
+    /// its live replacement recoverable even if a world save omitted it.
+    pub(crate) async fn checkpoint_dismount(
+        &self,
+        ids: &[Uuid],
+        player: Option<Uuid>,
+        cargo: &mut Vec<(PassengerTree, NbtCompound)>,
+    ) -> Result<FxHashMap<Uuid, (Vector2<i32>, Uuid)>, String> {
+        let _guard = self
+            .dimension_data_save_lock
+            .try_lock()
+            .map_err(|_| "Dimension save in progress")?;
+        let entities = self.entities.load_full();
+        let live: Vec<_> = ids
+            .iter()
+            .filter_map(|id| self.entity_index.by_uuid(&entities, *id))
+            .map(|vehicle| (saved_chunk_pos(vehicle.as_ref()), vehicle))
+            .collect();
+        // This is a player save. Replacing an entire chunk here would also
+        // commit one side of unrelated moves across the chunk boundary.
+        let mut roots = FxHashMap::default();
+        for (_, vehicle) in &live {
+            let mut root = vehicle.clone();
+            while let Some(parent) = saving_vehicle(root.as_ref()) {
+                root = parent;
+            }
+            roots.insert(root.get_entity().entity_uuid, root);
+        }
+        let positions = live.iter().map(|(pos, _)| *pos).collect();
+        let roots: Vec<_> = roots.into_values().collect();
+        self.begin_cargo_capture();
+        let (groups, busy) =
+            self.capture_entity_chunks(&roots, &FxHashSet::default(), Some(&positions), false);
+        if !busy.is_empty() {
+            return Err("Vehicle cargo busy during dismount save".into());
+        }
+        let mut captured = FxHashMap::default();
+        let mut written = FxHashMap::default();
+        for (pos, trees) in &groups {
+            let mut members = FxHashSet::default();
+            for (tree, _) in trees {
+                tree.visit_uuids(&mut |id| {
+                    members.insert(id);
+                    written.insert(id, (*pos, tree.entity.get_entity().entity_uuid));
+                });
+            }
+            captured.insert(*pos, members);
+        }
+        for (pos, vehicle) in live {
+            if saved_chunk_pos(vehicle.as_ref()) != pos {
+                return Err("Vehicle moved during save".into());
+            }
+            if !captured
+                .get(&pos)
+                .is_some_and(|members| members.contains(&vehicle.get_entity().entity_uuid))
+            {
+                return Err("Incomplete vehicle checkpoint".into());
+            }
+        }
+        if let Some(server) = self.server.upgrade() {
+            for (pos, trees) in &groups {
+                for (tree, _) in trees {
+                    tree.track_vehicle(&server.player_data_storage);
+                }
+                if let Some(player) = player {
+                    server
+                        .player_data_storage
+                        .remember_members(player, &captured[pos]);
+                }
+            }
+        }
+        #[cfg(test)]
+        if let Some(hook) = self.before_checkpoint_flush.lock().unwrap().take() {
+            hook();
+        }
+        // Dormant nodes have no live root to capture. Flush their queued
+        // records before merging live trees into the persisted chunks.
+        self.level
+            .sync_entity_chunks(&[])
+            .await
+            .map_err(|error| error.to_string())?;
+        for (pos, trees) in groups {
+            self.checkpoint_dismount_chunk(player, pos, &captured[&pos], &trees)
+                .await?;
+            cargo.extend(trees);
+            #[cfg(test)]
+            if self
+                .fail_checkpoint_after_write
+                .swap(false, Ordering::AcqRel)
+            {
+                return Err("Injected checkpoint failure after visible write".into());
+            }
+        }
+        Ok(written)
+    }
+
+    async fn checkpoint_dismount_chunk(
+        &self,
+        player: Option<Uuid>,
+        pos: Vector2<i32>,
+        members: &FxHashSet<Uuid>,
+        trees: &[(PassengerTree, NbtCompound)],
+    ) -> Result<(), String> {
+        let result = self
+            .level
+            .checkpoint_vehicle(pos, |records| {
+                // A failed read cannot publish a copy. Once merging starts the
+                // write can become visible even if the final sync fails.
+                if let Some(server) = self.server.upgrade() {
+                    server.player_data_storage.remember_checkpoint(
+                        self,
+                        pos,
+                        &members.iter().copied().collect::<Vec<_>>(),
+                    );
+                }
+                crate::data::player_server::filter_vehicle_records(records, |id| {
+                    !members.contains(&id)
+                });
+                records.extend(trees.iter().map(|(_, record)| record.clone()));
+            })
+            .await;
+        if let Err(error) = result {
+            let Some(player) = player.filter(|_| error.is_invalid_chunk_data()) else {
+                return Err(error.to_string());
+            };
+            let server = self.server.upgrade().ok_or("Missing vehicle server")?;
+            server
+                .player_data_storage
+                .archive_dismount(player, trees)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Before admission, transfer an embedded tree back to world storage.
+    /// No entity is exposed to gameplay until the replacement is recoverable.
+    pub(crate) async fn hand_back_vehicle(
+        self: &Arc<Self>,
+        player: &Player,
+        storage: &crate::data::player_server::ServerPlayerData,
+    ) -> Result<(), String> {
+        use crate::data::player_server::{filter_vehicle_records, vehicle_ids};
+        use crate::entity::r#type::{load_entity_from_nbt, self_and_passengers};
+        let Some((attach, tree)) = player.embedded_vehicle() else {
+            return Ok(());
+        };
+        let mut ids = Vec::new();
+        vehicle_ids(&tree, &mut ids);
+        let release = |target| {
+            storage
+                .return_vehicle(player, target, &ids)
+                .map_err(|error| error.to_string())
+        };
+        // Java leaves the player on foot if addWithUUID rejects an import.
+        // Preserve the source without disturbing the current world's claim.
+        let mut unique = FxHashSet::default();
+        if !ids.iter().all(|id| unique.insert(*id))
+            || storage
+                .check_vehicle_owner(player.gameprofile.id, &ids)
+                .is_err()
+        {
+            return release(None);
+        }
+        let Some(attach) = attach else {
+            return release(None);
+        };
+        let Some(root) = load_entity_from_nbt(&tree, player.position(), self) else {
+            return release(None);
+        };
+        let nodes = self_and_passengers(&root);
+        if !PassengerTree::capture(root.clone()).matches(&tree)
+            || !ids.contains(&attach)
+            || nodes
+                .iter()
+                .any(|node| node.get_player().is_some() || node.get_entity().is_removed())
+        {
+            return release(None);
+        }
+        // Imports share the server-wide owner index. Reserve the complete
+        // graph in every loaded dimension before inspecting registrations.
+        let server = self.server.upgrade().ok_or("Missing vehicle server")?;
+        let worlds = server.worlds.load_full();
+        let mut pending = Vec::new();
+        for world in worlds.iter() {
+            for id in &ids {
+                pending.push(
+                    world
+                        .try_claim_entity_uuid(*id)
+                        .ok_or("Vehicle UUID already pending")?,
+                );
+            }
+            if !Arc::ptr_eq(world, self)
+                && ids.iter().any(|id| world.get_entity_by_uuid(*id).is_some())
+            {
+                return release(None);
+            }
+        }
+        if storage
+            .check_vehicle_owner(player.gameprofile.id, &ids)
+            .is_err()
+        {
+            return release(None);
+        }
+        let save = self.dimension_data_save_lock.lock().await;
+        {
+            let registered = self
+                .entity_registrations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if ids.iter().any(|id| registered.contains_key(id)) {
+                drop(registered);
+                return release(None);
+            }
+        }
+        Self::init_returned_vehicle(&nodes);
+        storage
+            .claim_import(player.gameprofile.id, &ids)
+            .map_err(|error| error.to_string())?;
+        let pos = root.get_entity().chunk_pos.load();
+        if let Err(error) = self
+            .level
+            .checkpoint_vehicle(pos, |records| {
+                filter_vehicle_records(records, |id| !ids.contains(&id));
+                records.push((*tree).clone());
+            })
+            .await
+        {
+            if error.is_invalid_chunk_data() {
+                return release(None);
+            }
+            return Err(error.to_string());
+        }
+        storage.remember_checkpoint(self, pos, &ids);
+        release(Some(attach))?;
+        self.register_returned_vehicle(&nodes);
+        drop(save);
+        drop(pending);
+        for node in nodes {
+            self.entity_tracker.add_entity(&node, self);
+            self.record_tick_spawn(node.get_entity().entity_id);
+        }
+        Ok(())
+    }
+
+    fn init_returned_vehicle(nodes: &[Arc<dyn EntityBase>]) {
+        for node in nodes {
+            match node.get_mob() {
+                Some(mob) => mob.mob_init_data_tracker(),
+                None => node.init_data_tracker(),
+            }
+        }
+    }
+
+    fn register_returned_vehicle(&self, nodes: &[Arc<dyn EntityBase>]) {
+        let mut registered = self
+            .entity_registrations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.entities.rcu(|current| {
+            let mut next = (**current).clone();
+            next.extend(nodes.iter().cloned());
+            next
+        });
+        for node in nodes {
+            let base = node.get_entity();
+            registered.insert(base.entity_uuid, base.entity_id);
+            self.spawn_state.load().add_entity(self, node.as_ref());
+        }
+    }
+
     pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) -> bool {
         self.add_entity_with(entity, || true)
     }
@@ -5111,6 +5714,30 @@ impl World {
         if !before_spawn() {
             return false;
         }
+        self.publish_reserved_entity(&entity)
+    }
+
+    /// Keep imports and ordinary spawns from taking the destination UUID
+    /// between validating a carrier and publishing its replacement.
+    pub(crate) fn reserve_vehicle_transfer(&self, id: Uuid) -> Option<VehicleReservation<'_>> {
+        let reservation = self.try_claim_entity_uuid(id)?;
+        if self
+            .entity_registrations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&id)
+        {
+            return None;
+        }
+        Some(VehicleReservation {
+            world: self,
+            id,
+            _reservation: reservation,
+        })
+    }
+
+    fn publish_reserved_entity(&self, entity: &Arc<dyn EntityBase>) -> bool {
+        let base = entity.get_entity();
         loop {
             let current = self.entities.load_full();
             let mut next = (*current).clone();
@@ -5129,10 +5756,10 @@ impl World {
                 break;
             }
         }
-        self.entity_tracker.add_entity(&entity, self);
+        self.entity_tracker.add_entity(entity, self);
         self.record_tick_spawn(base.entity_id);
         if !base.is_removed() {
-            self.add_pending_riders(&entity);
+            self.add_pending_riders(entity);
         }
         true
     }
@@ -5210,7 +5837,16 @@ impl World {
 
     /// Validate the complete tree before publishing any removal. Registered
     /// non-player entities claim removal under this lock, including transfers.
+    #[cfg(test)]
     pub(crate) fn claim_vehicle_removal(&self, nodes: &[Arc<dyn EntityBase>]) -> bool {
+        self.claim_vehicle_removal_if(nodes, || true)
+    }
+
+    pub(crate) fn claim_vehicle_removal_if(
+        &self,
+        nodes: &[Arc<dyn EntityBase>],
+        publish: impl FnOnce() -> bool,
+    ) -> bool {
         // A lookup can rebuild the complete spatial index. Do it before
         // locking registrations, then validate the same registry snapshot.
         let registrations = loop {
@@ -5234,6 +5870,9 @@ impl World {
             let entity = node.get_entity();
             entity.is_removed() || registrations.get(&entity.entity_uuid) != Some(&entity.entity_id)
         }) {
+            return false;
+        }
+        if !publish() {
             return false;
         }
         for node in nodes {
@@ -5278,6 +5917,13 @@ impl World {
         let registered = self.get_entity_by_id(entity.get_entity().entity_id);
         let entity = registered.as_deref().unwrap_or(entity);
         let base_entity = entity.get_entity();
+        if reason.should_destroy()
+            && let Some(server) = self.server.upgrade()
+        {
+            server
+                .player_data_storage
+                .record_destruction(self, base_entity);
+        }
         entity.on_remove(reason);
         base_entity.removed.store(true, Ordering::Release);
 
@@ -5356,6 +6002,28 @@ impl World {
         chunks
     }
 
+    fn extend_rejected_unloads(
+        &self,
+        snapshots: &EntitySnapshots,
+        rejected: &mut FxHashSet<Vector2<i32>>,
+    ) {
+        // A late inventory handle can invalidate a previously complete
+        // destination. Keep the linked sources live before retiring any node.
+        if !rejected.is_empty()
+            && let Some(server) = self.server.upgrade()
+        {
+            let mut captured = Vec::new();
+            for (&pos, trees) in snapshots {
+                for (tree, _) in trees {
+                    tree.visit_uuids(&mut |id| captured.push((id, pos)));
+                }
+            }
+            server
+                .player_data_storage
+                .extend_busy_chunks(self, &captured, rejected);
+        }
+    }
+
     fn detach_saved_entities(&self, snapshots: &mut EntitySnapshots) -> Vec<Arc<dyn EntityBase>> {
         let mut entities_to_remove = Vec::new();
         {
@@ -5382,33 +6050,49 @@ impl World {
                 }
             }
             let mut retiring = FxHashSet::default();
-            snapshots.retain(|pos, trees| {
-                // Check arrivals too, especially when an empty snapshot would
-                // otherwise replace a newly occupied chunk's records.
-                if root_counts.get(pos).copied().unwrap_or_default() != trees.len() {
-                    return false;
-                }
-                let mut nodes = Vec::new();
-                let mut cargo = Vec::new();
-                for (root, record) in trees {
-                    if is_saved_as_passenger(root.entity.as_ref())
-                        || root.entity.get_entity().chunk_pos.load() != *pos
-                        || !root.collect_attached_instances(&mut nodes)
-                        || root.lock_cargo(record, &mut cargo).is_none()
-                    {
-                        return false;
+            let mut rejected = FxHashSet::default();
+            let mut ready = Vec::new();
+            for (&pos, trees) in snapshots.iter() {
+                let staged = (|| {
+                    // Check arrivals too, especially when an empty snapshot would
+                    // otherwise replace a newly occupied chunk's records.
+                    if root_counts.get(&pos).copied().unwrap_or_default() != trees.len() {
+                        return None;
                     }
+                    let mut nodes = Vec::new();
+                    let mut cargo = Vec::new();
+                    for (root, record) in trees {
+                        if is_saved_as_passenger(root.entity.as_ref())
+                            || root.entity.get_entity().chunk_pos.load() != pos
+                            || !root.collect_attached_instances(&mut nodes)
+                            || root.lock_cargo(record, &mut cargo).is_none()
+                        {
+                            return None;
+                        }
+                    }
+                    if nodes.iter().any(|node| {
+                        let entity = node.get_entity();
+                        // Without a UUID reservation the exact instance must still be live.
+                        entity.is_removed()
+                            || registrations.get(&entity.entity_uuid).map_or_else(
+                                || !live.iter().any(|other| Arc::ptr_eq(other, node)),
+                                |id| *id != entity.entity_id,
+                            )
+                    }) {
+                        return None;
+                    }
+                    Some((nodes, cargo))
+                })();
+                if let Some((nodes, cargo)) = staged {
+                    ready.push((pos, nodes, cargo));
+                } else {
+                    rejected.insert(pos);
                 }
-                if nodes.iter().any(|node| {
-                    let entity = node.get_entity();
-                    // Without a UUID reservation the exact instance must still be live.
-                    entity.is_removed()
-                        || registrations.get(&entity.entity_uuid).map_or_else(
-                            || !live.iter().any(|other| Arc::ptr_eq(other, node)),
-                            |id| *id != entity.entity_id,
-                        )
-                }) {
-                    return false;
+            }
+            self.extend_rejected_unloads(snapshots, &mut rejected);
+            for (pos, nodes, cargo) in ready {
+                if rejected.contains(&pos) {
+                    continue;
                 }
                 for node in nodes {
                     let base = node.get_entity();
@@ -5426,8 +6110,8 @@ impl World {
                 for inventory in cargo {
                     inventory.retire();
                 }
-                true
-            });
+            }
+            snapshots.retain(|pos, _| !rejected.contains(pos));
             if retiring.is_empty() {
                 return entities_to_remove;
             }
@@ -5477,12 +6161,30 @@ impl World {
             Some(&chunks_set),
             true,
         );
-        let entities_to_remove = self.detach_saved_entities(&mut snapshots);
-        let unloaded: Vec<_> = snapshots.keys().copied().collect();
-        self.save_entities_by_chunk(snapshots, &chunks_set, true)
+        let destinations = self
+            .prepare_entity_destinations(&mut snapshots, &mut FxHashSet::default())
             .await;
-        drop(save_guard);
+        let entities_to_remove = self.detach_saved_entities(&mut snapshots);
+        self.finish_entity_unload(
+            save_guard,
+            destinations,
+            &chunks_set,
+            snapshots,
+            entities_to_remove,
+        )
+        .await;
+    }
 
+    async fn finish_entity_unload(
+        self: &Arc<Self>,
+        save_guard: tokio::sync::MutexGuard<'_, ()>,
+        destinations: PreparedEntities<'_>,
+        chunks_set: &FxHashSet<Vector2<i32>>,
+        snapshots: EntitySnapshots,
+        entities_to_remove: Vec<Arc<dyn EntityBase>>,
+    ) {
+        let unloaded: Vec<_> = snapshots.keys().copied().collect();
+        self.save_entities_by_chunk(destinations, snapshots, chunks_set, true);
         for entity in entities_to_remove {
             let base = entity.get_entity();
             if base.removal_reason.load() == Some(RemovalReason::UnloadedToChunk)
@@ -5498,6 +6200,20 @@ impl World {
                 mob.get_mob_entity().finish_removal(mob);
             }
         }
+
+        if let Some(server) = self.server.upgrade() {
+            let stale = server
+                .player_data_storage
+                .stale_after_unload(self, &unloaded);
+            if !stale.is_empty() {
+                if let Err(error) = self.level.sync_entity_chunks(&unloaded).await {
+                    warn!("Keeping previous vehicle records after unload write failed: {error}");
+                } else if let Err(error) = self.prune_stale_vehicles(&server, stale).await {
+                    warn!("Deferring vehicle cleanup after unload: {error}");
+                }
+            }
+        }
+        drop(save_guard);
 
         for chunk_pos in &unloaded {
             // A watcher may have activated the chunk while its entities were being saved.
@@ -7564,9 +8280,9 @@ impl World {
         save_all_entities: bool,
         retry_busy: bool,
         arena: &[Vector2<i32>],
-    ) -> Result<FxHashSet<Vector2<i32>>, String> {
+    ) -> Result<IncompleteSnapshots, String> {
         if !save_all_entities && arena.is_empty() {
-            return Ok(FxHashSet::default());
+            return Ok(IncompleteSnapshots::default());
         }
         let positions: FxHashSet<_> = arena.iter().copied().collect();
         let live_chunks = || -> FxHashSet<_> {
@@ -7609,28 +8325,61 @@ impl World {
             tokio::task::yield_now().await;
         };
 
-        let (groups, busy) = self.capture_entity_chunks(
+        let (mut groups, busy) = self.capture_entity_chunks(
             &entities,
             &live,
             (!save_all_entities).then_some(&positions),
             false,
         );
+        let mut refused = FxHashSet::default();
+        // The last attempt can still persist independent chunks.
         if busy.is_empty() || !retry_busy {
-            self.save_entities_by_chunk(groups, &live, false).await;
+            let destinations = self
+                .prepare_entity_destinations(&mut groups, &mut refused)
+                .await;
+            let captured: Vec<_> = groups.keys().copied().collect();
+            // Only a full replacement proves that an older UUID disappeared.
+            // Inactive chunks merge records instead, and failed saves prove nothing.
+            let mut committed = FxHashMap::default();
+            if save_all_entities {
+                for (pos, trees) in &groups {
+                    let mut ids = Vec::new();
+                    for (_, record) in trees {
+                        crate::data::player_server::vehicle_ids(record, &mut ids);
+                    }
+                    committed.insert(*pos, ids.into_iter().collect());
+                }
+            }
+            let preserved = self.save_entities_by_chunk(destinations, groups, &live, false);
+            if save_all_entities {
+                self.level
+                    .sync_entity_chunks(&captured)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if let Some(server) = self.server.upgrade() {
+                    server
+                        .player_data_storage
+                        .confirm_vehicle_records(self, &committed, &preserved, &live);
+                    let stale = server
+                        .player_data_storage
+                        .stale_vehicle_records(self, Some(&committed));
+                    self.prune_stale_vehicles(&server, stale).await?;
+                }
+            }
         }
-        Ok(busy)
+        Ok(IncompleteSnapshots { busy, refused })
     }
 
     async fn snapshot_dragon_fight(
         &self,
         save_all_entities: bool,
         retry_busy: bool,
-    ) -> Result<(Option<NbtCompound>, FxHashSet<Vector2<i32>>), String> {
+    ) -> Result<(Option<NbtCompound>, IncompleteSnapshots), String> {
         let Some(mutex) = &self.dragon_fight else {
-            let busy = self
+            let incomplete = self
                 .snapshot_entities(save_all_entities, retry_busy, &[])
                 .await?;
-            return Ok((None, busy));
+            return Ok((None, incomplete));
         };
         let lock = || {
             mutex
@@ -7653,11 +8402,13 @@ impl World {
                 (fight.arena_revision, fight.save(), arena)
             };
             // The arena checkpoint must include its crystal and passenger records.
-            let busy = self
+            let incomplete = self
                 .snapshot_entities(save_all_entities, retry_busy, &arena)
                 .await?;
-            if (retry_busy && !busy.is_empty()) || arena.iter().any(|pos| busy.contains(pos)) {
-                return Ok((None, busy));
+            if (retry_busy && !incomplete.busy.is_empty())
+                || arena.iter().any(|&pos| incomplete.contains(pos))
+            {
+                return Ok((None, incomplete));
             }
             if !arena.is_empty() {
                 self.level
@@ -7671,7 +8422,7 @@ impl World {
                 if !fight.is_respawning() {
                     fight.respawn_crystals.clear();
                 }
-                return Ok((Some(data), busy));
+                return Ok((Some(data), incomplete));
             }
         }
         Err("Dragon arena changed during save".into())
@@ -7708,7 +8459,9 @@ impl World {
                 .snapshot_dragon_fight(save_all_entities, delay.is_some())
                 .await;
             if let Some(ms) = delay
-                && snapshot.as_ref().is_ok_and(|(_, busy)| !busy.is_empty())
+                && snapshot
+                    .as_ref()
+                    .is_ok_and(|(_, incomplete)| !incomplete.busy.is_empty())
             {
                 drop(guard);
                 tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
@@ -7721,7 +8474,7 @@ impl World {
         tokio::task::spawn_blocking(move || {
             let raids = pumpkin_world::world_info::data_files::write_raids(&folder, &raids_data)
                 .map_err(|err| format!("Failed to save raids: {err}"));
-            let (fight, busy) = snapshot?;
+            let (fight, IncompleteSnapshots { busy, refused }) = snapshot?;
             if let Some(data) = fight {
                 pumpkin_world::world_info::data_files::write_saved_data(
                     &folder,
@@ -7730,8 +8483,9 @@ impl World {
                 )
                 .map_err(|err| format!("Failed to save dragon fight: {err}"))?;
             }
-            if !busy.is_empty() {
-                let incomplete = format!("Incomplete entity snapshots in chunks {busy:?}");
+            if !busy.is_empty() || !refused.is_empty() {
+                let incomplete =
+                    format!("Incomplete entity snapshots in chunks {busy:?}, refused {refused:?}");
                 return Err(match raids {
                     Ok(()) => incomplete,
                     Err(error) => format!("{error}, {incomplete}"),

@@ -669,11 +669,19 @@ impl DispenserBlock {
             {
                 return false;
             }
-            let current = if BoatItem::entity_type(item).is_some() {
-                Self::boat_offset(ctx)
-            } else {
-                Self::minecart_offset(ctx)
-            };
+            let current = item
+                .get_data_component::<DispenseBehaviorImpl>()
+                .and_then(|behavior| behavior_kinds(&behavior.behavior))
+                .and_then(|kinds| {
+                    kinds.iter().find_map(|kind| match kind {
+                        DispenseBehaviorKind::PlaceBoat => {
+                            BoatItem::entity_type(item).and_then(|_| Self::boat_offset(ctx))
+                        }
+                        DispenseBehaviorKind::PlaceMinecart => MinecartType::from_item(item.item)
+                            .and_then(|_| Self::minecart_offset(ctx)),
+                        _ => None,
+                    })
+                });
             if offset != current {
                 return false;
             }

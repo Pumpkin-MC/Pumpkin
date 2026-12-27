@@ -57,6 +57,9 @@ pub struct PumpFile {
     file_len: u64,
     offsets: Box<[u32]>,
     lengths: Box<[u32]>,
+    // Keep malformed index entries and their potentially recoverable sectors
+    // intact when a neighboring chunk is saved.
+    invalid_entries: FxHashMap<usize, (u32, u32)>,
     used_sectors: SectorBitmap,
     staged: FxHashMap<usize, Bytes>,
     unsynced: bool,
@@ -180,8 +183,14 @@ impl PumpFile {
         header.put_i32(self.region.y);
         header.resize(SECTOR_BYTES, 0);
         for index in 0..CHUNK_COUNT {
-            header.put_u32(self.offsets[index]);
-            header.put_u32(self.lengths[index]);
+            let (offset, len) = self
+                .invalid_entries
+                .get(&index)
+                .copied()
+                .filter(|_| self.offsets[index] == 0)
+                .unwrap_or((self.offsets[index], self.lengths[index]));
+            header.put_u32(offset);
+            header.put_u32(len);
         }
         header
     }
@@ -227,6 +236,7 @@ impl RegionFile for PumpFile {
             file_len: 0,
             offsets: vec![0; CHUNK_COUNT].into_boxed_slice(),
             lengths: vec![0; CHUNK_COUNT].into_boxed_slice(),
+            invalid_entries: FxHashMap::default(),
             used_sectors: SectorBitmap::default(),
             staged: FxHashMap::default(),
             unsynced: false,
@@ -267,6 +277,7 @@ impl RegionFile for PumpFile {
                     "Pump region {} has an invalid entry at index {index}: offset {offset}, len {len}",
                     path.display()
                 );
+                this.invalid_entries.insert(index, (offset, len));
                 continue;
             }
             this.offsets[index] = offset;
@@ -274,6 +285,11 @@ impl RegionFile for PumpFile {
             this.used_sectors.set(offset, count, true);
         }
 
+        if !this.invalid_entries.is_empty() {
+            let sectors = u32::try_from(file_len.div_ceil(SECTOR_BYTES as u64))
+                .map_err(|_| ChunkReadingError::RegionIsInvalid)?;
+            this.used_sectors.set(0, sectors, true);
+        }
         this.file = Some(file);
         this.file_len = file_len;
         Ok(this)
@@ -329,6 +345,13 @@ impl RegionFile for PumpFile {
         let mut buf = vec![0; len as usize];
         read_exact_at(file, &mut buf, start).map_err(ChunkReadingError::IoError)?;
         Ok(Some(buf.into()))
+    }
+
+    fn read_entity_chunk(&self, index: usize) -> Result<Option<Self::Raw>, ChunkReadingError> {
+        if self.invalid_entries.contains_key(&index) {
+            return Err(ChunkReadingError::RegionIsInvalid);
+        }
+        self.read_chunk(index)
     }
 
     fn decode_chunk(raw: Bytes) -> Result<Bytes, ChunkReadingError> {

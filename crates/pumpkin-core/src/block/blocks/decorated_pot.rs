@@ -80,6 +80,27 @@ impl DecoratedPotBlock {
         Some(BlockState::from_id(cracked))
     }
 
+    fn play_insert_effects(args: &UseWithItemArgs<'_>, pitch_bend: f32) {
+        args.world.play_sound_fine(
+            Sound::BlockDecoratedPotInsert,
+            SoundCategory::Blocks,
+            &args.position.to_centered_f64(),
+            1.0,
+            0.7 + 0.5 * pitch_bend,
+        );
+        args.world.spawn_particle(
+            Vector3::new(
+                f64::from(args.position.0.x) + 0.5,
+                f64::from(args.position.0.y) + 1.2,
+                f64::from(args.position.0.z) + 0.5,
+            ),
+            Vector3::new(0.0, 0.0, 0.0),
+            0.0,
+            7,
+            Particle::DustPlume,
+        );
+    }
+
     fn insert_from_hand(
         args: &mut UseWithItemArgs<'_>,
         source_slot: Option<usize>,
@@ -158,24 +179,7 @@ impl DecoratedPotBlock {
         let pitch_bend = f32::from(new_count) / f32::from(max_stack);
         args.player
             .increment_stat(StatisticCategory::Used, used_item_id, 1);
-        args.world.play_sound_fine(
-            Sound::BlockDecoratedPotInsert,
-            SoundCategory::Blocks,
-            &args.position.to_centered_f64(),
-            1.0,
-            0.7 + 0.5 * pitch_bend,
-        );
-        args.world.spawn_particle(
-            Vector3::new(
-                f64::from(args.position.0.x) + 0.5,
-                f64::from(args.position.0.y) + 1.2,
-                f64::from(args.position.0.z) + 0.5,
-            ),
-            Vector3::new(0.0, 0.0, 0.0),
-            0.0,
-            7,
-            Particle::DustPlume,
-        );
+        Self::play_insert_effects(args, pitch_bend);
         pot_entity.dirty.store(true, Ordering::Relaxed);
         args.world
             .update_neighbour_for_output_signal(args.position, args.block);
