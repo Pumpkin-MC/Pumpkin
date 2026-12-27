@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use crate::block::entities::sculk_shrieker::SculkShriekerBlockEntity;
 use crate::block::{
-    BlockBehaviour, BlockIsReplacing, BlockMetadata, GetStateForNeighborUpdateArgs,
-    OnEntityStepArgs, OnPlaceArgs, OnScheduledTickArgs,
+    BlockBehaviour, BlockMetadata, GetStateForNeighborUpdateArgs, OnEntityStepArgs, OnPlaceArgs,
+    OnScheduledTickArgs,
 };
 use crate::entity::EntityBase;
 use crate::entity::mob::warden::WardenEntity;
@@ -214,7 +214,7 @@ impl BlockBehaviour for SculkShriekerBlock {
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
         let mut props = SculkShriekerLikeProperties::default(args.block);
         props.shrieking = false;
-        props.waterlogged = matches!(args.replacing, BlockIsReplacing::Water(_));
+        props.waterlogged = args.replaces_water_source();
         props.to_state_id(args.block)
     }
 

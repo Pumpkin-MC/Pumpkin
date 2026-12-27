@@ -10,7 +10,6 @@ use crate::block::{
 };
 use crate::world::World;
 use pumpkin_data::block_properties::LecternLikeProperties;
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::Taggable;
@@ -91,7 +90,7 @@ impl LecternController for LecternPageController {
         if let Some(entity) = self.entity() {
             entity.page.store(0, Ordering::Relaxed);
         }
-        LecternBlock::set_has_book(&self.world, &self.position, false);
+        LecternBlock::set_has_book(&self.world, &self.position, false, None);
     }
 }
 
@@ -153,7 +152,12 @@ impl LecternBlock {
     }
 
     /// Sets `has_book`, dropping any pending pulse like vanilla `resetBookState`.
-    pub(crate) fn set_has_book(world: &Arc<World>, position: &BlockPos, has_book: bool) {
+    fn set_has_book(
+        world: &Arc<World>,
+        position: &BlockPos,
+        has_book: bool,
+        source: Option<&dyn crate::entity::EntityBase>,
+    ) {
         let (block, state_id) = world.get_block_and_state_id(position);
         if block != &Block::LECTERN {
             return;
@@ -162,7 +166,7 @@ impl LecternBlock {
         props.powered = false;
         props.has_book = has_book;
         world.set_block_state(position, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
-        world.emit_game_event(GameEvent::BlockChange.name(), position.to_centered_f64());
+        world.block_change_event(source, position, props.to_state_id(block).to_state());
         Self::update_neighbors_below(world, position);
     }
 }
@@ -250,7 +254,7 @@ impl BlockBehaviour for LecternBlock {
         let book = item_stack.split_unless_creative(args.player.gamemode.load(), 1);
         lectern.set_stack(0, book);
 
-        Self::set_has_book(args.world, args.position, true);
+        Self::set_has_book(args.world, args.position, true, Some(args.player.as_ref()));
         args.world
             .play_block_sound(Sound::ItemBookPut, SoundCategory::Blocks, *args.position);
 

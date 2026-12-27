@@ -422,7 +422,7 @@ impl BedrockClient {
                                     slot.on_take_item(player.as_ref(), &dropped_stack);
                                 }
                                 // Drop callbacks can break the box and collect its remaining contents.
-                                player.drop_item(dropped_stack);
+                                player.throw_item(dropped_stack);
                                 record_update(
                                     &mut updates,
                                     source.container_name.clone(),

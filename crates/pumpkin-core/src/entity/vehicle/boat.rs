@@ -8,13 +8,11 @@ use crate::entity::vehicle::minecart::container::{self, MinecartInventory};
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
 use crate::server::Server;
 use crate::world::World;
-use crate::world::game_event::GameEventContext;
 
 use pumpkin_data::Block;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::CustomNameImpl;
 use pumpkin_data::entity::EntityType;
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag;
@@ -161,11 +159,6 @@ impl BoatEntity {
         let opened = container::open(&self.vehicle.entity, player, inventory, title, false);
         if opened {
             let world = self.vehicle.entity.world.load();
-            world.emit_game_event_with_context(
-                GameEvent::ContainerOpen.name(),
-                self.vehicle.entity.pos.load(),
-                &GameEventContext::new(Some(player.as_ref()), None),
-            );
             crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&world, player, true);
         }
         opened
