@@ -5,6 +5,9 @@ use crate::entity::player::advancement::predicate::CriterionConditions;
 use crate::item::items::firework_rocket::FireworkRocketItem;
 use crate::item::registry::{should_defer_use_on_stat, should_try_block_placement};
 use pumpkin_data::block_properties::BlockProperties;
+use pumpkin_inventory::Inventory;
+use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
+use pumpkin_protocol::java::client::play::CSetPlayerInventory;
 use pumpkin_protocol::ser::NetworkReadExt;
 use pumpkin_util::text::color::NamedColor;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -79,6 +82,7 @@ impl JavaClient {
                 [TextComponent::text(player.gameprofile.name.clone())],
             ));
             player.sync_block_state(&world, position);
+            resend_hand_slot(player, hand);
             return Ok(());
         }
         let block = world.get_block(&position);
@@ -120,8 +124,9 @@ impl JavaClient {
             'cancelled: {
                 if is_vehicle {
                     self.correct_block_use(player, &world, &position, face);
+                    resend_hand_slot(player, hand);
                 } else {
-                    resend_use_item_on(player,&world,position,face);
+                    resend_use_item_on(player, &world, position, face, hand);
                 }
                 return Ok(());
             }
@@ -357,6 +362,7 @@ impl JavaClient {
                 return Ok(());
             }
             self.correct_block_use(player, &world, &position, face);
+            resend_hand_slot(player, hand);
         }
 
         if Arc::ptr_eq(&player.world(), &world)
@@ -579,15 +585,32 @@ impl JavaClient {
     }
 }
 
-/// Resends the clicked block and the one next to it, like the end of `handleUseItemOn`.
+/// Resends the clicked block and the one next to it, like the end of `handleUseItemOn`,
+/// and the used hand's slot.
 fn resend_use_item_on(
     player: &Player,
     world: &Arc<World>,
     position: BlockPos,
     face: BlockDirection,
+    hand: Hand,
 ) {
     player.sync_block_state(world, position);
     player.sync_block_state(world, position.offset(face.to_offset()));
+    resend_hand_slot(player, hand);
+}
+
+/// The client already took the item it predicted placing out of the used hand.
+fn resend_hand_slot(player: &Player, hand: Hand) {
+    let inventory = player.inventory();
+    let slot_index = if matches!(hand, Hand::Right) {
+        inventory.get_selected_slot() as usize
+    } else {
+        PlayerInventory::OFF_HAND_SLOT
+    };
+    player.try_send_slot_set_packet(&CSetPlayerInventory::new(
+        (slot_index as i32).into(),
+        &ItemStackSerializer::from(inventory.get_stack(slot_index)),
+    ));
 }
 
 fn matches_block_update(
@@ -840,8 +863,10 @@ mod interaction_tests {
     use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
     use crate::test_support::TestServer;
     use pumpkin_data::{
-        item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION,
-        packet::clientbound::play::BLOCK_UPDATE,
+        item::Item,
+        item_stack::ItemStack,
+        packet::CURRENT_MC_VERSION,
+        packet::clientbound::play::{BLOCK_UPDATE, SET_PLAYER_INVENTORY},
     };
     use pumpkin_inventory::Inventory;
     use pumpkin_protocol::{
@@ -861,7 +886,7 @@ mod interaction_tests {
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
                 event.cancelled = self.0.load(Ordering::Relaxed);
-                if !event.cancelled {
+                if !event.cancelled && matches!(event.hand, Hand::Right) {
                     event
                         .player
                         .inventory()
@@ -1378,7 +1403,7 @@ mod interaction_tests {
         clippy::too_many_lines,
         reason = "Check the cancelled click, inventory and both block corrections on the same stream"
     )]
-    async fn cancelled_placement_resends_clicked_and_neighbour_block()
+    async fn cancelled_placement_resends_blocks_and_hand_slot()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
@@ -1422,11 +1447,15 @@ mod interaction_tests {
         player
             .inventory()
             .set_stack(0, ItemStack::new(8, &Item::STONE));
+        player.inventory().set_stack(
+            PlayerInventory::OFF_HAND_SLOT,
+            ItemStack::new(5, &Item::STONE),
+        );
         player.teleport(Vector3::new(8.5, 65.0, 9.5), None, None, player.world());
 
         let client = player.client.java().ok_or("missing Java client")?;
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
-        let packet = SUseItemOn {
+        let mut packet = SUseItemOn {
             hand: VarInt(0),
             position: clicked,
             face: VarInt(BlockDirection::Up.to_index().into()),
@@ -1436,11 +1465,19 @@ mod interaction_tests {
             sequence: VarInt(1),
         };
 
-        for (marker, cancel, switches_world) in [
-            (1, &cancel_interact.0, false),
-            (2, &cancel_place.0, false),
-            (3, &switch_world.0, true),
+        for (marker, cancel, switches_world, hand, slot, expected) in [
+            (1, &cancel_interact.0, false, 0, 0, (&Item::STONE, 8)),
+            (
+                2,
+                &cancel_place.0,
+                false,
+                1,
+                PlayerInventory::OFF_HAND_SLOT,
+                (&Item::STONE, 5),
+            ),
+            (3, &switch_world.0, true, 0, 0, (&Item::DIRT, 3)),
         ] {
+            packet.hand = VarInt(hand);
             cancel.store(true, Ordering::Relaxed);
             // drop what the setup sent so only the answer to the click is read
             assert!(client.try_send_packet(&CKeepAlive::new(marker)));
@@ -1463,16 +1500,28 @@ mod interaction_tests {
                 );
             }
             assert!(client.try_send_packet(&CKeepAlive::new(marker + 10)));
-            let resent: Vec<BlockPos> = test_support::read_java_packets_through_marker(
+            let answer = test_support::read_java_packets_through_marker(
                 &mut decoder,
                 CURRENT_MC_VERSION,
                 marker + 10,
             )
-            .await?
-            .iter()
-            .filter(|p| p.id == BLOCK_UPDATE.0)
-            .map(|p| p.payload.as_ref().get_block_pos(&CURRENT_MC_VERSION))
-            .collect::<Result<_, _>>()?;
+            .await?;
+            let mut slot_update = answer
+                .iter()
+                .find(|p| p.id == SET_PLAYER_INVENTORY.0)
+                .ok_or("used hand slot not resent")?
+                .payload
+                .as_ref();
+            assert_eq!(slot_update.get_var_int()?.0, slot as i32);
+            let stack =
+                ItemStackSerializer::read_with_version(&mut slot_update, &CURRENT_MC_VERSION)?
+                    .to_stack();
+            assert_eq!((stack.item, stack.item_count), expected);
+            let resent: Vec<BlockPos> = answer
+                .iter()
+                .filter(|p| p.id == BLOCK_UPDATE.0)
+                .map(|p| p.payload.as_ref().get_block_pos(&CURRENT_MC_VERSION))
+                .collect::<Result<_, _>>()?;
             if switches_world {
                 assert!(
                     resent.is_empty(),
@@ -1491,7 +1540,6 @@ mod interaction_tests {
             }
             cancel.store(false, Ordering::Relaxed);
         }
-        // Both non-cancelled interactions used the listener's replacement stack.
         assert_eq!(player.inventory().get_stack(0).item.id, Item::DIRT.id);
         assert_eq!(cancel_place.1.load(Ordering::Relaxed), 2);
         assert_eq!(world.get_block(&neighbour), &Block::AIR);
