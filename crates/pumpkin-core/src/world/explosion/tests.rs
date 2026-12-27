@@ -9,13 +9,17 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{Block, fluid::Fluid, particle::Particle, sound::Sound, tag};
 use pumpkin_data::{
-    block_properties::CreakingHeartLikeProperties, dimension::Dimension, entity::EntityType,
+    BlockDirection,
+    block_properties::{BedPart, CreakingHeartLikeProperties, WhiteBedLikeProperties},
+    dimension::Dimension,
+    entity::EntityType,
 };
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
 use crate::{
-    entity::{Entity, EntityBase, mob::creaking::CreakingEntity},
+    block::BlockHitResult,
+    entity::{Entity, EntityBase, ai::test_support, mob::creaking::CreakingEntity},
     plugin::{
         BoxFuture, EventRwHandler,
         api::events::{
@@ -409,6 +413,109 @@ async fn only_a_destructive_explosion_releases_a_silverfish()
     );
 
     world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_an_explosion_with_fire_lights_the_floor() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let center = BlockPos::new(8, 65, 8);
+    world
+        .level
+        .loaded_chunks
+        .insert(center.chunk_position(), ChunkData::empty_sync(0, 0));
+    let columns = || (0..16).flat_map(|x| (0..16).map(move |z| (x, z)));
+    // Obsidian survives, so every position that can catch fire was air all along.
+    for (x, z) in columns() {
+        world.set_block_state(
+            &BlockPos::new(x, 64, z),
+            Block::OBSIDIAN.default_state.id,
+            BlockFlags::FORCE_STATE,
+        );
+    }
+    let fire_heights = || -> Vec<i32> {
+        columns()
+            .flat_map(|(x, z)| (56..76).map(move |y| BlockPos::new(x, y, z)))
+            .filter(|pos| world.get_block(pos) == &Block::FIRE)
+            .map(|pos| pos.0.y)
+            .collect()
+    };
+    let explosion = || Explosion::new(5.0, center.to_centered_f64(), BlockInteraction::Destroy);
+
+    explosion().explode(&world);
+    assert!(fire_heights().is_empty());
+
+    // More than 100 floor positions roll 1 in 3 each, so at least one always lights.
+    explosion().with_fire().explode(&world);
+    let heights = fire_heights();
+    assert!(!heights.is_empty());
+    assert!(heights.iter().all(|y| *y == 65), "{heights:?}");
+
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exploding_bed_tells_clients_that_both_halves_are_gone()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (server_folder, nether_folder) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let server = test_support::server(&server_folder).await?;
+    let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &overworld, "Clicker")?;
+    let nether = test_support::world_in_dimension(&nether_folder, Dimension::THE_NETHER);
+    let bed = &Block::RED_BED;
+    let mut props = WhiteBedLikeProperties::default(bed);
+    let foot = BlockPos::new(8, 65, 8);
+    let head = foot.offset(props.facing.to_offset());
+    nether
+        .level
+        .loaded_chunks
+        .insert(foot.chunk_position(), ChunkData::empty_sync(0, 0));
+
+    for clicked in [foot, head] {
+        // Nothing is below the bed, so no fire can replace a half and send its own update.
+        for (pos, part) in [(foot, BedPart::Foot), (head, BedPart::Head)] {
+            props.part = part;
+            nether.set_block_state(
+                &pos,
+                props.to_state_id(bed),
+                BlockFlags::FORCE_STATE
+                    | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK
+                    | BlockFlags::UPDATE_KNOWN_SHAPE,
+            );
+        }
+        nether.flush_block_updates();
+
+        nether.block_registry.on_use(
+            bed,
+            &player,
+            &clicked,
+            &BlockHitResult {
+                face: &BlockDirection::Up,
+                cursor_pos: &Vector3::new(0.5, 0.5, 0.5),
+            },
+            &server,
+            &nether,
+        );
+
+        let updates = nether
+            .unsent_block_changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for half in [foot, head] {
+            assert!(nether.get_block_state(&half).is_air());
+            assert_eq!(
+                updates.get(&half),
+                Some(&Block::AIR.default_state.id),
+                "clicked {clicked:?}, no update for {half:?}"
+            );
+        }
+        assert!(nether.entities.load().is_empty(), "the bed dropped");
+    }
+    nether.level.shutdown().await;
+    overworld.level.shutdown().await;
     Ok(())
 }
 

@@ -7,6 +7,7 @@ use pumpkin_data::{
 };
 use pumpkin_protocol::java::client::play::CAddEntityMotion;
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
+use pumpkin_util::random::RandomImpl;
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::world::BlockAccessor;
 use rand::seq::SliceRandom;
@@ -14,7 +15,12 @@ use rustc_hash::FxHashSet;
 
 use crate::{
     block::{
-        ExplodeArgs, ExplosionRemoval, blocks::infested::InfestedBlock, finish_loot, roll_loot,
+        ExplodeArgs, ExplosionRemoval,
+        blocks::{
+            fire::{FireBlockBase, fire::FireBlock},
+            infested::InfestedBlock,
+        },
+        finish_loot, roll_loot,
     },
     entity::{Entity, EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
     world::loot::LootContextParameters,
@@ -61,7 +67,8 @@ fn is_wind_charge(entity_type: &EntityType) -> bool {
 /// How a block slows a ray down.
 #[derive(Clone, Copy)]
 enum RayResistance {
-    /// Air without fluid: the ray only pays its step and never explodes it.
+    /// Air without fluid or resistance: the ray only pays its step and explodes it only when
+    /// there is fire.
     Empty,
     /// A block the calculator gives no resistance: free, but it can explode.
     Free,
@@ -84,6 +91,7 @@ pub struct Explosion<'a> {
     block_interaction: BlockInteraction,
     damage_calculator: Option<Arc<dyn ExplosionDamageCalculator>>,
     preserve_rails: bool,
+    fire: bool,
     source: Option<&'a dyn EntityBase>,
     /// The entity credited with the explosion when it isn't the source itself.
     indirect_source: Option<Arc<dyn EntityBase>>,
@@ -104,6 +112,7 @@ impl<'a> Explosion<'a> {
             block_interaction,
             damage_calculator: None,
             preserve_rails: false,
+            fire: false,
             source: None,
             indirect_source: None,
             source_is_indirect: false,
@@ -127,6 +136,13 @@ impl<'a> Explosion<'a> {
     #[must_use]
     pub const fn preserving_rails(mut self) -> Self {
         self.preserve_rails = true;
+        self
+    }
+
+    /// Leaves fire on a third of the exploded positions that end up as air above a solid block.
+    #[must_use]
+    pub const fn with_fire(mut self) -> Self {
+        self.fire = true;
         self
     }
 
@@ -349,7 +365,8 @@ impl<'a> Explosion<'a> {
                             self.explosion_cell(world, blocks, calc, block_pos)
                         });
 
-                        if !matches!(cell.resistance, RayResistance::Empty) {
+                        // Fire also starts in positions that were already air.
+                        if self.fire || !matches!(cell.resistance, RayResistance::Empty) {
                             if let RayResistance::Resists(resistance) = cell.resistance {
                                 h -= (resistance + 0.3) * 0.3;
                             }
@@ -389,7 +406,13 @@ impl<'a> Explosion<'a> {
         let (block, state) = BlockState::from_id_with_block(state_id);
         let (_fluid, fluid_state) = Fluid::fluid_state_of(state_id);
 
-        if state.is_air() && fluid_state.is_empty {
+        // The calculator can still give air a resistance, like a respawn anchor in water does.
+        if state.is_air()
+            && fluid_state.is_empty
+            && calc
+                .get_block_explosion_resistance(self, world, &block_pos, block, &fluid_state)
+                .is_none()
+        {
             return RayCell {
                 pos: block_pos,
                 block,
@@ -718,6 +741,25 @@ impl<'a> Explosion<'a> {
         }
     }
 
+    fn create_fire(world: &Arc<World>, blocks: &[BlockPos]) {
+        for pos in blocks {
+            let lights = world
+                .random
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .next_bounded_i32(3)
+                == 0;
+            if lights
+                && world.get_block_state(pos).is_air()
+                && world.get_block_state(&pos.down()).is_solid_render()
+            {
+                let block = FireBlockBase::get_fire_type(world, pos);
+                let fire = FireBlock.get_state_for_position(world, &block, pos);
+                world.set_block_state(pos, fire, BlockFlags::NOTIFY_ALL);
+            }
+        }
+    }
+
     /// Runs the explosion, returning `None` if cancelled by a plugin explosion event.
     pub(crate) fn explode_inner(&self, world: &Arc<World>) -> Option<u32> {
         // Vanilla collects the positions before `hurtEntities`: a crystal set off by the damage
@@ -824,10 +866,12 @@ impl<'a> Explosion<'a> {
                 for (pos, stack) in drops {
                     world.drop_stack(&pos, stack);
                 }
-                // TODO: fire
                 blocks.len() as u32
             }
         };
+        if self.fire {
+            Self::create_fire(world, &blocks);
+        }
         Some(count)
     }
 }

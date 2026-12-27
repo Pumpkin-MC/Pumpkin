@@ -223,15 +223,17 @@ impl BedBlock {
 
         // BedRule.destroyOnUse: BedBlock explodes
         if world.dimension.bed_rule.destroy_on_use {
-            world.break_block(&bed_head_pos, None, BlockFlags::SKIP_DROPS);
-            world.break_block(&bed_foot_pos, None, BlockFlags::SKIP_DROPS);
+            let flags = BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_DROPS;
+            world.break_block(&bed_head_pos, None, flags);
+            world.break_block(&bed_foot_pos, None, flags);
 
             let explosion = Explosion::new(
                 5.0,
                 bed_head_pos.to_centered_f64(),
                 world.get_block_interaction(ExplosionInteraction::Block),
             )
-            .with_damage_type(DamageType::BAD_RESPAWN_POINT);
+            .with_damage_type(DamageType::BAD_RESPAWN_POINT)
+            .with_fire();
             world.run_explosion(&explosion);
 
             return BlockActionResult::SuccessServer;
