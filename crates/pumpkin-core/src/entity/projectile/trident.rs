@@ -176,19 +176,9 @@ impl TridentEntity {
         divergence: f32,
     ) {
         self.set_velocity_from_rotation(pitch, yaw, roll, speed, divergence);
-        let shooter_mov = shooter.known_movement();
-        let added = Vector3::new(
-            shooter_mov.x,
-            if shooter.on_ground.load(Ordering::Relaxed) {
-                0.0
-            } else {
-                shooter_mov.y
-            },
-            shooter_mov.z,
-        );
         self.entity
             .velocity
-            .store(self.entity.velocity.load().add(&added));
+            .store(self.entity.velocity.load() + super::shooter_movement(shooter));
     }
 
     pub fn set_velocity_from_rotation(

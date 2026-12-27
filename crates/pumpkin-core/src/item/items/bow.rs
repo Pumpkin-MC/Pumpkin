@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::entity::projectile::arrow::ArrowEntity;
+use crate::entity::projectile::shooter_movement;
 use crate::item::items::projectile_weapon::ProjectileWeaponItem;
 use crate::item::{ItemBehaviour, ItemMetadata};
 use pumpkin_data::item::Item;
@@ -206,6 +207,7 @@ impl BowItem {
             is_crit,
             is_creative,
             Self::shot_rotation,
+            shooter_movement(player.get_entity()),
         );
 
         let sound_pitch = 1.0 / (rand::random::<f32>() * 0.4 + 1.2) + power * 0.5;

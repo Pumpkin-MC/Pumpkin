@@ -712,6 +712,8 @@ impl CrossbowItem {
                     true,
                     is_creative,
                     Self::shot_rotation,
+                    // Vanilla `CrossbowItem.shootProjectile` leaves the shooter's movement out.
+                    Vector3::default(),
                 );
 
                 player.trigger_advancement(

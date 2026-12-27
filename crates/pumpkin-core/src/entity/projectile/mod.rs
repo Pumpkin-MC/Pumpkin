@@ -64,6 +64,15 @@ pub fn apply_on_projectile_spawned(
     }
 }
 
+/// The movement vanilla `Projectile.shootFromRotation` adds to a projectile.
+pub(crate) fn shooter_movement(shooter: &Entity) -> Vector3<f64> {
+    let mut movement = shooter.known_movement();
+    if shooter.on_ground.load(Ordering::Relaxed) {
+        movement.y = 0.0;
+    }
+    movement
+}
+
 pub struct ThrownItemEntity {
     pub entity: Entity,
     pub owner: owner::ProjectileOwner,
@@ -87,6 +96,22 @@ impl ThrownItemEntity {
             owner: owner::ProjectileOwner::new(Some(owner)),
             gravity,
         }
+    }
+
+    /// Vanilla `Projectile.shootFromRotation`: aims along `(pitch, yaw)` and adds shooter movement.
+    pub fn shoot_from_rotation(
+        &self,
+        shooter: &Entity,
+        pitch: f32,
+        yaw: f32,
+        roll: f32,
+        speed: f32,
+        divergence: f32,
+    ) {
+        self.set_velocity_from(pitch, yaw, roll, speed, divergence);
+        self.entity
+            .velocity
+            .store(self.entity.velocity.load() + shooter_movement(shooter));
     }
 
     pub fn set_velocity_from(&self, pitch: f32, yaw: f32, roll: f32, speed: f32, divergence: f32) {
