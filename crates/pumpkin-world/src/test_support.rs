@@ -26,7 +26,7 @@ const GENERATION_GRACE: Duration = Duration::from_secs(10);
 ///
 /// Except for plugin tests, fixtures use a current-thread runtime and cannot use
 /// `block_in_place`, including via `fire_blocking` with registered handlers.
-/// Drop waits for shutdown, so tracked level tasks must not wait on the test itself.
+/// Drop waits for shutdown, so tracked server and level tasks must not wait on the test itself.
 #[must_use]
 pub struct Fixture<T> {
     handle: Option<Arc<T>>,
@@ -122,7 +122,7 @@ impl<T: Send + Sync + 'static> Fixture<T> {
         mut runtime: Builder,
         directory: Arc<TempDir>,
         create: impl AsyncFnOnce(&TempDir) -> Result<Arc<T>, WorldInfoError> + Send + 'static,
-        close: impl FnOnce(&Arc<T>, &Cleanup<'_>) -> Vec<Arc<Level>> + Send + 'static,
+        close: impl AsyncFnOnce(&Arc<T>, &Cleanup<'_>) -> Vec<Arc<Level>> + Send + 'static,
     ) -> Result<Self, WorldInfoError> {
         let (publish, handle) = mpsc::sync_channel(1);
         let (events, notices) = mpsc::channel();
@@ -147,7 +147,7 @@ impl<T: Send + Sync + 'static> Fixture<T> {
                             };
                             let _ = ready.send(Ok(resource.clone()));
                             let _ = stopped.await;
-                            let levels = close(&resource, &Cleanup(&events));
+                            let levels = close(&resource, &Cleanup(&events)).await;
                             let mut shutdown = close_levels(levels, &events).await;
                             let expired =
                                 tokio::time::timeout(GENERATION_GRACE, shutdown.drain(&events))
@@ -269,7 +269,7 @@ impl TestLevel {
                     dimension,
                 )?)
             },
-            |level, _| vec![level.clone()],
+            async |level, _| vec![level.clone()],
         )
         .expect("test level")
     }

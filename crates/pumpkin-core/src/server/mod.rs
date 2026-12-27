@@ -1563,6 +1563,13 @@ impl Server {
         self.stop_token.cancel();
     }
 
+    pub(crate) async fn await_tasks(&self) {
+        self.tasks.close();
+        debug!("Awaiting tasks for server");
+        self.tasks.wait().await;
+        debug!("Done awaiting tasks for server");
+    }
+
     pub async fn shutdown(&self) {
         self.stop();
         self.management_hub.broadcast_server_stopping();
@@ -1570,10 +1577,7 @@ impl Server {
         server_test_manager::stop_game_tests(self);
         self.game_test_driver.shutdown().await;
 
-        self.tasks.close();
-        debug!("Awaiting tasks for server");
-        self.tasks.wait().await;
-        debug!("Done awaiting tasks for server");
+        self.await_tasks().await;
 
         info!("Starting worlds");
         for world in self.worlds.load().iter() {
@@ -2639,6 +2643,8 @@ mod tests {
             ..Default::default()
         };
         let mut advanced = AdvancedConfiguration::default();
+        // Region unloading should not wait for Bedrock authentication keys.
+        advanced.networking.bedrock.authentication.enabled = false;
         advanced.world.chunk = ChunkConfig::Anvil(AnvilChunkConfig::default());
         let server = TestServer::configured(
             folder,

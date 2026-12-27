@@ -244,9 +244,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn protector_replays_an_unloaded_home_hit_during_its_next_eligible_tick()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let world = TestWorld::new();
+    async fn protector_replays_an_unloaded_home_hit_during_its_next_eligible_tick() {
+        TestWorld::run_on_level(check_pending_home_hit).await;
+    }
+
+    async fn check_pending_home_hit(world: Arc<World>) {
         let creaking = CreakingEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -325,13 +327,14 @@ mod tests {
                 .unwrap_or_else(PoisonError::into_inner)
                 .is_none()
         );
-        Ok(())
     }
 
     #[tokio::test]
-    async fn legacy_home_preserves_its_format_until_the_heart_can_adopt()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let world = TestWorld::new();
+    async fn legacy_home_preserves_its_format_until_the_heart_can_adopt() {
+        TestWorld::run_on_level(check_legacy_home).await;
+    }
+
+    async fn check_legacy_home(world: Arc<World>) {
         let creaking = CreakingEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -415,6 +418,5 @@ mod tests {
             migrated.get("home_pos").and_then(block_pos_from_tag),
             Some(home),
         );
-        Ok(())
     }
 }

@@ -130,6 +130,9 @@ mod scoreboard_tests {
     async fn scoreboard_callback_kick_waits_for_its_disconnect_to_be_written()
     -> Result<(), Box<dyn std::error::Error>> {
         let server = TestServer::start(async |folder| {
+            let mut advanced = AdvancedConfiguration::default();
+            // The test client skips login, so there is no need to fetch authentication keys.
+            advanced.networking.bedrock.authentication.enabled = false;
             Server::new(
                 BasicConfiguration {
                     default_level_name: folder.path().to_string_lossy().into_owned(),
@@ -137,7 +140,7 @@ mod scoreboard_tests {
                     allow_end: false,
                     ..Default::default()
                 },
-                AdvancedConfiguration::default(),
+                advanced,
                 TelemetryConfig::default(),
                 VanillaData::default(),
                 Vec::new(),

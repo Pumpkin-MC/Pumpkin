@@ -178,6 +178,7 @@ async fn interrupted_join_transfer_releases_both_worlds_during_a_save()
     };
     tokio::time::timeout(Duration::from_secs(7), async {
         client.progress_with_spawn(&player, &server, spawn).await;
+        client.await_tasks().await;
         player.remove().await;
     })
     .await?;

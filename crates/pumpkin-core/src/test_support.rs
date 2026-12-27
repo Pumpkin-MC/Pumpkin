@@ -40,12 +40,24 @@ impl TestWorld {
         Self::in_dimension(Dimension::OVERWORLD)
     }
 
+    // Keep synchronous ticket and chunk changes on the same thread as chunk I/O.
+    pub async fn run_on_level<F>(test: impl FnOnce(Arc<World>) -> F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let world = Self::new();
+        let task = world.level.spawn_task(test(world.clone())).unwrap();
+        if let Err(error) = task.await {
+            std::panic::resume_unwind(error.into_panic());
+        }
+    }
+
     pub fn in_dimension(dimension: Dimension) -> Self {
         Fixture::open(
             Builder::new_current_thread(),
             tempfile::tempdir().expect("test world directory").into(),
             async move |directory| Ok(test_support::world_in_dimension(directory, dimension)),
-            |world, _| vec![world.level.clone()],
+            async |world, _| vec![world.level.clone()],
         )
         .map(Self)
         .expect("test world")
@@ -99,7 +111,7 @@ impl TestServer {
         .map(Self)
     }
 
-    fn close(server: &Arc<Server>, cleanup: &Cleanup<'_>) -> Vec<Arc<Level>> {
+    async fn close(server: &Arc<Server>, cleanup: &Cleanup<'_>) -> Vec<Arc<Level>> {
         let levels = server
             .worlds
             .load()
@@ -108,8 +120,27 @@ impl TestServer {
             .collect();
         cleanup.run(|| server.plugin_manager.release_test_plugins());
         cleanup.run(|| server.stop());
+        // A failed plugin test can leave a hook waiting for a notification forever.
+        let drained =
+            tokio::time::timeout(std::time::Duration::from_secs(5), server.await_tasks()).await;
+        cleanup.run(|| drained.expect("server tasks did not stop before level shutdown"));
         levels
     }
+}
+
+#[tokio::test]
+async fn server_drains_tasks_before_closing_levels() {
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let stopped = server.stop_token.clone();
+    let task = server.spawn_task(async move {
+        stopped.cancelled().await;
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        assert!(!world.level.cancel_token.is_cancelled());
+        assert!(world.level.level_folder.root_folder.exists());
+    });
+    drop(server);
+    task.await.unwrap();
 }
 
 #[tokio::test]
