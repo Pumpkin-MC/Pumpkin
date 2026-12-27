@@ -357,6 +357,14 @@ fn check_block(
     let state = accessor.get_block_state(block_pos);
 
     let block_hit = match context.block {
+        ClipBlock::Collider if state.id.to_block() == &Block::MOVING_PISTON => clip_block_shapes(
+            accessor
+                .moving_piston_collision_shapes(block_pos)
+                .into_iter(),
+            block_pos,
+            from,
+            to,
+        ),
         ClipBlock::Collider => clip_block_shapes(
             state.get_block_collision_shapes_at(block_pos),
             block_pos,
@@ -537,6 +545,13 @@ mod tests {
     }
 
     impl BlockAccessor for TestWorld {
+        fn moving_piston_collision_shapes(&self, _: &BlockPos) -> Vec<BoundingBox> {
+            vec![BoundingBox {
+                min: Vector3::new(-0.5, 0.0, 0.0),
+                max: Vector3::new(0.5, 1.0, 1.0),
+            }]
+        }
+
         fn get_block(&self, position: &BlockPos) -> &'static Block {
             let state_id = self.get_block_state_id(position);
             Block::from_state_id(state_id)
@@ -560,6 +575,22 @@ mod tests {
             let state_id = self.get_block_state_id(position);
             BlockState::from_id_with_block(state_id)
         }
+    }
+
+    #[test]
+    fn collider_uses_moving_piston_offset() {
+        let mut world = TestWorld::new();
+        world.set_block(BlockPos::new(3, 0, 0), &Block::MOVING_PISTON);
+        let ray = |x| {
+            world.clip(&ClipContext::new(
+                Vector3::new(x, 0.5, -1.0),
+                Vector3::new(x, 0.5, 2.0),
+                ClipBlock::Collider,
+                ClipFluid::None,
+            ))
+        };
+        assert!(ray(3.25).is_hit());
+        assert!(ray(3.75).is_miss());
     }
 
     #[test]

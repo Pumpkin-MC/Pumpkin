@@ -24,7 +24,6 @@ impl Ignite {
     pub fn apply_to_entity(&self, level: i32, entity: &Entity) {
         let seconds = self.duration.calculate(level);
         entity.set_on_fire_for(seconds);
-        entity.set_on_fire(true);
     }
 }
 

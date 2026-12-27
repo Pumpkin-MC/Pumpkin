@@ -42,7 +42,7 @@ impl NoteBlock {
             if event.cancelled {
                 return;
             }
-            world.add_synced_block_event(*pos, 0, 0);
+            world.add_synced_block_event(*pos, &Block::NOTE_BLOCK, 0, 0);
             world.emit_game_event_with_context(
                 pumpkin_data::game_event::GameEvent::NoteBlockPlay.name(),
                 pos.to_centered_f64(),
@@ -166,13 +166,7 @@ impl BlockBehaviour for NoteBlock {
                 .and_then(|be| {
                     be.as_any()
                         .downcast_ref::<crate::block::entities::skull::SkullBlockEntity>()
-                        .and_then(|skull| {
-                            skull
-                                .note_block_sound
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .clone()
-                        })
+                        .and_then(crate::block::entities::skull::SkullBlockEntity::note_block_sound)
                 });
             let Some(sound_name) = custom_sound else {
                 return false;

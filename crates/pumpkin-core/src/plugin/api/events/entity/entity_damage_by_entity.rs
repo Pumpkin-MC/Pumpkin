@@ -8,6 +8,7 @@ use crate::world::World;
 /// An event that occurs when an entity takes damage from another entity.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct EntityDamageByEntityEvent {
     pub world: Arc<World>,
 
@@ -21,6 +22,7 @@ pub struct EntityDamageByEntityEvent {
     pub shooter_uuid: Option<Uuid>,
 
     /// The amount of damage dealt.
+    #[event(writable)]
     pub damage: f32,
 
     /// The damage cause.

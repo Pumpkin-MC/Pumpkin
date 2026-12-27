@@ -8,7 +8,7 @@ use pumpkin_protocol::java::client::play::{CDisguisedChatMessage, CPlayerChatMes
 use pumpkin_util::text::TextComponent;
 use uuid::Uuid;
 
-use crate::entity::player::Player;
+use crate::{entity::player::Player, net::ClientPlatform};
 
 /// Mask specifying how a message should be filtered for a receiving client.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -352,55 +352,52 @@ impl OutgoingChatMessage {
                 player.try_enqueue_packet_editioned(&je_packet, &be_packet);
             }
             Self::Player { message } => {
-                let filtered_message = message.filter_by_bool(filtered);
-                if !filtered_message.is_fully_filtered() {
-                    let messages_sent = VarInt(filtered_message.link.index);
-                    let messages_received: i32 = player
-                        .chat_session
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .messages_received;
+                let message = message.filter_by_bool(filtered);
+                if message.is_fully_filtered() {
+                    return;
+                }
 
-                    let sender_last_seen = {
-                        let cache = player
-                            .signature_cache
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        cache.last_seen.indexed_for(player)
-                    };
+                match player.client.as_ref() {
+                    ClientPlatform::Java(client) => {
+                        let tracked_count = {
+                            // Java enqueues packet hooks for the writer, so none run under these locks.
+                            let mut session = player
+                                .chat_session
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let mut cache = player
+                                .signature_cache
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let packet = CPlayerChatMessage::new(
+                                VarInt(session.messages_received),
+                                message.sender(),
+                                VarInt(message.link.index),
+                                message.signature.clone(),
+                                message.signed_content().into(),
+                                message.timestamp(),
+                                message.salt(),
+                                cache.pack_signatures(&message.signed_body.last_seen),
+                                message.unsigned_content.clone(),
+                                message.filter_mask.to_filter_type(),
+                                chat_type,
+                                sender_name.clone(),
+                                target_name.cloned(),
+                            );
+                            if !client.try_send_packet(&packet) {
+                                return;
+                            }
 
-                    let je_packet = CPlayerChatMessage::new(
-                        VarInt(messages_received),
-                        filtered_message.sender(),
-                        messages_sent,
-                        filtered_message.signature.clone(),
-                        filtered_message.signed_content().into(),
-                        filtered_message.timestamp(),
-                        filtered_message.salt(),
-                        sender_last_seen,
-                        filtered_message.unsigned_content.clone(),
-                        filtered_message.filter_mask.to_filter_type(),
-                        chat_type,
-                        sender_name.clone(),
-                        target_name.cloned(),
-                    );
-                    let be_packet = SText::new(
-                        filtered_message.decorated_content().get_text(),
-                        sender_name.clone().get_text(),
-                    );
-
-                    player.try_enqueue_packet_editioned(&je_packet, &be_packet);
-
-                    if let Some(signature) = &filtered_message.signature {
-                        let mut cache = player
-                            .signature_cache
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        cache.add_seen_signature(signature);
-                        cache.last_seen_validator.add_pending(signature);
-                        let tracked_count = cache.last_seen_validator.tracked_messages_count();
-                        drop(cache);
-
+                            session.messages_received += 1;
+                            if let Some(signature) = &message.signature {
+                                cache.add_seen_signature(signature);
+                                cache.last_seen_validator.add_pending(signature);
+                            }
+                            if player.gameprofile.id != message.sender() {
+                                cache.cache_signatures(&message.signed_body.last_seen);
+                            }
+                            cache.last_seen_validator.tracked_messages_count()
+                        };
                         if tracked_count > 4096 {
                             player.kick(
                                 crate::net::DisconnectReason::Kicked,
@@ -412,19 +409,13 @@ impl OutgoingChatMessage {
                             );
                         }
                     }
-
-                    if player.gameprofile.id != filtered_message.sender() {
-                        player
-                            .signature_cache
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .cache_signatures(&filtered_message.signed_body.last_seen);
+                    ClientPlatform::Bedrock(client) => {
+                        client.try_enqueue_client_packet(&SText::new(
+                            message.decorated_content().get_text(),
+                            sender_name.clone().get_text(),
+                        ));
                     }
-                    player
-                        .chat_session
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .messages_received += 1;
+                    ClientPlatform::SimulatedPlayer(_) => {}
                 }
             }
         }

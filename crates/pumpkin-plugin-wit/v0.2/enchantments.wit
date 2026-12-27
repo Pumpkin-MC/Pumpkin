@@ -86,18 +86,15 @@ interface enchantments {
     exclusive-set: list<string>,
   }
 
-  /// Global manager for registering and querying custom enchantments.
-  resource enchantment-manager {
-    /// Registers a new custom enchantment with the server.
-    register-enchantment: async func(enchantment: custom-enchantment) -> result<_, string>;
-
-    /// Gets an enchantment definition by its ID.
-    get-enchantment: async func(id: string) -> option<custom-enchantment>;
-
-    /// Checks if an enchantment ID is registered.
-    has-enchantment: async func(id: string) -> bool;
-
-    /// Returns all registered custom enchantment IDs.
-    get-all-enchantment-ids: async func() -> list<string>;
-  }
+    // Generated declarations
+    resource enchantment-manager {
+        /// Registers a new custom enchantment with the server.
+        register-enchantment: async func(enchantment: custom-enchantment) -> result<_, string>;
+        /// Gets an enchantment definition by its ID.
+        get-enchantment: async func(id: string) -> option<custom-enchantment>;
+        /// Checks if an enchantment ID is registered.
+        has-enchantment: async func(id: string) -> bool;
+        /// Returns all registered custom enchantment IDs.
+        get-all-enchantment-ids: async func() -> list<string>;
+    }
 }

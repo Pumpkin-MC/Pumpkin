@@ -17,7 +17,7 @@ use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
-use crate::world::scoreboard::Scoreboard;
+use crate::world::scoreboard::{Scoreboard, TrackedCriteria};
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
     world::map::MapManager,
@@ -36,8 +36,8 @@ use pumpkin_world::world_info::data_files::read_world_gen_settings;
 use tracing::{debug, error, info, warn};
 
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
-use pumpkin_protocol::java::client::play::{CChangeDifficulty, CTabList};
-use pumpkin_protocol::{ClientPacket, java::client::config::CPluginMessage};
+use pumpkin_protocol::java::client::play::{CChangeDifficulty, CPlayerInfoUpdate, CTabList};
+use pumpkin_protocol::{BClientPacket, ClientPacket, java::client::config::CPluginMessage};
 use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector3::Vector3;
@@ -52,6 +52,7 @@ use pumpkin_world::world_info::{
 use rand::seq::IndexedRandom;
 use rayon::prelude::*;
 use rsa::PublicKey as RsaPublicKey;
+use rustc_hash::FxHashSet;
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
@@ -84,6 +85,25 @@ pub use recipe::RecipeManager;
 pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTestRunRequest};
 
 use crate::data::advancement_data::AdvancementManager;
+
+/// Spawn options for a simulated player.
+#[derive(Clone, Copy, Debug)]
+pub struct SimulatedPlayerOptions {
+    /// Persistent players use a stable UUID based on their name and restore saved data, subject
+    /// to the server's save settings. The supplied world and position are used on each spawn.
+    pub persistent: bool,
+    /// Whether the player counts toward the `players_sleeping_percentage` game rule.
+    pub counts_toward_sleep: bool,
+}
+
+impl Default for SimulatedPlayerOptions {
+    fn default() -> Self {
+        Self {
+            persistent: false,
+            counts_toward_sleep: true,
+        }
+    }
+}
 
 /// Represents a Minecraft server instance.
 #[repr(C)]
@@ -138,6 +158,7 @@ pub struct Server {
     pub bossbars: std::sync::Mutex<CustomBossbars>,
     /// The scoreboard of the whole server. Every world holds this one.
     pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
+    pub(crate) tracked_criteria: Arc<TrackedCriteria>,
     /// Scoreboard recipients, whichever world holds them. A player that changes worlds is in
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
     /// vanilla sends them to every player of its `PlayerList`.
@@ -181,9 +202,15 @@ pub struct Server {
     tasks: TaskTracker,
     pub runtime: tokio::runtime::Handle,
     /// Dedicated Rayon thread pool for synchronous world and entity simulation (ticks).
+    #[cfg(not(test))]
     pub simulation_pool: Arc<rayon::ThreadPool>,
+    #[cfg(test)]
+    pub simulation_pool: std::sync::LazyLock<Arc<rayon::ThreadPool>>,
     /// Dedicated Rayon thread pool for background CPU computation (RSA, Bedrock crypto, compression).
+    #[cfg(not(test))]
     pub compute_pool: Arc<rayon::ThreadPool>,
+    #[cfg(test)]
+    pub compute_pool: std::sync::LazyLock<Arc<rayon::ThreadPool>>,
     pub management_hub: Arc<crate::net::management::hub::ManagementHub>,
     /// Cancelled when this server should stop. A child of [`crate::STOP_INTERRUPT`], so a
     /// process-wide stop reaches it, while an integrated server can stop without ending the
@@ -197,6 +224,18 @@ pub struct Server {
     // world stuff which maybe should be put into a struct
     pub level_info: Arc<ArcSwap<LevelData>>,
     world_info_writer: Arc<dyn WorldInfoWriter>,
+}
+
+fn worker_pool(
+    name: &'static str,
+    threads: usize,
+) -> Result<Arc<rayon::ThreadPool>, WorldInfoError> {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(move |i| format!("{name}-{i}"))
+        .build()
+        .map(Arc::new)
+        .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))
 }
 
 impl Server {
@@ -248,8 +287,7 @@ impl Server {
                 let mut default_data =
                     LevelData::from_world_generator(basic_config.seed, &overworld_gen);
                 if basic_config.hardcore {
-                    default_data.difficulty = Difficulty::Hard;
-                    default_data.difficulty_locked = true;
+                    default_data.enable_hardcore();
                 }
                 default_data.data_packs = DataPacks {
                     enabled: basic_config.initial_enabled_packs.clone(),
@@ -281,8 +319,7 @@ impl Server {
 
         let mut level_info = level_info;
         if basic_config.hardcore {
-            level_info.difficulty = Difficulty::Hard;
-            level_info.difficulty_locked = true;
+            level_info.enable_hardcore();
             if let Err(err) = AnvilLevelInfo.write_world_info(&level_info, &world_path) {
                 error!("Failed to persist hardcore difficulty fix: {err}");
             }
@@ -341,22 +378,34 @@ impl Server {
             management_settings,
         ));
 
-        let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        let simulation_pool = Arc::new(
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(cpus)
-                .thread_name(|i| format!("Simulation-{i}"))
-                .build()
-                .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
-        );
-        let compute_threads = (cpus / 2).clamp(2, 8);
-        let compute_pool = Arc::new(
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(compute_threads)
-                .thread_name(|i| format!("Compute-{i}"))
-                .build()
-                .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
-        );
+        #[cfg(not(test))]
+        let (simulation_pool, compute_pool) = {
+            let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+            (
+                worker_pool("Simulation", cpus)?,
+                worker_pool("Compute", (cpus / 2).clamp(2, 8))?,
+            )
+        };
+        #[cfg(test)]
+        let (simulation_pool, compute_pool) = {
+            use crate::test_support::worker_count;
+            use std::sync::LazyLock;
+
+            // Create workers only on demand. Simulation carries thread-local tick state,
+            // while independent compute jobs can share workers across test servers.
+            static COMPUTE: LazyLock<Arc<rayon::ThreadPool>> = LazyLock::new(|| {
+                worker_pool("Compute", worker_count()).expect("test compute pool")
+            });
+            let simulation: LazyLock<_> = LazyLock::new(|| {
+                worker_pool("Simulation", worker_count()).expect("test simulation pool")
+            });
+            let compute: LazyLock<_> = LazyLock::new(|| Arc::clone(&COMPUTE));
+            (simulation, compute)
+        };
+
+        let mut scoreboard =
+            Scoreboard::load_or_set_aside(&world_path).track_displayed_objectives();
+        let tracked_criteria = scoreboard.track_criteria();
 
         let server = Self {
             basic_config,
@@ -384,7 +433,8 @@ impl Server {
             listing,
             branding: CachedBranding::new(),
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
-            scoreboard: Arc::default(),
+            scoreboard: Arc::new(std::sync::Mutex::new(scoreboard)),
+            tracked_criteria,
             players: ArcSwap::default(),
             map_manager: Arc::new(MapManager::new(
                 world_path.clone(),
@@ -423,10 +473,13 @@ impl Server {
         let server = Arc::new(server);
 
         // Fetch / generate keys in background tasks to avoid blocking startup
-        let server_clone = server.clone();
-        server.spawn_task(async move {
-            let key_store = Arc::new(KeyStore::new());
-            let _ = server_clone.key_store.set(key_store);
+        // Unit tests that need a key store initialize it through the login path.
+        #[cfg(not(test))]
+        server.spawn_task({
+            let server = Arc::clone(&server);
+            async move {
+                server.get_or_init_key_store().await;
+            }
         });
 
         if server.basic_config.allow_chat_reports {
@@ -528,17 +581,14 @@ impl Server {
                 }
                 other => WorldInfoError::DeserializationError(other.to_string()),
             })?;
-            let world = Arc::new(World::load(
-                level.clone(),
+            let world = World::load(
+                level,
                 server.level_info.clone(),
                 dim,
                 block_registry.clone(),
                 Arc::downgrade(&server),
-            ));
-            let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
-            level.world_portal.store(Arc::new(Some(portal)));
-            world.attach_level_hooks();
-            worlds_vec.push(world);
+            );
+            worlds_vec.push(Self::prepare_world(world));
         }
 
         // TODO: Refactor startup to share the resolved Overworld generator with these callbacks
@@ -659,6 +709,9 @@ impl Server {
             } else {
                 let primary = self.level_info.load();
                 let mut info = LevelData::default(Seed(primary.world_gen_settings.seed as u64));
+                if self.basic_config.hardcore {
+                    info.enable_hardcore();
+                }
                 if let Some(custom_seed) = seed {
                     if std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_some()) {
                         warn!(
@@ -766,6 +819,9 @@ impl Server {
                 info
             } else {
                 let mut info = LevelData::default(Seed(seed as u64));
+                if self.basic_config.hardcore {
+                    info.enable_hardcore();
+                }
                 if initialize {
                     let spawn = world_gen.find_spawn_position();
                     info.spawn_dimension = dimension.minecraft_name.to_string();
@@ -812,6 +868,9 @@ impl Server {
                     return Ok(None);
                 };
                 let mut info = LevelData::default(Seed(settings.seed as u64));
+                if self.basic_config.hardcore {
+                    info.enable_hardcore();
+                }
                 info.world_gen_settings = settings;
                 info
             }
@@ -834,6 +893,20 @@ impl Server {
             .cloned()
     }
 
+    fn prepare_world(world: World) -> Arc<World> {
+        // A ring search can outlive a short-lived test world. Tests start it on first lookup.
+        #[cfg(not(test))]
+        if let Some(cache) = world.level.world_gen().global_structure_cache() {
+            cache.ensure_strongholds_generated();
+        }
+
+        let world = Arc::new(world);
+        let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
+        world.level.world_portal.store(Arc::new(Some(portal)));
+        world.attach_level_hooks();
+        world
+    }
+
     /// Publishes a world under the creation lock. Fire `WorldInitEvent` after releasing it.
     fn publish_world(
         self: &Arc<Self>,
@@ -851,11 +924,14 @@ impl Server {
             .find(|other| Arc::ptr_eq(&other.level_info, &world.level_info))
         {
             world.metadata_save = sibling.metadata_save.clone();
+            // A dimension loaded later shares the running clock, not the startup snapshot.
+            world
+                .level_time
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .world_age = sibling.get_world_age();
         }
-        let world = Arc::new(world);
-        let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
-        world.level.world_portal.store(Arc::new(Some(portal)));
-        world.attach_level_hooks();
+        let world = Self::prepare_world(world);
         self.worlds.rcu(|worlds| {
             let mut new_worlds = (**worlds).clone();
             new_worlds.push(world.clone());
@@ -951,10 +1027,9 @@ impl Server {
             .metadata_save
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        AnvilLevelInfo::write_spawn(
-            &world.level_info.load(),
-            &world.level.level_folder.root_folder,
-        )
+        let mut info = (**world.level_info.load()).clone();
+        info.time = world.get_world_age();
+        AnvilLevelInfo::write_spawn(&info, &world.level.level_folder.root_folder)
     }
 
     fn save_all_world_info(&self) -> Result<(), WorldInfoError> {
@@ -979,7 +1054,12 @@ impl Server {
             world.dimension == Dimension::OVERWORLD
                 && Arc::ptr_eq(&world.level_info, &self.level_info)
         }) {
-            level_data.day_time = world.get_time_of_day();
+            let time = world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            level_data.day_time = time.time_of_day;
+            level_data.time = time.world_age;
         }
         self.world_info_writer
             .write_world_info(&level_data, &self.basic_config.get_world_path())
@@ -1070,6 +1150,19 @@ impl Server {
             if let Err(err) = world.save().await {
                 error!("{err}");
                 result = result.and(Err(err));
+            }
+        }
+
+        let overworld = self.get_world_from_dimension(&Dimension::OVERWORLD);
+        match tokio::task::spawn_blocking(move || overworld.save_scoreboard()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                error!("Failed to save scoreboard: {err}");
+                result = result.and(Err(format!("Failed to save scoreboard: {err}")));
+            }
+            Err(err) => {
+                error!("Failed to join scoreboard save task: {err}");
+                result = result.and(Err(format!("Failed to join scoreboard save task: {err}")));
             }
         }
 
@@ -1258,9 +1351,6 @@ impl Server {
     }
 
     /// Admits a simulated player with optional persistence.
-    ///
-    /// Persistent players use a stable UUID based on their name and restore saved data, subject
-    /// to the server's save settings. The supplied world and position are used on each spawn.
     pub async fn spawn_simulated_player_with_persistence(
         self: &Arc<Self>,
         world: &Arc<World>,
@@ -1269,6 +1359,27 @@ impl Server {
         gamemode: GameMode,
         persistent: bool,
     ) -> Result<Arc<SimulatedPlayer>, String> {
+        let options = SimulatedPlayerOptions {
+            persistent,
+            ..SimulatedPlayerOptions::default()
+        };
+        self.spawn_simulated_player_with_options(world, name, position, gamemode, options)
+            .await
+    }
+
+    /// Admits a simulated player with the given spawn options.
+    pub async fn spawn_simulated_player_with_options(
+        self: &Arc<Self>,
+        world: &Arc<World>,
+        name: &str,
+        position: Vector3<f64>,
+        gamemode: GameMode,
+        options: SimulatedPlayerOptions,
+    ) -> Result<Arc<SimulatedPlayer>, String> {
+        let SimulatedPlayerOptions {
+            persistent,
+            counts_toward_sleep,
+        } = options;
         if name.is_empty() || name.len() > 16 || name.chars().any(char::is_control) {
             return Err("Invalid simulated player name".to_string());
         }
@@ -1334,6 +1445,9 @@ impl Server {
         }
         let player = Arc::new(player);
         player.tab_list_listed.store(false, Ordering::Relaxed);
+        player
+            .sleeping_ignored
+            .store(!counts_toward_sleep, Ordering::Relaxed);
         player.living_entity.entity.set_pos(position);
         player.has_played_before.store(true, Ordering::Relaxed);
         player.on_screen_handler_opened(&player.player_screen_handler);
@@ -1361,11 +1475,6 @@ impl Server {
         );
         self.management_hub.broadcast_player_left(&player_dto);
 
-        player.increment_stat(
-            pumpkin_data::statistic::StatisticCategory::Custom,
-            pumpkin_data::statistic::CustomStatistic::LeaveGame as i32,
-            1,
-        );
         // TODO: Config if we want decrease online
         self.listing
             .lock()
@@ -1430,7 +1539,7 @@ impl Server {
     }
 
     /// Takes `player` out of the server's players.
-    fn forget_player(&self, player: &Player) {
+    pub(crate) fn forget_player(&self, player: &Player) {
         self.players.rcu(|players| {
             players
                 .iter()
@@ -1504,6 +1613,18 @@ impl Server {
         }
     }
 
+    pub(crate) fn broadcast_player_info(&self, packet: &CPlayerInfoUpdate<'_>) {
+        World::broadcast_java_players(packet, self.player_list().iter());
+    }
+
+    pub(crate) fn broadcast_editioned<J: ClientPacket, B: BClientPacket>(
+        &self,
+        java: &J,
+        bedrock: &B,
+    ) {
+        World::broadcast_editioned_to(java, bedrock, self.player_list().iter());
+    }
+
     /// Broadcasts custom server links to all players on the server.
     pub fn broadcast_server_links(&self, links: &[pumpkin_protocol::Link<'_>]) {
         let packet = pumpkin_protocol::java::client::play::CPlayServerLinks::new(links);
@@ -1556,16 +1677,15 @@ impl Server {
         sender_name: &TextComponent,
         target_name: Option<&TextComponent>,
     ) {
-        for world in self.worlds.load().iter() {
-            world.broadcast_chat_message(
-                message,
-                &is_filtered,
-                sender_player,
-                chat_type,
-                sender_name,
-                target_name,
-            );
-        }
+        World::send_chat_message_to(
+            self.player_list().iter(),
+            message,
+            is_filtered,
+            sender_player,
+            chat_type,
+            sender_name,
+            target_name,
+        );
     }
 
     /// Gets the current difficulty of the server.
@@ -1685,6 +1805,24 @@ impl Server {
         players.extend(self.players_in_credits());
 
         players
+    }
+
+    pub(crate) fn player_list(&self) -> Vec<Arc<Player>> {
+        let mut players = self.get_all_players();
+        let mut seen = FxHashSet::default();
+        // Scoreboard recipients remain registered while a dimension change detaches them.
+        players.extend(self.players.load().iter().cloned());
+        players.retain(|player| !player.client.closed() && seen.insert(player.gameprofile.id));
+        players
+    }
+
+    pub(crate) fn is_player_list_entry_current(&self, player: &Player) -> bool {
+        !player.client.closed()
+            && (self.has_scoreboard_recipient(player)
+                || player
+                    .world()
+                    .get_online_player_by_uuid(player.gameprofile.id)
+                    .is_some_and(|online| std::ptr::eq(online.as_ref(), player)))
     }
 
     /// Players out of every level while they watch the end credits, but still online
@@ -1916,7 +2054,6 @@ impl Server {
 
         for world in worlds.iter() {
             world.flush_block_updates();
-            world.flush_synced_block_events();
 
             let players = world.players.load();
             players.par_iter().for_each(|player| {
@@ -2347,12 +2484,18 @@ mod worldgen_tests {
         let saved = AnvilLevelInfo.read_world_info(&path)?;
         assert_eq!((saved.spawn_x, saved.spawn_y, saved.spawn_z), (42, 80, -10));
         assert_eq!(saved.spawn_dimension, Dimension::THE_NETHER.minecraft_name);
+        world
+            .level_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .tick(false);
         let overworld = tokio::task::spawn_blocking({
             let server = server.clone();
             move || server.create_world("worker".into(), Dimension::OVERWORLD)
         })
         .await?;
         assert!(Arc::ptr_eq(&overworld.level_info, &world.level_info));
+        assert_eq!(overworld.get_world_age(), 1);
         let conflict = server.create_world_with_generator(
             "worker".into(),
             Dimension::THE_END,
@@ -2375,7 +2518,9 @@ mod worldgen_tests {
         changed.game_rules.mob_griefing = false;
         world.level_info.store(Arc::new(changed));
         server.save_all_world_info()?;
-        assert_eq!(AnvilLevelInfo.read_world_info(&path)?.spawn_x, 100);
+        let saved = AnvilLevelInfo.read_world_info(&path)?;
+        assert_eq!(saved.spawn_x, 100);
+        assert_eq!(saved.time, 1);
         let mut changed = (*world.level_info.load_full()).clone();
         changed.spawn_x = 101;
         changed.spawn_dimension = Dimension::OVERWORLD.minecraft_name.to_string();

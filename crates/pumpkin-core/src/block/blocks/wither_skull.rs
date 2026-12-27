@@ -7,11 +7,10 @@ use pumpkin_data::{
 use pumpkin_util::{Difficulty, math::position::BlockPos};
 use std::sync::Arc;
 
-use crate::block::entities::skull::SkullBlockEntity;
 use crate::{
     block::{
         BlockBehaviour, BlockMetadata, OnNeighborUpdateArgs, OnPlaceArgs, PathComputationType,
-        PlacedArgs, PlayerPlacedArgs,
+        PlayerPlacedArgs,
         blocks::{carved_pumpkin::SummonPattern, skull_block::SkullBlock},
     },
     entity::{Entity, boss::wither::WitherEntity},
@@ -50,7 +49,12 @@ pub(super) fn can_spawn_wither(world: &World, pos: &BlockPos) -> bool {
 pub(super) fn check_spawn(world: &Arc<World>, pos: &BlockPos) {
     if pos.0.y < world.min_y
         || world.level_info.load().difficulty == Difficulty::Peaceful
-        || world.get_block_entity(pos).is_none()
+        || !cell_matches(b'^', world.get_block_state_id(pos))
+        || !world.get_block_entity(pos).is_some_and(|entity| {
+            entity
+                .as_any()
+                .is::<crate::block::entities::skull::SkullBlockEntity>()
+        })
     {
         return;
     }
@@ -88,11 +92,6 @@ impl BlockMetadata for WitherSkeletonSkullBlock {
 impl BlockBehaviour for WitherSkeletonSkullBlock {
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
         SkullBlock::on_place(&SkullBlock, args)
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        args.world
-            .add_block_entity(Arc::new(SkullBlockEntity::new(*args.position)));
     }
 
     fn player_placed(&self, args: PlayerPlacedArgs<'_>) {

@@ -130,7 +130,170 @@ pub enum Particle {
     Firefly,
     SulfurCubeGoo,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParticleField {
+    BlockState,
+    Float,
+    Int,
+    ItemStack,
+    PositionSource,
+    VarInt,
+    Vec3,
+}
 impl Particle {
+    pub const CLOSED_EYEBLOSSOM_TRAIL_COLOR: i32 = 6250335i32;
+    pub const OPEN_EYEBLOSSOM_TRAIL_COLOR: i32 = 16545810i32;
+    #[must_use]
+    #[allow(clippy::too_many_lines)]
+    pub const fn option_fields(self) -> &'static [ParticleField] {
+        match self {
+            Self::AngryVillager
+            | Self::Bubble
+            | Self::SulfurBubbles
+            | Self::NoxiousGas
+            | Self::NoxiousGasCloud
+            | Self::Cloud
+            | Self::CopperFireFlame
+            | Self::Crit
+            | Self::DamageIndicator
+            | Self::DrippingLava
+            | Self::FallingLava
+            | Self::LandingLava
+            | Self::DrippingWater
+            | Self::FallingWater
+            | Self::ElderGuardian
+            | Self::EnchantedHit
+            | Self::Enchant
+            | Self::EndRod
+            | Self::ExplosionEmitter
+            | Self::Explosion
+            | Self::Freezing
+            | Self::Gust
+            | Self::SmallGust
+            | Self::GustEmitterLarge
+            | Self::GustEmitterSmall
+            | Self::SonicBoom
+            | Self::Firework
+            | Self::Fishing
+            | Self::Flame
+            | Self::Infested
+            | Self::CherryLeaves
+            | Self::PaleOakLeaves
+            | Self::RedPoplarLeaves
+            | Self::OrangePoplarLeaves
+            | Self::YellowPoplarLeaves
+            | Self::SculkSoul
+            | Self::SculkChargePop
+            | Self::SoulFireFlame
+            | Self::Soul
+            | Self::HappyVillager
+            | Self::Composter
+            | Self::Heart
+            | Self::PauseMobGrowth
+            | Self::ResetMobGrowth
+            | Self::ItemSlime
+            | Self::ItemCobweb
+            | Self::LargeSmoke
+            | Self::Lava
+            | Self::Mycelium
+            | Self::Note
+            | Self::Poof
+            | Self::Portal
+            | Self::Rain
+            | Self::Smoke
+            | Self::WhiteSmoke
+            | Self::Sneeze
+            | Self::Spit
+            | Self::SquidInk
+            | Self::SweepAttack
+            | Self::TotemOfUndying
+            | Self::Underwater
+            | Self::Splash
+            | Self::Witch
+            | Self::BubblePop
+            | Self::Nautilus
+            | Self::Dolphin
+            | Self::CampfireCosySmoke
+            | Self::CampfireSignalSmoke
+            | Self::DrippingHoney
+            | Self::FallingHoney
+            | Self::LandingHoney
+            | Self::FallingNectar
+            | Self::FallingSporeBlossom
+            | Self::Ash
+            | Self::CrimsonSpore
+            | Self::WarpedSpore
+            | Self::SporeBlossomAir
+            | Self::DrippingObsidianTear
+            | Self::FallingObsidianTear
+            | Self::LandingObsidianTear
+            | Self::ReversePortal
+            | Self::WhiteAsh
+            | Self::SmallFlame
+            | Self::Snowflake
+            | Self::DrippingDripstoneLava
+            | Self::FallingDripstoneLava
+            | Self::DrippingDripstoneWater
+            | Self::FallingDripstoneWater
+            | Self::GlowSquidInk
+            | Self::Glow
+            | Self::WaxOn
+            | Self::WaxOff
+            | Self::ElectricSpark
+            | Self::Scrape
+            | Self::EggCrack
+            | Self::DustPlume
+            | Self::TrialSpawnerDetection
+            | Self::TrialSpawnerDetectionOminous
+            | Self::VaultConnection
+            | Self::OminousSpawning
+            | Self::RaidOmen
+            | Self::TrialOmen
+            | Self::Firefly
+            | Self::SulfurCubeGoo => &[],
+            Self::Block
+            | Self::BlockMarker
+            | Self::FallingDust
+            | Self::DustPillar
+            | Self::BlockCrumble => &[ParticleField::BlockState],
+            Self::DragonBreath | Self::SculkCharge | Self::CurrentDown | Self::BubbleColumnUp => {
+                &[ParticleField::Float]
+            }
+            Self::Geyser
+            | Self::GeyserPlume
+            | Self::EntityEffect
+            | Self::TintedLeaves
+            | Self::Flash => &[ParticleField::Int],
+            Self::GeyserBase
+            | Self::GeyserPoof
+            | Self::Dust
+            | Self::Effect
+            | Self::InstantEffect => &[ParticleField::Int, ParticleField::Float],
+            Self::DustColorTransition => {
+                &[ParticleField::Int, ParticleField::Int, ParticleField::Float]
+            }
+            Self::Item => &[ParticleField::ItemStack],
+            Self::Vibration => &[ParticleField::PositionSource, ParticleField::VarInt],
+            Self::Shriek => &[ParticleField::VarInt],
+            Self::Trail => &[
+                ParticleField::Vec3,
+                ParticleField::Int,
+                ParticleField::VarInt,
+            ],
+        }
+    }
+    #[doc = r" Options encoded by the vanilla codec for an empty argument compound."]
+    #[must_use]
+    pub const fn default_options(self) -> Option<&'static [u8]> {
+        match self {
+            Self::DragonBreath => Some(&[63u8, 128u8, 0u8, 0u8]),
+            Self::Effect => Some(&[255u8, 255u8, 255u8, 255u8, 63u8, 128u8, 0u8, 0u8]),
+            Self::InstantEffect => Some(&[255u8, 255u8, 255u8, 255u8, 63u8, 128u8, 0u8, 0u8]),
+            Self::BubbleColumnUp => Some(&[0u8, 0u8, 0u8, 0u8]),
+            _ if self.option_fields().is_empty() => Some(&[]),
+            _ => None,
+        }
+    }
     #[doc = r" Try to parse a `Particle` from a resource location string."]
     #[must_use]
     #[allow(clippy::too_many_lines)]

@@ -12,6 +12,7 @@ use pumpkin_util::{
 
 use crate::{
     block::entities::{
+        BlockEntity,
         hanging_sign::HangingSignBlockEntity,
         sign::{DyeColor, SignBlockEntity, SignEntityRef},
     },
@@ -59,12 +60,32 @@ pub(super) async fn test_sign_authorization_click_commands_and_applicators(
         .get_player_by_id(player.entity_id())
         .ok_or_else(|| GameTestError::World("Simulated sign editor is missing".to_string()))?;
 
-    check_authorization(
-        &test,
-        player.as_ref(),
-        &server_player,
-        &SignEntityRef::Sign(&sign),
+    let sign_ref = SignEntityRef::Sign(&sign);
+    check_authorization(&test, player.as_ref(), &server_player, &sign_ref)?;
+    let other = test
+        .spawn_simulated_player(
+            "SignVisitor",
+            Vector3::new(10.5, 1.0, 12.5),
+            GameMode::Survival,
+        )
+        .await?;
+    other.teleport_to(home)?;
+
+    server_player.open_sign_editor(sign_ref.block_pos(), true);
+    other.set_held_item(Hand::Right, ItemStack::new(1, &Item::HONEYCOMB))?;
+    // A simulated player reports an unhandled interaction when both the sign and item pass.
+    let rejected = other.use_block(&sign_ref.block_pos(), Hand::Right).is_err();
+    test.assert_true(
+        rejected && !sign_ref.is_waxed() && editor(&sign_ref) == Some(server_player.gameprofile.id),
+        "Another player waxed the sign or stole the editor",
     )?;
+    player.teleport_to(home.add_raw(0.0, 0.0, -11.0))?;
+    sign.tick(&world);
+    test.assert_true(
+        editor(&sign_ref).is_none(),
+        "Walking away did not clear the sign editor on tick",
+    )?;
+    player.teleport_to(home)?;
     let hanging_sign = SignEntityRef::Hanging(&hanging_sign);
     submit(&server_player, &hanging_sign, "HANGING");
     test.assert_true(
@@ -89,6 +110,21 @@ pub(super) async fn test_sign_authorization_click_commands_and_applicators(
         &world,
         marker,
     )?;
+    let drops = world.get_block_drops(&sign_ref.block_pos(), None, None);
+    test.assert_true(
+        matches!(drops.as_slice(), [stack] if stack.item == &Item::OAK_SIGN && stack.item_count == 1 && stack.patch.is_empty()),
+        "A waxed sign should drop one plain sign",
+    )?;
+    let copper = pos.add(2, 0, 0);
+    test.set_block_default(&copper, &Block::COPPER_BLOCK)
+        .await?;
+    apply(
+        player.as_ref(),
+        test.absolute_pos(&copper),
+        &Item::HONEYCOMB,
+    )?;
+    test.assert_block_present(&copper, &Block::WAXED_COPPER_BLOCK)
+        .await?;
     test.succeed();
     Ok(())
 }
@@ -273,6 +309,12 @@ fn check_applicators(
 
     set_click_component(sign, "", false);
     text.set_color(DyeColor::Black);
+    apply(player, pos, &Item::RED_DYE)?;
+    apply(player, pos, &Item::GLOW_INK_SAC)?;
+    test.assert_true(
+        text.get_color() == DyeColor::Black && !text.has_glowing_text(),
+        "An empty sign accepted dye or glow ink",
+    )?;
     submit(server_player, &sign_ref, "APPLY");
 
     apply(player, pos, &Item::RED_DYE)?;
@@ -291,7 +333,15 @@ fn check_applicators(
         "Ink did not remove the sign text glow",
     )?;
     apply(player, pos, &Item::HONEYCOMB)?;
-    test.assert_true(sign_ref.is_waxed(), "Honeycomb did not wax the sign")
+    test.assert_true(sign_ref.is_waxed(), "Honeycomb did not wax the sign")?;
+    player.use_block(&pos, Hand::Right)?;
+    test.assert_true(editor(&sign_ref).is_none(), "Waxed sign opened its editor")?;
+    set_click_component(sign, &crafted_click_line(marker), true);
+    player.use_block(&pos, Hand::Right)?;
+    test.assert_true(
+        world.get_block(&marker) == &Block::EMERALD_BLOCK,
+        "Waxed sign did not execute an enabled command",
+    )
 }
 
 fn apply(player: &dyn SimulatedPlayer, pos: BlockPos, item: &'static Item) -> GameTestResult<()> {

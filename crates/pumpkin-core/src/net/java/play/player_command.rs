@@ -20,7 +20,11 @@ impl JavaClient {
         match command.action {
             Action::StartSprinting => player.apply_sprint_input(server, true),
             Action::StopSprinting => player.apply_sprint_input(server, false),
-            Action::LeaveBed => player.wake_up(),
+            Action::LeaveBed => {
+                if player.is_sleeping() {
+                    player.stop_sleep_in_bed(false, true);
+                }
+            }
 
             Action::StartHorseJump => player.start_riding_jump(server, command.jump_boost.0),
             // Releasing the jump key does nothing on any rideable mob.

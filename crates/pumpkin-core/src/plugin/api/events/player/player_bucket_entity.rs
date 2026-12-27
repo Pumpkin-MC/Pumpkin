@@ -7,6 +7,7 @@ use crate::entity::player::Player;
 /// An event that occurs when a player captures an entity with a bucket.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PlayerBucketEntityEvent {
     /// The player using the bucket.
     pub player: Arc<Player>,

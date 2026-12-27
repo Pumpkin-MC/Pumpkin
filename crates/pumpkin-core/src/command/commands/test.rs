@@ -709,11 +709,8 @@ struct RunFailedExecutor;
 
 impl CommandExecutor for RunFailedExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let only_required = if context.arguments.contains_key(ARG_ONLY_REQUIRED_TESTS) {
-            BoolArgumentType::get(context, ARG_ONLY_REQUIRED_TESTS)?
-        } else {
-            false
-        };
+        let only_required = context.arguments.contains_key(ARG_ONLY_REQUIRED_TESTS)
+            && BoolArgumentType::get(context, ARG_ONLY_REQUIRED_TESTS)?;
         let selected = context.server().failed_game_tests(only_required);
         run_selected_tests(context, selected)
     }

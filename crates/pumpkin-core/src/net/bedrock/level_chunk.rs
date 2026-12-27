@@ -60,7 +60,7 @@ pub type EncodedChunk = (Vec<u8>, Vec<ChunkBlob>);
 fn encode_block_actors(block_actors: &[NbtCompound]) -> Result<Vec<u8>, Error> {
     let mut encoded = Vec::new();
     for block_actor in block_actors {
-        encoded.write_all(&Nbt::from(block_actor.clone()).write_bedrock())?;
+        Nbt::from(block_actor.clone()).write_to_writer_bedrock(&mut encoded)?;
     }
     Ok(encoded)
 }

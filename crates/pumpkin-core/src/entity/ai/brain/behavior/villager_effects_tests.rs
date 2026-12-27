@@ -290,6 +290,60 @@ async fn villager_profession_commits_in_the_same_tick_as_job_site() -> TestResul
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn villager_keeps_saved_job_site_on_first_tick() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    prepare_world(&world);
+
+    for (z, xp) in [(6, 0), (10, 2)] {
+        let pos = BlockPos::new(8, 64, z);
+        let site = GlobalPos::new(&Dimension::OVERWORLD, pos);
+        world.set_block_state(&pos, Block::COMPOSTER.default_state.id, BlockFlags::empty());
+        assert!(lock(&world.portal_poi).acquire_ticket(&pos));
+
+        let loaded = villager(&world, 7, z);
+        let farmer = VillagerEntity::new(Entity::new(
+            world.clone(),
+            loaded.get_entity().pos.load(),
+            &EntityType::VILLAGER,
+        ));
+        farmer.set_villager_data(VillagerData::new(
+            VillagerType::Plains,
+            VillagerProfession::Farmer,
+            1,
+        ));
+        farmer.xp.store(xp, Relaxed);
+        farmer.get_mob_entity().with_brain(&*farmer, |brain| {
+            brain.set(types::JOB_SITE, site);
+        });
+        let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
+        farmer.write_custom_nbt(&mut nbt);
+        loaded.read_custom_nbt(&nbt);
+        tick(&world, &loaded, 100);
+        loaded.get_mob_entity().with_brain(&*loaded, |brain| {
+            assert_eq!(brain.get(types::JOB_SITE), Some(&site));
+        });
+        assert_eq!(profession(&loaded), VillagerProfession::Farmer);
+        assert!(!lock(&world.portal_poi).acquire_ticket(&pos));
+
+        world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::empty());
+        tick(&world, &loaded, 101);
+        loaded.get_mob_entity().with_brain(&*loaded, |brain| {
+            assert!(brain.get(types::JOB_SITE).is_none());
+        });
+        let expected = if xp == 0 {
+            VillagerProfession::None
+        } else {
+            VillagerProfession::Farmer
+        };
+        assert_eq!(profession(&loaded), expected);
+    }
+    server.shutdown().await;
+    Ok(())
+}
+
 type PlantingObservation = (Option<bool>, bool, Option<u8>);
 
 #[derive(Default)]

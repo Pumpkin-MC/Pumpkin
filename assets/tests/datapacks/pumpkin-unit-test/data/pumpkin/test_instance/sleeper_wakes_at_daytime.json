@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:function",
+  "environment": {
+    "type": "minecraft:all_of",
+    "definitions": [
+      { "type": "minecraft:game_rules", "rules": { "minecraft:players_sleeping_percentage": 101 } },
+      { "type": "minecraft:clock_time", "clock": "minecraft:overworld", "time": 18000 },
+      { "type": "minecraft:weather", "weather": "clear" }
+    ]
+  },
+  "structure": "minecraft:empty",
+  "function": "pumpkin:sleeper_wakes_at_daytime",
+  "max_ticks": 20,
+  "setup_ticks": 0
+}

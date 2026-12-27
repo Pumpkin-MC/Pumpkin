@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:shelf_reconnects_on_waterlogging",
+  "max_ticks": 30,
+  "setup_ticks": 0
+}

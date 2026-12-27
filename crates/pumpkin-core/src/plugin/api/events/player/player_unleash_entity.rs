@@ -7,6 +7,7 @@ use crate::entity::player::Player;
 /// An event that occurs when a player unleashes an entity.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PlayerUnleashEntityEvent {
     /// The player unleashing the entity.
     pub player: Arc<Player>,

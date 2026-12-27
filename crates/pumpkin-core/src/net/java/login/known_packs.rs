@@ -20,6 +20,7 @@ impl PendingConnection {
             }
         }
         self.send_packet_now(&CUpdateTags::new(&tags)).await;
+        self.finish_config_sent = true;
         self.send_packet_now(&CFinishConfig).await;
     }
 }

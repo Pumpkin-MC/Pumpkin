@@ -7,6 +7,7 @@ use crate::world::World;
 /// An event that occurs when leaves decay naturally.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct LeavesDecayEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,

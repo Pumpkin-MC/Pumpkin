@@ -99,6 +99,10 @@ impl BlockEntity for CrafterBlockEntity {
         crafter
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         let remaining = self.crafting_ticks_remaining.load(Ordering::Relaxed);
         if remaining > 0 {
@@ -248,13 +252,11 @@ impl CrafterBlockEntity {
 
     #[must_use]
     pub fn is_slot_disabled(&self, slot: usize) -> bool {
-        if slot < Self::INVENTORY_SIZE {
-            self.disabled_slots
+        slot < Self::INVENTORY_SIZE
+            && self
+                .disabled_slots
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)[slot]
-        } else {
-            false
-        }
     }
 
     pub fn set_slot_state(&self, slot: usize, enabled: bool) {

@@ -1,19 +1,26 @@
 use pumpkin_data::{
-    Block, BlockStateId,
+    Block, BlockStateId, HorizontalFacingExt,
     block_properties::{
-        AttachFace, CalibratedSculkSensorLikeProperties, ComparatorLikeProperties,
-        CopperBulbLikeProperties, DispenserLikeProperties, EastRedstone, Facing, HorizontalFacing,
-        LeverLikeProperties, ModeComparator, NorthRedstone, ObserverLikeProperties,
-        RedstoneOreLikeProperties, RedstoneWallTorchProperties, RedstoneWireLikeProperties,
-        RepeaterLikeProperties, SculkSensorLikeProperties, SculkSensorPhase, SlabType,
-        SouthRedstone, StickyPistonLikeProperties, StoneSlabProperties, WestRedstone,
+        AcaciaShelfLikeProperties, AttachFace, CalibratedSculkSensorLikeProperties,
+        ComparatorLikeProperties, CopperBulbLikeProperties, DispenserLikeProperties, EastRedstone,
+        Facing, HorizontalFacing, LeverLikeProperties, ModeComparator, NorthRedstone,
+        ObserverLikeProperties, RedstoneOreLikeProperties, RedstoneWallTorchProperties,
+        RedstoneWireLikeProperties, RepeaterLikeProperties, SculkSensorLikeProperties,
+        SculkSensorPhase, SideChainPart, SlabType, SouthRedstone, StickyPistonLikeProperties,
+        StoneSlabProperties, WestRedstone,
     },
+    item::Item,
+    item_stack::ItemStack,
 };
 use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
+use pumpkin_inventory::Inventory;
 use pumpkin_util::{
     GameMode, Hand,
     math::{position::BlockPos, vector3::Vector3},
 };
+
+use crate::block::entities::BlockEntity;
+use crate::server::server_test_manager::server_world;
 
 async fn rotated(test: &GameTestContext, state_id: BlockStateId) -> GameTestResult<BlockStateId> {
     test.world()
@@ -1120,5 +1127,138 @@ pub(super) async fn test_redstone_calibrated_sculk_sensor_frequency_filter(
             .await
         })
         .then_succeed();
+    Ok(())
+}
+
+pub(super) async fn test_shelf_reconnects_on_waterlogging(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(6, 4, 5).await?;
+    let first = BlockPos::new(1, 1, 2);
+    let second = first.east();
+    let third = second.east();
+    let fourth = third.east();
+    for (pos, block) in [
+        (first, &Block::OAK_SHELF),
+        (second, &Block::OAK_SHELF),
+        (third, &Block::BIRCH_SHELF),
+        (fourth, &Block::OAK_SHELF),
+    ] {
+        test.set_block(&pos, rotated(&test, block.default_state.id).await?)
+            .await?;
+        test.set_block_default(&pos.down(), &Block::REDSTONE_BLOCK)
+            .await?;
+    }
+
+    let part = |id| AcaciaShelfLikeProperties::from_state_id(id).r#side_chain;
+    test.assert_true(
+        part(test.block_state_id(&second).await) == SideChainPart::Center
+            && part(test.block_state_id(&fourth).await) == SideChainPart::Unconnected,
+        "The first three shelves should form a chain",
+    )?;
+    test.set_air(&second).await?;
+    let mut state = AcaciaShelfLikeProperties::from_state_id(test.block_state_id(&third).await);
+    test.assert_true(
+        state.r#side_chain == SideChainPart::Unconnected,
+        "Breaking the middle shelf should split the chain",
+    )?;
+
+    // Waterlogging runs onPlace again, even without a power change.
+    state.waterlogged = true;
+    test.set_block(&third, state.to_state_id(&Block::BIRCH_SHELF))
+        .await?;
+    test.assert_true(
+        part(test.block_state_id(&third).await) == SideChainPart::Right
+            && part(test.block_state_id(&fourth).await) == SideChainPart::Left,
+        "The last two shelves should reconnect",
+    )?;
+    test.succeed();
+    Ok(())
+}
+
+pub(super) async fn test_shelf_swaps_hotbar(test: GameTestContext) -> GameTestResult<()> {
+    fn contents(inventory: &dyn Inventory, slots: usize) -> Vec<(&'static str, u8)> {
+        (0..slots)
+            .map(|slot| {
+                let stack = inventory.get_stack(slot);
+                (stack.item.registry_key, stack.item_count)
+            })
+            .collect()
+    }
+
+    test.set_dimensions(5, 4, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    // Unrotated shelves face north, so their left end is in the east.
+    let left = BlockPos::new(3, 1, 3);
+    let center = left.west();
+    let right = center.west();
+    let shelf_state = rotated(&test, Block::OAK_SHELF.default_state.id).await?;
+    let front = AcaciaShelfLikeProperties::from_state_id(shelf_state)
+        .facing
+        .to_block_direction();
+    for pos in [left, center, right] {
+        test.set_block_default(&pos.down(), &Block::REDSTONE_BLOCK)
+            .await?;
+        test.set_block(&pos, shelf_state).await?;
+    }
+    test.set_container_item(&left, 2, "minecraft:diamond", 5)
+        .await?;
+    test.set_container_item(&center, 1, "minecraft:diamond", 7)
+        .await?;
+    test.set_container_item(&right, 0, "minecraft:diamond", 9)
+        .await?;
+
+    let simulated = test
+        .spawn_simulated_player(
+            "ShelfSwapper",
+            Vector3::new(2.5, 1.0, 1.5),
+            GameMode::Survival,
+        )
+        .await?;
+    let world = server_world(&test)?;
+    let player = world
+        .get_player_by_id(simulated.entity_id())
+        .ok_or_else(|| test.fail("Missing shelf player"))?;
+    // Slot 4 stays empty, so one shelf slot only gives an item back.
+    for slot in (0..9).filter(|slot| *slot != 4) {
+        player
+            .inventory()
+            .set_stack(slot, ItemStack::new(slot as u8 + 1, &Item::EMERALD));
+    }
+
+    let hotbar = || contents(player.inventory().as_ref(), 9);
+    let shelves = |positions: &[BlockPos]| {
+        let mut items = Vec::new();
+        for pos in positions {
+            let inventory = world
+                .get_block_entity(&test.absolute_pos(pos))
+                .and_then(<dyn BlockEntity>::get_inventory)
+                .ok_or_else(|| test.fail_at(pos, "Missing shelf inventory"))?;
+            items.extend(contents(inventory.as_ref(), 3));
+        }
+        Ok::<_, GameTestError>(items)
+    };
+    let hotbar_before = hotbar();
+    let shelves_before = shelves(&[left, center, right])?;
+
+    simulated.use_block_face(&test.absolute_pos(&center), front, Hand::Right)?;
+    test.assert_true(
+        shelves(&[left, center, right])? == hotbar_before && hotbar() == shelves_before,
+        "Three shelves should swap the whole hotbar from left to right",
+    )?;
+    simulated.use_block_face(&test.absolute_pos(&right), front, Hand::Right)?;
+    test.assert_true(
+        shelves(&[left, center, right])? == shelves_before && hotbar() == hotbar_before,
+        "Using another shelf of the chain should swap everything back",
+    )?;
+
+    test.set_air(&left).await?;
+    simulated.use_block_face(&test.absolute_pos(&center), front, Hand::Right)?;
+    test.assert_true(
+        shelves(&[center, right])? == hotbar_before[3..]
+            && hotbar() == [&hotbar_before[..3], &shelves_before[3..]].concat(),
+        "Two shelves should only swap the last six hotbar slots",
+    )?;
+    test.succeed();
     Ok(())
 }

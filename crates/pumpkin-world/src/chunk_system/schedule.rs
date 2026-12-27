@@ -19,7 +19,10 @@ use std::cmp::{Ordering, max};
 use std::collections::{BinaryHeap, HashMap};
 use std::mem::swap;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{
+    AtomicUsize,
+    Ordering::{AcqRel, Relaxed},
+};
 use std::thread;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, trace, warn};
@@ -155,10 +158,19 @@ impl GenerationSchedule {
 
         let cpus = thread::available_parallelism().map_or(1, std::num::NonZero::get);
         let gen_threads = (cpus / 2).clamp(2, 16);
+        // Dropping the pool lets queued jobs finish. Only the last worker's
+        // exit guarantees that none of them can still use the level.
+        let remaining = AtomicUsize::new(gen_threads);
+        let stopped = level.generation_stopped.clone();
         let generation_pool = Arc::new(
             rayon::ThreadPoolBuilder::new()
                 .num_threads(gen_threads)
                 .thread_name(|i| format!("ChunkGen-{i}"))
+                .exit_handler(move |_| {
+                    if remaining.fetch_sub(1, AcqRel) == 1 {
+                        stopped.cancel();
+                    }
+                })
                 .build()
                 .expect("Failed to build Chunk Generation ThreadPool"),
         );
@@ -981,16 +993,8 @@ impl GenerationSchedule {
 
             // Keep the reservation check and unpublication atomic without
             // changing the order of task cleanup and the unload notification.
-            let finishing = holder.public.then(|| {
-                level
-                    .finishing_veins
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-            });
-            if finishing
-                .as_ref()
-                .is_some_and(|reserved| reserved.contains(&pos))
-            {
+            let finishing = holder.public.then(|| level.unload_gate());
+            if finishing.as_ref().is_some_and(|gate| gate.defers(pos)) {
                 self.chunk_map.insert(pos, holder);
                 self.unload_chunks.insert(pos);
                 continue;
@@ -1582,10 +1586,17 @@ impl GenerationSchedule {
                     });
                 }
             }
-            if level.should_save.swap(false, Relaxed) {
+            let save_requested = level.should_save.swap(false, Relaxed);
+            let shutting_down = level.shut_down_chunk_system.load(Relaxed);
+            if (save_requested || shutting_down)
+                && let Some(hook) = level.chunk_save_hook()
+            {
+                hook.before_world_save();
+            }
+            if save_requested {
                 self.save_all_chunk(false, level);
             }
-            if level.shut_down_chunk_system.load(Relaxed) {
+            if shutting_down {
                 info!("Saving chunks before shutdown...");
                 self.garbage_collect_dependencies();
                 self.process_unload_queue(level);

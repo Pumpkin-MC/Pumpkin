@@ -9,7 +9,7 @@ use crate::entity::r#type::from_type;
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::server::Server;
-use crate::world::World;
+use crate::world::{World, game_event::GameEventContext};
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{
     AxolotlVariantImpl, CatCollarImpl, CatSoundVariantImpl, CatVariantImpl,
@@ -27,6 +27,7 @@ use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::statistic::StatisticCategory;
+use pumpkin_data::translation;
 use pumpkin_data::{Block, BlockDirection};
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_nbt::compound::NbtCompound;
@@ -34,6 +35,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::wrap_degrees;
 use pumpkin_util::permission::PermissionLvl;
+use pumpkin_util::text::TextComponent;
 use pumpkin_util::{Difficulty, Hand};
 use uuid::Uuid;
 
@@ -313,27 +315,55 @@ impl ItemBehaviour for SpawnEggItem {
         if let Some(entity_type) = entity_type_from_spawn_egg_stack(item) {
             let world = player.world();
 
-            if let Some(block_entity) = player.world().get_block_entity(&location) {
+            if let Some(block_entity) = world.get_block_entity(&location)
+                && matches!(
+                    block_entity.resource_location(),
+                    MobSpawnerBlockEntity::ID
+                        | crate::block::entities::trial_spawner::TrialSpawnerBlockEntity::ID
+                )
+            {
+                let Some(data) = item.get_data_component::<EntityDataImpl>() else {
+                    return BlockActionResult::Fail;
+                };
+                if data.get_entity_type().is_none()
+                    || (!entity_type.allowed_in_peaceful
+                        && world.level_info.load().difficulty == Difficulty::Peaceful)
+                {
+                    return BlockActionResult::Fail;
+                }
+                if !world.level_info.load().game_rules.spawner_blocks_work {
+                    player.send_system_message_raw(
+                        &TextComponent::translate(
+                            translation::java::ADVMODE_NOTENABLED_SPAWNER,
+                            [],
+                        ),
+                        false,
+                    );
+                    return BlockActionResult::Fail;
+                }
+                let tag = data.nbt.as_ref().filter(|_| can_place_op_nbt(player));
                 if let Some(spawner) = block_entity
                     .as_any()
                     .downcast_ref::<MobSpawnerBlockEntity>()
                 {
-                    spawner.set_entity_type(entity_type);
+                    spawner.set_entity_data(entity_type, tag);
                     world.update_block_entity(&block_entity);
-                    world.emit_game_event(GameEvent::BlockChange.name(), location.to_f64());
-                    item.decrement_unless_creative(player.gamemode.load(), 1);
-                    return BlockActionResult::Success;
-                }
-                if let Some(trial_spawner) = block_entity
+                } else if let Some(trial_spawner) = block_entity
                     .as_any()
                     .downcast_ref::<crate::block::entities::trial_spawner::TrialSpawnerBlockEntity>()
                 {
-                    trial_spawner.set_entity_type(entity_type, &world);
+                    trial_spawner.set_entity_type(entity_type, tag, &world);
                     world.update_block_entity(&block_entity);
-                    world.emit_game_event(GameEvent::BlockChange.name(), location.to_f64());
-                    item.decrement_unless_creative(player.gamemode.load(), 1);
-                    return BlockActionResult::Success;
+                } else {
+                    return BlockActionResult::Fail;
                 }
+                world.emit_game_event_with_context(
+                    GameEvent::BlockChange.name(),
+                    location.to_centered_f64(),
+                    &GameEventContext::new(Some(player), None),
+                );
+                item.decrement_unless_creative(player.gamemode.load(), 1);
+                return BlockActionResult::Success;
             }
 
             if is_disallowed_in_peaceful(entity_type, &world) {

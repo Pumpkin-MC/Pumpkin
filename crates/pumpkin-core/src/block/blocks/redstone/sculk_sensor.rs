@@ -318,18 +318,6 @@ impl BlockBehaviour for SculkSensorBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        let calibrated = args.block.id == BlockId::CALIBRATED_SCULK_SENSOR;
-        if args.world.get_block_entity(args.position).is_none() {
-            if calibrated {
-                args.world
-                    .add_block_entity(Arc::new(CalibratedSculkSensorBlockEntity::new(
-                        *args.position,
-                    )));
-            } else {
-                args.world
-                    .add_block_entity(Arc::new(SculkSensorBlockEntity::new(*args.position)));
-            }
-        }
         if args.old_state_id.to_block() != args.block
             && !args
                 .world

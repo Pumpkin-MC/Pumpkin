@@ -77,7 +77,7 @@ impl<'de> SeqAccess<'de> for TagSeq<'de> {
 }
 
 struct TagMap<'a> {
-    entries: std::collections::hash_map::Iter<'a, Box<str>, NbtTag>,
+    entries: pumpkin_nbt::compound::internal_map::Iter<'a, Box<str>, NbtTag>,
     value: Option<&'a NbtTag>,
 }
 

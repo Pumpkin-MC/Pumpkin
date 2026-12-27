@@ -4,6 +4,7 @@ use pumpkin_util::math::vector3::Vector3;
 /// An event that occurs when an item entity spawns in the world.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct ItemSpawnEvent {
     /// The ID of the item entity.
     pub entity_id: i32,

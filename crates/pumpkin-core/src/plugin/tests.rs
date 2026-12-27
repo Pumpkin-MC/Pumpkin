@@ -1,6 +1,7 @@
 use super::unload::Registrations;
 use super::*;
 use crate::plugin::api::PluginFuture;
+use crate::test_support::TestServer;
 
 type Hook = Box<dyn Fn(Arc<Context>) -> PluginFuture<'static, Result<(), String>> + Send + Sync>;
 
@@ -250,10 +251,22 @@ async fn permission_decisions_use_the_loaded_artifact() {
     library.discard(instance).await;
 }
 
-/// A server with its world in `world`, loading plugins through `loader`.
-async fn test_server(world: &tempfile::TempDir, loader: Arc<TestLoader>) -> Arc<Server> {
+impl PluginManager {
+    pub(crate) fn release_test_plugins(&self) {
+        // Test plugins may block in unload or deliberately stay resident.
+        self.plugins
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+}
+
+fn test_server(loader: Arc<TestLoader>) -> TestServer {
+    let world = tempfile::tempdir().unwrap();
     let basic = pumpkin_config::BasicConfiguration {
         default_level_name: world.path().to_string_lossy().into_owned(),
+        allow_nether: false,
+        allow_end: false,
         ..Default::default()
     };
     let vanilla_data = crate::data::VanillaData {
@@ -263,14 +276,19 @@ async fn test_server(world: &tempfile::TempDir, loader: Arc<TestLoader>) -> Arc<
         user_cache: SyncRwLock::default(),
         whitelist_config: SyncRwLock::default(),
     };
-    Server::new(
-        basic,
-        pumpkin_config::AdvancedConfiguration::default(),
-        pumpkin_config::TelemetryConfig::default(),
-        vanilla_data,
-        vec![loader],
+    let mut advanced = pumpkin_config::AdvancedConfiguration::default();
+    // Plugin lifecycle tests do not need to fetch Bedrock authentication keys.
+    advanced.networking.bedrock.online_mode = false;
+    TestServer::for_plugins(
+        world,
+        Server::new(
+            basic,
+            advanced,
+            pumpkin_config::TelemetryConfig::default(),
+            vanilla_data,
+            vec![loader],
+        ),
     )
-    .await
     .expect("a fresh world sets up")
 }
 
@@ -285,9 +303,8 @@ async fn eventually(condition: impl Fn() -> bool) {
     assert!(waited.is_ok(), "condition never held");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn cancelled_unload_still_releases_the_plugin() {
-    let world = tempfile::tempdir().unwrap();
+#[test]
+fn cancelled_unload_still_releases_the_plugin() {
     let loader = Arc::new(TestLoader::default());
     let started = Arc::new(Notify::new());
     let finish = Arc::new(Notify::new());
@@ -304,24 +321,25 @@ async fn cancelled_unload_still_releases_the_plugin() {
             }
         }),
     );
-    let server = test_server(&world, Arc::clone(&loader)).await;
-    let manager = &server.plugin_manager;
-    assert!(manager.try_load_plugin(&server, &path).await.is_ok());
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        assert!(manager.try_load_plugin(&server, &path).await.is_ok());
 
-    // The caller gives up while on_unload runs
-    tokio::select! {
-        _ = manager.unload_plugin("a") => panic!("on_unload is still blocked"),
-        () = started.notified() => {}
-    }
-    finish.notify_one();
+        // The caller gives up while on_unload runs
+        tokio::select! {
+            _ = manager.unload_plugin("a") => panic!("on_unload is still blocked"),
+            () = started.notified() => {}
+        }
+        finish.notify_one();
 
-    eventually(|| !manager.is_plugin_loaded("a")).await;
-    assert_eq!(loader.unloaded(), 1);
+        eventually(|| !manager.is_plugin_loaded("a")).await;
+        assert_eq!(loader.unloaded(), 1);
+    });
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn failed_owner_does_not_wait_on_a_child_waiting_for_it() {
-    let world = tempfile::tempdir().unwrap();
+#[test]
+fn failed_owner_does_not_wait_on_a_child_waiting_for_it() {
     let loader = Arc::new(TestLoader::default());
     let child_loader = Arc::new(TestLoader::default());
     let waiting = Arc::new(Notify::new());
@@ -366,60 +384,63 @@ async fn failed_owner_does_not_wait_on_a_child_waiting_for_it() {
         }),
         ok(),
     );
-    let server = test_server(&world, Arc::clone(&loader)).await;
-    drop(child_loader);
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        drop(child_loader);
 
-    let loaded = tokio::time::timeout(
-        HANDLER_DRAIN_TIMEOUT * 2,
-        server.plugin_manager.try_load_plugin(&server, &owner),
-    )
-    .await;
-    assert!(matches!(loaded, Ok(Err(_))), "owner cleanup hung");
-    assert!(!server.plugin_manager.is_plugin_loaded("c"));
-    assert_eq!(loader.unloaded(), 1);
+        let loaded = tokio::time::timeout(
+            HANDLER_DRAIN_TIMEOUT * 2,
+            server.plugin_manager.try_load_plugin(&server, &owner),
+        )
+        .await;
+        assert!(matches!(loaded, Ok(Err(_))), "owner cleanup hung");
+        assert!(!server.plugin_manager.is_plugin_loaded("c"));
+        assert_eq!(loader.unloaded(), 1);
+    });
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn retried_files_load_after_their_dependencies() {
-    let world = tempfile::tempdir().unwrap();
-    let server = test_server(&world, Arc::new(TestLoader::default())).await;
-    let manager = &server.plugin_manager;
+#[test]
+fn retried_files_load_after_their_dependencies() {
+    let server = test_server(Arc::new(TestLoader::default()));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
 
-    // A chain, so the set's order is almost never the dependency order
-    let late = Arc::new(TestLoader::default());
-    for i in 0..6 {
-        let path = late.add(&format!("p{i}"), ok(), ok());
-        if i > 0 {
-            late.depend(&path, &format!("p{}", i - 1));
+        // A chain, so the set's order is almost never the dependency order
+        let late = Arc::new(TestLoader::default());
+        for i in 0..6 {
+            let path = late.add(&format!("p{i}"), ok(), ok());
+            if i > 0 {
+                late.depend(&path, &format!("p{}", i - 1));
+            }
+            manager.unloaded_files.write().await.insert(path);
         }
-        manager.unloaded_files.write().await.insert(path);
-    }
 
-    let retry = manager.add_loader(&server, late).await;
-    assert!(matches!(retry, LoaderRetry::Loaded(6)));
+        let retry = manager.add_loader(&server, late).await;
+        assert!(matches!(retry, LoaderRetry::Loaded(6)));
+    });
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn plugin_missing_a_dependency_loads_once_a_loader_brings_it() {
-    let world = tempfile::tempdir().unwrap();
+#[test]
+fn plugin_missing_a_dependency_loads_once_a_loader_brings_it() {
     let loader = Arc::new(TestLoader::default());
     let dependent = loader.add("c", ok(), ok());
     loader.depend(&dependent, "d");
-    let server = test_server(&world, Arc::clone(&loader)).await;
-    let manager = &server.plugin_manager;
-    assert!(manager.try_load_plugin(&server, &dependent).await.is_err());
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        assert!(manager.try_load_plugin(&server, &dependent).await.is_err());
 
-    let late = Arc::new(TestLoader::default());
-    let dependency = late.add("d", ok(), ok());
-    manager.unloaded_files.write().await.insert(dependency);
-    let retry = manager.add_loader(&server, late).await;
-    assert!(matches!(retry, LoaderRetry::Loaded(2)));
-    assert!(manager.is_plugin_active("c"));
+        let late = Arc::new(TestLoader::default());
+        let dependency = late.add("d", ok(), ok());
+        manager.unloaded_files.write().await.insert(dependency);
+        let retry = manager.add_loader(&server, late).await;
+        assert!(matches!(retry, LoaderRetry::Loaded(2)));
+        assert!(manager.is_plugin_active("c"));
+    });
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn owner_of_a_resident_plugin_stays_in_reload_all() {
-    let world = tempfile::tempdir().unwrap();
+#[test]
+fn owner_of_a_resident_plugin_stays_in_reload_all() {
     let loader = Arc::new(TestLoader::default());
     let child_loader = Arc::new(TestLoader {
         resident: true,
@@ -444,19 +465,20 @@ async fn owner_of_a_resident_plugin_stays_in_reload_all() {
         ok(),
     );
     let other = loader.add("q", ok(), ok());
-    let server = test_server(&world, Arc::clone(&loader)).await;
-    let manager = &server.plugin_manager;
-    for path in [&owner, &other, &child] {
-        assert!(manager.try_load_plugin(&server, path).await.is_ok());
-    }
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        for path in [&owner, &other, &child] {
+            assert!(manager.try_load_plugin(&server, path).await.is_ok());
+        }
 
-    let resident = manager.resident_plugins().await;
-    assert_eq!(resident, HashSet::from(["p".to_string(), "c".to_string()]));
+        let resident = manager.resident_plugins().await;
+        assert_eq!(resident, HashSet::from(["p".to_string(), "c".to_string()]));
+    });
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn owner_turned_resident_after_the_snapshot_is_kept() {
-    let world = tempfile::tempdir().unwrap();
+#[test]
+fn owner_turned_resident_after_the_snapshot_is_kept() {
     let loader = Arc::new(TestLoader::default());
     let child_loader = Arc::new(TestLoader {
         resident: true,
@@ -480,21 +502,22 @@ async fn owner_turned_resident_after_the_snapshot_is_kept() {
         }),
         ok(),
     );
-    let server = test_server(&world, Arc::clone(&loader)).await;
-    let manager = &server.plugin_manager;
-    assert!(manager.try_load_plugin(&server, &owner).await.is_ok());
-    assert!(manager.resident_plugins().await.is_empty());
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        assert!(manager.try_load_plugin(&server, &owner).await.is_ok());
+        assert!(manager.resident_plugins().await.is_empty());
 
-    // The child starts after the snapshot, before the owner is claimed
-    assert!(manager.try_load_plugin(&server, &child).await.is_ok());
-    assert!(manager.unload("p", None, true).await.is_ok());
-    assert!(manager.is_plugin_active("p"));
-    assert!(manager.is_plugin_active("c"));
+        // The child starts after the snapshot, before the owner is claimed
+        assert!(manager.try_load_plugin(&server, &child).await.is_ok());
+        assert!(manager.unload("p", None, true).await.is_ok());
+        assert!(manager.is_plugin_active("p"));
+        assert!(manager.is_plugin_active("c"));
+    });
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn child_of_an_unloading_owner_goes_to_another_loader() {
-    let world = tempfile::tempdir().unwrap();
+#[test]
+fn child_of_an_unloading_owner_goes_to_another_loader() {
     let loader = Arc::new(TestLoader::default());
     let child_loader = Arc::new(TestLoader::default());
     let child = child_loader.add("c", ok(), ok());
@@ -515,75 +538,78 @@ async fn child_of_an_unloading_owner_goes_to_another_loader() {
         }),
         ok(),
     );
-    let server = test_server(&world, Arc::clone(&loader)).await;
-    let manager = &server.plugin_manager;
-    assert!(manager.try_load_plugin(&server, &owner).await.is_ok());
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        assert!(manager.try_load_plugin(&server, &owner).await.is_ok());
 
-    // Where unload stands right after it closes the owner, before the children snapshot
-    let context = manager
-        .plugins
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .find(|p| p.metadata.name == "p")
-        .map(|p| Arc::clone(&p.context))
-        .expect("p was just loaded");
-    context.close();
-    // Another loader for the file, the refused child goes to it
-    let other = Arc::new(TestLoader::default());
-    other.add("c", ok(), ok());
-    manager.add_loader(&server, other).await;
+        // Where unload stands right after it closes the owner, before the children snapshot
+        let context = manager
+            .plugins
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|p| p.metadata.name == "p")
+            .map(|p| Arc::clone(&p.context))
+            .expect("p was just loaded");
+        context.close();
+        // Another loader for the file, the refused child goes to it
+        let other = Arc::new(TestLoader::default());
+        other.add("c", ok(), ok());
+        manager.add_loader(&server, other).await;
 
-    // A load that picked the loader before the close: loads skip it after
-    let (instance, metadata, loader_data) = child_loader.load(&child).await.unwrap();
-    let picked: Arc<dyn PluginLoader> = Arc::clone(&child_loader) as _;
-    let reserved = manager
-        .spawn_plugin_initialization(
-            Arc::clone(&server),
-            PendingLibrary::new(&picked, loader_data),
-            instance,
-            metadata,
-            child.clone(),
-        )
-        .await;
-    // The caller gets the load through the other loader
-    let (_, task) = reserved.expect("loaded again through the other loader");
-    assert!(matches!(task.await, Ok(Ok(()))));
-    assert_eq!(child_loader.unloaded(), 1);
-    assert!(manager.is_plugin_loaded("c"));
-    assert!(!manager.unloaded_files.read().await.contains(&child));
+        // A load that picked the loader before the close: loads skip it after
+        let (instance, metadata, loader_data) = child_loader.load(&child).await.unwrap();
+        let picked: Arc<dyn PluginLoader> = Arc::clone(&child_loader) as _;
+        let reserved = manager
+            .spawn_plugin_initialization(
+                Arc::clone(&server),
+                PendingLibrary::new(&picked, loader_data),
+                instance,
+                metadata,
+                child.clone(),
+            )
+            .await;
+        // The caller gets the load through the other loader
+        let (_, task) = reserved.expect("loaded again through the other loader");
+        assert!(matches!(task.await, Ok(Ok(()))));
+        assert_eq!(child_loader.unloaded(), 1);
+        assert!(manager.is_plugin_loaded("c"));
+        assert!(!manager.unloaded_files.read().await.contains(&child));
+    });
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn sealed_context_refuses_commands_and_permissions() {
-    let world = tempfile::tempdir().unwrap();
+#[test]
+fn sealed_context_refuses_commands_and_permissions() {
     let loader = Arc::new(TestLoader::default());
     let path = loader.add("a", ok(), ok());
-    let server = test_server(&world, Arc::clone(&loader)).await;
-    let manager = &server.plugin_manager;
-    assert!(manager.try_load_plugin(&server, &path).await.is_ok());
-    let context = manager
-        .plugins
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .find(|p| p.metadata.name == "a")
-        .map(|p| Arc::clone(&p.context))
-        .expect("a was just loaded");
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        assert!(manager.try_load_plugin(&server, &path).await.is_ok());
+        let context = manager
+            .plugins
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|p| p.metadata.name == "a")
+            .map(|p| Arc::clone(&p.context))
+            .expect("a was just loaded");
 
-    context.seal();
-    context.register_command(
-        crate::command::argument_builder::command("late", ""),
-        "late",
-    );
-    assert!(!context.has_commands());
-    let permission = pumpkin_util::permission::Permission::new(
-        "a:late",
-        "",
-        pumpkin_util::permission::PermissionDefault::Allow,
-    );
-    assert!(context.register_permission(permission).is_err());
-    assert!(!server.permission_manager.registry.has_permission("a:late"));
+        context.seal();
+        context.register_command(
+            crate::command::argument_builder::command("late", ""),
+            "late",
+        );
+        assert!(!context.has_commands());
+        let permission = pumpkin_util::permission::Permission::new(
+            "a:late",
+            "",
+            pumpkin_util::permission::PermissionDefault::Allow,
+        );
+        assert!(context.register_permission(permission).is_err());
+        assert!(!server.permission_manager.registry.has_permission("a:late"));
+    });
 }
 
 /// `p`, which registers `child_loader` as its loader on its first load.
@@ -607,9 +633,8 @@ fn owner_of(loader: &TestLoader, child_loader: &Arc<TestLoader>) -> PathBuf {
     )
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn hot_reloaded_owner_brings_its_children_back() {
-    let world = tempfile::tempdir().unwrap();
+#[test]
+fn hot_reloaded_owner_brings_its_children_back() {
     let loader = Arc::new(TestLoader::default());
     // One child loader per load of the owner
     let mut child = PathBuf::new();
@@ -624,14 +649,16 @@ async fn hot_reloaded_owner_brings_its_children_back() {
         registers_one_of(Arc::new(SyncMutex::new(child_loaders))),
         ok(),
     );
-    let server = test_server(&world, Arc::clone(&loader)).await;
-    let manager = &server.plugin_manager;
-    assert!(manager.try_load_plugin(&server, &owner).await.is_ok());
-    assert!(manager.try_load_plugin(&server, &child).await.is_ok());
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        assert!(manager.try_load_plugin(&server, &owner).await.is_ok());
+        assert!(manager.try_load_plugin(&server, &child).await.is_ok());
 
-    manager.hot_reload(&server, &owner).await;
-    eventually(|| manager.is_plugin_active("p")).await;
-    assert!(manager.is_plugin_active("c"));
+        manager.hot_reload(&server, &owner).await;
+        eventually(|| manager.is_plugin_active("p")).await;
+        assert!(manager.is_plugin_active("c"));
+    });
 }
 
 /// A loader hook handing out one of `loaders` per load.
@@ -647,9 +674,8 @@ fn registers_one_of(loaders: Arc<SyncMutex<Vec<Arc<TestLoader>>>>) -> Hook {
     })
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn hot_reloaded_owner_brings_back_a_child_depending_on_a_later_one() {
-    let world = tempfile::tempdir().unwrap();
+#[test]
+fn hot_reloaded_owner_brings_back_a_child_depending_on_a_later_one() {
     let loader = Arc::new(TestLoader::default());
     // p loads q and d, q loads c, d depends on c. Fresh loaders per load of their owner
     let outer: Arc<SyncMutex<Vec<Arc<TestLoader>>>> = Arc::default();
@@ -672,21 +698,22 @@ async fn hot_reloaded_owner_brings_back_a_child_depending_on_a_later_one() {
             .push(q_loader);
     }
     let owner = loader.add("p", registers_one_of(outer), ok());
-    let server = test_server(&world, Arc::clone(&loader)).await;
-    let manager = &server.plugin_manager;
-    for path in [&owner, &q, &c, &d] {
-        assert!(manager.try_load_plugin(&server, path).await.is_ok());
-    }
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        for path in [&owner, &q, &c, &d] {
+            assert!(manager.try_load_plugin(&server, path).await.is_ok());
+        }
 
-    manager.hot_reload(&server, &owner).await;
-    for name in ["p", "q", "c", "d"] {
-        assert!(manager.is_plugin_active(name), "{name} is not back");
-    }
+        manager.hot_reload(&server, &owner).await;
+        for name in ["p", "q", "c", "d"] {
+            assert!(manager.is_plugin_active(name), "{name} is not back");
+        }
+    });
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn owner_unload_waits_for_a_failed_child_cleanup() {
-    let world = tempfile::tempdir().unwrap();
+#[test]
+fn owner_unload_waits_for_a_failed_child_cleanup() {
     let loader = Arc::new(TestLoader::default());
     let child_loader = Arc::new(TestLoader::default());
     let (started, finish) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
@@ -711,48 +738,49 @@ async fn owner_unload_waits_for_a_failed_child_cleanup() {
         }),
     );
     let owner = owner_of(&loader, &child_loader);
-    let server = test_server(&world, Arc::clone(&loader)).await;
-    // A loader held from outside counts as in use
-    drop(child_loader);
-    assert!(
-        server
-            .plugin_manager
-            .try_load_plugin(&server, &owner)
-            .await
-            .is_ok()
-    );
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        // A loader held from outside counts as in use
+        drop(child_loader);
+        assert!(
+            server
+                .plugin_manager
+                .try_load_plugin(&server, &owner)
+                .await
+                .is_ok()
+        );
 
-    let loading = Arc::clone(&server);
-    tokio::spawn(async move {
-        loading
-            .plugin_manager
-            .try_load_plugin(&loading, &child)
-            .await
+        let loading = Arc::clone(&server);
+        let load = tokio::spawn(async move {
+            loading
+                .plugin_manager
+                .try_load_plugin(&loading, &child)
+                .await
+        });
+        started.notified().await;
+
+        // The child's commands pin p, so p's library must stay
+        let unloading = Arc::clone(&server);
+        let unload = tokio::spawn(async move { unloading.plugin_manager.unload_plugin("p").await });
+        // Lets p's unload reach the child before its cleanup goes on
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let waited_for_child = !unload.is_finished();
+        finish.notify_one();
+        let unload = unload.await;
+        load.await
+            .expect("child load task panicked")
+            .expect_err("child load must fail");
+        assert!(waited_for_child, "p's unload did not wait for the child");
+        assert!(
+            matches!(&unload, Ok(Err(e)) if e.is_library_in_use()),
+            "{unload:?}"
+        );
+        assert_eq!(loader.unloaded(), 0);
     });
-    started.notified().await;
-
-    // The child's commands pin p, so p's library must stay
-    let unloading = Arc::clone(&server);
-    let unload = tokio::spawn(async move { unloading.plugin_manager.unload_plugin("p").await });
-    // Lets p's unload reach the child before its cleanup goes on
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(
-        !unload.is_finished(),
-        "p's unload did not wait for the child"
-    );
-
-    finish.notify_one();
-    let unload = unload.await;
-    assert!(
-        matches!(&unload, Ok(Err(e)) if e.is_library_in_use()),
-        "{unload:?}"
-    );
-    assert_eq!(loader.unloaded(), 0);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn child_waiting_on_the_unloading_caller_is_unloaded_later() {
-    let world = tempfile::tempdir().unwrap();
+#[test]
+fn child_waiting_on_the_unloading_caller_is_unloaded_later() {
     let loader = Arc::new(TestLoader::default());
     let child_loader = Arc::new(TestLoader::default());
     let child = child_loader.add(
@@ -791,31 +819,32 @@ async fn child_waiting_on_the_unloading_caller_is_unloaded_later() {
         }),
         ok(),
     );
-    let server = test_server(&world, Arc::clone(&loader)).await;
-    let manager = &server.plugin_manager;
-    assert!(manager.try_load_plugin(&server, &owner).await.is_ok());
-    assert!(manager.try_load_plugin(&server, &caller).await.is_ok());
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        assert!(manager.try_load_plugin(&server, &owner).await.is_ok());
+        assert!(manager.try_load_plugin(&server, &caller).await.is_ok());
 
-    let (unload, took) = unloaded
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .expect("x unloaded p");
-    // Kept for the deferred child right away, not after the drain timed out
-    assert!(took < HANDLER_DRAIN_TIMEOUT, "took {took:?}");
-    assert!(unload.is_err_and(|e| e.is_library_in_use()));
-    assert_eq!(
-        loader.unloaded(),
-        0,
-        "p released under an initializing child"
-    );
-    eventually(|| !manager.is_plugin_loaded("c")).await;
-    eventually(|| child_loader.unloaded() == 1).await;
+        let (unload, took) = unloaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .expect("x unloaded p");
+        // Kept for the deferred child right away, not after the drain timed out
+        assert!(took < HANDLER_DRAIN_TIMEOUT, "took {took:?}");
+        assert!(unload.is_err_and(|e| e.is_library_in_use()));
+        assert_eq!(
+            loader.unloaded(),
+            0,
+            "p released under an initializing child"
+        );
+        eventually(|| !manager.is_plugin_loaded("c")).await;
+        eventually(|| child_loader.unloaded() == 1).await;
+    });
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn retried_child_waiting_on_its_owner_does_not_hang() {
-    let world = tempfile::tempdir().unwrap();
+#[test]
+fn retried_child_waiting_on_its_owner_does_not_hang() {
     let loader = Arc::new(TestLoader::default());
     let child_loader = Arc::new(TestLoader::default());
     let child = child_loader.add(
@@ -830,25 +859,26 @@ async fn retried_child_waiting_on_its_owner_does_not_hang() {
         ok(),
     );
     let owner = owner_of(&loader, &child_loader);
-    let server = test_server(&world, Arc::clone(&loader)).await;
-    let manager = &server.plugin_manager;
-    // No loader for it yet, so it waits for one
-    assert!(manager.try_load_plugin(&server, &child).await.is_err());
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        // No loader for it yet, so it waits for one
+        assert!(manager.try_load_plugin(&server, &child).await.is_err());
 
-    // p's on_load adds the loader, which retries c, and c waits on p
-    let loaded = tokio::time::timeout(
-        HANDLER_DRAIN_TIMEOUT,
-        manager.try_load_plugin(&server, &owner),
-    )
-    .await;
-    assert!(matches!(loaded, Ok(Ok(_))), "{loaded:?}");
-    // c's wait on p ends once p is loaded, it is not refused as a cycle
-    eventually(|| manager.is_plugin_active("c")).await;
+        // p's on_load adds the loader, which retries c, and c waits on p
+        let loaded = tokio::time::timeout(
+            HANDLER_DRAIN_TIMEOUT,
+            manager.try_load_plugin(&server, &owner),
+        )
+        .await;
+        assert!(matches!(loaded, Ok(Ok(_))), "{loaded:?}");
+        // c's wait on p ends once p is loaded, it is not refused as a cycle
+        eventually(|| manager.is_plugin_active("c")).await;
+    });
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn unloading_an_old_load_does_not_wait_on_a_new_one() {
-    let world = tempfile::tempdir().unwrap();
+#[test]
+fn unloading_an_old_load_does_not_wait_on_a_new_one() {
     let loader = Arc::new(TestLoader::default());
     let (release, first) = (Arc::new(Notify::new()), Arc::new(AtomicBool::new(true)));
     let (on_release, on_first) = (Arc::clone(&release), Arc::clone(&first));
@@ -866,24 +896,26 @@ async fn unloading_an_old_load_does_not_wait_on_a_new_one() {
         }),
         ok(),
     );
-    let server = test_server(&world, Arc::clone(&loader)).await;
-    let manager = &server.plugin_manager;
-    let old = manager.try_load_plugin(&server, &path).await.unwrap();
-    manager.unload_plugin("a").await.unwrap();
-    let (_, task) = manager.start_loading_plugin(&server, &path).await.unwrap();
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        let old = manager.try_load_plugin(&server, &path).await.unwrap();
+        manager.unload_plugin("a").await.unwrap();
+        let (_, task) = manager.start_loading_plugin(&server, &path).await.unwrap();
 
-    let unload = tokio::time::timeout(Duration::from_secs(1), manager.unload_loaded(&old)).await;
-    assert!(
-        matches!(unload, Ok(Err(ManagerError::PluginNotFound(_)))),
-        "{unload:?}"
-    );
-    release.notify_one();
-    assert!(matches!(task.await, Ok(Ok(()))));
+        let unload =
+            tokio::time::timeout(Duration::from_secs(1), manager.unload_loaded(&old)).await;
+        release.notify_one();
+        assert!(
+            matches!(unload, Ok(Err(ManagerError::PluginNotFound(_)))),
+            "{unload:?}"
+        );
+        assert!(matches!(task.await, Ok(Ok(()))));
+    });
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn replacement_unloading_its_predecessor_is_not_a_deadlock() {
-    let world = tempfile::tempdir().unwrap();
+#[test]
+fn replacement_unloading_its_predecessor_is_not_a_deadlock() {
     let loader = Arc::new(TestLoader::default());
     let old: Arc<SyncMutex<Option<PluginId>>> = Arc::default();
     let result = Arc::new(SyncMutex::new(None));
@@ -907,23 +939,24 @@ async fn replacement_unloading_its_predecessor_is_not_a_deadlock() {
         }),
         ok(),
     );
-    let server = test_server(&world, Arc::clone(&loader)).await;
-    let manager = &server.plugin_manager;
-    let first = manager.try_load_plugin(&server, &path).await.unwrap();
-    manager.unload_plugin("a").await.unwrap();
-    *old.lock().unwrap_or_else(PoisonError::into_inner) = Some(first);
-    assert!(manager.try_load_plugin(&server, &path).await.is_ok());
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        let first = manager.try_load_plugin(&server, &path).await.unwrap();
+        manager.unload_plugin("a").await.unwrap();
+        *old.lock().unwrap_or_else(PoisonError::into_inner) = Some(first);
+        assert!(manager.try_load_plugin(&server, &path).await.is_ok());
 
-    let unload = result.lock().unwrap_or_else(PoisonError::into_inner).take();
-    assert!(
-        matches!(unload, Some(Err(ManagerError::PluginNotFound(_)))),
-        "{unload:?}"
-    );
+        let unload = result.lock().unwrap_or_else(PoisonError::into_inner).take();
+        assert!(
+            matches!(unload, Some(Err(ManagerError::PluginNotFound(_)))),
+            "{unload:?}"
+        );
+    });
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn retried_child_depending_on_its_owner_loads() {
-    let world = tempfile::tempdir().unwrap();
+#[test]
+fn retried_child_depending_on_its_owner_loads() {
     let loader = Arc::new(TestLoader::default());
     let child_loader = Arc::new(TestLoader::default());
     let child = child_loader.add("c", ok(), ok());
@@ -942,37 +975,39 @@ async fn retried_child_depending_on_its_owner_loads() {
         }),
         ok(),
     );
-    let server = test_server(&world, Arc::clone(&loader)).await;
-    let manager = &server.plugin_manager;
-    // No loader for it yet, so it waits for one
-    assert!(manager.try_load_plugin(&server, &child).await.is_err());
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        // No loader for it yet, so it waits for one
+        assert!(manager.try_load_plugin(&server, &child).await.is_err());
 
-    assert!(manager.try_load_plugin(&server, &owner).await.is_ok());
-    assert_eq!(
-        retry.lock().unwrap_or_else(PoisonError::into_inner).take(),
-        Some(LoaderRetry::Pending)
-    );
-    // c's dependency on p is met once p is loaded
-    eventually(|| manager.is_plugin_active("c")).await;
+        assert!(manager.try_load_plugin(&server, &owner).await.is_ok());
+        assert_eq!(
+            retry.lock().unwrap_or_else(PoisonError::into_inner).take(),
+            Some(LoaderRetry::Pending)
+        );
+        // c's dependency on p is met once p is loaded
+        eventually(|| manager.is_plugin_active("c")).await;
+    });
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn loader_is_registered_once() {
-    let world = tempfile::tempdir().unwrap();
+#[test]
+fn loader_is_registered_once() {
     let loader = Arc::new(TestLoader::default());
-    let server = test_server(&world, Arc::clone(&loader)).await;
-    let manager = &server.plugin_manager;
-    let other = Arc::new(TestLoader::default());
-    other.add("c", ok(), ok());
-    let added = manager.add_loader(&server, Arc::clone(&other) as _).await;
-    assert_eq!(added, LoaderRetry::Loaded(0));
-    let again = manager.add_loader(&server, other).await;
-    assert_eq!(again, LoaderRetry::Refused);
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        let other = Arc::new(TestLoader::default());
+        other.add("c", ok(), ok());
+        let added = manager.add_loader(&server, Arc::clone(&other) as _).await;
+        assert_eq!(added, LoaderRetry::Loaded(0));
+        let again = manager.add_loader(&server, other).await;
+        assert_eq!(again, LoaderRetry::Refused);
+    });
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn failed_child_of_a_resident_loader_keeps_its_owner() {
-    let world = tempfile::tempdir().unwrap();
+#[test]
+fn failed_child_of_a_resident_loader_keeps_its_owner() {
     let loader = Arc::new(TestLoader::default());
     let child_loader = Arc::new(TestLoader {
         resident: true,
@@ -984,17 +1019,19 @@ async fn failed_child_of_a_resident_loader_keeps_its_owner() {
         ok(),
     );
     let owner = owner_of(&loader, &child_loader);
-    let server = test_server(&world, Arc::clone(&loader)).await;
-    // A loader held from outside counts as in use
-    drop(child_loader);
-    let manager = &server.plugin_manager;
-    assert!(manager.try_load_plugin(&server, &owner).await.is_ok());
-    assert!(manager.try_load_plugin(&server, &child).await.is_err());
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        // A loader held from outside counts as in use
+        drop(child_loader);
+        let manager = &server.plugin_manager;
+        assert!(manager.try_load_plugin(&server, &owner).await.is_ok());
+        assert!(manager.try_load_plugin(&server, &child).await.is_err());
 
-    // The child's leaked runtime may still run the loader's code, which is p's
-    let unload = manager.unload_plugin("p").await;
-    assert!(unload.is_err_and(|e| e.is_library_in_use()));
-    assert_eq!(loader.unloaded(), 0);
+        // The child's leaked runtime may still run the loader's code, which is p's
+        let unload = manager.unload_plugin("p").await;
+        assert!(unload.is_err_and(|e| e.is_library_in_use()));
+        assert_eq!(loader.unloaded(), 0);
+    });
 }
 
 #[tokio::test]

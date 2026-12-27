@@ -192,6 +192,10 @@ impl<const CALIBRATED: bool> BlockEntity for Sensor<CALIBRATED> {
         );
         Some(nbt)
     }
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         tick_block_listener(
             world,
@@ -246,13 +250,14 @@ mod tests {
         chunk::ChunkData, chunk::io::Dirtiable, level::ChunkSaveHook, world::BlockFlags,
     };
 
-    fn load_chunks(world: &World) {
+    fn load_chunks(world: &Arc<World>) {
         for x in -1..=1 {
             for z in -1..=1 {
                 world
                     .level
                     .loaded_chunks
                     .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+                test_support::load_entities(world, Vector2::new(x, z));
             }
         }
         *world
@@ -1279,8 +1284,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sculk_sensor_only_hears_successful_placement() -> Result<(), Box<dyn std::error::Error>>
     {
+        use crate::block::BlockPlaceContext;
         use pumpkin_data::{item::Item, item_stack::ItemStack};
-        use pumpkin_protocol::{VarInt, java::server::play::SUseItemOn};
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
@@ -1304,14 +1309,10 @@ mod tests {
         server
             .plugin_manager
             .register_blocking::<GenericGameEvent, _>(probe.clone(), EventPriority::Normal, None);
-        let packet = SUseItemOn {
-            hand: VarInt(0),
-            position: support,
-            face: VarInt(1),
+        let place_context = BlockPlaceContext {
+            clicked_pos: support,
+            clicked_face: BlockDirection::Up,
             cursor_pos: Vector3::new(0.5, 1.0, 0.5),
-            inside_block: false,
-            is_against_world_border: false,
-            sequence: VarInt(0),
         };
         let target = support.up();
         let mut observations = Vec::new();
@@ -1331,9 +1332,7 @@ mod tests {
                     &player,
                     &Block::STONE,
                     &server,
-                    &packet,
-                    support,
-                    BlockDirection::Up,
+                    &place_context,
                     &ItemStack::new(1, &Item::STONE),
                 )
                 .map_err(|_| "placement rejected before write")?;

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use crate::block::entities::{has_block_block_entity, piston::PistonBlockEntity};
+use crate::block::entities::piston::PistonBlockEntity;
 use crate::entity::EntityBase;
 use pumpkin_data::BlockId;
 use pumpkin_data::{
@@ -71,7 +71,7 @@ impl PistonBlock {
             pumpkin_data::block_state::PistonBehavior::PushOnly => return dir == piston_dir,
             _ => {}
         }
-        !has_block_block_entity(block)
+        !block.has_block_entity()
     }
 }
 
@@ -361,7 +361,7 @@ fn should_extend(world: &World, block_pos: &BlockPos, piston_dir: BlockDirection
     false
 }
 
-pub fn try_move(world: &Arc<World>, _block: &Block, block_pos: &BlockPos) {
+pub fn try_move(world: &Arc<World>, block: &Block, block_pos: &BlockPos) {
     let state = world.get_block_state(block_pos);
     let props = PistonProps::from_state_id(state.id);
     let dir = props.facing.to_block_direction();
@@ -369,7 +369,7 @@ pub fn try_move(world: &Arc<World>, _block: &Block, block_pos: &BlockPos) {
 
     if should_extent && !props.extended {
         if PistonHandler::new(world, *block_pos, dir, true).calculate_push() {
-            world.add_synced_block_event(*block_pos, 0, dir.to_index());
+            world.add_synced_block_event(*block_pos, block, 0, dir.to_index());
         }
     } else if !should_extent && props.extended {
         let new_pos = block_pos.offset_dir(dir.to_offset(), 2);
@@ -394,7 +394,7 @@ pub fn try_move(world: &Arc<World>, _block: &Block, block_pos: &BlockPos) {
                 }
             }
         }
-        world.add_synced_block_event(*block_pos, r#type, dir.to_index());
+        world.add_synced_block_event(*block_pos, block, r#type, dir.to_index());
     }
 }
 
@@ -460,7 +460,7 @@ fn move_piston(
         world.set_block_state(
             &target_pos,
             state,
-            BlockFlags::NOTIFY_LISTENERS | BlockFlags::MOVED,
+            BlockFlags::FORCE_STATE | BlockFlags::MOVED,
         );
 
         if let Some(moved_state) = moved_block_states.get(moved_blocks.len() - 1 - index) {
@@ -488,7 +488,7 @@ fn move_piston(
         world.set_block_state(
             &extended_pos,
             props.to_state_id(&Block::MOVING_PISTON),
-            BlockFlags::NOTIFY_LISTENERS | BlockFlags::MOVED,
+            BlockFlags::FORCE_STATE | BlockFlags::MOVED,
         );
         let mut props = PistonHeadLikeProperties::default(&Block::PISTON_HEAD);
         props.facing = dir.to_facing();
@@ -567,4 +567,32 @@ fn move_piston(
     }
 
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PistonBlock;
+    use pumpkin_data::{Block, BlockDirection};
+
+    #[test]
+    fn blocks_with_block_entities_are_not_movable() {
+        for block in [
+            &Block::OAK_SIGN,
+            &Block::SOUL_CAMPFIRE,
+            &Block::WHITE_BANNER,
+            &Block::COPPER_CHEST,
+        ] {
+            assert!(
+                !PistonBlock::is_movable(
+                    block,
+                    block.default_state,
+                    BlockDirection::North,
+                    true,
+                    BlockDirection::North,
+                ),
+                "{} has a block entity and must not be movable by pistons",
+                block.name
+            );
+        }
+    }
 }

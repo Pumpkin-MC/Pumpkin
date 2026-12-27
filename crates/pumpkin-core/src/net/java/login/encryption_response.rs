@@ -95,15 +95,9 @@ impl PendingConnection {
                     "Rejecting encryption response from '{}': {error}",
                     self.address
                 );
-                let reason = match error {
-                    EncryptionError::NoPendingVerifyToken
-                    | EncryptionError::VerifyTokenMismatch => {
-                        "Failed to verify encryption token".to_owned()
-                    }
-                    EncryptionError::FailedDecrypt => "Failed to decrypt shared secret".to_owned(),
-                    error => error.to_string(),
-                };
-                self.kick(TextComponent::text(reason)).await;
+                // The same for every error, like vanilla: the client must not learn how its
+                // data decrypted.
+                self.kick(TextComponent::text("Protocol error")).await;
                 return Some(PacketHandlerResult::Stop);
             }
         };

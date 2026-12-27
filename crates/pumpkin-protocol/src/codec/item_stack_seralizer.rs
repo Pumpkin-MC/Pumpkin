@@ -448,14 +448,36 @@ impl ItemStackSerializer<'_> {
         read: &mut impl NetworkReadExt,
         _version: &JavaMinecraftVersion,
     ) -> Result<ItemStackSerializer<'static>, ReadingError> {
+        let (item, count, patch) = Self::read_template_parts(read)?;
+        let count =
+            u8::try_from(count).map_err(|_| ReadingError::Message("Invalid item count!".into()))?;
+        Ok(ItemStackSerializer(Cow::Owned(
+            ItemStack::new_with_component(count, item, patch.finish()),
+        )))
+    }
+
+    /// Consume a template without narrowing its `VarInt` count to an inventory stack count.
+    pub(crate) fn skip_template(read: &mut impl NetworkReadExt) -> Result<(), ReadingError> {
+        Self::read_template_parts(read).map(|_| ())
+    }
+
+    fn read_template_parts(
+        read: &mut impl NetworkReadExt,
+    ) -> Result<(&'static Item, i32, PatchBuilder), ReadingError> {
         let raw_item_id = read.get_var_int()?;
-        let item_count = read.get_var_int()?;
+        let item_count = read.get_var_int()?.0;
 
         let item_id_u16: u16 = raw_item_id
             .0
             .try_into()
             .map_err(|_| ReadingError::Message("Invalid item id!".into()))?;
         let item = Item::from_id(item_id_u16).unwrap_or(&Item::AIR);
+
+        if item_count == 0 || item == &Item::AIR {
+            return Err(ReadingError::Message(
+                "Can't read empty item stack template".into(),
+            ));
+        }
 
         let num_to_add = read.get_var_int()?.0;
         let num_to_remove = read.get_var_int()?.0;
@@ -491,19 +513,7 @@ impl ItemStackSerializer<'_> {
             patch.push(read_component_id(read)?, None);
         }
 
-        let item_count_u8: u8 = item_count
-            .0
-            .try_into()
-            .map_err(|_| ReadingError::Message("Invalid item count!".into()))?;
-
-        let stack = ItemStack::new_with_component(item_count_u8, item, patch.finish());
-        if stack.is_empty() {
-            return Err(ReadingError::Message(
-                "Can't read empty item stack template".into(),
-            ));
-        }
-
-        Ok(ItemStackSerializer(Cow::Owned(stack)))
+        Ok((item, item_count, patch))
     }
 
     pub fn write(&self, write: &mut impl NetworkWriteExt) -> Result<(), WritingError> {

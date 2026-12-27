@@ -102,7 +102,7 @@ Use `*` in a selector to run a group of tests. For example, this command runs te
 cargo run --bin pumpkin -- --tests "pumpkin:redstone_*"
 ```
 
-Run all tests that are not marked `manual_only` by leaving the selector empty:
+A test marked `manual_only`, such as the `pumpkin:redstone_observer_clock_bench` benchmark, only runs when it is selected by its full ID. Run all tests that are not marked `manual_only` by leaving the selector empty:
 
 ```bash
 cargo run --bin pumpkin -- --tests

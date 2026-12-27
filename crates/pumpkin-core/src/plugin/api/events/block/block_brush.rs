@@ -8,6 +8,7 @@ use crate::{entity::player::Player, world::World};
 /// An event that occurs when a player brushes a brushable block (e.g. suspicious sand/gravel).
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct BlockBrushEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,
