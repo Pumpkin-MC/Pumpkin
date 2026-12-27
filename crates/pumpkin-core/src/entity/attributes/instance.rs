@@ -71,13 +71,16 @@ impl AttributeInstance {
         value
     }
 
-    /// Adds a modifier that is not saved, also when it replaces one that was.
+    /// Adds a modifier that is not saved, also when it replaces one that was, like vanilla's
+    /// `removeModifier` and `addTransientModifier`.
     pub fn add_or_replace_modifier(&mut self, modifier: Modifier) {
         self.permanent_modifiers.retain(|id| *id != modifier.id);
-        self.set_modifier(modifier);
+        self.add_or_update_modifier(modifier);
     }
 
-    fn set_modifier(&mut self, modifier: Modifier) {
+    /// Adds a modifier or updates the one with its id, which stays saved if it was, like
+    /// vanilla `addOrUpdateTransientModifier`.
+    pub fn add_or_update_modifier(&mut self, modifier: Modifier) {
         if let Some(pos) = self.modifiers.iter().position(|m| m.id == modifier.id) {
             let old = &self.modifiers[pos];
             // Unchanged modifiers do not resync.
@@ -96,7 +99,7 @@ impl AttributeInstance {
         if !self.permanent_modifiers.contains(&modifier.id) {
             self.permanent_modifiers.push(modifier.id.clone());
         }
-        self.set_modifier(modifier);
+        self.add_or_update_modifier(modifier);
     }
 
     pub fn remove_modifier(&mut self, id: &str) {

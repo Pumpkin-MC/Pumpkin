@@ -975,8 +975,8 @@ impl LivingEntity {
             .map(|modifier| (modifier.amount, modifier.operation))
     }
 
-    /// Adds `modifier`, replacing one with the same id, also one a listener just added.
-    /// `false` when a plugin cancels.
+    /// Adds `modifier`, replacing one with the same id, also one a listener just added; it
+    /// stays saved if that one was. `false` when a plugin cancels.
     pub fn add_attribute_modifier(
         &self,
         attribute: &Attributes,
@@ -1003,7 +1003,7 @@ impl LivingEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(attribute.id)
             .or_insert_with(|| AttributeInstance::new(base))
-            .add_or_replace_modifier(modifier);
+            .add_or_update_modifier(modifier);
         true
     }
 
@@ -1031,7 +1031,16 @@ impl LivingEntity {
         let Some(modifier) = self.approve_modifier_add(attribute, modifier, cause) else {
             return false;
         };
-        self.add_approved_modifier(attribute, modifier, permanent);
+        if permanent {
+            self.add_approved_modifier(attribute, modifier, true);
+        } else if let Some(instance) = self
+            .attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(&attribute.id)
+        {
+            instance.add_or_update_modifier(modifier);
+        }
         true
     }
 
@@ -2790,6 +2799,54 @@ mod tests {
             armed.store(true, Ordering::Relaxed);
             assert!(set(30.0));
             assert_eq!(base(), 30.0f64.to_bits());
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn adding_a_saved_modifier_again_keeps_it_saved() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let armor = &Attributes::ARMOR;
+        let modifier = |amount| Modifier {
+            id: "test:boost".into(),
+            amount,
+            operation: ModifierOperation::AddValue,
+        };
+        for add in [
+            LivingEntity::add_attribute_modifier,
+            // What a Wasm plugin's call does.
+            LivingEntity::add_or_create_attribute_modifier,
+        ] {
+            let living = test_support::living(&world, &EntityType::PLAYER);
+            let saved = || {
+                living
+                    .attributes
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&armor.id)
+                    .is_some_and(|instance| !instance.permanent_modifiers.is_empty())
+            };
+            // A new one is not saved.
+            assert!(add(&living, armor, modifier(2.0), AttributeCause::Plugin));
+            assert!(!saved());
+            living.add_permanent_attribute_modifier(armor, modifier(2.0), AttributeCause::Command);
+            // The same amount, and another.
+            for amount in [2.0, 4.0] {
+                assert!(add(
+                    &living,
+                    armor,
+                    modifier(amount),
+                    AttributeCause::Plugin
+                ));
+                assert!(saved());
+                assert_eq!(
+                    living.get_attribute_modifier(armor, "test:boost"),
+                    Some((amount, ModifierOperation::AddValue))
+                );
+            }
         }
         server.shutdown().await;
         Ok(())
