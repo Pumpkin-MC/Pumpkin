@@ -8,7 +8,7 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::string_reader::StringReader;
 use crate::command::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
-use crate::server::Server;
+use crate::data::datapack::DatapackManager;
 use pumpkin_util::text::TextComponent;
 
 /// Unlike a resource key, a resource must exist in its registry.
@@ -21,41 +21,34 @@ impl RegistryArgument {
     fn read(
         &self,
         reader: &mut StringReader,
-        server: Option<&Server>,
+        packs: Option<&DatapackManager>,
     ) -> Result<ResourceOrTag, CommandSyntaxError> {
         let start = reader.cursor();
         let value = ArgumentType::<CommandSource>::parse(&self.key, reader)?;
         let registry = &self.key.0;
         let (error, id) = match &value {
-            ResourceOrTag::Resource(id) => {
-                let known = value.static_status(registry);
-                if known == Some(true) {
-                    return Ok(value);
-                }
-                let dynamic = server.and_then(|server| {
-                    server
-                        .datapack_manager
-                        .dynamic_registry_entry_status(&registry.to_string(), &id.to_string())
-                });
-                if dynamic.or(known) != Some(false) {
-                    return Ok(value);
-                }
-                (&ERROR_UNKNOWN_RESOURCE, id)
-            }
-            ResourceOrTag::Tag(id) => {
-                if self.allow_tags
-                    && (value.static_status(registry) != Some(false)
-                        || server.is_some_and(|server| {
-                            server
-                                .datapack_manager
-                                .has_tag(&registry.to_string(), &id.to_string())
-                        }))
-                {
-                    return Ok(value);
-                }
-                (&ERROR_UNKNOWN_TAG, id)
-            }
+            ResourceOrTag::Resource(id) => (&ERROR_UNKNOWN_RESOURCE, id),
+            ResourceOrTag::Tag(id) => (&ERROR_UNKNOWN_TAG, id),
         };
+        if self.allow_tags || matches!(value, ResourceOrTag::Resource(_)) {
+            let known = value.static_status(registry);
+            if known == Some(true) {
+                return Ok(value);
+            }
+            let dynamic = packs.and_then(|packs| {
+                let registry = registry.to_string();
+                let id = id.to_string();
+                match value {
+                    ResourceOrTag::Resource(_) => {
+                        packs.dynamic_registry_entry_status(&registry, &id)
+                    }
+                    ResourceOrTag::Tag(_) => packs.tag_status(&registry, &id),
+                }
+            });
+            if dynamic.or(known) != Some(false) {
+                return Ok(value);
+            }
+        }
         reader.set_cursor(start);
         Err(error.create(
             reader,
@@ -77,7 +70,13 @@ impl ArgumentType<CommandSource> for RegistryArgument {
         reader: &mut StringReader,
         source: &CommandSource,
     ) -> Result<ResourceOrTag, CommandSyntaxError> {
-        self.read(reader, source.server.as_deref())
+        self.read(
+            reader,
+            source
+                .server
+                .as_ref()
+                .map(|server| server.datapack_manager.as_ref()),
+        )
     }
 
     fn list_suggestions(
@@ -101,5 +100,49 @@ impl ArgumentType<CommandSource> for RegistryArgument {
         } else {
             JavaClientArgumentType::Resource { identifier }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::recipe::RecipeManager;
+    use pumpkin_util::identifier::Identifier;
+    use std::fs;
+
+    #[test]
+    fn partial_registry_and_loaded_tags_are_validated_separately() {
+        let world = tempfile::tempdir().unwrap();
+        let pack = world.path().join("datapacks/example");
+        let tags = pack.join("data/example/tags/worldgen/placed_feature");
+        fs::create_dir_all(&tags).unwrap();
+        fs::write(pack.join("pack.mcmeta"), r#"{"pack":{"description":""}}"#).unwrap();
+        fs::write(tags.join("present.json"), r#"{"values":[]}"#).unwrap();
+
+        let spells = pack.join("data/example/spells");
+        fs::create_dir_all(&spells).unwrap();
+        fs::write(spells.join("fire.json"), "{}").unwrap();
+
+        let packs = DatapackManager::new();
+        packs.load_all(
+            world.path(),
+            &["file/example".into()],
+            &RecipeManager::new(),
+        );
+        let accepts = |registry: &str, input: &str| {
+            let arg = RegistryArgument {
+                key: ResourceOrTagKeyArgument(Identifier::parse(registry).unwrap()),
+                allow_tags: true,
+            };
+            arg.read(&mut StringReader::new(input), Some(&packs))
+                .is_ok()
+        };
+        let features = "minecraft:worldgen/placed_feature";
+        assert!(accepts(features, "minecraft:ore_coal_upper"));
+        assert!(!accepts(features, "example:missing"));
+        assert!(accepts(features, "#example:present"));
+        assert!(!accepts(features, "#example:missing"));
+        assert!(accepts("example:spells", "example:fire"));
+        assert!(!accepts("example:spells", "minecraft:missing"));
     }
 }

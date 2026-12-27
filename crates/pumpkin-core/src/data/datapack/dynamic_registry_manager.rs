@@ -375,7 +375,18 @@ impl DynamicRegistryManager {
             .registries
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Self::find_registry(&reg_guard, registry_id).map(|r| r.contains(entry_id))
+        let registry = Self::find_registry(&reg_guard, registry_id)?;
+        // Pack loading also creates maps for registries without their vanilla entries.
+        if registry.contains(entry_id) {
+            Some(true)
+        } else if registry.registry_id.starts_with("minecraft:")
+            && (!entry_id.contains(':') || entry_id.starts_with("minecraft:"))
+            && !self.base_registries.contains_key(&registry.registry_id)
+        {
+            None
+        } else {
+            Some(false)
+        }
     }
 
     #[must_use]

@@ -1286,6 +1286,10 @@ mod test {
         let start = "echo İİ ".len();
         let builder = SuggestionsBuilder::new(input, start);
         assert_eq!(builder.remaining_lowercase(), "é");
+        assert_eq!(
+            builder.create_offset("echo ".len()).remaining_lowercase(),
+            "i\u{307}i\u{307} é"
+        );
         assert_eq!(builder.suggest("éclair").build().range.start, start);
     }
 

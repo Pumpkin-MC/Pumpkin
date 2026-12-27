@@ -746,6 +746,8 @@ impl Server {
     }
 
     /// Executes with normal sender feedback. A successful result may be zero.
+    /// Forked commands return the number of successful branches. Zero can mean
+    /// no targets or all branches failed. The result does not identify failed targets.
     #[api(since = "0.3.0", blocking)]
     pub fn try_execute_command(
         &self,

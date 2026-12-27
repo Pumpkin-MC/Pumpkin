@@ -979,19 +979,20 @@ impl DatapackManager {
 
     #[must_use]
     pub fn get_tag_entries(&self, category: &str, tag_id: &str) -> Option<Vec<String>> {
-        self.with_tag(category, tag_id, <[String]>::to_vec)
+        self.with_tag(category, tag_id, |entry| entry.map(<[String]>::to_vec))
+            .flatten()
     }
 
     #[must_use]
-    pub fn has_tag(&self, category: &str, tag_id: &str) -> bool {
-        self.with_tag(category, tag_id, |_| ()).is_some()
+    pub(crate) fn tag_status(&self, category: &str, tag_id: &str) -> Option<bool> {
+        self.with_tag(category, tag_id, |entry| entry.is_some())
     }
 
     fn with_tag<T>(
         &self,
         category: &str,
         tag_id: &str,
-        visit: impl FnOnce(&[String]) -> T,
+        visit: impl FnOnce(Option<&[String]>) -> T,
     ) -> Option<T> {
         let guard = self
             .tags
@@ -1005,8 +1006,8 @@ impl DatapackManager {
         } else {
             format!("minecraft:{tag_id}")
         };
-        let tag_entry = cat_tags.get(&full_tag).or_else(|| cat_tags.get(tag_id))?;
-        Some(visit(&tag_entry.values))
+        let tag_entry = cat_tags.get(&full_tag).or_else(|| cat_tags.get(tag_id));
+        Some(visit(tag_entry.map(|entry| entry.values.as_slice())))
     }
 
     #[must_use]

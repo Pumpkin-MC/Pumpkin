@@ -14773,6 +14773,8 @@ interface player {
         /// Executes a command as this player, checking permissions and returning true if parsed successfully.
         perform-command: async func(command: string) -> bool;
         /// Executes with normal sender feedback. A successful result may be zero.
+        /// Forked commands return the number of successful branches. Zero can mean
+        /// no targets or all branches failed. The result does not identify failed targets.
         @since(version = 0.3.0)
         try-perform-command: async func(command: string) -> result<s32, command-failure>;
         /// Resends the visible command tree after changing this player's permissions.
@@ -15904,6 +15906,8 @@ interface server {
         has-world: func(name: string) -> bool;
         execute-command: async func(command: string, sender: command-sender);
         /// Executes with normal sender feedback. A successful result may be zero.
+        /// Forked commands return the number of successful branches. Zero can mean
+        /// no targets or all branches failed. The result does not identify failed targets.
         @since(version = 0.3.0)
         try-execute-command: async func(command: string, sender: command-sender) -> result<s32, command-failure>;
         /// Checks syntax and requirements without running the command or sending feedback.

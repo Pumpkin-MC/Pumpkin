@@ -23,20 +23,25 @@ use pumpkin_protocol::bedrock::client::available_commands::{
 };
 use pumpkin_protocol::java::client::play::SuggestionProviders;
 
-fn filter_sent_commands<'a>(
+fn filter_sent_commands(
     player: &Arc<Player>,
     server: &Arc<Server>,
-    names: impl Iterator<Item = &'a str>,
-) -> Option<FxHashSet<String>> {
+    roots: &mut Vec<(NodeId, Option<&str>)>,
+) {
     if !server
         .plugin_manager
         .has_handlers::<PlayerCommandSendEvent>()
     {
-        return None;
+        return;
     }
-    let mut event = PlayerCommandSendEvent::new(player.clone(), names.map(str::to_owned).collect());
-    event = server.plugin_manager.fire_blocking(server, event);
-    Some(event.commands.into_iter().collect())
+    let names = roots
+        .iter()
+        .filter_map(|(_, name)| name.map(str::to_owned))
+        .collect();
+    let event = PlayerCommandSendEvent::new(player.clone(), names);
+    let event = server.plugin_manager.fire_blocking(server, event);
+    let allowed: FxHashSet<_> = event.commands.into_iter().collect();
+    roots.retain(|(_, name)| name.is_none_or(|name| allowed.contains(name)));
 }
 
 fn wire_literal_name(literal: &str) -> &str {
@@ -67,14 +72,12 @@ fn visible_wire_root(tree: &Tree, id: NodeId, literal: &str) -> bool {
     id == short
 }
 
-fn visible_root_children<'a>(
-    player: &Arc<Player>,
-    server: &Arc<Server>,
+fn usable_root_children<'a>(
     dispatcher: &'a CommandDispatcher,
     source: &CommandSource,
 ) -> Vec<(NodeId, Option<&'a str>)> {
     let tree = &dispatcher.tree;
-    let mut usable: Vec<_> = tree[ROOT_NODE_ID]
+    tree[ROOT_NODE_ID]
         .children_ref()
         .values()
         .copied()
@@ -94,13 +97,7 @@ fn visible_root_children<'a>(
             (!dispatcher.is_disabled(lowercase) && visible_wire_root(tree, id, literal))
                 .then(|| (id, Some(wire_literal_name(literal))))
         })
-        .collect();
-
-    let allowed = filter_sent_commands(player, server, usable.iter().filter_map(|(_, name)| *name));
-    if let Some(allowed) = allowed {
-        usable.retain(|(_, name)| name.is_none_or(|name| allowed.contains(name)));
-    }
-    usable
+        .collect()
 }
 
 pub fn send_c_commands_packet(
@@ -118,16 +115,23 @@ fn build_java_commands_packet<'a>(
 ) -> CCommands<'a> {
     let tree = &dispatcher.tree;
     let source = player.get_command_source(server);
-    let visible_roots: FxHashSet<_> = visible_root_children(player, server, dispatcher, &source)
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
-
-    // Keep hidden root commands hidden even when an advertised command redirects to them.
+    let mut roots = usable_root_children(dispatcher, &source);
+    let usable_roots: FxHashSet<_> = roots.iter().map(|(id, _)| *id).collect();
+    // The event filters root links. A retained alias can still redirect to a permitted primary.
+    filter_sent_commands(player, server, &mut roots);
+    let visible_roots: FxHashSet<_> = roots.into_iter().map(|(id, _)| id).collect();
+    let visible_roots = &visible_roots;
+    let children = |id: NodeId| {
+        tree[id]
+            .children_ref()
+            .values()
+            .copied()
+            .filter(move |child| id != ROOT_NODE_ID || visible_roots.contains(child))
+    };
     let mut indices: FxHashMap<NodeId, Option<usize>> = tree[ROOT_NODE_ID]
         .children_ref()
         .values()
-        .filter(|id| !visible_roots.contains(*id))
+        .filter(|id| !usable_roots.contains(*id))
         .map(|&id| (id, None))
         .collect();
     let mut nodes: Vec<(NodeId, Option<usize>)> = Vec::new();
@@ -147,7 +151,7 @@ fn build_java_commands_packet<'a>(
                 }
                 break;
             }
-            if id != ROOT_NODE_ID && !visible_roots.contains(&id) && !tree.can_use(id, &source) {
+            if id != ROOT_NODE_ID && !usable_roots.contains(&id) && !tree.can_use(id, &source) {
                 indices.insert(id, None);
                 break;
             }
@@ -159,9 +163,10 @@ fn build_java_commands_packet<'a>(
                 nodes[previous].1 = Some(index);
             }
             previous = Some(index);
-            let node = &tree[id];
-            pending.extend(node.children_ref().values().copied());
-            next = node.redirect().and_then(|redirect| tree.resolve(redirect));
+            pending.extend(children(id));
+            next = tree[id]
+                .redirect()
+                .and_then(|redirect| tree.resolve(redirect));
         }
     }
 
@@ -169,10 +174,8 @@ fn build_java_commands_packet<'a>(
         .into_iter()
         .map(|(id, redirect)| {
             let node = &tree[id];
-            let children = node
-                .children_ref()
-                .values()
-                .filter_map(|id| indices.get(id).copied().flatten())
+            let children = children(id)
+                .filter_map(|id| indices.get(&id).copied().flatten())
                 .map(|index| VarInt(index as i32))
                 .collect();
             ProtoNode {
@@ -247,20 +250,21 @@ fn build_bedrock_commands_packet(
     let mut commands: Vec<CommandData> = Vec::new();
     let source = player.get_command_source(server);
     let tree = &dispatcher.tree;
-    let roots = visible_root_children(player, server, dispatcher, &source);
-    // Reuse the first emitted overload list for each visible target. Dynamic
+    let mut roots = usable_root_children(dispatcher, &source);
+    // Reuse the first emitted overload list for each permitted target. Dynamic
     // requirements must only run once per player, regardless of alias count.
-    let mut visible: FxHashMap<NodeId, Option<usize>> =
+    let mut usable: FxHashMap<NodeId, Option<usize>> =
         roots.iter().map(|(id, _)| (*id, None)).collect();
+    filter_sent_commands(player, server, &mut roots);
     for (id, name) in roots {
         let Some(name) = name else { continue };
         let node = &tree[id];
         // Bedrock has no Brigadier redirects. Advertise the target's permitted overloads
-        // under its alias only when the target is also visible to this player.
+        // under its alias only when the player can use the target.
         let target = node
             .redirect()
             .and_then(|link| tree.resolve(link))
-            .filter(|target| visible.contains_key(target))
+            .filter(|target| usable.contains_key(target))
             .unwrap_or(id);
         let description = match node {
             AttachedNode::Command(command) => command.meta.description.to_string(),
@@ -273,7 +277,7 @@ fn build_bedrock_commands_packet(
                 parameter_data: Vec::new(),
             });
         }
-        if let Some(index) = visible[&target] {
+        if let Some(index) = usable[&target] {
             for overload in &commands[index].overloads {
                 // The zero-argument form belongs to the root, not the redirect target.
                 if !overload.parameter_data.is_empty() {
@@ -284,7 +288,7 @@ fn build_bedrock_commands_packet(
                 }
             }
         } else {
-            visible.insert(target, Some(commands.len()));
+            usable.insert(target, Some(commands.len()));
             let mut ctx = BuilderContext {
                 enum_values: &mut enum_values,
                 enums: &mut enums,
@@ -710,6 +714,47 @@ mod tests {
         assert_eq!(cursor.get_var_int()?.0, 0);
         assert!(cursor.is_empty());
 
+        if let Some(client) = player.client.java() {
+            client.close();
+            client.await_tasks().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retained_alias_keeps_arguments_without_advertising_the_primary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (server, player, _peer) = test_server_and_player()?;
+        let mut dispatcher = CommandDispatcher::default();
+        dispatcher.register_with_aliases(
+            command("hidden_cmd", "Warp").then(literal("list").executes(NoopExecutor)),
+            &["w"],
+        );
+        server.plugin_manager.register_blocking(
+            Arc::new(CommandFilterHandler {
+                seen: Arc::default(),
+            }),
+            EventPriority::Normal,
+            None,
+        );
+
+        let java = build_java_commands_packet(&player, &server, &dispatcher);
+        let roots = &java.nodes[usize::try_from(java.root_node_index.0)?].children;
+        assert_eq!(roots.len(), 1);
+        let alias = &java.nodes[usize::try_from(roots[0].0)?];
+        let ProtoNodeType::Literal {
+            name: "w",
+            redirect_target: Some(target),
+            ..
+        } = alias.node_type
+        else {
+            return Err("Missing alias redirect".into());
+        };
+        assert_eq!(java.nodes[usize::try_from(target)?].children.len(), 1);
+        let bedrock = build_bedrock_commands_packet(&player, &server, &dispatcher);
+        assert_eq!(bedrock.commands.len(), 1);
+        assert_eq!(bedrock.commands[0].name, "w");
+        assert_eq!(bedrock.commands[0].overloads[0].parameter_data.len(), 1);
         if let Some(client) = player.client.java() {
             client.close();
             client.await_tasks().await;

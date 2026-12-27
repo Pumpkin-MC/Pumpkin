@@ -345,6 +345,8 @@ impl Context {
     }
 
     pub(crate) fn unregister_commands(&self) {
+        // A joining player may have seen a command removed again before on_load failed.
+        let was_loading = self.loading_commands.swap(false, Ordering::SeqCst);
         if !self.has_commands() {
             return;
         }
@@ -361,7 +363,7 @@ impl Context {
             updated.deactivate_commands_from_source(&self.metadata.name);
             Arc::new(updated)
         });
-        if removed {
+        if removed || was_loading {
             self.reload_commands_for_everyone();
         }
     }
