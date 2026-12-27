@@ -3,9 +3,11 @@
 use pumpkin_macros::packet;
 use pumpkin_nbt::compound::NbtCompound;
 
-use crate::serial::PacketWrite;
+use crate::{bedrock::types::ActorUniqueID, serial::PacketWrite};
 
 /// Opens or refreshes a Bedrock merchant screen with its complete offer list.
+///
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/update-trade-packet/>
 #[derive(PacketWrite)]
 #[packet(80)]
 pub struct CUpdateTrade {
@@ -20,13 +22,10 @@ pub struct CUpdateTrade {
     #[serial(varint)]
     pub trader_tier: i32,
     /// Unique identifier of the merchant entity.
-    #[serial(varint)]
-    pub entity_unique_id: i64,
+    pub entity_unique_id: ActorUniqueID,
     /// Unique entity identifier of the last player to interact with this merchant.
-    #[serial(varint)]
-    pub last_trading_player: i64,
+    pub last_trading_player: ActorUniqueID,
     /// Visible title displayed at the top of the trading interface.
-    #[serial(max_length = u32::MAX)]
     pub display_name: String,
     /// Whether to display the modern villager trading UI.
     pub use_new_trade_screen: bool,
@@ -52,8 +51,8 @@ mod tests {
             r#type: 15,
             size: 0,
             trader_tier: 0,
-            entity_unique_id: -65,
-            last_trading_player: 3,
+            entity_unique_id: ActorUniqueID(-65),
+            last_trading_player: ActorUniqueID(3),
             display_name: "Villager".to_string(),
             use_new_trade_screen: true,
             using_economy_trade: true,
