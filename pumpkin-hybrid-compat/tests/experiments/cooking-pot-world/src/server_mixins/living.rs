@@ -26,6 +26,8 @@ const OBJECT_TO_VOID: &str = "(Ljava/lang/Object;)V";
 static LIVE: LazyLock<Mutex<HashMap<i64, Weak<ModEntity>>>> = LazyLock::new(Mutex::default);
 /// Their ids, whose packets are the module's and not the engine's (`multiversion`).
 static IDS: LazyLock<RwLock<HashSet<i32>>> = LazyLock::new(RwLock::default);
+/// The module's objects whose entity the server dropped, until the tick's end tells the module.
+static UNLOADED: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 
 pub(super) struct ModEntity {
     entity: Entity,
@@ -43,8 +45,34 @@ pub(super) struct ModEntity {
 
 impl Drop for ModEntity {
     fn drop(&mut self) {
-        LIVE.lock().unwrap_or_else(PoisonError::into_inner).remove(&!self.word);
+        let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        // Not when the object has another entity since, as in another world.
+        if live.get(&!self.word).is_some_and(|entity| entity.strong_count() == 0) {
+            live.remove(&!self.word);
+        }
+        drop(live);
         IDS.write().unwrap_or_else(PoisonError::into_inner).remove(&self.entity.entity_id);
+        UNLOADED.lock().unwrap_or_else(PoisonError::into_inner).push(self.word);
+    }
+}
+
+/// Tells the module of the entities the server dropped since the last tick.
+pub(super) fn ticked() {
+    static TRACED: LazyLock<bool> = LazyLock::new(|| std::env::var_os("PUMPKIN_AOT_TRACE_ARENA").is_some());
+    static TICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    if *TRACED && TICKS.fetch_add(1, Relaxed).is_multiple_of(600) {
+        let live: Vec<_> = LIVE.lock().unwrap_or_else(PoisonError::into_inner).values().filter_map(Weak::upgrade).collect();
+        let removed = live.iter().filter(|entity| entity.entity.is_removed()).count();
+        eprintln!("ENTITIES {} of the module, {removed} of them removed", live.len());
+    }
+    let mut gone = std::mem::take(&mut *UNLOADED.lock().unwrap_or_else(PoisonError::into_inner));
+    for word in &mut gone {
+        if of_word(*word).is_none() {
+            passing(|| helper("unloaded", OBJECT_TO_VOID, &[*word]));
+        }
+        // The collector must not take what the list leaves behind for an object in use.
+        // SAFETY: a plain word of the list; volatile so that the write is not left out.
+        unsafe { std::ptr::write_volatile(word, 0) };
     }
 }
 

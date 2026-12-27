@@ -64,7 +64,47 @@ pub fn trim() {
 /// The smallest free space whose pages go back to the system: at a run's end, which comes
 /// often, and at a full collection.
 pub(super) const LARGE_OF_RUN: usize = 1 << 20;
-pub(super) const LARGE_OF_ALL: usize = 1 << 16;
+pub(super) const LARGE_OF_ALL: usize = 2 << 12;
+
+/// Keeps the system from filling the arena's free pages again to make large ones of them.
+///
+/// # Safety
+/// `from..to` must be the arena's.
+pub(super) unsafe fn keep_small_pages(from: usize, to: usize) {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            fn madvise(at: *mut std::ffi::c_void, bytes: usize, advice: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        const NOHUGEPAGE: std::ffi::c_int = 15;
+        let (first, last) = (from.next_multiple_of(PAGE), to / PAGE * PAGE);
+        // SAFETY: whole pages of the caller's range; a hint, which a system without them refuses.
+        unsafe { madvise(first as *mut std::ffi::c_void, last - first, NOHUGEPAGE) };
+    }
+}
+
+/// Fewer heaps for the threads to share: each keeps what its threads free, by default up to
+/// eight for each processor, and a collection reads them all.
+pub fn few_heaps() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn mallopt(which: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        const ARENA_MAX: std::ffi::c_int = -8;
+        // SAFETY: may be called at any time; nothing for another allocator.
+        unsafe { mallopt(ARENA_MAX, 4) };
+    }
+}
+
+/// The bytes of `from..to` that are in memory.
+#[cfg(target_os = "linux")]
+pub(super) fn resident(from: usize, to: usize) -> usize {
+    use std::os::unix::fs::FileExt;
+    let mut present = vec![0_u8; (to - from) / PAGE * 8];
+    let read = std::fs::File::open("/proc/self/pagemap").and_then(|file| file.read_exact_at(&mut present, (from / PAGE * 8) as u64));
+    if read.is_err() { 0 } else { present.chunks_exact(8).filter(|page| page[7] >> 7 != 0).count() * PAGE }
+}
 
 #[cfg(target_os = "linux")]
 const PAGE: usize = 4096;
@@ -425,10 +465,20 @@ impl<'a> Live<'a> {
         header >> 32 != 0 || self.shapes.0.get(header as usize).is_some_and(|&(_, shape)| shape == Shape::Node)
     }
 
-    /// Reaches from words outside the arena, from the address `start` on.
-    pub fn roots(&mut self, start: usize, words: &[i64]) {
+    /// The words outside the arena, from the address `start` on, that `roots` has a use for,
+    /// each after where it is.
+    pub fn choose(&self, chosen: &mut Vec<(usize, i64)>, start: usize, words: &[i64]) {
         for (index, &word) in words.iter().enumerate() {
-            let from = start + index * 8;
+            let (at, from) = (word as usize, start + index * 8);
+            if at >= self.arena.0 && at <= self.arena.1 || self.weak.may_have(at) {
+                chosen.push((from, word));
+            }
+        }
+    }
+
+    /// Reaches from words outside the arena.
+    pub fn roots(&mut self, chosen: &[(usize, i64)]) {
+        for &(from, word) in chosen {
             let _ = self.reach(word, from);
             if self.inside.is_some_and(|(low, high)| (low..high).contains(&from)) {
                 // Also one right after its end, where a loop over it stops.
@@ -516,18 +566,18 @@ impl<'a> Live<'a> {
 /// module's statics, the server's heap and every thread's stack. Read through the system, as
 /// other threads may free some meanwhile. Around the address `dense`, one of the module's
 /// statics, a word may start at any byte, as Cranelift does not align them. The bytes read.
+/// A few threads share the work, each with what `visit` found: the module waits for it.
 #[cfg(target_os = "linux")]
-pub(super) fn process_words(
+pub(super) fn process_words<T: Default + Send>(
     skip: &[(usize, usize)],
     dense: usize,
-    mut visit: impl FnMut(usize, &[i64]),
-) -> std::io::Result<usize> {
+    visit: impl Fn(&mut T, usize, &[i64]) + Sync,
+) -> std::io::Result<(usize, Vec<T>)> {
     use std::os::unix::fs::FileExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     const PAGES: usize = 256;
     let (memory, pages) = (std::fs::File::open("/proc/self/mem")?, std::fs::File::open("/proc/self/pagemap")?);
-    let mut words = vec![0_i64; PAGE * PAGES / 8];
-    let mut present = vec![0_u64; PAGES];
-    let mut read = 0;
+    let mut found = T::default();
     let maps = std::fs::read_to_string("/proc/self/maps")?;
     // Each writable mapping's range and file, if any.
     let maps: Vec<(usize, usize, Option<&str>)> = maps
@@ -554,6 +604,7 @@ pub(super) fn process_words(
             return Err(std::io::Error::other("no se encuentran los estáticos del módulo"));
         }
         let mut bytes = vec![0_u8; to - from];
+        let mut words = vec![0_i64; PAGE * PAGES / 8];
         memory.read_exact_at(&mut bytes, from as u64)?;
         for shift in 1..8 {
             for (index, part) in bytes[shift..].chunks(PAGE * PAGES).enumerate() {
@@ -561,15 +612,23 @@ pub(super) fn process_words(
                 for (word, bytes) in words.iter_mut().zip(whole) {
                     *word = i64::from_ne_bytes(*bytes);
                 }
-                visit(from + shift + index * PAGE * PAGES, &words[..whole.len()]);
+                visit(&mut found, from + shift + index * PAGE * PAGES, &words[..whole.len()]);
             }
         }
     }
-    for &(from, to, _) in &maps {
-        let mut at = from;
-        while at < to {
+    let parts: Vec<(usize, usize)> = maps
+        .iter()
+        .flat_map(|&(from, to, _)| (from..to).step_by(PAGE * PAGES).map(move |at| (at, to.min(at + PAGE * PAGES))))
+        .filter(|&(from, to)| !skip.iter().any(|&(first, last)| from >= first && to <= last))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let look = || -> std::io::Result<(usize, T)> {
+        let mut words = vec![0_i64; PAGE * PAGES / 8];
+        let mut present = vec![0_u64; PAGES];
+        let (mut read, mut found) = (0, T::default());
+        while let Some(&(at, to)) = parts.get(next.fetch_add(1, Ordering::Relaxed)) {
             // Only the pages in use: a thread's reserved memory is mostly none.
-            let count = ((to - at) / PAGE).min(PAGES);
+            let count = (to - at) / PAGE;
             // SAFETY: the words of the vectors, as bytes that any value fits.
             let bytes = unsafe { std::slice::from_raw_parts_mut(present.as_mut_ptr().cast::<u8>(), count * 8) };
             pages.read_exact_at(bytes, (at / PAGE * 8) as u64)?;
@@ -590,16 +649,23 @@ pub(super) fn process_words(
                     };
                     // What another thread gave back since holds nothing.
                     if memory.read_exact_at(bytes, (at + start * PAGE) as u64).is_ok() {
-                        visit(at + start * PAGE, &words[..(page - start) * PAGE / 8]);
+                        visit(&mut found, at + start * PAGE, &words[..(page - start) * PAGE / 8]);
                         read += (page - start) * PAGE;
                     }
                 }
                 page += 1;
             }
-            at += count * PAGE;
         }
-    }
-    Ok(read)
+        Ok((read, found))
+    };
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).clamp(2, 4);
+    let looked: std::io::Result<Vec<(usize, T)>> = std::thread::scope(|scope| {
+        let others: Vec<_> = (0..threads).map(|_| scope.spawn(look)).collect();
+        others.into_iter().map(|other| other.join().expect("a scan does not panic")).collect()
+    });
+    let looked = looked?;
+    let read = looked.iter().map(|(read, _)| read).sum();
+    Ok((read, std::iter::once(found).chain(looked.into_iter().map(|(_, found)| found)).collect()))
 }
 
 /// Runs `calls` with this thread's registers in its stack, where a collection of another
@@ -630,6 +696,12 @@ pub(super) fn with_registers_stored<R>(calls: impl FnOnce() -> R) -> R {
 mod tests {
     use super::*;
 
+    fn look_at(live: &mut Live<'_>, start: usize, words: &[i64]) {
+        let mut chosen = Vec::new();
+        live.choose(&mut chosen, start, words);
+        live.roots(&chosen);
+    }
+
     /// What a root reaches stays, through cycles too; the rest is one free space with what was
     /// free before, and an object that leads to one of no known class stops it.
     #[test]
@@ -653,7 +725,7 @@ mod tests {
         let collect = |roots: &[i64]| {
             // SAFETY: `memory`, which nothing writes meanwhile.
             let mut live = unsafe { Live::new(&shapes, arena) };
-            live.roots(8, roots);
+            look_at(&mut live, 8, roots);
             live.follow()?;
             let mut free = Vec::new();
             let bytes = live.sweep(|from, to| free.push(((from as i64 - base) / 8, (to as i64 - base) / 8)));
@@ -694,7 +766,7 @@ mod tests {
             for (which, held) in [vec![!at(3), !(wrapper(1) as i64)], vec![!at(6)], vec![!at(9)]].into_iter().enumerate() {
                 live.weak.insert(!wrapper(which), held);
             }
-            live.roots(8, roots);
+            look_at(&mut live, 8, roots);
             live.follow().unwrap();
             let mut free = Vec::new();
             live.sweep(|from, to| free.push(((from as i64 - base) / 8, (to as i64 - base) / 8)));
@@ -724,8 +796,8 @@ mod tests {
             live.look_inside(4096);
             assert_eq!(live.strange, 0);
             // The same words elsewhere are no objects.
-            live.roots(8, stack);
-            live.roots(4096, stack);
+            look_at(&mut live, 8, stack);
+            look_at(&mut live, 4096, stack);
             live.follow().unwrap();
             let mut free = Vec::new();
             live.sweep(|from, to| free.push(((from as i64 - base) / 8, (to as i64 - base) / 8)));
@@ -769,7 +841,7 @@ mod tests {
                 std::hint::black_box(word);
             });
             ready.wait();
-            super::process_words(&[(from, from + (4 << 20))], UNALIGNED.0.as_ptr() as usize, |_, words| {
+            let (_, parts) = super::process_words(&[(from, from + (4 << 20))], UNALIGNED.0.as_ptr() as usize, |found: &mut [i32; 6], _, words| {
                 for &word in words {
                     if let Some(found) = found.get_mut((word.wrapping_sub(secret(0)) / 8) as usize) {
                         *found += i32::from(word % 8 == 0);
@@ -777,6 +849,9 @@ mod tests {
                 }
             })
             .unwrap();
+            for part in parts {
+                found.iter_mut().zip(part).for_each(|(all, part)| *all += part);
+            }
             wait.wait();
         });
         drop(boxed);

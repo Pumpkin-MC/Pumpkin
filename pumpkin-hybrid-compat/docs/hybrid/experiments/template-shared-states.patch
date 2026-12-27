@@ -1,0 +1,109 @@
+diff --git a/crates/pumpkin-world/src/generation/structure/template/structure_template.rs b/crates/pumpkin-world/src/generation/structure/template/structure_template.rs
+--- a/crates/pumpkin-world/src/generation/structure/template/structure_template.rs
++++ b/crates/pumpkin-world/src/generation/structure/template/structure_template.rs
+@@ -4,7 +4,7 @@
+ //! into a runtime representation with palettes, entities, block info, and transformations.
+ 
+ use std::io::Cursor;
+-use std::sync::OnceLock;
++use std::sync::{Arc, OnceLock};
+ 
+ use pumpkin_data::{Mirror, Rotation};
+ use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
+@@ -407,14 +407,23 @@
+ #[derive(Debug, Clone, PartialEq)]
+ pub struct StructureBlockInfo {
+     pub pos: Vector3<i32>,
+-    pub state: PaletteEntry,
++    /// Shared by the template's blocks of that state.
++    pub state: Arc<PaletteEntry>,
+     pub nbt: Option<NbtCompound>,
+ }
+ 
+ impl StructureBlockInfo {
+     #[must_use]
+-    pub const fn new(pos: Vector3<i32>, state: PaletteEntry, nbt: Option<NbtCompound>) -> Self {
+-        Self { pos, state, nbt }
++    pub fn new(
++        pos: Vector3<i32>,
++        state: impl Into<Arc<PaletteEntry>>,
++        nbt: Option<NbtCompound>,
++    ) -> Self {
++        Self {
++            pos,
++            state: state.into(),
++            nbt,
++        }
+     }
+ }
+ 
+@@ -1041,9 +1050,9 @@
+         let mut palettes = Vec::with_capacity(static_template.palettes.len());
+ 
+         for static_palette in static_template.palettes {
+-            let palette_entries: Vec<PaletteEntry> = static_palette
++            let palette_entries: Vec<Arc<PaletteEntry>> = static_palette
+                 .iter()
+-                .map(PaletteEntry::from_static)
++                .map(|entry| Arc::new(PaletteEntry::from_static(entry)))
+                 .collect();
+ 
+             let mut block_info_list = Vec::with_capacity(block_count);
+@@ -1053,7 +1062,7 @@
+                 let state = if state_idx < palette_entries.len() {
+                     palette_entries[state_idx].clone()
+                 } else {
+-                    PaletteEntry::new("minecraft:air".to_string())
++                    Arc::new(PaletteEntry::new("minecraft:air".to_string()))
+                 };
+                 let nbt = block_entities_map.get(&[pos.x, pos.y, pos.z]).cloned();
+                 block_info_list.push(StructureBlockInfo::new(pos, state, nbt));
+@@ -1175,6 +1184,7 @@
+             }
+             palette.add_mapping(entry, i);
+         }
++        let states: Vec<Arc<PaletteEntry>> = palette.entries.into_iter().map(Arc::new).collect();
+ 
+         let mut full_block_list = Vec::new();
+         let mut block_entities_list = Vec::new();
+@@ -1204,10 +1214,10 @@
+                 .ok_or(TemplateError::MissingField("blocks.state"))?
+                 as usize;
+ 
+-            let state = palette
+-                .state_for(state_idx)
++            let state = states
++                .get(state_idx)
+                 .cloned()
+-                .unwrap_or_else(|| PaletteEntry::new("minecraft:air".to_string()));
++                .unwrap_or_else(|| Arc::new(PaletteEntry::new("minecraft:air".to_string())));
+ 
+             let nbt = block_compound.get_compound(Self::BLOCK_TAG_NBT).cloned();
+ 
+@@ -1292,7 +1302,7 @@
+             let mut simple_palette = SimplePalette::new();
+             let mut blocks = Vec::with_capacity(main_palette.blocks().len());
+             for b in main_palette.blocks() {
+-                let state_id = simple_palette.id_for(b.state.clone());
++                let state_id = simple_palette.id_for(PaletteEntry::clone(&b.state));
+                 blocks.push(TemplateBlock {
+                     pos: b.pos,
+                     state: state_id,
+@@ -1345,7 +1355,7 @@
+                 ];
+                 block_tag.put_list(Self::BLOCK_TAG_POS, pos_tags);
+ 
+-                let id = palettes[0].id_for(block_info.state.clone());
++                let id = palettes[0].id_for(PaletteEntry::clone(&block_info.state));
+                 block_tag.put_int(Self::BLOCK_TAG_STATE, id as i32);
+ 
+                 if let Some(nbt) = &block_info.nbt {
+@@ -1355,7 +1365,7 @@
+                 block_list.push(NbtTag::Compound(block_tag));
+ 
+                 for p in 1..self.palettes.len() {
+-                    let state = self.palettes[p].blocks()[i].state.clone();
++                    let state = PaletteEntry::clone(&self.palettes[p].blocks()[i].state);
+                     palettes[p].add_mapping(state, id as usize);
+                 }
+             }

@@ -100,6 +100,8 @@ struct Runs {
     ranges: Vec<(usize, usize)>,
     built: Vec<Box<[u64]>>,
     retained: Vec<i64>,
+    /// Where the arena's front was when the first of them started, when, and how many there were.
+    began: Option<(usize, std::time::Instant, usize)>,
 }
 
 thread_local! {
@@ -189,8 +191,15 @@ type Header = [i64; 4];
 /// The arena the frontend's barriers expect: `ARENA_BYTES` before its end.
 const ARENA_WORDS: usize = (super::general::ARENA_BYTES / 8) as usize;
 
-/// How many bytes of the permanent arena are taken and not given back before a full collection.
-const COLLECT_AFTER: usize = 192 << 20;
+/// How many bytes of the permanent arena are taken and not given back before a full collection:
+/// fewer until `started`, as objects never move and what a mod loads for good would stay spread
+/// among all it made to load it.
+static COLLECT_AFTER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(64 << 20);
+
+/// The server started: from now on a pause costs more than the space.
+pub fn started() {
+    COLLECT_AFTER.store(192 << 20, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// The first module with host slots the server loads; each later one (a Bukkit plugin module
 /// beside the mods') gets its own, leaked for the process's life.
@@ -267,6 +276,7 @@ impl GeneralModule {
     /// Loads the module of `general_cached` and serves its host slots with `dispatch`.
     pub fn load(directory: &Path, dispatch: Box<Dispatch>) -> Result<Self> {
         COLLECTS.store(true, std::sync::atomic::Ordering::Relaxed);
+        heap::few_heaps();
         let library = super::native::load_library(&directory.join("module.so"))?;
         let mut exports = HashMap::new();
         for row in tsv(&directory.join("manifest.tsv"))? {
@@ -875,7 +885,7 @@ thread_local! {
 pub fn collect_between_calls() {
     let (module, header) = COLLECTED.with(Cell::get);
     // SAFETY: `permanent_arena`, which set both, is still running on this thread.
-    if module.is_null() || unsafe { word(header, heap::TAKEN) } < COLLECT_AFTER as i64 || HELD.with(|held| held.borrow().is_none()) {
+    if module.is_null() || unsafe { word(header, heap::TAKEN) } < COLLECT_AFTER.load(std::sync::atomic::Ordering::Relaxed) || HELD.with(|held| held.borrow().is_none()) {
         return;
     }
     // SAFETY: as above.
@@ -1375,6 +1385,19 @@ impl GeneralModule {
         found
     }
 
+    /// The free holes' bytes, by size.
+    fn holes_by_size(&self) -> String {
+        let Ok(header) = self.permanent_header() else { return String::new() };
+        // SAFETY: as in `free_holes`.
+        let bins = unsafe { std::slice::from_raw_parts(word(header, heap::HOLES) as *const [i64; 3], heap::BINS) };
+        let sizes = bins.iter().enumerate().filter(|(_, [_, count, _])| *count != 0).map(|(bin, [words, count, _])| {
+            // SAFETY: as in `free_holes`.
+            let ends = unsafe { std::slice::from_raw_parts(*words as *const [i64; 2], *count as usize / 2) };
+            format!("{} of {} B {} KiB", ends.len(), 1_u64 << bin, ends.iter().map(|[from, to]| to - from).sum::<i64>() >> 10)
+        });
+        format!("holes: {}", sizes.collect::<Vec<_>>().join(", "))
+    }
+
     /// What fills the permanent arena, for each quarter GiB: the classes with the most bytes. An
     /// object is what some word of the arena points to and ends where the next one starts, so
     /// what nothing points to counts with the object before it.
@@ -1485,6 +1508,15 @@ impl GeneralModule {
                     TRACKED.with(|tracked| tracked.set(std::ptr::null_mut()));
                     let mut runs = self.0.runs.lock().unwrap_or_else(PoisonError::into_inner);
                     runs.open -= 1;
+                    if runs.open == 0
+                        && let Some((front, since, joined)) = runs.began.take()
+                        // SAFETY: the permanent arena's header; this thread holds the module's lock.
+                        && let grew = (unsafe { word(self.1, heap::FRONT) } as usize - front) >> 20
+                        && grew >= 16
+                        && std::env::var_os("PUMPKIN_AOT_TRACE_ARENA").is_some()
+                    {
+                        eprintln!("RUNS {joined} together in {} ms grew {grew} MiB", since.elapsed().as_millis());
+                    }
                     let kept = self.0.end_run(self.1, &mut runs, self.2);
                     let last = runs.open == 0;
                     drop(runs);
@@ -1515,6 +1547,9 @@ impl GeneralModule {
                 std::ptr::write_bytes(word(header, heap::SEEN) as *mut i64, 0, heap::SEEN_WORDS);
             }
             runs.open += 1;
+            // SAFETY: as above.
+            let front = unsafe { word(header, heap::FRONT) } as usize;
+            runs.began.get_or_insert((front, std::time::Instant::now(), 0)).2 += 1;
             drop(runs);
             YIELDED.with(|yielded| yielded.set(false));
             TRACKED.with(|tracked| tracked.set(header));
@@ -1706,14 +1741,17 @@ impl GeneralModule {
         let read = |at| unsafe { word(header, at) } as usize;
         let (base, front) = (read(heap::FRONT_END) - super::general::PERMANENT_BYTES as usize, read(heap::FRONT));
         // SAFETY: as above.
-        if unsafe { word(header, heap::TAKEN) } < COLLECT_AFTER as i64 {
+        if unsafe { word(header, heap::TAKEN) } < COLLECT_AFTER.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         // SAFETY: as above.
         let taken = |bytes: i64| unsafe { header.cast::<i64>().add(heap::TAKEN).write_unaligned(bytes) };
         let started = std::time::Instant::now();
         heap::trim();
+        let trimmed = started.elapsed();
         let skip = [(base, read(heap::FRONT_END))];
+        // SAFETY: the whole arena.
+        unsafe { heap::keep_small_pages(skip[0].0, skip[0].1) };
         // The holes too, which the sweep finds again: the end of one is where the next object
         // starts, which would keep it and all it reaches. Without a sweep, their space is lost.
         // SAFETY: the header's bins, of as many words.
@@ -1745,10 +1783,13 @@ impl GeneralModule {
                 // From below this frame, which holds the registers.
                 live.look_inside((&raw const started as usize).saturating_sub(4096));
             }
-            heap::process_words(&skip, header as usize, |start, words| live.roots(start, words))
+            heap::process_words(&skip, header as usize, |chosen: &mut Vec<_>, start, words| live.choose(chosen, start, words))
         });
         let looked = match looked {
-            Ok(looked) => looked,
+            Ok((looked, chosen)) => {
+                chosen.iter().for_each(|chosen| live.roots(chosen));
+                looked
+            }
             Err(error) => {
                 eprintln!("COLLECT: no se pudo leer la memoria del proceso ({error})");
                 taken(0);
@@ -1768,7 +1809,8 @@ impl GeneralModule {
                 // Again, noting what led to each: the way from the process's memory to it.
                 let mut live = unsafe { heap::Live::new(&self.shapes, (base, front)) };
                 live.parents = Some(std::collections::HashMap::new());
-                let _ = heap::process_words(&skip, header as usize, |start, words| live.roots(start, words));
+                let chosen = heap::process_words(&skip, header as usize, |chosen: &mut Vec<_>, start, words| live.choose(chosen, start, words));
+                chosen.iter().flat_map(|(_, chosen)| chosen).for_each(|chosen| live.roots(chosen));
                 let _ = live.follow();
                 let parents = live.parents.unwrap_or_default();
                 let mut at = from;
@@ -1839,6 +1881,13 @@ impl GeneralModule {
                 live.looked.0,
                 live.looked.1,
                 live.strange
+            );
+            eprintln!(
+                "ARENA {} MiB in memory of {}, {} ms giving the process's free space back; {}",
+                heap::resident(base, end) >> 20,
+                (end - base) >> 20,
+                trimmed.as_millis(),
+                self.holes_by_size()
             );
             let mut kinds: Vec<_> = live.kinds().into_iter().collect();
             kinds.sort_unstable_by_key(|(_, (_, bytes))| std::cmp::Reverse(*bytes));

@@ -307,9 +307,10 @@ pub fn general_identity(jars: &[&Path], options: &[&str]) -> Result<String> {
         .collect())
 }
 
-/// Gives the system back what the process freed and its allocator keeps, as after a start.
+/// The server started: gives the system back what the process freed and its allocator keeps.
 #[cfg(target_os = "linux")]
-pub fn trim_memory() {
+pub fn started() {
+    general_runtime::started();
     general_heap::trim();
 }
 

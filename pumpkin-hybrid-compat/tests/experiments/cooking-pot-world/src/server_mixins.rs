@@ -500,14 +500,7 @@ pub(super) fn server_stopped(server: &Arc<pumpkin_core::server::Server>) {
         }
         let (calls, waited, max_wait, held, max_held) = pumpkin_hybrid_compat::aot::general_runtime::lock_stats();
         let constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut kinds: HashMap<_, usize> = HashMap::new();
-        for Constant(object, _) in &constants.all {
-            *kinds.entry(std::mem::discriminant(object)).or_default() += 1;
-        }
-        let mut kinds: Vec<_> = kinds.into_iter().collect();
-        kinds.sort_unstable_by_key(|&(_, count)| std::cmp::Reverse(count));
-        kinds.truncate(8);
-        eprintln!("CONSTANTS {} of {} bytes, most {kinds:?}; {} asked for by another thread", constants.all.len(), size_of::<Constant>(), SHARED.load(std::sync::atomic::Ordering::Relaxed));
+        eprintln!("CONSTANTS {} of {} bytes, most {:?}; {} asked for by another thread", constants.all.len(), size_of::<Constant>(), constants.most(), SHARED.load(std::sync::atomic::Ordering::Relaxed));
         drop(constants);
         eprintln!("LOCK {calls} outer calls, waited {waited} ms (max {max_wait} ms), held {held} ms (max {max_held} ms)");
         let mut slots: Vec<_> = SLOTS.lock().unwrap_or_else(PoisonError::into_inner).take().into_iter().flatten().collect();
@@ -1106,6 +1099,8 @@ unsafe impl Send for Constant {}
 
 /// Handles from here are constants of the process; below, objects of the current call.
 const CONSTANT: u64 = 1 << 32;
+/// The run of a free place, which is no `Object::Inert` a mod may be given.
+const VACANT: u64 = u64::MAX;
 
 static CONSTANTS: Mutex<Constants> = Mutex::new(Constants { all: Vec::new(), free: Vec::new() });
 /// The common constants another thread asked for while the run that added them went on.
@@ -1119,6 +1114,18 @@ struct Constants {
 }
 
 impl Constants {
+    /// The kinds there are most of.
+    fn most(&self) -> Vec<(std::mem::Discriminant<Object>, usize)> {
+        let mut kinds: HashMap<_, usize> = HashMap::new();
+        for Constant(object, _) in &self.all {
+            *kinds.entry(std::mem::discriminant(object)).or_default() += 1;
+        }
+        let mut kinds: Vec<_> = kinds.into_iter().collect();
+        kinds.sort_unstable_by_key(|&(_, count)| std::cmp::Reverse(count));
+        kinds.truncate(8);
+        kinds
+    }
+
     fn push(&mut self, object: Object) -> usize {
         let run = RUN.get();
         let at = if let Some(at) = self.free.pop() {
@@ -1126,6 +1133,10 @@ impl Constants {
             at
         } else {
             self.all.push(Constant(object, run));
+            if self.all.len() == 1 << 17 && std::env::var_os("PUMPKIN_AOT_TRACE_ARENA").is_some() {
+                eprintln!("MANY CONSTANTS, most {:?}", self.most());
+                trace_last_calls();
+            }
             self.all.len() - 1
         };
         if run != 0 {
@@ -1137,12 +1148,21 @@ impl Constants {
     /// The constant at `at`, if it is still what `same` tells. It stays when another run added
     /// it: this thread's server objects are not that run's to look through.
     fn found(&mut self, at: usize, same: impl Fn(&Object) -> bool) -> bool {
-        let Some(known) = self.all.get_mut(at).filter(|known| same(&known.0)) else { return false };
+        let Some(known) = self.all.get_mut(at).filter(|known| known.1 != VACANT && same(&known.0)) else { return false };
         if known.1 != 0 && known.1 != RUN.get() {
             known.1 = 0;
             SHARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         true
+    }
+
+    fn vacate(&mut self, at: usize) {
+        static POISON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("PUMPKIN_AOT_POISON").is_some());
+        self.all[at] = Constant(Object::Inert, VACANT);
+        // Never used again when looking for who still has it (`get`).
+        if !*POISON {
+            self.free.push(at);
+        }
     }
 
     /// Gives back what this thread's run added and is not `kept`.
@@ -1151,10 +1171,10 @@ impl Constants {
             if self.all[at].1 != RUN.get() {
                 continue;
             }
-            self.all[at].1 = 0;
-            if !kept(at) {
-                self.all[at].0 = Object::Inert;
-                self.free.push(at);
+            if kept(at) {
+                self.all[at].1 = 0;
+            } else {
+                self.vacate(at);
             }
         }
     }
@@ -1241,6 +1261,11 @@ fn add(object: Object) -> i64 {
             Object::Identifier(id) => {
                 let id = id.clone();
                 return constant(object, |known| matches!(known, Object::Identifier(other) if *other == id));
+            }
+            // As Java's, whose keys are interned: spawn pools ask for the same ones again and again.
+            Object::ResourceKey(id) => {
+                let id = id.clone();
+                return constant(object, |known| matches!(known, Object::ResourceKey(other) if *other == id));
             }
             // A block's tags are asked for one by one, millions of times by a placement.
             Object::Tag(registry, id) => {
@@ -1538,8 +1563,7 @@ fn restore_futures(gone: &[u64]) {
     for at in HIDDEN.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
         let handle = CONSTANT + at as u64;
         if gone.contains(&handle) {
-            constants.all[at].0 = Object::Inert;
-            constants.free.push(at);
+            constants.vacate(at);
             pumpkin_hybrid_compat::aot::general_runtime::keep_hash(handle, None);
         } else if let Object::ModFuture(future) = &constants.all[at].0 {
             future.borrow_mut().show();
@@ -1636,7 +1660,7 @@ fn constant(object: Object, same: impl Fn(&Object) -> bool) -> i64 {
     // What a reclaimed run took away with its constants.
     let kind = std::mem::discriminant(&object);
     found.retain(|&at| constants.all.get(at).is_some_and(|known| std::mem::discriminant(&known.0) == kind));
-    let index = constants.all.iter().position(|known| same(&known.0)).filter(|&at| constants.found(at, &same));
+    let index = constants.all.iter().position(|known| known.1 != VACANT && same(&known.0)).filter(|&at| constants.found(at, &same));
     let index = index.unwrap_or_else(|| constants.push(object));
     found.push(index);
     wrap(CONSTANT + index as u64)
@@ -1665,7 +1689,7 @@ fn constant_key(object: &Object) -> Option<u64> {
         Object::Axis(axis) | Object::Plane(axis) => axis.hash(&mut hasher),
         Object::AxisDirection(positive) => positive.hash(&mut hasher),
         Object::Key(id) => id.hash(&mut hasher),
-        Object::Identifier(id) => id.hash(&mut hasher),
+        Object::Identifier(id) | Object::ResourceKey(id) => id.hash(&mut hasher),
         Object::World(world) => (Arc::as_ptr(world) as usize).hash(&mut hasher),
         Object::Server(server) => (Arc::as_ptr(server) as usize).hash(&mut hasher),
         Object::Player(player) => (Arc::as_ptr(player) as usize).hash(&mut hasher),
@@ -1878,10 +1902,12 @@ fn get(handle: Option<u64>) -> Option<Object> {
     }
     if handle >= CONSTANT {
         let constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
-        return constants
-            .all
-            .get(usize::try_from(handle - CONSTANT).ok()?)
-            .map(|known| known.0.clone());
+        let known = constants.all.get(usize::try_from(handle - CONSTANT).ok()?)?;
+        if known.1 == VACANT && trace_on() {
+            eprintln!("STALE constant {handle:#x}");
+            trace_last_calls();
+        }
+        return Some(known.0.clone());
     }
     let index = usize::try_from(handle).ok()?.checked_sub(1)?;
     SCOPE.with(|scope| scope.borrow().get(index).cloned())
@@ -5922,6 +5948,7 @@ impl EventRwHandler<ServerTickEndEvent> for CodeEvents {
         Box::pin(async move {
             engine_hooks::players_ticked(server);
             effects::ticked(server);
+            living::ticked();
             fire(Lifecycle::ServerTickEnd, &|| vec![add(Object::Server(server.clone()))]);
             neoforge::server_tick(server, false);
             if let Some(module) = MODULE.get()
@@ -6859,6 +6886,8 @@ mod tests {
         for (at, stays) in [(from_before, true), (first, false), (kept, true), (shared, true), (third, false)] {
             assert_eq!(!matches!(constants.all[at].0, Object::Inert), stays, "{at}");
         }
+        // A free place is not the inert object somebody asks for: another takes it later.
+        assert!(!constants.found(first, |known| matches!(known, Object::Inert)));
         // The next run takes those two places and gives back only its own.
         RUN.set(8);
         let mut again = [constants.push(Object::Loader), constants.push(Object::Loader)];

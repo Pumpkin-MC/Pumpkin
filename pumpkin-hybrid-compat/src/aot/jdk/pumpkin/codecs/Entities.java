@@ -327,6 +327,17 @@ public final class Entities {
         ((Entity) removed).remove(Entity.RemovalReason.values()[reason]);
     }
 
+    /** The server no longer has the entity: as vanilla's chunk unloading, unless it was removed.
+     * Its memories go too, as those of the entities near it would keep each other in use. */
+    public static void unloaded(Object unloaded) {
+        if (!((Entity) unloaded).isRemoved()) {
+            ((Entity) unloaded).setRemoved(Entity.RemovalReason.UNLOADED_TO_CHUNK);
+        }
+        if (unloaded instanceof LivingEntity living) {
+            living.getBrain().clearMemories();
+        }
+    }
+
     /** A player's hand on the entity; whether that did something. */
     public static boolean interact(Object used, Player player, int hand, double x, double y, double z) {
         Entity entity = (Entity) used;
