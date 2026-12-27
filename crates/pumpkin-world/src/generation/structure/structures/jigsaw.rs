@@ -1139,7 +1139,7 @@ mod tests {
     use pumpkin_util::world_seed::Seed;
 
     #[test]
-    fn trees_of_pools_grow_into_neighboring_chunks() {
+    fn village_trees_grow_into_neighboring_chunks() {
         let generator = get_world_gen(
             Seed(42),
             Dimension::OVERWORLD,

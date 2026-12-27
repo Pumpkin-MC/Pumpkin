@@ -733,7 +733,8 @@ impl StructurePiecesCollector {
 
         for piece in &mut self.pieces {
             if piece.bounding_box().intersects(&chunk_box) {
-                // Features such as village trees reach into neighboring chunks.
+                // PoolElementStructurePiece::place normally has just the center chunk.
+                // Features need the region, such as village trees and the spread of a city patch.
                 if let Some(pool) = piece
                     .as_any()
                     .downcast_ref::<jigsaw::PoolElementStructurePiece>()
