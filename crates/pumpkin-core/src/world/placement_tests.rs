@@ -31,7 +31,10 @@ use pumpkin_protocol::{
     codec::var_int::VarInt,
     codec::var_uint::VarUInt,
     java::{
-        client::play::{CAcknowledgeBlockChange, CBlockUpdate, CKeepAlive, CSetContainerSlot},
+        client::play::{
+            CAcknowledgeBlockChange, CBlockUpdate, CKeepAlive, CSetContainerSlot,
+            CSetPlayerInventory,
+        },
         packet_decoder::TCPNetworkDecoder,
         server::play::SUseItemOn,
     },
@@ -626,6 +629,151 @@ async fn bedrock_pot_insertion_uses_the_offhand_for_arrows() -> TestResult {
     Ok(())
 }
 
+struct SpectateOnce(AtomicBool);
+
+impl EventRwHandler<PlayerInteractEvent> for SpectateOnce {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PlayerInteractEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if self.0.swap(false, Ordering::Relaxed) {
+                event.player.gamemode.store(GameMode::Spectator);
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spectator_switch_during_interaction_stops_composting() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = placement_world(&server);
+    let empty = Block::COMPOSTER.default_state.id;
+    world.set_block_state(&SUPPORT, empty, BlockFlags::NOTIFY_ALL);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Composter")?;
+    prepare_player(&player);
+    player
+        .inventory()
+        .set_held_item(ItemStack::new(2, &Item::APPLE));
+    server.plugin_manager.register_blocking(
+        Arc::new(SpectateOnce(AtomicBool::new(true))),
+        EventPriority::Normal,
+        None,
+    );
+    let java = player.client.java().ok_or("missing Java client")?;
+    let packet = use_item_on(SUPPORT, Hand::Right);
+    java.handle_use_item_on(&player, &packet, &server)?;
+    assert_eq!(player.gamemode.load(), GameMode::Spectator);
+    assert_eq!(world.get_block_state_id(&SUPPORT), empty);
+    assert_eq!(player.inventory().held_item().item_count, 2);
+    player.gamemode.store(GameMode::Survival);
+    java.handle_use_item_on(&player, &packet, &server)?;
+    assert_ne!(world.get_block_state_id(&SUPPORT), empty);
+    assert_eq!(player.inventory().held_item().item_count, 1);
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn public_pot_insertion_returns_the_live_remainder_and_refuses_stale_copies() -> TestResult {
+    use crate::block::{BlockHitResult, registry::BlockActionResult};
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = placement_world(&server);
+    world.set_block_state(
+        &SUPPORT,
+        Block::DECORATED_POT.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "PublicPot")?;
+    prepare_player(&player);
+    let mut arrows = ItemStack::new(3, &Item::ARROW);
+    player.inventory().set_held_item(arrows.clone());
+    let mut stale = arrows.clone();
+    let insert = |stack: &mut ItemStack| {
+        server.block_registry.use_with_item(
+            &Block::DECORATED_POT,
+            &player,
+            &SUPPORT,
+            &BlockHitResult {
+                face: &BlockDirection::Up,
+                cursor_pos: &Vector3::new(0.5, 1.0, 0.5),
+            },
+            stack,
+            &crate::entity::hand_equipment_slot(Hand::Right),
+            &server,
+            &world,
+        )
+    };
+    world.set_block_state(
+        &SUPPORT,
+        Block::CHEST.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    let chest = world
+        .get_block_entity(&SUPPORT)
+        .and_then(crate::block::entities::BlockEntity::get_inventory)
+        .ok_or("missing chest")?;
+    assert!(matches!(insert(&mut arrows), BlockActionResult::Fail));
+    assert!(chest.is_empty());
+    assert_eq!(arrows.item_count, 3);
+    assert!(arrows.are_equal(&player.inventory().held_item()));
+
+    world.set_block_state(
+        &SUPPORT,
+        Block::DECORATED_POT.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    assert!(matches!(insert(&mut arrows), BlockActionResult::Success));
+    assert_eq!(arrows.item_count, 2);
+    assert!(arrows.are_equal(&player.inventory().held_item()));
+    player.inventory().set_held_item(arrows);
+    assert!(matches!(insert(&mut stale), BlockActionResult::Fail));
+    assert_eq!(player.inventory().held_item().item_count, 2);
+    let pot = world
+        .get_block_entity(&SUPPORT)
+        .and_then(crate::block::entities::BlockEntity::get_inventory)
+        .ok_or("missing pot")?;
+    assert_eq!(pot.get_stack(0).item_count, 1);
+    server.shutdown().await;
+    Ok(())
+}
+
+async fn assert_pot_correction(
+    player: &Player,
+    peer: tokio::io::DuplexStream,
+    slot: usize,
+) -> TestResult {
+    let java = player.client.java().ok_or("missing Java client")?;
+    java.try_send_packet(&CKeepAlive::new(73));
+    let expected = player.inventory().get_slot(slot);
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut corrected = false;
+        loop {
+            let packet = decoder.get_raw_packet().await?;
+            let mut payload = packet.payload.as_ref();
+            if packet.id == CKeepAlive::to_id(CURRENT_MC_VERSION) {
+                assert_eq!(payload.get_i64_be()?, 73);
+                break;
+            }
+            if packet.id == CSetPlayerInventory::to_id(CURRENT_MC_VERSION) {
+                assert_eq!(usize::try_from(payload.get_var_int()?.0)?, slot);
+                let stack =
+                    ItemStackSerializer::read_with_version(&mut payload, &CURRENT_MC_VERSION)?;
+                assert!(stack.0.are_equal(&expected));
+                corrected = true;
+            }
+        }
+        assert!(corrected, "missing pot correction for slot {slot}");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })
+    .await??;
+    Ok(())
+}
+
 struct SwapPotInteractionOnce {
     pending: AtomicBool,
     replace_pot: bool,
@@ -688,7 +836,7 @@ async fn check_pot_interaction(replace_pot: bool) -> TestResult {
             .and_then(crate::block::entities::BlockEntity::get_inventory)
             .ok_or("missing pot")?;
         assert!(original_pot.is_empty());
-        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "ArrowBuilder")?;
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "ArrowBuilder")?;
         prepare_player(&player);
         let original = ItemStack::new(3, &Item::ARROW);
         let inventory = player.inventory();
@@ -713,6 +861,12 @@ async fn check_pot_interaction(replace_pot: bool) -> TestResult {
         assert_eq!(replacement.uid == original.uid, replace_pot);
         assert_eq!(replacement.item_count, 3);
         assert!(pot.is_empty());
+        let slot = if hand == Hand::Right {
+            0
+        } else {
+            PlayerInventory::OFF_HAND_SLOT
+        };
+        assert_pot_correction(&player, peer, slot).await?;
 
         java.handle_use_item_on(&player, &packet, &server)?;
         let stored = pot.get_stack(0);
@@ -738,7 +892,7 @@ async fn java_pot_insertion_stays_bound_to_the_validated_destination() -> TestRe
     let original = world
         .get_block_entity(&SUPPORT)
         .ok_or("missing original pot")?;
-    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "PotDispatch")?;
+    let (player, peer) = test_support::java_sound_recipient(&server, &world, "PotDispatch")?;
     prepare_player(&player);
     let arrows = ItemStack::new(3, &Item::ARROW);
     player.inventory().set_held_item(arrows.clone());
@@ -767,6 +921,7 @@ async fn java_pot_insertion_stays_bound_to_the_validated_destination() -> TestRe
     assert_eq!(current.uid, arrows.uid);
     assert_eq!(current.item_count, 3);
     assert!(pot.is_empty());
+    assert_pot_correction(&player, peer, 0).await?;
     java.handle_use_item_on(&player, &packet, &server)?;
     assert_eq!(pot.get_stack(0).item_count, 1);
     assert_eq!(player.inventory().held_item().item_count, 2);
@@ -825,7 +980,7 @@ async fn check_pot_source_at_dispatch(move_stack: bool) -> TestResult {
         .get_block_entity(&SUPPORT)
         .and_then(crate::block::entities::BlockEntity::get_inventory)
         .ok_or("missing pot")?;
-    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "PotSource")?;
+    let (player, peer) = test_support::java_sound_recipient(&server, &world, "PotSource")?;
     prepare_player(&player);
     let arrows = ItemStack::new(3, &Item::ARROW);
     let inventory = player.inventory();
@@ -862,6 +1017,7 @@ async fn check_pot_source_at_dispatch(move_stack: bool) -> TestResult {
     assert_eq!(current.item_count, 3);
     assert!(pot.is_empty());
     assert!(!awarded());
+    assert_pot_correction(&player, peer, 0).await?;
     java.handle_use_item_on(&player, &packet, &server)?;
     assert_eq!(pot.get_stack(0).item_count, 1);
     assert_eq!(inventory.held_item().item_count, 2);

@@ -59,11 +59,6 @@ impl JavaClient {
 
         let source = PlacementSource::capture(player, hand);
         let placement_item = is_placement_item(&source.stack);
-        let correct_prediction = || {
-            if placement_item {
-                repair_placement_slot(player, source.slot);
-            }
-        };
         let world = player.world();
         if world.is_in_spawn_protection(player, &position) {
             player.send_system_message(&TextComponent::translate_cross(
@@ -72,18 +67,27 @@ impl JavaClient {
                 [TextComponent::text(player.gameprofile.name.clone())],
             ));
             resend_use_item_on(player, &world, position, face);
-            correct_prediction();
+            if placement_item {
+                repair_placement_slot(player, source.slot);
+            }
             return Ok(());
         }
 
-        let spectator = player.gamemode.load() == GameMode::Spectator;
+        let was_spectator = player.gamemode.load() == GameMode::Spectator;
         let block = world.get_block(&position);
-        let original_pot = if !spectator && block == &Block::DECORATED_POT {
+        let original_pot = if !was_spectator && block == &Block::DECORATED_POT {
             world.get_block_entity(&position)
         } else {
             None
         };
 
+        let correct_hand = || {
+            if placement_item {
+                repair_placement_slot(player, source.slot);
+            } else if block == &Block::DECORATED_POT {
+                source.sync(player);
+            }
+        };
         let event = PlayerInteractEvent::new(
             player,
             InteractAction::RightClickBlock,
@@ -98,7 +102,7 @@ impl JavaClient {
             event;
             'cancelled: {
                 resend_use_item_on(player, &world, position, face);
-                correct_prediction();
+                correct_hand();
                 return Ok(());
             }
         }}
@@ -107,7 +111,10 @@ impl JavaClient {
         // to a replacement stack or a newly installed pot.
         let guard_source = placement_item || block == &Block::DECORATED_POT;
         let can_continue = || {
-            if !Arc::ptr_eq(&player.world(), &world) {
+            if was_spectator
+                || player.gamemode.load() == GameMode::Spectator
+                || !Arc::ptr_eq(&player.world(), &world)
+            {
                 return false;
             }
             let current = world.get_block(&position);
@@ -120,13 +127,13 @@ impl JavaClient {
             }
             !guard_source || (current == block && source.is_current(player))
         };
-        let reject_placement = || {
+        let reject_use = || {
             if placement_item {
                 resend_use_item_on(player, &world, position, face);
-                correct_prediction();
             }
+            correct_hand();
         };
-        if spectator {
+        if player.gamemode.load() == GameMode::Spectator {
             // A Survival placement may already have been predicted before the mode changed.
             if Arc::ptr_eq(&player.world(), &world)
                 && let Some(factory) = server.block_registry.get_screen_handler_factory(
@@ -139,11 +146,11 @@ impl JavaClient {
             {
                 player.open_handled_screen(factory.as_ref(), Some(position));
             }
-            reject_placement();
+            reject_use();
             return Ok(());
         }
         if !can_continue() {
-            reject_placement();
+            reject_use();
             return Ok(());
         }
 
@@ -161,7 +168,7 @@ impl JavaClient {
             crate::item::record_item_use(player, item.item);
         }
         if !can_continue() {
-            reject_placement();
+            reject_use();
             return Ok(());
         }
         // Dispatch against the validated target, even if a writer replaces it now.
@@ -217,11 +224,7 @@ impl JavaClient {
                 &source,
                 original_pot.as_ref(),
             ) else {
-                if placement_item {
-                    reject_placement();
-                } else {
-                    source.sync(player);
-                }
+                reject_use();
                 return Ok(());
             };
             if result.consumes_action() {
@@ -246,7 +249,7 @@ impl JavaClient {
             }
             // a block event may have moved the player
             if !can_continue() {
-                reject_placement();
+                reject_use();
                 return Ok(());
             }
         }
@@ -275,7 +278,7 @@ impl JavaClient {
                 || !item.are_equal(&source.stack)
                 || world.get_block(&position) != block
             {
-                reject_placement();
+                reject_use();
                 return Ok(());
             }
             let place_context = BlockPlaceContext {
@@ -286,7 +289,7 @@ impl JavaClient {
             let result =
                 Self::run_is_block_place(player, placed_block, server, &place_context, &source);
             if !matches!(result, Ok(true)) {
-                reject_placement();
+                reject_use();
             }
             placed = result?;
             if placed {

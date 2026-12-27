@@ -39,7 +39,7 @@ pub struct DecoratedPotBlock;
 
 enum PotInsertion {
     Inserted(f32),
-    Fallback(BlockActionResult),
+    Fallback,
     Stale,
 }
 
@@ -51,7 +51,7 @@ impl DecoratedPotBlock {
     ) -> Option<BlockActionResult> {
         let pitch_bend = match Self::insert_item(args, block_entity, source) {
             PotInsertion::Inserted(pitch) => pitch,
-            PotInsertion::Fallback(result) => return Some(result),
+            PotInsertion::Fallback => return Some(BlockActionResult::PassToDefaultBlockAction),
             PotInsertion::Stale => return None,
         };
         let used_item_id = i32::from(args.item_stack.item.id);
@@ -101,7 +101,7 @@ impl DecoratedPotBlock {
             .as_any()
             .downcast_ref::<DecoratedPotBlockEntity>()
         else {
-            return PotInsertion::Fallback(BlockActionResult::Pass);
+            return PotInsertion::Stale;
         };
 
         if args.player.gamemode.load() == GameMode::Spectator
@@ -135,7 +135,7 @@ impl DecoratedPotBlock {
                     && (!stored.are_items_and_components_equal(args.item_stack)
                         || stored.item_count >= stored.get_max_stack_size()))
             {
-                outcome = PotInsertion::Fallback(BlockActionResult::PassToDefaultBlockAction);
+                outcome = PotInsertion::Fallback;
                 return false;
             }
             // Commit the hand while the pot slot is locked. The caller's copy stays
@@ -229,20 +229,27 @@ impl BlockBehaviour for DecoratedPotBlock {
 
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
         let Some(pot) = args.world.get_block_entity(args.position) else {
-            return BlockActionResult::Pass;
+            return BlockActionResult::Fail;
         };
         let Some(slot) = args
             .player
             .inventory()
             .equipment_slot_index(args.equipment_slot)
         else {
-            return BlockActionResult::Consume;
+            return BlockActionResult::Fail;
         };
         let source = PlacementSource::from_slot(args.player, slot);
         if source.stack.uid != args.item_stack.uid || !source.stack.are_equal(args.item_stack) {
-            return BlockActionResult::Consume;
+            return BlockActionResult::Fail;
         }
-        Self::use_on_pot(&args, &pot, &source).unwrap_or(BlockActionResult::Consume)
+        let Some(result) = Self::use_on_pot(&args, &pot, &source) else {
+            return BlockActionResult::Fail;
+        };
+        if result == BlockActionResult::Success {
+            // Public callers reconcile this copy after the statistic callbacks have run.
+            *args.item_stack = args.player.inventory().get_slot(slot);
+        }
+        result
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
