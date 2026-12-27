@@ -3196,9 +3196,7 @@ impl World {
         if client.version.load() < JavaMinecraftVersion::V_1_20_2
             && client.version.load() >= JavaMinecraftVersion::V_1_13
         {
-            let tags = pumpkin_data::loaded_tags::snapshot();
-            let packet = pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(&tags);
-            client.send_packet(&packet).await;
+            server.send_tags(client);
         }
 
         let (position, yaw, pitch) = if player.has_played_before.load(Ordering::Relaxed) {

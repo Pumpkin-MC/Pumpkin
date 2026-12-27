@@ -1125,6 +1125,18 @@ impl Server {
         )
     }
 
+    /// Sends the loaded tags to a joining client, never after those of a newer load.
+    pub(crate) fn send_tags(&self, client: &JavaClient) {
+        let _reloading = self
+            .datapack_reload
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tags = pumpkin_data::loaded_tags::snapshot();
+        client.try_send_packet(&pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(
+            &tags,
+        ));
+    }
+
     /// Sends the loaded tags to every Java player (vanilla `PlayerList.reloadResources`).
     fn broadcast_tags(&self) {
         let tags = pumpkin_data::loaded_tags::snapshot();

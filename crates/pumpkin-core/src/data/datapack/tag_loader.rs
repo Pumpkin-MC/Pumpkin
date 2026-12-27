@@ -299,18 +299,40 @@ fn build<T: Copy>(
     names.sort_unstable();
     let dependencies = acyclic_dependencies(&names, builders);
     let mut built = BTreeMap::new();
-    let mut visited = HashSet::new();
-    for name in names {
-        visit(
-            name,
-            builders,
-            &dependencies,
-            &element,
-            &mut visited,
-            &mut built,
-        );
+    for name in build_order(&names, &dependencies) {
+        if let Some(entries) = builders.get(name) {
+            build_tag(name, entries, &element, &mut built);
+        }
     }
     built
+}
+
+/// Every tag after its `dependencies`. Not recursive, so no nesting overflows the stack.
+fn build_order<'a>(
+    names: &[&'a str],
+    dependencies: &HashMap<&'a str, Vec<&'a str>>,
+) -> Vec<&'a str> {
+    let mut order = Vec::with_capacity(names.len());
+    let mut visited = HashSet::new();
+    let mut open = Vec::new();
+    for &name in names {
+        open.push((name, false));
+        while let Some((name, dependencies_done)) = open.pop() {
+            if dependencies_done {
+                order.push(name);
+            } else if visited.insert(name) {
+                open.push((name, true));
+                open.extend(
+                    dependencies
+                        .get(name)
+                        .into_iter()
+                        .flatten()
+                        .map(|&dependency| (dependency, false)),
+                );
+            }
+        }
+    }
+    order
 }
 
 /// The tags each tag is built after. A reference that closes a cycle is left out; required ones
@@ -352,23 +374,12 @@ fn depends_on(dependencies: &HashMap<&str, Vec<&str>>, from: &str, on: &str) -> 
     false
 }
 
-fn visit<'a, T: Copy>(
-    name: &'a str,
-    builders: &'a HashMap<String, Vec<EntryWithSource>>,
-    dependencies: &HashMap<&'a str, Vec<&'a str>>,
+fn build_tag<T: Copy>(
+    name: &str,
+    entries: &[EntryWithSource],
     element: &impl Fn(&str) -> Option<T>,
-    visited: &mut HashSet<&'a str>,
     built: &mut BTreeMap<String, Vec<(String, T)>>,
 ) {
-    if !visited.insert(name) {
-        return;
-    }
-    let Some(entries) = builders.get(name) else {
-        return;
-    };
-    for &dependency in dependencies.get(name).into_iter().flatten() {
-        visit(dependency, builders, dependencies, element, visited, built);
-    }
     let mut tag: Vec<(String, T)> = Vec::new();
     let mut added = HashSet::new();
     let mut add = |id: &str, element: T| {
@@ -599,6 +610,21 @@ mod tests {
             assert_eq!(members(required), ["test:one", "test:two", "test:three"]);
             assert_eq!(members("test:user"), members(required));
         }
+    }
+
+    #[test]
+    fn deeply_nested_tags_are_built() {
+        let depth = 50_000;
+        let mut builders: HashMap<_, _> = (0..depth)
+            .map(|i| {
+                let next = format!("#test:{:05}", i + 1);
+                (format!("test:{i:05}"), entries("test", &[&next]))
+            })
+            .collect();
+        builders.insert(format!("test:{depth:05}"), entries("test", &["test:one"]));
+        let built = build(&builders, |_| Some(()));
+        assert_eq!(built.len(), depth + 1);
+        assert_eq!(built["test:00000"], [("test:one".to_owned(), ())]);
     }
 
     #[test]

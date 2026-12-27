@@ -362,8 +362,15 @@ fn find_nearest_concentric(
         }
     });
     let compare = |a: &FoundStructure, b: &FoundStructure| a.distance_sq.total_cmp(&b.distance_sq);
-    if !matches!(generator, WorldGenerator::Hybrid(h) if h.biome_base().is_some() || h.terrain_base().is_some())
-    {
+    // Vanilla skips rings whose start is rejected: a data pack can narrow the stronghold's biomes.
+    let unchecked = match generator {
+        WorldGenerator::Noise(_) => false,
+        WorldGenerator::Hybrid(h) => {
+            !h.uses_vanilla_structures() && h.biome_base().is_none() && h.terrain_base().is_none()
+        }
+        WorldGenerator::Flat(_) | WorldGenerator::Custom(_) => true,
+    };
+    if unchecked {
         return ConcentricSearch::Done(candidates.min_by(compare));
     }
     let mut candidates: Vec<_> = candidates.collect();

@@ -55,6 +55,8 @@ pub struct GlobalStructureCache {
 
 /// Memoized structure starts, keyed by (structure, start chunk x, start chunk z). Only valid
 /// for the terrain and biome source they were computed against.
+// TODO: chunks not generated yet reuse what `/locate` found before a reload changed the biome tag.
+// Don't clear it all: starts that generated chunks refer to have to stay, as in vanilla.
 #[derive(Default)]
 pub struct StructureStartCache(OnceLock<DashMap<(StructureKeys, i32, i32), CachedStructureStart>>);
 
