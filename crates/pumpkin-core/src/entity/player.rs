@@ -317,6 +317,7 @@ use pumpkin_inventory::screen_handler::{
     ClickType, InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerFactory,
     ScreenHandlerListener, SharedScreenHandler,
 };
+use pumpkin_inventory::smithing_table_screen_handler::SmithingTableScreenHandler;
 use pumpkin_inventory::sync_handler::SyncHandler;
 use pumpkin_macros::send_cancellable;
 use pumpkin_nbt::compound::NbtCompound;
@@ -8719,6 +8720,11 @@ impl Player {
     pub fn on_slot_click(self: &Arc<Self>, packet: SClickSlot, server: &Arc<Server>) {
         self.update_last_action_time();
 
+        let original_handler = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let (
             sync_id,
             can_use,
@@ -8728,12 +8734,7 @@ impl Player {
             cursor_item,
             window_type,
         ) = {
-            let screen_handler_arc = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let screen_handler = screen_handler_arc
+            let screen_handler = original_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -8925,28 +8926,61 @@ impl Player {
             }
         }
 
-        if window_type == Some(WindowType::Smithing)
-            && slot == 3
-            && let Some(ref stack) = clicked_item
-            && !stack.is_empty()
-        {
-            let mut smith_event =
-                crate::plugin::api::events::inventory::smith_item::SmithItemEvent::new(
-                    self.clone(),
-                    stack.item.registry_key.to_string(),
-                );
-            let prep_smith =
+        let mut approved_smithing_recipe = None;
+        let mut smithing_event_handled = false;
+        if window_type == Some(WindowType::Smithing) && slot == 3 {
+            // Inventory callbacks may have opened a different menu or changed the recipe.
+            let (stack, smithing_recipe) = {
+                let current = self
+                    .current_screen_handler
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !Arc::ptr_eq(&original_handler, &current) {
+                    return;
+                }
+                let handler = current
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(smithing) = handler
+                    .as_any()
+                    .downcast_ref::<SmithingTableScreenHandler>()
+                {
+                    smithing.update_output();
+                    (
+                        smithing.output_inventory.get_stack(0),
+                        smithing.recipe_used(),
+                    )
+                } else {
+                    let Some(output) = handler.get_behaviour().slots.get(3) else {
+                        return;
+                    };
+                    (output.get_cloned_stack(), None)
+                }
+            };
+            if !stack.is_empty() {
+                let recipe_id = smithing_recipe
+                    .clone()
+                    .unwrap_or_else(|| stack.item.registry_key.to_string());
+                approved_smithing_recipe = smithing_recipe;
+                let mut smith_event =
+                    crate::plugin::api::events::inventory::smith_item::SmithItemEvent::new(
+                        self.clone(),
+                        recipe_id,
+                    );
+                let prep_smith =
                 crate::plugin::api::events::inventory::prepare_smithing::PrepareSmithingEvent::new(
                     self.clone(),
                     Some(stack.item.registry_key.to_string()),
                 );
-            if let Some(server) = self.world().server.upgrade() {
-                smith_event = server.plugin_manager.fire_blocking(&server, smith_event);
-                server.plugin_manager.fire_blocking(&server, prep_smith);
-            }
-            if smith_event.cancelled {
-                cancel_screen();
-                return;
+                if let Some(server) = self.world().server.upgrade() {
+                    smithing_event_handled = server.plugin_manager.has_handlers::<crate::plugin::api::events::inventory::smith_item::SmithItemEvent>();
+                    smith_event = server.plugin_manager.fire_blocking(&server, smith_event);
+                    server.plugin_manager.fire_blocking(&server, prep_smith);
+                }
+                if smith_event.cancelled {
+                    cancel_screen();
+                    return;
+                }
             }
         }
 
@@ -9015,9 +9049,39 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        if window_type == Some(WindowType::Smithing)
+            && !Arc::ptr_eq(&original_handler, &screen_handler_arc)
+        {
+            return;
+        }
         let mut screen_handler = screen_handler_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        if window_type == Some(WindowType::Smithing)
+            && slot == 3
+            && let Some(smithing) = screen_handler
+                .as_any()
+                .downcast_ref::<SmithingTableScreenHandler>()
+        {
+            smithing.update_output();
+            let recipe = (!smithing.output_inventory.get_stack(0).is_empty())
+                .then(|| smithing.recipe_used())
+                .flatten();
+            // Event callbacks saw the clicked stack. A reload may have replaced it since.
+            let output = smithing.output_inventory.get_stack(0);
+            if recipe != approved_smithing_recipe
+                || clicked_item
+                    .as_ref()
+                    .is_some_and(|clicked| !clicked.are_equal(&output))
+            {
+                screen_handler.cancel();
+                return;
+            }
+            if smithing_event_handled && let Some(recipe_id) = approved_smithing_recipe {
+                smithing.limit_click_to_recipe(recipe_id);
+            }
+        }
 
         let not_in_sync = packet.revision.0
             != (screen_handler
@@ -9044,6 +9108,14 @@ impl Player {
             screen_handler.update_to_client();
         } else {
             screen_handler.send_content_updates();
+        }
+        let crafted = screen_handler
+            .as_any()
+            .downcast_ref::<SmithingTableScreenHandler>()
+            .map_or_else(Vec::new, SmithingTableScreenHandler::take_crafted_recipes);
+        drop(screen_handler);
+        for recipe in crafted {
+            self.on_recipe_crafted_by_id(recipe);
         }
     }
 
@@ -11156,20 +11228,17 @@ impl InventoryPlayer for Player {
     }
 
     fn on_recipe_crafted(&self, item: &pumpkin_data::item_stack::ItemStack) {
-        let key = item.item.registry_key.to_string();
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::RecipeCrafted {
-                recipe_id: format!("minecraft:{key}"),
-            },
-        );
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::RecipeUnlocked {
-                recipe_id: format!("minecraft:{key}"),
-            },
-        );
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::InventoryChanged,
-        );
+        self.on_recipe_crafted_by_id(format!("minecraft:{}", item.item.registry_key));
+    }
+
+    fn on_recipe_crafted_by_id(&self, recipe_id: String) {
+        use crate::entity::player::advancement::trigger::AdvancementTrigger;
+
+        self.trigger_advancement(AdvancementTrigger::RecipeCrafted {
+            recipe_id: recipe_id.clone(),
+        });
+        self.trigger_advancement(AdvancementTrigger::RecipeUnlocked { recipe_id });
+        self.trigger_advancement(AdvancementTrigger::InventoryChanged);
     }
 
     fn on_brewed_potion(&self) {
@@ -11249,6 +11318,235 @@ mod tests {
     };
     use tokio::sync::Notify;
     use uuid::Uuid;
+
+    mod smithing_callbacks {
+        use super::{Arc, AtomicBool, BoxFuture, EventPriority, EventRwHandler, Ordering, Server};
+        use crate::{
+            entity::ai::test_support,
+            plugin::api::events::{
+                inventory::smith_item::SmithItemEvent,
+                player::player_advancement_done::PlayerAdvancementDoneEvent,
+            },
+        };
+        use pumpkin_data::{item::Item, item_stack::ItemStack};
+        use pumpkin_inventory::{
+            inventory::Inventory, screen_handler::ScreenHandler,
+            smithing_table_screen_handler::SmithingTableScreenHandler,
+        };
+        use pumpkin_protocol::{
+            VarInt,
+            codec::{item_stack_seralizer::OptionalItemStackHash, recipe::DynamicRecipe},
+            java::server::play::{SClickSlot, SlotActionType},
+        };
+        use std::sync::Mutex;
+
+        struct ChangeRecipe {
+            active: AtomicBool,
+        }
+        impl EventRwHandler<SmithItemEvent> for ChangeRecipe {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut SmithItemEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if self.active.swap(false, Ordering::Relaxed) {
+                        let screen = event.player.current_screen_handler.lock().unwrap().clone();
+                        let handler = screen.lock().unwrap();
+                        let smithing = handler
+                            .as_any()
+                            .downcast_ref::<SmithingTableScreenHandler>()
+                            .unwrap();
+                        smithing.input_inventory.set_stack(
+                            0,
+                            ItemStack::new(1, &Item::DUNE_ARMOR_TRIM_SMITHING_TEMPLATE),
+                        );
+                    }
+                })
+            }
+        }
+        struct ReplaceResult(Mutex<Option<Vec<DynamicRecipe>>>);
+        impl EventRwHandler<SmithItemEvent> for ReplaceResult {
+            fn handle<'a>(
+                &'a self,
+                server: &'a Arc<Server>,
+                _: &'a mut SmithItemEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if let Some(recipes) = self.0.lock().unwrap().take() {
+                        server.recipe_manager.set_recipes(recipes);
+                    }
+                })
+            }
+        }
+        struct AdvancementLock(AtomicBool);
+        impl EventRwHandler<PlayerAdvancementDoneEvent> for AdvancementLock {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerAdvancementDoneEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    let screen = event
+                        .player
+                        .current_screen_handler
+                        .try_lock()
+                        .expect("current screen lock")
+                        .clone();
+                    assert!(
+                        screen.try_lock().is_ok(),
+                        "smithing menu locked during advancement callback"
+                    );
+                    if event.advancement_id == "minecraft:adventure/trim_with_any_armor_pattern" {
+                        self.0.store(true, Ordering::Relaxed);
+                    }
+                })
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn smithing_callbacks_validate_the_recipe_and_release_the_screen_lock()
+        -> Result<(), Box<dyn std::error::Error>> {
+            let folder = tempfile::tempdir()?;
+            let server = test_support::server(&folder).await?;
+            let world =
+                server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+            let (player, _peer) = test_support::java_sound_recipient(&server, &world, "smithing")?;
+            player.advancements.lock().unwrap().set_player(&player);
+            let menu = SmithingTableScreenHandler::new(1, player.inventory(), None);
+            menu.input_inventory.set_stack(
+                0,
+                ItemStack::new(1, &Item::SENTRY_ARMOR_TRIM_SMITHING_TEMPLATE),
+            );
+            menu.input_inventory
+                .set_stack(1, ItemStack::new(1, &Item::DIAMOND_CHESTPLATE));
+            menu.input_inventory
+                .set_stack(2, ItemStack::new(1, &Item::GOLD_INGOT));
+            menu.update_output();
+            let inputs = menu.input_inventory.clone();
+            let menu: Arc<Mutex<dyn ScreenHandler>> = Arc::new(Mutex::new(menu));
+            *player.current_screen_handler.lock().unwrap() = menu.clone();
+            let refresh = || {
+                let menu = menu.lock().unwrap();
+                menu.as_any()
+                    .downcast_ref::<SmithingTableScreenHandler>()
+                    .unwrap()
+                    .update_output();
+            };
+            let change = Arc::new(ChangeRecipe {
+                active: AtomicBool::new(true),
+            });
+            let advancement = Arc::new(AdvancementLock(AtomicBool::new(false)));
+            server
+                .plugin_manager
+                .register_blocking(change, EventPriority::Normal, None);
+            server.plugin_manager.register_blocking(
+                advancement.clone(),
+                EventPriority::Normal,
+                None,
+            );
+            let click = || SClickSlot {
+                sync_id: VarInt(1),
+                revision: VarInt(0),
+                slot: 3,
+                button: 0,
+                mode: SlotActionType::QuickMove,
+                length_of_array: VarInt(0),
+                array_of_changed_slots: Vec::new(),
+                carried_item: OptionalItemStackHash(None),
+            };
+            player.on_slot_click(click(), &server);
+            assert_eq!(inputs.get_stack(1).item_count, 1);
+            assert!(!advancement.0.load(Ordering::Relaxed));
+
+            // Restore the recipe whose exact ID completes the vanilla trim advancement.
+            inputs.set_stack(
+                0,
+                ItemStack::new(1, &Item::SENTRY_ARMOR_TRIM_SMITHING_TEMPLATE),
+            );
+            refresh();
+            player.on_slot_click(click(), &server);
+            assert!(inputs.is_empty());
+            assert!(advancement.0.load(Ordering::Relaxed));
+            server.stop();
+            server.shutdown().await;
+            Ok(())
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn smithing_click_refuses_a_result_that_was_replaced()
+        -> Result<(), Box<dyn std::error::Error>> {
+            use pumpkin_protocol::codec::recipe::{
+                OwnedRecipeIngredient, OwnedSmithingTransformRecipe,
+            };
+
+            let folder = tempfile::tempdir()?;
+            let server = test_support::server(&folder).await?;
+            let world =
+                server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+            let (player, _peer) = test_support::java_sound_recipient(&server, &world, "smithing")?;
+            let recipe = |result| {
+                DynamicRecipe::SmithingTransform(OwnedSmithingTransformRecipe {
+                    recipe_id: "test:upgrade".into(),
+                    template: None,
+                    base: OwnedRecipeIngredient::Simple("minecraft:stick".into()),
+                    addition: None,
+                    result: ItemStack::new(1, result),
+                })
+            };
+            server
+                .recipe_manager
+                .set_recipes(vec![recipe(&Item::EMERALD)]);
+            let menu = SmithingTableScreenHandler::new(
+                1,
+                player.inventory(),
+                Some(server.recipe_manager.clone()),
+            );
+            menu.input_inventory
+                .set_stack(1, ItemStack::new(3, &Item::STICK));
+            menu.update_output();
+            let inputs = menu.input_inventory.clone();
+            let menu: Arc<Mutex<dyn ScreenHandler>> = Arc::new(Mutex::new(menu));
+            *player.current_screen_handler.lock().unwrap() = menu.clone();
+            server
+                .recipe_manager
+                .set_recipes(vec![recipe(&Item::DIAMOND)]);
+
+            let click = || SClickSlot {
+                sync_id: VarInt(1),
+                revision: VarInt(0),
+                slot: 3,
+                button: 0,
+                mode: SlotActionType::Pickup,
+                length_of_array: VarInt(0),
+                array_of_changed_slots: Vec::new(),
+                carried_item: OptionalItemStackHash(None),
+            };
+            let cursor = || {
+                let menu = menu.lock().unwrap();
+                menu.get_behaviour().cursor_stack.lock().unwrap().clone()
+            };
+            player.on_slot_click(click(), &server);
+            assert!(cursor().is_empty());
+            assert_eq!(inputs.get_stack(1).item_count, 3);
+
+            // A callback can replace the result after the click has started.
+            let replace = ReplaceResult(Mutex::new(Some(vec![recipe(&Item::EMERALD)])));
+            server
+                .plugin_manager
+                .register_blocking(Arc::new(replace), EventPriority::Normal, None);
+            player.on_slot_click(click(), &server);
+            assert!(cursor().is_empty());
+            assert_eq!(inputs.get_stack(1).item_count, 3);
+
+            // The refused click left the new result in the slot.
+            player.on_slot_click(click(), &server);
+            assert_eq!(cursor().item, &Item::EMERALD);
+            server.stop();
+            server.shutdown().await;
+            Ok(())
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn teleport_on_bed_leave_finishes_the_wake_once() -> Result<(), Box<dyn std::error::Error>>

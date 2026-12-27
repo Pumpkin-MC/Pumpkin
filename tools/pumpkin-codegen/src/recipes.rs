@@ -191,21 +191,22 @@ pub struct SmithingTransformRecipeStruct {
     result: RecipeResultStruct,
 }
 
-impl ToTokens for SmithingTransformRecipeStruct {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
+impl SmithingTransformRecipeStruct {
+    fn tokens_with_id(&self, recipe_id: &str) -> TokenStream {
         let template = self.template.to_token_stream();
         let base = self.base.to_token_stream();
         let addition = self.addition.to_token_stream();
         let result = self.result.to_token_stream();
 
-        tokens.extend(quote! {
+        quote! {
             SmithingTransformRecipe {
+                recipe_id: #recipe_id,
                 template: #template,
                 base: #base,
                 addition: #addition,
                 result: #result,
             }
-        });
+        }
     }
 }
 
@@ -218,21 +219,22 @@ pub struct SmithingTrimRecipeStruct {
     pattern: String,
 }
 
-impl ToTokens for SmithingTrimRecipeStruct {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
+impl SmithingTrimRecipeStruct {
+    fn tokens_with_id(&self, recipe_id: &str) -> TokenStream {
         let template = self.template.to_token_stream();
         let base = self.base.to_token_stream();
         let addition = self.addition.to_token_stream();
         let pattern = &self.pattern;
 
-        tokens.extend(quote! {
+        quote! {
             SmithingTrimRecipe {
+                recipe_id: #recipe_id,
                 template: #template,
                 base: #base,
                 addition: #addition,
                 pattern: #pattern,
             }
-        });
+        }
     }
 }
 
@@ -804,10 +806,10 @@ pub fn build() -> TokenStream {
                 cooking_recipes.push(smelting_token);
             }
             RecipeTypes::SmithingTransform(recipe) => {
-                smithing_transform_recipes.push(recipe.to_token_stream());
+                smithing_transform_recipes.push(recipe.tokens_with_id(&recipe_id));
             }
             RecipeTypes::SmithingTrim(recipe) => {
-                smithing_trim_recipes.push(recipe.to_token_stream());
+                smithing_trim_recipes.push(recipe.tokens_with_id(&recipe_id));
             }
             RecipeTypes::Smoking(recipe) => {
                 let mut common_cooking_token = TokenStream::new();
@@ -1184,6 +1186,7 @@ pub fn build() -> TokenStream {
 
         #[derive(Clone, Debug, Serialize)]
         pub struct SmithingTrimRecipe {
+            pub recipe_id: &'static str,
             pub template: RecipeIngredientTypes,
             pub base: RecipeIngredientTypes,
             pub addition: RecipeIngredientTypes,
@@ -1212,6 +1215,7 @@ pub fn build() -> TokenStream {
 
         #[derive(Clone, Debug, Serialize)]
         pub struct SmithingTransformRecipe {
+            pub recipe_id: &'static str,
             pub template: RecipeIngredientTypes,
             pub base: RecipeIngredientTypes,
             pub addition: RecipeIngredientTypes,

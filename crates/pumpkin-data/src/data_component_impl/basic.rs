@@ -320,7 +320,7 @@ impl CustomModelDataImpl {
         let compound = data.extract_compound()?;
         let floats = compound
             .get_list("floats")
-            .map(|l| l.iter().filter_map(NbtTag::extract_float).collect())
+            .map(|l| l.iter().filter_map(NbtTag::as_numeric_float).collect())
             .unwrap_or_default();
         let flags = compound
             .get_list("flags")
@@ -890,7 +890,7 @@ impl BreakSoundImpl {
             }
         } else if let Some(c) = data.extract_compound() {
             let sound_name = c.get_string("sound_id")?.to_string();
-            let range = c.get_float("range");
+            let range = c.get_numeric_float("range");
             IdOr::Value(SoundEvent { sound_name, range })
         } else {
             return None;

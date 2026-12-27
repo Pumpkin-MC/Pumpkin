@@ -8,6 +8,8 @@ use serde::Deserialize;
 pub struct DynamicTagEntry {
     pub id: String,
     pub values: Vec<String>,
+    pub replace: bool,
+    pub required_values: Vec<String>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -22,7 +24,15 @@ struct RawTagFile {
 #[serde(untagged)]
 enum RawTagValue {
     String(String),
-    Object { id: String },
+    Object {
+        id: String,
+        #[serde(default = "default_required")]
+        required: bool,
+    },
+}
+
+const fn default_required() -> bool {
+    true
 }
 
 pub fn load_tags_from_dir<S1: std::hash::BuildHasher + Default, S2: std::hash::BuildHasher>(
@@ -98,11 +108,16 @@ fn load_tag_category_recursive<S: std::hash::BuildHasher>(
                 && let Ok(raw) = serde_json::from_str::<RawTagFile>(&content)
             {
                 let mut string_values = Vec::with_capacity(raw.values.len());
+                let mut required_values = Vec::new();
                 for val in raw.values {
-                    match val {
-                        RawTagValue::String(s) => string_values.push(s),
-                        RawTagValue::Object { id } => string_values.push(id),
+                    let (id, required) = match val {
+                        RawTagValue::String(id) => (id, true),
+                        RawTagValue::Object { id, required } => (id, required),
+                    };
+                    if required {
+                        required_values.push(id.clone());
                     }
+                    string_values.push(id);
                 }
 
                 if raw.replace {
@@ -111,6 +126,8 @@ fn load_tag_category_recursive<S: std::hash::BuildHasher>(
                         DynamicTagEntry {
                             id: tag_id,
                             values: string_values,
+                            replace: true,
+                            required_values,
                         },
                     );
                 } else {
@@ -119,8 +136,13 @@ fn load_tag_category_recursive<S: std::hash::BuildHasher>(
                             .entry(tag_id.clone())
                             .or_insert_with(|| DynamicTagEntry {
                                 id: tag_id,
-                                values: Vec::new(),
+                                ..DynamicTagEntry::default()
                             });
+                    for val in required_values {
+                        if !entry.required_values.contains(&val) {
+                            entry.required_values.push(val);
+                        }
+                    }
                     for val in string_values {
                         if !entry.values.contains(&val) {
                             entry.values.push(val);

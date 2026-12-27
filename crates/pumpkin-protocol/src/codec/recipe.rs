@@ -1,7 +1,7 @@
 use pumpkin_data::recipes::RecipeCategoryTypes;
 
-use pumpkin_data::item::Item;
 use pumpkin_data::tag::Taggable;
+use pumpkin_data::{item::Item, item_stack::ItemStack};
 
 #[derive(Clone, Debug)]
 pub enum OwnedRecipeIngredient {
@@ -91,13 +91,26 @@ pub struct OwnedStonecutterRecipe {
     pub result: OwnedRecipeResult,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct OwnedSmithingTransformRecipe {
     pub recipe_id: String,
-    pub template: OwnedRecipeIngredient,
+    pub template: Option<OwnedRecipeIngredient>,
     pub base: OwnedRecipeIngredient,
-    pub addition: OwnedRecipeIngredient,
-    pub result: OwnedRecipeResult,
+    pub addition: Option<OwnedRecipeIngredient>,
+    pub result: ItemStack,
+}
+
+impl std::fmt::Debug for OwnedSmithingTransformRecipe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnedSmithingTransformRecipe")
+            .field("recipe_id", &self.recipe_id)
+            .field("template", &self.template)
+            .field("base", &self.base)
+            .field("addition", &self.addition)
+            .field("result_item", &self.result.item.registry_key)
+            .field("result_count", &self.result.item_count)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -106,7 +119,7 @@ pub struct OwnedSmithingTrimRecipe {
     pub template: OwnedRecipeIngredient,
     pub base: OwnedRecipeIngredient,
     pub addition: OwnedRecipeIngredient,
-    pub pattern: String,
+    pub pattern: pumpkin_data::trim_pattern::TrimPattern,
 }
 
 #[derive(Clone, Debug)]

@@ -180,7 +180,7 @@ impl CookingFuelImpl {
                     FloatProvider::Id(Cow::Owned(id.to_string()))
                 } else if let Some(val) = compound
                     .get("speed_multiplier")
-                    .and_then(NbtTag::extract_float)
+                    .and_then(NbtTag::as_numeric_float)
                 {
                     FloatProvider::Inline(val)
                 } else {
@@ -394,7 +394,7 @@ impl BrewingFuelImpl {
             FloatProvider::Id(Cow::Owned(id.to_string()))
         } else if let Some(val) = compound
             .get("speed_multiplier")
-            .and_then(NbtTag::extract_float)
+            .and_then(NbtTag::as_numeric_float)
         {
             FloatProvider::Inline(val)
         } else {
@@ -704,6 +704,11 @@ impl BundleContentsImpl {
             return Some(WeightFraction::ONE);
         }
         WeightFraction::new(1, u64::from(stack.get_max_stack_size().max(1)))
+    }
+
+    #[must_use]
+    pub fn has_valid_weight(&self) -> bool {
+        self.content_weight().is_some()
     }
 
     fn content_weight(&self) -> Option<WeightFraction> {

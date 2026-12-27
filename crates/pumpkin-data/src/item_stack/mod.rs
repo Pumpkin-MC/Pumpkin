@@ -1107,6 +1107,24 @@ mod tests {
     use pumpkin_nbt::deserializer::NbtReadHelperJava;
     use std::io::Cursor;
 
+    #[test]
+    fn saved_stack_survives_an_out_of_range_attack_range() {
+        use crate::data_component_impl::AttackRangeImpl;
+
+        let mut range = NbtCompound::new();
+        range.put_float("max_reach", 100.0);
+        let mut components = NbtCompound::new();
+        components.put_compound("minecraft:attack_range", range);
+        let mut stack = NbtCompound::new();
+        stack.put_string("id", "minecraft:stick".into());
+        stack.put_int("count", 1);
+        stack.put_compound("components", components);
+
+        let stack = ItemStack::read_item_stack(&stack).expect("saved stack");
+        let range = stack.get_data_component::<AttackRangeImpl>();
+        assert_eq!(range.map(|range| range.max_reach), Some(64.0));
+    }
+
     /// Helper: creates a fresh Iron Sword (max_damage 250, damage 0).
     fn iron_sword() -> ItemStack {
         ItemStack::new(1, &Item::IRON_SWORD)

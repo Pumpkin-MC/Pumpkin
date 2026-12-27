@@ -5856,6 +5856,12 @@ impl LivingEntity {
                             SoundCategory::Neutral,
                             &self.entity.pos.load(),
                         );
+                    } else {
+                        self.entity.world.load().play_sound_event(
+                            sound,
+                            SoundCategory::Neutral,
+                            &self.entity.pos.load(),
+                        );
                     }
                 }
             }

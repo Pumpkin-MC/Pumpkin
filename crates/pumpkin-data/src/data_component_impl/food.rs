@@ -1,8 +1,8 @@
 use super::Digest;
 use crate::data_component_impl::basic::SoundEvent;
 use crate::data_component_impl::{
-    DataComponentImpl, IDSet, IdOr, get_f32_hash, get_i32_hash, get_idor, get_idor_hash,
-    get_idset_hash, get_optional_idor, get_str_hash, put_idor,
+    DataComponentImpl, IDSet, IdOr, get_f32_hash, get_i32_hash, get_idor_hash, get_idset_hash,
+    get_optional_idor, get_str_hash, put_idor,
 };
 use crate::effect::StatusEffect;
 use crate::item::Item;
@@ -24,7 +24,9 @@ impl FoodImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
         let nutrition = compound.get_int("nutrition")?;
-        let saturation = compound.get_float("saturation")?;
+        let saturation = compound
+            .get_numeric_float("saturation")
+            .filter(|value| value.is_finite())?;
         let can_always_eat = compound.get_bool("can_always_eat").unwrap_or(false);
         Some(Self {
             nutrition,
@@ -65,11 +67,21 @@ impl StatusEffectInstance {
     pub fn read_data(nbt: &NbtTag) -> Option<Self> {
         let compound = nbt.extract_compound()?;
         let effect_id = Cow::Owned(compound.get_string("id")?.to_string());
-        let amplifier = compound.get_int("amplifier")?;
-        let duration = compound.get_int("duration")?;
-        let ambient = compound.get_bool("ambient")?;
-        let show_particles = compound.get_bool("show_particles")?;
-        let show_icon = compound.get_bool("show_icon")?;
+        let amplifier = compound
+            .get("amplifier")
+            .map_or(Some(0), NbtTag::extract_int)?;
+        let duration = compound
+            .get("duration")
+            .map_or(Some(0), NbtTag::extract_int)?;
+        let ambient = compound
+            .get("ambient")
+            .map_or(Some(false), NbtTag::extract_bool)?;
+        let show_particles = compound
+            .get("show_particles")
+            .map_or(Some(true), NbtTag::extract_bool)?;
+        let show_icon = compound
+            .get("show_icon")
+            .map_or(Some(show_particles), NbtTag::extract_bool)?;
         Some(Self {
             effect_id,
             amplifier,
@@ -220,22 +232,29 @@ impl ConsumeEffect {
     pub fn read_data(nbt: &NbtTag) -> Option<Self> {
         let compound = nbt.extract_compound()?;
         let r#type = compound.get_string("type")?;
-        match r#type {
+        match r#type.strip_prefix("minecraft:").unwrap_or(r#type) {
             "remove_effects" => {
                 let idset = IDSet::read(compound.get("effects")?)?;
                 Some(Self::RemoveEffects(idset))
             }
             "clear_all_effects" => Some(Self::ClearAllEffects),
             "teleport_randomly" => {
-                let dst = compound.get_float("diameter")?;
+                let dst = compound
+                    .get("diameter")
+                    .map_or(Some(16.0), NbtTag::as_numeric_float)
+                    .filter(|value| value.is_finite())?;
                 Some(Self::TeleportRandomly(dst))
             }
             "play_sound" => {
-                let sound = get_idor(compound, "sound", Sound::EntityGenericEat);
+                let sound = get_optional_idor(compound, "sound")
+                    .unwrap_or(IdOr::Id(Sound::EntityGenericEat));
                 Some(Self::PlaySound(sound))
             }
             "apply_effects" => {
-                let probability = compound.get_float("probability")?;
+                let probability = compound
+                    .get("probability")
+                    .map_or(Some(1.0), NbtTag::as_numeric_float)
+                    .filter(|value| value.is_finite())?;
                 let effects_vec: Vec<StatusEffectInstance> = compound
                     .get_list("effects")?
                     .iter()
@@ -333,7 +352,9 @@ impl ConsumableImpl {
     }
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        let consume_seconds = compound.get_float("consume_seconds")?;
+        let consume_seconds = compound
+            .get_numeric_float("consume_seconds")
+            .filter(|value| value.is_finite())?;
         let animation = compound
             .get_string("animation")?
             .parse::<ConsumeAnimation>()
@@ -427,7 +448,10 @@ impl UseEffectsImpl {
         Some(Self {
             can_sprint: compound.get_bool("can_sprint").unwrap_or(false),
             interact_vibrations: compound.get_bool("interact_vibrations").unwrap_or(true),
-            speed_multiplier: compound.get_float("speed_multiplier").unwrap_or(0.2),
+            speed_multiplier: compound
+                .get_numeric_float("speed_multiplier")
+                .filter(|value| value.is_finite())
+                .unwrap_or(0.2),
         })
     }
 }
@@ -552,7 +576,7 @@ impl UseCooldownImpl {
     }
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        let seconds = compound.get_float("seconds")?;
+        let seconds = compound.get_numeric_float("seconds")?;
         let cooldown_group = compound.get_string("cooldown_group").map(|s| s.to_string());
         Some(Self {
             seconds,
@@ -705,7 +729,7 @@ pub struct PotionDurationScaleImpl {
 }
 impl PotionDurationScaleImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.extract_float().map(|scale| Self { scale })
+        data.as_numeric_float().map(|scale| Self { scale })
     }
 }
 impl DataComponentImpl for PotionDurationScaleImpl {

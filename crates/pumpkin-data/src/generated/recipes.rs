@@ -25374,108 +25374,126 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
 ];
 pub static RECIPES_SMITHING_TRIM: &[SmithingTrimRecipe] = &[
     SmithingTrimRecipe {
+        recipe_id: "minecraft:bolt_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:bolt_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:bolt",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:coast_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:coast_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:coast",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:dune_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:dune_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:dune",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:eye_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:eye_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:eye",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:flow_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:flow_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:flow",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:host_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:host_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:host",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:raiser_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:raiser_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:raiser",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:rib_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:rib_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:rib",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:sentry_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:sentry_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:sentry",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:shaper_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:shaper_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:shaper",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:silence_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:silence_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:silence",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:snout_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:snout_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:snout",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:spire_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:spire_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:spire",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:tide_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:tide_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:tide",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:vex_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:vex_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:vex",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:ward_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:ward_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:ward",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:wayfinder_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:wayfinder_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:wayfinder",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:wild_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:wild_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
@@ -25484,6 +25502,7 @@ pub static RECIPES_SMITHING_TRIM: &[SmithingTrimRecipe] = &[
 ];
 pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_axe_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_axe"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25494,6 +25513,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_boots_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_boots"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25504,6 +25524,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_chestplate_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_chestplate"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25514,6 +25535,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_helmet_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_helmet"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25524,6 +25546,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_hoe_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_hoe"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25534,6 +25557,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_horse_armor_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_horse_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25544,6 +25568,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_leggings_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_leggings"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25554,6 +25579,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_nautilus_armor_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_nautilus_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25564,6 +25590,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_pickaxe_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_pickaxe"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25574,6 +25601,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_shovel_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_shovel"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25584,6 +25612,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_spear_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_spear"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25594,6 +25623,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_sword_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_sword"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25606,6 +25636,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
 ];
 #[derive(Clone, Debug, Serialize)]
 pub struct SmithingTrimRecipe {
+    pub recipe_id: &'static str,
     pub template: RecipeIngredientTypes,
     pub base: RecipeIngredientTypes,
     pub addition: RecipeIngredientTypes,
@@ -25631,6 +25662,7 @@ pub fn get_smithing_trim_recipe(
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct SmithingTransformRecipe {
+    pub recipe_id: &'static str,
     pub template: RecipeIngredientTypes,
     pub base: RecipeIngredientTypes,
     pub addition: RecipeIngredientTypes,
