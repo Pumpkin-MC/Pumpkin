@@ -173,7 +173,8 @@ macro_rules! impl_schooling_fish {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::{ai::test_support::world, r#type::from_type};
+    use crate::entity::r#type::from_type;
+    use crate::test_support::TestWorld;
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::vector3::Vector3;
     use uuid::Uuid;
@@ -181,8 +182,7 @@ mod tests {
     #[tokio::test]
     async fn school_limit_precedes_self_filter_and_stop_releases_a_slot()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let leader = from_type(
             &EntityType::COD,
             Vector3::new(0.0, 64.0, 0.0),
@@ -231,7 +231,6 @@ mod tests {
         first.stop_following();
         assert!(fish.can_be_followed());
         assert!(!first.is_follower());
-        world.level.shutdown().await;
         Ok(())
     }
 }

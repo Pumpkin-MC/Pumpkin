@@ -70,14 +70,13 @@ mod tests {
 
     use super::*;
     use crate::entity::Entity;
-    use crate::entity::ai::test_support::world;
     use crate::entity::passive::abstract_fish::AbstractFish;
     use crate::entity::passive::cod::CodEntity;
+    use crate::test_support::TestWorld;
 
     #[tokio::test]
     async fn fish_keep_the_drowning_rule() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let cod = CodEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -97,7 +96,6 @@ mod tests {
         entity.touching_water.store(true, Relaxed);
         cod.fish_base_tick(cod.as_ref());
         let in_water = entity.air_supply.load(Relaxed);
-        world.level.shutdown().await;
 
         assert_eq!(on_land, MAX_AIR - 1);
         assert_eq!(dried_out, (0, Some((DamageType::DROWN, 0))));

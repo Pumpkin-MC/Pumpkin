@@ -309,11 +309,11 @@ impl BlockBehaviour for CarvedPumpkinBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support;
     use crate::plugin::{
         EventPriority, EventRwHandler, api::events::entity::entity_spawn::EntitySpawnEvent,
     };
     use crate::server::Server;
+    use crate::test_support::TestServer;
     use futures::future::BoxFuture;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_util::Difficulty;
@@ -338,8 +338,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_summons_leave_the_structure_intact() -> Result<(), Box<dyn std::error::Error>>
     {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         world.set_difficulty(Difficulty::Normal);
         world.level.loaded_chunks.insert(
@@ -395,7 +394,6 @@ mod tests {
             }
         }
         assert!(world.entities.load().is_empty());
-        server.shutdown().await;
         Ok(())
     }
 
@@ -418,8 +416,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn changed_summon_patterns_preserve_skulls_and_supports()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         world.set_difficulty(Difficulty::Normal);
         let head = BlockPos::new(8, 66, 8);
@@ -466,14 +463,12 @@ mod tests {
             assert_eq!(world.get_block_state_id(&west), base.default_state.id);
             assert!(world.entities.load().is_empty());
         }
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn copper_summon_uses_replacement_copper() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let base = BlockPos::new(8, 65, 8);
         world
@@ -508,7 +503,6 @@ mod tests {
             .ok_or("missing copper golem")?;
         assert_eq!(golem.get_weather_state(), WeatherState::Oxidized);
         drop(entities);
-        server.shutdown().await;
         Ok(())
     }
 }

@@ -199,12 +199,12 @@ impl Goal for PandaRollGoal {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::TestWorld;
     use pumpkin_data::Block;
     use pumpkin_world::world::BlockFlags;
 
     use super::super::test_support::{TestResult, scripted, spawn_panda, stone_floor};
     use super::*;
-    use crate::entity::ai::test_support::world;
 
     #[test]
     fn a_playful_panda_rolls_the_short_odds_first() {
@@ -220,8 +220,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_rolling_panda_pushes_hops_and_stops_after_thirty_two_steps() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let panda = spawn_panda(&world, 0.5, 0.5);
 
         // A baby pushes less, and a hop in the air keeps the vertical speed.
@@ -266,14 +265,12 @@ mod tests {
         assert!(!panda.is_rolling(), "the roll never ended");
         panda.tick_roll();
         assert_eq!(panda.roll_counter.load(Relaxed), 0);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn a_baby_always_rolls_off_a_drop_it_faces() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         stone_floor(&world);
         let panda = spawn_panda(&world, 0.5, 0.5);
         let set_floor = |x, z, block: &Block| {
@@ -298,7 +295,6 @@ mod tests {
         // Diagonals step on both axes, a direction right at the threshold on neither.
         assert_eq!(facing_step(45.0), (-1, 1));
         assert_eq!(step_towards(0.5), 0);
-        world.level.shutdown().await;
         Ok(())
     }
 }

@@ -937,11 +937,12 @@ fn throw_setup(yaw: f32, pitch: f32) -> (Vector3<f64>, Vector3<f64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::{java_sound_recipient, server};
+    use crate::entity::ai::test_support::java_sound_recipient;
     use crate::item::ItemBehaviour;
     use crate::item::items::fishing_rod::FishingRodItem;
     use crate::plugin::api::events::EventPriority;
     use crate::plugin::{BoxFuture, EventRwHandler};
+    use crate::test_support::TestServer;
     use pumpkin_data::data_component_impl::DamageImpl;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::item::Item;
@@ -965,8 +966,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn spawn_packet_carries_owner_id() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = java_sound_recipient(&server, &world, "Fisher")?;
         let entity = Entity::new(
@@ -979,14 +979,12 @@ mod tests {
         assert_eq!(hook.entity.create_spawn_packet().data.0, owner_id);
         assert_eq!(hook.java_spawn_data().0, owner_id);
         player.remove().await;
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn casting_and_reeling_count_as_one_rod_use() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = java_sound_recipient(&server, &world, "Fisher")?;
         let rod = ItemStack::new(1, &Item::FISHING_ROD);
@@ -1027,14 +1025,12 @@ mod tests {
         assert!(hook.entity.is_removed());
         assert_eq!(uses(), 1);
         player.remove().await;
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn hooked_cod_awards_fishy_business() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = java_sound_recipient(&server, &world, "Fisher")?;
         player
@@ -1059,14 +1055,12 @@ mod tests {
         assert_eq!(hook.reel_in(&player, &rod, Hand::Right), 3);
         assert!(player.has_advancement(pumpkin_data::Advancement::HUSBANDRY_FISHY_BUSINESS));
         player.remove().await;
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn catching_fish_drops_loot_and_clears_owner() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = java_sound_recipient(&server, &world, "Fisher")?;
         let rod = ItemStack::new(1, &Item::FISHING_ROD);
@@ -1109,7 +1103,6 @@ mod tests {
             Some(1)
         );
         player.remove().await;
-        server.shutdown().await;
         Ok(())
     }
 
@@ -1131,8 +1124,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_caught_fish_keeps_hook_and_rod() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = java_sound_recipient(&server, &world, "Fisher")?;
         let rod = ItemStack::new(1, &Item::FISHING_ROD);
@@ -1182,15 +1174,13 @@ mod tests {
             Some(0)
         );
         player.remove().await;
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_in_ground_keeps_catch_and_bobber() -> Result<(), Box<dyn std::error::Error>>
     {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = java_sound_recipient(&server, &world, "Fisher")?;
         let rod = ItemStack::new(1, &Item::FISHING_ROD);
@@ -1241,7 +1231,6 @@ mod tests {
             Some(0)
         );
         player.remove().await;
-        server.shutdown().await;
         Ok(())
     }
 }

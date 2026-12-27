@@ -402,8 +402,7 @@ async fn fourth_warning_requires_space_for_the_standing_warden() -> TestResult {
     };
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let pos = BlockPos::new(8, 64, 8);
     world
@@ -479,7 +478,6 @@ async fn fourth_warning_requires_space_for_the_standing_warden() -> TestResult {
         }
         assert!(wardens.next().is_none());
     }
-    world.level.shutdown().await;
     Ok(())
 }
 
@@ -488,8 +486,7 @@ async fn java_observer_receives_attack_event_for_the_warden() -> TestResult {
     use pumpkin_data::packet::{CURRENT_MC_VERSION, clientbound::play::ENTITY_EVENT};
     use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let (player, peer) = test_support::java_sound_recipient(&server, &world, "Observer")?;
     let body = warden(&world);
@@ -518,7 +515,6 @@ async fn java_observer_receives_attack_event_for_the_warden() -> TestResult {
             .count(),
         1
     );
-    world.level.shutdown().await;
     Ok(())
 }
 
@@ -593,8 +589,7 @@ async fn restored_vibration_retries_particle_once_and_delivers_after_pose_change
     };
     use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
     use pumpkin_world::chunk::ChunkData;
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let pos = BlockPos::new(8, 64, 8);
     world
@@ -656,7 +651,6 @@ async fn restored_vibration_retries_particle_once_and_delivers_after_pose_change
             .count(),
         1
     );
-    world.level.shutdown().await;
     Ok(())
 }
 
@@ -801,8 +795,7 @@ async fn sonic_boom_rechecks_range_after_particle_observers() -> TestResult {
 
 async fn check_sonic_boom(move_target: bool) -> TestResult {
     use pumpkin_data::attributes::Attributes;
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let near = bedrock_viewer(&server, &world, 1).await?;
     let high = bedrock_viewer(&server, &world, 2).await?;
@@ -875,7 +868,6 @@ async fn check_sonic_boom(move_target: bool) -> TestResult {
         assert_eq!(target.get_entity().pos.load().x, 16.0);
         assert_eq!(living.health.load(), 30.0);
         assert_eq!(target.get_entity().velocity.load(), Vector3::default());
-        server.shutdown().await;
         return Ok(());
     }
     assert_eq!(living.health.load(), 20.0);
@@ -896,7 +888,6 @@ async fn check_sonic_boom(move_target: bool) -> TestResult {
     assert_eq!(push.z, 0.0);
     assert!(sonic_packets(&near).await > 0);
     assert_eq!(sonic_packets(&high).await, 0);
-    server.shutdown().await;
     Ok(())
 }
 
@@ -923,8 +914,7 @@ async fn anger_callback_can_save_and_veto_a_player_switch() -> TestResult {
             })
         }
     }
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Protected")?;
     let body = warden(&world);
@@ -948,7 +938,6 @@ async fn anger_callback_can_save_and_veto_a_player_switch() -> TestResult {
             .stored_target()
             .is_some_and(|target| Arc::ptr_eq(&target, &original))
     );
-    server.shutdown().await;
     Ok(())
 }
 
@@ -1025,8 +1014,7 @@ async fn vetoed_pose_exits_retry_without_restarting_the_animation() -> TestResul
         ser::NetworkReadExt,
     };
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let (player, peer) = test_support::java_sound_recipient(&server, &world, "Emergence")?;
     // A nearby attackable player can start sniffing instead of returning to Standing.
@@ -1097,14 +1085,12 @@ async fn vetoed_pose_exits_retry_without_restarting_the_animation() -> TestResul
             tick == 10
         );
     }
-    server.shutdown().await;
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn vetoed_emergence_entry_keeps_the_initial_dig_cooldown() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     server.plugin_manager.register_blocking(
         Arc::new(PoseVeto {
@@ -1127,7 +1113,6 @@ async fn vetoed_emergence_entry_keeps_the_initial_dig_cooldown() -> TestResult {
         ai::update_activity(brain);
         assert!(!brain.is_active(Activity::Dig));
     });
-    server.shutdown().await;
     Ok(())
 }
 
@@ -1161,8 +1146,7 @@ async fn item_splash_does_not_prime_a_projectile_and_callback_save_recovers_the_
             })
         }
     }
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let pos = BlockPos::new(8, 64, 8);
     world
@@ -1222,7 +1206,6 @@ async fn item_splash_does_not_prime_a_projectile_and_callback_save_recovers_the_
         assert!(brain.has_memory_value(types::RECENT_PROJECTILE.id()));
         assert!(brain.has_memory_value(types::VIBRATION_COOLDOWN.id()));
     });
-    server.shutdown().await;
     Ok(())
 }
 
@@ -1246,8 +1229,7 @@ async fn touch_anger_stops_at_the_cooldown_and_rechecks_brain_ownership() -> Tes
             })
         }
     }
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let body = warden(&world);
     let target = cow(&world, 1.0);
@@ -1281,7 +1263,6 @@ async fn touch_anger_stops_at_the_cooldown_and_rechecks_brain_ownership() -> Tes
         Some(target.as_ref()),
     );
     assert!(body.mob_entity.stored_target().is_none());
-    server.shutdown().await;
     Ok(())
 }
 
@@ -1448,8 +1429,7 @@ async fn bedrock_retries_rejected_metadata_and_removal_during_a_swing_stops_dama
         }
     }
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let player = bedrock_viewer(&server, &world, 1).await?;
     let body = warden(&world);
@@ -1493,7 +1473,6 @@ async fn bedrock_retries_rejected_metadata_and_removal_during_a_swing_stops_dama
     assert!(entity.is_removed());
     assert_eq!(living.health.load(), health);
     player.client.bedrock().unwrap().clear_player();
-    server.shutdown().await;
     Ok(())
 }
 
@@ -1627,8 +1606,7 @@ async fn bedrock_metadata_retry_belongs_only_to_the_rejecting_pairing() -> TestR
         }
     }
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let first = bedrock_viewer(&server, &world, 1).await?;
     let second = bedrock_viewer(&server, &world, 2).await?;
@@ -1674,7 +1652,6 @@ async fn bedrock_metadata_retry_belongs_only_to_the_rejecting_pairing() -> TestR
     );
     first.client.bedrock().unwrap().clear_player();
     second.client.bedrock().unwrap().clear_player();
-    server.shutdown().await;
     Ok(())
 }
 
@@ -1711,8 +1688,7 @@ async fn replacing_the_brain_on_charge_prevents_the_java_charge_event() -> TestR
             })
         }
     }
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let bedrock = bedrock_viewer(&server, &world, 1).await?;
     let (java, peer) = test_support::java_sound_recipient(&server, &world, "Watcher")?;
@@ -1756,7 +1732,6 @@ async fn replacing_the_brain_on_charge_prevents_the_java_charge_event() -> TestR
         |packet| packet.id == ENTITY_EVENT.0 && packet.payload.as_ref() == expected.as_slice()
     ));
     bedrock.client.bedrock().unwrap().clear_player();
-    server.shutdown().await;
     Ok(())
 }
 
@@ -1835,8 +1810,7 @@ async fn roar_respects_a_pose_callback_target_and_an_empty_or_cancelled_decision
             })
         }
     }
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let target = cow(&world, 5.);
     let other = cow(&world, 4.);
@@ -1875,7 +1849,6 @@ async fn roar_respects_a_pose_callback_target_and_an_empty_or_cancelled_decision
     }
     let rejected = (false, 0, false, false);
     assert_eq!(outcomes, [(true, 0, true, false), rejected, rejected]);
-    server.shutdown().await;
     Ok(())
 }
 
@@ -1909,8 +1882,7 @@ async fn brain_load_during_emergence_exit_recovers_only_an_orphaned_pose() -> Te
             })
         }
     }
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     for ttl in [None, Some(134), Some(2), Some(1), Some(0)] {
         let restoring = ttl.is_some_and(|ticks| ticks >= 2);
@@ -1956,7 +1928,6 @@ async fn brain_load_during_emergence_exit_recovers_only_an_orphaned_pose() -> Te
             restoring
         );
     }
-    server.shutdown().await;
     Ok(())
 }
 
@@ -1983,8 +1954,7 @@ async fn brain_replaced_during_dig_metadata_releases_the_committed_pose() -> Tes
         }
     }
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let viewer = bedrock_viewer(&server, &world, 1).await?;
     let body = warden(&world);
@@ -2014,7 +1984,6 @@ async fn brain_replaced_during_dig_metadata_releases_the_committed_pose() -> Tes
     assert_eq!(entity.pose.load(), EntityPose::Standing);
     assert!(!body.is_invulnerable_to(&DamageType::MOB_ATTACK, None, None));
     viewer.client.bedrock().unwrap().clear_player();
-    server.shutdown().await;
     Ok(())
 }
 
@@ -2200,8 +2169,7 @@ async fn check_charge_pairing(decision: SpawnDecision) -> TestResult {
         codec::var_uint::VarUInt,
         serial::PacketRead,
     };
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let first = bedrock_viewer(&server, &world, 1).await?;
     let late = bedrock_viewer(&server, &world, 2).await?;
@@ -2277,7 +2245,6 @@ async fn check_charge_pairing(decision: SpawnDecision) -> TestResult {
         }
         client.clear_player();
     }
-    server.shutdown().await;
     Ok(())
 }
 
@@ -2347,8 +2314,7 @@ async fn stale_vibration_extra_is_dropped_only_for_the_unpaired_actor() -> TestR
             })
         }
     }
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let body = warden_with_restored_travel(&world);
     let viewer = bedrock_viewer(&server, &world, 1).await?;
@@ -2371,7 +2337,6 @@ async fn stale_vibration_extra_is_dropped_only_for_the_unpaired_actor() -> TestR
     }
     assert_eq!(signals, 1);
     client.clear_player();
-    server.shutdown().await;
     Ok(())
 }
 
@@ -2426,8 +2391,7 @@ async fn check_retry_delivery(delivery: Delivery) -> TestResult {
             })
         }
     }
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let body = warden_with_restored_travel(&world);
     let entity = body.get_entity();
@@ -2467,7 +2431,6 @@ async fn check_retry_delivery(delivery: Delivery) -> TestResult {
         }
     }
     client.clear_player();
-    server.shutdown().await;
     assert_eq!((charges, signals), if legacy { (0, 0) } else { (1, 1) });
     assert_eq!(
         (
@@ -2515,8 +2478,7 @@ async fn warden_ride_hook_rejects_normal_mount_but_allows_forced_mount() -> Test
 async fn landing_is_heard_once_across_sections_unless_the_support_dampens_it() -> TestResult {
     use pumpkin_data::Block;
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     for x in 0..=1 {
         world.level.loaded_chunks.insert(
             BlockPos::new(x * 16, 64, 0).chunk_position(),
@@ -2544,7 +2506,6 @@ async fn landing_is_heard_once_across_sections_unless_the_support_dampens_it() -
             assert_eq!(body.anger().active_anger(Some(source.as_ref())), anger);
         }
     }
-    world.level.shutdown().await;
     Ok(())
 }
 
@@ -2583,8 +2544,7 @@ async fn warden_hears_only_a_committed_placement() -> TestResult {
         }
     }
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Builder")?;
     player
@@ -2640,7 +2600,6 @@ async fn warden_hears_only_a_committed_placement() -> TestResult {
             BlockFlags::NOTIFY_ALL,
         );
     }
-    server.shutdown().await;
     Ok(())
 }
 
@@ -2671,8 +2630,7 @@ async fn projectile_removed_by_game_event_handler_keeps_its_shooter() -> TestRes
             })
         }
     }
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let pos = BlockPos::new(8, 64, 8);
     world
@@ -2708,7 +2666,6 @@ async fn projectile_removed_by_game_event_handler_keeps_its_shooter() -> TestRes
     assert!(world.add_entity_silent(owner.clone()));
     advance_listener(&body, &world);
     assert_eq!(body.anger().active_anger(Some(owner.as_ref())), 10);
-    server.shutdown().await;
     Ok(())
 }
 
@@ -2766,8 +2723,7 @@ async fn legacy_persistent_warden_gets_its_missing_dig_cooldown() -> TestResult 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn vetoed_ground_dig_does_not_discard_the_warden() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let veto = Arc::new(PoseVeto {
         pose: EntityPose::Digging,
@@ -2789,7 +2745,6 @@ async fn vetoed_ground_dig_does_not_discard_the_warden() -> TestResult {
         assert!(!entity.is_removed());
     }
     assert!((1..=2).contains(&veto.attempts.load(Ordering::Relaxed)));
-    server.shutdown().await;
     Ok(())
 }
 
@@ -2808,8 +2763,7 @@ async fn anger_rejects_removal_during_the_callback_but_keeps_an_already_detached
             })
         }
     }
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let body = warden(&world);
     let target = cow(&world, 3.0);
@@ -2824,6 +2778,5 @@ async fn anger_rejects_removal_during_the_callback_but_keeps_an_already_detached
     assert_eq!(body.active_anger(), 0);
     body.increase_anger(&target, 35, true);
     assert_eq!(body.active_anger(), 35);
-    server.shutdown().await;
     Ok(())
 }

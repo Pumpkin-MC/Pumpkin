@@ -1784,6 +1784,7 @@ impl Level {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestLevel;
     use pumpkin_config::world::LevelConfig;
     use pumpkin_nbt::compound::NbtCompound;
     use tempfile::TempDir;
@@ -2232,14 +2233,7 @@ mod tests {
 
     #[tokio::test]
     async fn generating_entity_chunk_twice_keeps_existing_records() {
-        let folder = TempDir::new().unwrap();
-        let level = Level::from_root_folder(
-            &LevelConfig::default(),
-            folder.path().to_path_buf(),
-            0,
-            Dimension::OVERWORLD,
-        )
-        .unwrap();
+        let level = TestLevel::overworld(0);
         let pos = Vector2::new(0, 0);
 
         level.spawn_entity_generation(pos);
@@ -2307,12 +2301,10 @@ mod tests {
 
     #[tokio::test]
     async fn dimension_paths_26_2() {
-        let temp_dir = TempDir::new().unwrap();
+        let temp_dir = Arc::new(TempDir::new().unwrap());
         let root = temp_dir.path().to_path_buf();
-        let config = LevelConfig::default();
 
-        let overworld_level =
-            Level::from_root_folder(&config, root.clone(), 0, Dimension::OVERWORLD).unwrap();
+        let overworld_level = TestLevel::in_dimension(temp_dir.clone(), 0, Dimension::OVERWORLD);
         assert_eq!(
             overworld_level.level_folder.dim_folder,
             root.join("dimensions").join("minecraft").join("overworld")
@@ -2325,15 +2317,13 @@ mod tests {
                 .join("region")
         );
 
-        let nether_level =
-            Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_NETHER).unwrap();
+        let nether_level = TestLevel::in_dimension(temp_dir.clone(), 0, Dimension::THE_NETHER);
         assert_eq!(
             nether_level.level_folder.dim_folder,
             root.join("dimensions").join("minecraft").join("the_nether")
         );
 
-        let end_level =
-            Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_END).unwrap();
+        let end_level = TestLevel::in_dimension(temp_dir, 0, Dimension::THE_END);
         assert_eq!(
             end_level.level_folder.dim_folder,
             root.join("dimensions").join("minecraft").join("the_end")
@@ -2342,25 +2332,21 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_dimension_fallback() {
-        let temp_dir = TempDir::new().unwrap();
+        let temp_dir = Arc::new(TempDir::new().unwrap());
         let root = temp_dir.path().to_path_buf();
-        let config = LevelConfig::default();
 
         // Create legacy directories
         std::fs::create_dir_all(root.join("region")).unwrap();
         std::fs::create_dir_all(root.join("DIM-1").join("region")).unwrap();
         std::fs::create_dir_all(root.join("DIM1").join("region")).unwrap();
 
-        let overworld_level =
-            Level::from_root_folder(&config, root.clone(), 0, Dimension::OVERWORLD).unwrap();
+        let overworld_level = TestLevel::in_dimension(temp_dir.clone(), 0, Dimension::OVERWORLD);
         assert_eq!(overworld_level.level_folder.dim_folder, root);
 
-        let nether_level =
-            Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_NETHER).unwrap();
+        let nether_level = TestLevel::in_dimension(temp_dir.clone(), 0, Dimension::THE_NETHER);
         assert_eq!(nether_level.level_folder.dim_folder, root.join("DIM-1"));
 
-        let end_level =
-            Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_END).unwrap();
+        let end_level = TestLevel::in_dimension(temp_dir, 0, Dimension::THE_END);
         assert_eq!(end_level.level_folder.dim_folder, root.join("DIM1"));
     }
 }

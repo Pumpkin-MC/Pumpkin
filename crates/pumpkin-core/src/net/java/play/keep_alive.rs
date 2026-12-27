@@ -98,6 +98,7 @@ mod tests {
     use crate::plugin::{
         BoxFuture, EventRwHandler, api::events::EventPriority, server::packet::PacketSentEvent,
     };
+    use crate::test_support::TestServer;
     use pumpkin_data::{
         dimension::Dimension,
         packet::clientbound::play::{DISCONNECT, KEEP_ALIVE},
@@ -135,14 +136,16 @@ mod tests {
         })
     }
 
+    fn keep_alive_server() -> Result<TestServer, pumpkin_world::world_info::WorldInfoError> {
+        TestServer::start(async |folder| {
+            server_with(folder, |config| config.networking.java.keep_alive_time = 1).await
+        })
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn keep_alive_does_not_drop_a_partly_read_packet()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server_with(&folder, |config| {
-            config.networking.java.keep_alive_time = 1;
-        })
-        .await?;
+        let server = keep_alive_server()?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, peer) = java_sound_recipient(&server, &world, "PartialPacket")?;
         let (peer_read, mut peer_write) = tokio::io::split(peer);
@@ -171,18 +174,13 @@ mod tests {
 
         player.client.java().ok_or("Expected Java client")?.close();
         timeout(deadline, reader).await??;
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_timed_out_client_gets_no_more_packets_in() -> Result<(), Box<dyn std::error::Error>>
     {
-        let folder = tempfile::tempdir()?;
-        let server = server_with(&folder, |config| {
-            config.networking.java.keep_alive_time = 1;
-        })
-        .await?;
+        let server = keep_alive_server()?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, mut peer) = java_sound_recipient(&server, &world, "TimedOut")?;
         let handler = Arc::new(StallDisconnect::default());
@@ -209,17 +207,12 @@ mod tests {
         handler.resume.notify_one();
         timeout(deadline, reader).await??;
         assert!(client.close_token.is_cancelled());
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_timeout_does_not_replace_a_running_kick() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server_with(&folder, |config| {
-            config.networking.java.keep_alive_time = 1;
-        })
-        .await?;
+        let server = keep_alive_server()?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, peer) = java_sound_recipient(&server, &world, "KickedOnce")?;
         let (peer_read, mut peer_write) = tokio::io::split(peer);
@@ -250,7 +243,6 @@ mod tests {
 
         timeout(Duration::from_secs(1), reader).await??;
         assert!(client.close_token.is_cancelled());
-        server.shutdown().await;
         Ok(())
     }
 }

@@ -185,6 +185,7 @@ impl ItemBehaviour for GlassBottleItem {
 #[cfg(test)]
 mod tests {
     use super::is_water_fluid;
+    use crate::test_support::TestServer;
     use pumpkin_data::Block;
     use pumpkin_data::block_properties::BubbleColumnLikeProperties;
 
@@ -204,8 +205,7 @@ mod tests {
         };
         use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         world
             .level
@@ -245,7 +245,6 @@ mod tests {
         };
         client.handle_use_item(&player, &use_item, &server);
         assert_eq!(player.inventory.held_item().item_count, 2);
-        world.level.shutdown().await;
         Ok(())
     }
 

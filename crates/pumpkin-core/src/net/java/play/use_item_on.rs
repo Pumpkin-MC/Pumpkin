@@ -978,8 +978,7 @@ mod tests {
     #[expect(clippy::too_many_lines)]
     async fn cancelled_placement_resends_blocks_and_hand_slot()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, peer) = test_support::java_sound_recipient(&server, &world, "Builder")?;
         let cancel_interact = Arc::new(CancelInteract(AtomicBool::new(false)));
@@ -993,13 +992,13 @@ mod tests {
             .plugin_manager
             .register_blocking(cancel_place.clone(), EventPriority::Normal, None);
 
-        let switch_world = Arc::new(SwitchWorld(
-            AtomicBool::new(false),
+        let switch_world = Arc::new(SwitchWorld(AtomicBool::new(false), {
+            let _runtime = server.runtime.enter();
             server.create_world(
                 "other-world".into(),
                 pumpkin_data::dimension::Dimension::THE_NETHER.clone(),
-            ),
-        ));
+            )
+        }));
         server
             .plugin_manager
             .register_blocking(switch_world.clone(), EventPriority::Normal, None);
@@ -1106,7 +1105,6 @@ mod tests {
         }
         assert_eq!(cancel_place.1.load(Ordering::Relaxed), 2);
         assert_eq!(world.get_block(&neighbour), &Block::AIR);
-        server.shutdown().await;
         Ok(())
     }
 }

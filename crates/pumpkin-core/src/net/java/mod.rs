@@ -1727,9 +1727,10 @@ mod tests {
     use super::*;
     use crate::entity::{
         EntityBase,
-        ai::test_support::{java_sound_recipient, server, wait_for_java_packets},
+        ai::test_support::{java_sound_recipient, wait_for_java_packets},
     };
     use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
+    use crate::test_support::TestServer;
     use pumpkin_data::{dimension::Dimension, packet::clientbound::play::KEEP_ALIVE};
     use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
     use pumpkin_world::chunk::ChunkData;
@@ -1806,8 +1807,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn chunk_becomes_ready_while_the_next_chunk_or_batch_end_is_stalled()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = java_sound_recipient(&server, &world, "ChunkBatchTest")?;
         let center = player.get_entity().chunk_pos.load();
@@ -1838,15 +1838,13 @@ mod tests {
             handler.resume.notify_one();
             ready?;
         }
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn legacy_center_chunk_is_held_only_after_the_writer_sends_it()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, mut peer) = java_sound_recipient(&server, &world, "CenterChunkTest")?;
         let center = player.get_entity().chunk_pos.load();
@@ -1893,15 +1891,13 @@ mod tests {
         handler.cancel_chunk.store(false, Ordering::Relaxed);
         timeout(deadline, world.send_center_chunk(&player)).await?;
         assert!(player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn center_chunk_deferred_by_a_running_handler_skips_chunk_send()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = java_sound_recipient(&server, &world, "DeferredCenter")?;
         let center = player.get_entity().chunk_pos.load();
@@ -1934,7 +1930,6 @@ mod tests {
         assert_eq!(chunk_sends.0.load(Ordering::Relaxed), 0);
 
         blocker.resume.notify_one();
-        server.shutdown().await;
         Ok(())
     }
 }

@@ -843,9 +843,9 @@ mod tests {
     use memory::types;
 
     use crate::entity::{Entity, EntityBase, mob::MobEntity};
+    use crate::test_support::TestWorld;
 
     use super::*;
-    use crate::entity::ai::test_support::world;
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::vector3::Vector3;
 
@@ -857,8 +857,8 @@ mod tests {
         }
     }
 
-    fn probe(folder: &tempfile::TempDir) -> (Arc<World>, ProbeMob) {
-        let world = world(folder);
+    fn probe() -> (TestWorld, ProbeMob) {
+        let world = TestWorld::new();
         let mob = ProbeMob(MobEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -1044,8 +1044,7 @@ mod tests {
     #[tokio::test]
     async fn callbacks_observe_expiry_and_same_tick_activity_changes()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (world, mob) = probe();
         let events = Arc::new(Mutex::new(Vec::new()));
         let mut brain = Brain::default();
         brain.register_memory(types::PACIFIED.id());
@@ -1114,7 +1113,6 @@ mod tests {
         ));
 
         brain.tick(&world, &mob, 1);
-        world.level.shutdown().await;
 
         assert_eq!(
             *events
@@ -1130,8 +1128,7 @@ mod tests {
     #[tokio::test]
     async fn stop_all_stops_running_behaviors_once_and_keeps_their_state_writes()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (world, mob) = probe();
         let stops = Arc::new(AtomicUsize::new(0));
         let mut brain = Brain::default();
         brain.register_memory(types::PACIFIED.id());
@@ -1145,7 +1142,6 @@ mod tests {
         let running = brain.debug_dump().behaviors;
         brain.stop_all(&world, &mob, 2);
         brain.stop_all(&world, &mob, 2);
-        world.level.shutdown().await;
 
         assert_eq!(running, ["StopProbe"]);
         assert_eq!(stops.load(Ordering::Relaxed), 1);
@@ -1156,8 +1152,7 @@ mod tests {
     #[tokio::test]
     async fn activities_of_one_priority_run_in_vanilla_hash_map_order()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (world, mob) = probe();
         let started = Arc::new(Mutex::new(Vec::new()));
         let mut brain = Brain::default();
         for (activity, name) in [
@@ -1183,7 +1178,6 @@ mod tests {
         brain.set_core_activities(core);
         brain.set_active_activity_if_possible(Activity::Fight);
         brain.tick(&world, &mob, 1);
-        world.level.shutdown().await;
         assert_eq!(
             *started
                 .lock()
@@ -1227,8 +1221,7 @@ mod tests {
     #[tokio::test]
     async fn serialization_initializes_the_species_brain() -> Result<(), Box<dyn std::error::Error>>
     {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mob = ProviderMob(
             MobEntity::new(Entity::new(
                 world.clone(),
@@ -1243,7 +1236,6 @@ mod tests {
             .get_compound("Brain")
             .and_then(|brain| brain.get_compound("memories"))
             .is_some_and(|memories| memories.get(types::HOME.id().name()).is_some());
-        world.level.shutdown().await;
         assert!(saved);
         Ok(())
     }
@@ -1253,8 +1245,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::dimension::Dimension;
         use pumpkin_util::math::position::BlockPos;
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let stops = Arc::new(AtomicUsize::new(0));
         let mob = ProviderMob(
             MobEntity::new(Entity::new(
@@ -1278,7 +1269,6 @@ mod tests {
                 brain.debug_dump().behaviors,
             )
         });
-        world.level.shutdown().await;
         assert!(registered);
         assert_eq!(running, ["StopProbe", "StopProbe"]);
         assert_eq!(stops.load(Ordering::Relaxed), 2);
@@ -1311,10 +1301,8 @@ mod tests {
     #[tokio::test]
     async fn interrupted_brain_refresh_retries_after_a_world_change()
     -> Result<(), Box<dyn std::error::Error>> {
-        let origin_dir = tempfile::tempdir()?;
-        let destination_dir = tempfile::tempdir()?;
-        let origin = world(&origin_dir);
-        let destination = world(&destination_dir);
+        let origin = TestWorld::new();
+        let destination = TestWorld::new();
         for direct in [false, true] {
             let mob = ProviderMob(
                 MobEntity::new(Entity::new(
@@ -1348,16 +1336,13 @@ mod tests {
             mob.0.tick_brain(&mob);
             assert!(rebuilt(), "refresh should retry in the destination world");
         }
-        origin.level.shutdown().await;
-        destination.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn effect_queued_by_an_update_runs_before_the_next_behavior()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (_world, mob) = probe();
         let observed = Arc::new(AtomicUsize::new(0));
         let effect_observed = observed.clone();
         let next_observed = observed.clone();
@@ -1393,15 +1378,13 @@ mod tests {
         mob.0.set_brain(brain);
         mob.0.tick_brain(&mob);
         assert_eq!(observed.load(Ordering::Relaxed), 1);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn effect_update_does_not_write_into_a_replacement_brain()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (_world, mob) = probe();
         let mut brain = Brain::default();
         brain.add_activity(ActivityData::with_priority_start(
             Activity::Core,
@@ -1425,15 +1408,13 @@ mod tests {
             mob.0
                 .with_brain(&mob, |brain| brain.get(types::PACIFIED) == Some(&false))
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn self_removal_clears_memories_before_the_next_brain_callback()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (world, mob) = probe();
         let mob = Arc::new(mob);
         world.entities.store(Arc::new(vec![mob.clone()]));
         let observed = Arc::new(AtomicUsize::new(0));
@@ -1463,7 +1444,6 @@ mod tests {
         let has_memory = mob
             .0
             .with_brain(&*mob, |brain| brain.has_memory_value(types::PACIFIED.id()));
-        world.level.shutdown().await;
         assert!(mob.get_entity().is_removed());
         assert!(!has_memory);
         assert_eq!(observed.load(Ordering::Relaxed), 0);
@@ -1473,8 +1453,7 @@ mod tests {
     #[tokio::test]
     async fn schedule_updates_the_activity_at_most_once_per_twenty_ticks()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let pos = BlockPos::new(0, 64, 0);
         world.set_time_of_day(2000);
         let mut brain = Brain::default();
@@ -1498,7 +1477,6 @@ mod tests {
         assert!(brain.is_active(Activity::Work));
 
         brain.update_activity_from_schedule(&world, 121, &pos);
-        world.level.shutdown().await;
         assert!(brain.is_active(Activity::Rest));
         Ok(())
     }
@@ -1506,8 +1484,7 @@ mod tests {
     #[tokio::test]
     async fn without_a_schedule_the_activity_falls_back_to_idle()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let pos = BlockPos::new(0, 64, 0);
         let mut brain = Brain::default();
         brain.add_activity(ActivityData::with_priority_start(
@@ -1524,7 +1501,6 @@ mod tests {
         assert!(brain.is_active(Activity::Work));
 
         brain.update_activity_from_schedule(&world, 100, &pos);
-        world.level.shutdown().await;
         assert!(brain.is_active(Activity::Idle));
         Ok(())
     }

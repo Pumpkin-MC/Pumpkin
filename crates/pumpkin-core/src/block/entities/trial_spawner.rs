@@ -1769,8 +1769,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn flooded_trial_spawner_counts_only_the_spawn_after_draining()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         let below = BlockPos::new(8, 63, 8);
@@ -1855,7 +1854,6 @@ mod tests {
         assert_eq!(breeze.get_entity().entity_type, &EntityType::BREEZE);
         assert_eq!(*position, above.to_centered_f64());
 
-        server.shutdown().await;
         Ok(())
     }
 

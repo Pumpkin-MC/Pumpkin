@@ -512,7 +512,7 @@ mod tests {
     use pumpkin_data::{dimension::Dimension, entity::EntityType, environment_attribute::Activity};
 
     use super::*;
-    use crate::entity::ai::test_support::{java_sound_recipient, server, wait_for_java_packets};
+    use crate::entity::ai::test_support::{java_sound_recipient, wait_for_java_packets};
     use crate::entity::passive::cow::CowEntity;
     use crate::entity::{
         Entity, EntityBase,
@@ -522,6 +522,7 @@ mod tests {
         BoxFuture, EventRwHandler, api::events::EventPriority, server::packet::PacketSentEvent,
     };
     use crate::server::Server;
+    use crate::test_support::TestServer;
 
     struct LandingPackets {
         mob: Arc<CowEntity>,
@@ -556,8 +557,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn landing_packets_allow_brain_reads() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, mut peer) = java_sound_recipient(&server, &world, "LandingTest")?;
 
@@ -622,7 +622,6 @@ mod tests {
             assert!(brain.get(types::LONG_JUMP_MID_JUMP).is_none());
             assert_eq!(brain.get(types::LONG_JUMP_COOLDOWN_TICKS), Some(&40));
         });
-        server.shutdown().await;
         Ok(())
     }
 }

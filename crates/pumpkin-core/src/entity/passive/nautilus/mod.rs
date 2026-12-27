@@ -777,15 +777,14 @@ impl Mob for NautilusEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
     use pumpkin_util::math::vector3::Vector3;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test]
     async fn nautilus_air_supply_dries_out_on_land_and_resets_in_water() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let nautilus = NautilusEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -817,7 +816,6 @@ mod tests {
             NAUTILUS_TOTAL_AIR_SUPPLY
         );
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

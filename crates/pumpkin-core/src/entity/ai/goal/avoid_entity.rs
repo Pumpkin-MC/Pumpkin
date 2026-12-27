@@ -289,12 +289,12 @@ impl Goal for AvoidEntityGoal {
 mod tests {
     use super::*;
     use crate::entity::ai::goal::wander_around::WanderAroundGoal;
-    use crate::entity::ai::test_support::world;
     use crate::entity::mob::creeper::CreeperEntity;
     use crate::entity::mob::skeleton::SkeletonEntityBase;
     use crate::entity::mob::spider::SpiderEntity;
     use crate::entity::passive::wolf::WolfEntity;
     use crate::entity::{Entity, EntityBase};
+    use crate::test_support::TestWorld;
     use pumpkin_data::Block;
     use pumpkin_util::math::position::BlockPos;
     use pumpkin_util::math::vector2::Vector2;
@@ -347,18 +347,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn creeper_retries_fleeing_a_spawned_ocelot_within_two_ticks() -> TestResult {
-        check_creeper_flee_retry(&EntityType::OCELOT).await
+    async fn creeper_retries_fleeing_a_spawned_ocelot_within_two_ticks() {
+        check_creeper_flee_retry(&EntityType::OCELOT);
     }
 
     #[tokio::test]
-    async fn creeper_retries_fleeing_a_spawned_cat_within_two_ticks() -> TestResult {
-        check_creeper_flee_retry(&EntityType::CAT).await
+    async fn creeper_retries_fleeing_a_spawned_cat_within_two_ticks() {
+        check_creeper_flee_retry(&EntityType::CAT);
     }
 
-    async fn check_creeper_flee_retry(threat_type: &'static EntityType) -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+    fn check_creeper_flee_retry(threat_type: &'static EntityType) {
+        let world = TestWorld::new();
         stone_floor(&world);
 
         let creeper = CreeperEntity::new(Entity::new(
@@ -411,7 +410,6 @@ mod tests {
             .navigator()
             .get_path()
             .map(Path::get_target);
-        world.level.shutdown().await;
 
         assert!(
             sampled_initially,
@@ -434,13 +432,11 @@ mod tests {
             Some(BlockPos::floored_v(destination)),
             "flee path targeted the wrong destination"
         );
-        Ok(())
     }
 
     #[tokio::test]
     async fn jockey_skeleton_flees_a_wolf_on_its_spider() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         stone_floor(&world);
 
         let pos = Vector3::new(0.5, 64.0, 0.5);
@@ -481,7 +477,6 @@ mod tests {
                 break;
             }
         }
-        world.level.shutdown().await;
 
         assert!(
             fleeing_ticks > 4,

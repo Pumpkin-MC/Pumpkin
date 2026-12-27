@@ -227,13 +227,12 @@ mod tests {
         behavior::OneShot,
         memory::{MemoryStatus, types},
     };
-    use crate::entity::ai::test_support;
+    use crate::test_support::TestWorld;
 
     #[tokio::test]
     async fn breeze_rejects_damage_from_a_breeze_but_accepts_an_ownerless_charge()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = test_support::world(&folder);
+        let world = TestWorld::new();
         let pos = Vector3::new(0.0, 64.0, 0.0);
         let target = BreezeEntity::new(Entity::new(world.clone(), pos, &EntityType::BREEZE));
         let attacker = BreezeEntity::new(Entity::new(world.clone(), pos, &EntityType::BREEZE));
@@ -251,15 +250,13 @@ mod tests {
         ));
         assert!(target.pre_damage_with_context(DamageType::WIND_CHARGE, Some(&charge), None));
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn mob_target_access_reads_and_writes_breeze_brain_memory()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = test_support::world(&folder);
+        let world = TestWorld::new();
         let position = Vector3::new(0.0, 64.0, 0.0);
         let breeze = BreezeEntity::new(Entity::new(world.clone(), position, &EntityType::BREEZE));
         let target = crate::entity::r#type::from_type(
@@ -305,15 +302,13 @@ mod tests {
 
         mob.set_target(None);
         assert!(!mob.brain_has_memory_value(types::ATTACK_TARGET.id()));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn pose_effect_can_read_the_brain_after_the_ai_step()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = test_support::world(&folder);
+        let world = TestWorld::new();
         let breeze = BreezeEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -350,7 +345,6 @@ mod tests {
 
         assert_eq!(breeze.get_entity().pose.load(), EntityPose::Standing);
         breeze.custom_server_ai_step(breeze.as_ref());
-        world.level.shutdown().await;
 
         assert!(observed_memory.load(Relaxed));
         assert_eq!(breeze.get_entity().pose.load(), EntityPose::Inhaling);

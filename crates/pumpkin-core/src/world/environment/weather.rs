@@ -621,15 +621,14 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::TestWorld;
     use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 
     use super::Weather;
-    use crate::entity::ai::test_support::world;
 
     #[tokio::test]
     async fn countdowns_follow_advance_weather_rule() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mut weather = Weather::new();
         weather.set_weather_parameters(&world, 0, 2, true, true);
 
@@ -644,7 +643,6 @@ mod tests {
         weather.tick_weather(&world);
         assert!(!weather.raining && !weather.thundering);
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

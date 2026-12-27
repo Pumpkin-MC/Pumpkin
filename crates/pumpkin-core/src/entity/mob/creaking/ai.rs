@@ -182,8 +182,9 @@ mod tests {
     use pumpkin_util::math::vector3::Vector3;
 
     use super::*;
+    use crate::test_support::TestServer;
     use crate::{
-        entity::{Entity, ai::test_support::server, passive::cow::CowEntity},
+        entity::{Entity, passive::cow::CowEntity},
         plugin::{
             BoxFuture, EventRwHandler,
             api::events::{EventPriority, entity::entity_target::EntityTargetEvent},
@@ -263,8 +264,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn brain_target_events_see_the_previous_target_and_honor_veto_and_redirection()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let entity = |x, kind| Entity::new(world.clone(), Vector3::new(x, 64.0, 0.0), kind);
         let creaking = CreakingEntity::new(entity(0.0, &EntityType::CREAKING));
@@ -343,7 +343,6 @@ mod tests {
         mob.tick_brain(creaking.as_ref());
         assert!(mob.stored_target().is_none());
         assert_eq!(unreachable_since(), None);
-        server.shutdown().await;
 
         assert!(review.read_completed.load(Relaxed));
         let calls = review

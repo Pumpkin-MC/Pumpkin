@@ -364,8 +364,7 @@ mod tests {
     use super::*;
 
     use crate::entity::ai::brain::activity::ActivityData;
-
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
 
     use crate::entity::passive::cod::CodEntity;
     use crate::entity::{Entity, EntityBase};
@@ -403,8 +402,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_finished_fight_starts_the_hunting_cooldown() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let axolotl = axolotl(&world);
         let prey: Arc<dyn EntityBase> = cod(&world, 2.0);
 
@@ -419,7 +417,6 @@ mod tests {
                 brain.is_value(types::HAS_HUNTING_COOLDOWN, &true),
             )
         });
-        world.level.shutdown().await;
 
         assert_eq!(idle, (Some(Activity::Idle), false));
         assert_eq!(fighting, (Some(Activity::Fight), false));
@@ -430,8 +427,7 @@ mod tests {
 
     #[tokio::test]
     async fn validate_play_dead_counts_down_and_ends_the_activity() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let axolotl = axolotl(&world);
         let attacker: Arc<dyn EntityBase> = cod(&world, 2.0);
         let mut brain = Brain::default();
@@ -460,7 +456,6 @@ mod tests {
                 brain.get_active_non_core_activity(),
             ));
         }
-        world.level.shutdown().await;
 
         assert_eq!(before, Some(Activity::PlayDead));
         assert_eq!(

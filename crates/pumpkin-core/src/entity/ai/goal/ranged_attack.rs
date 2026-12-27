@@ -224,20 +224,17 @@ mod tests {
     use super::*;
     use crate::entity::{
         Entity,
-        ai::{
-            pathfinder::{node::Node, path::Path},
-            test_support::world,
-        },
+        ai::pathfinder::{node::Node, path::Path},
         passive::snow_golem::SnowGolemEntity,
     };
+    use crate::test_support::TestWorld;
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
     #[tokio::test]
     async fn ranged_goal_refreshes_targets_and_retains_navigation_after_target_loss()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mob = SnowGolemEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -286,7 +283,6 @@ mod tests {
         assert!(goal.should_continue(mob.as_ref()));
         goal.stop(mob.as_ref());
         assert!(!mob.mob_entity.steered().navigator().is_done());
-        world.level.shutdown().await;
         Ok(())
     }
 }

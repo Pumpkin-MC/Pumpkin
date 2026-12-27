@@ -358,12 +358,13 @@ mod tests {
 
     use super::*;
     use crate::entity::ai::brain::sensing::DEFAULT_SCAN_RATE;
-    use crate::entity::ai::test_support::{java_sound_recipient, server};
+    use crate::entity::ai::test_support::java_sound_recipient;
     use crate::entity::passive::cow::CowEntity;
     use crate::plugin::api::events::entity::entity_enter_love_mode::EntityEnterLoveModeEvent;
     use crate::plugin::api::events::entity::entity_target::{EntityTargetEvent, TargetReason};
     use crate::plugin::{EventPriority, EventRwHandler};
     use crate::server::Server;
+    use crate::test_support::TestServer;
 
     #[derive(Default)]
     struct CancelDrops {
@@ -465,8 +466,7 @@ mod tests {
     async fn later_hoglins_get_the_ageable_group_baby_roll() -> TestResult {
         use crate::entity::mob::spawn::EntitySpawnReason;
 
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
         let first = hoglin_at(&world, 0.0);
         let second = hoglin_at(&world, 2.0);
@@ -478,14 +478,12 @@ mod tests {
         assert!(!first.is_baby());
         assert!(second.is_baby());
         assert_eq!(Mob::get_base_experience_reward(second.as_ref()), 3);
-        srv.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn outnumbered_attack_starts_animation_and_retreats_with_allies() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
         let adult = hoglin_at(&world, 0.0);
         let ally = hoglin_at(&world, 2.0);
@@ -519,21 +517,18 @@ mod tests {
         }
         adult.before_mob_ai_step();
         assert_eq!(adult.get_attack_animation_remaining_ticks(), 0);
-        srv.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shield_throw_uses_level_random_and_vanilla_rotation() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
         let adult = hoglin_at(&world, 0.0);
         let defender = spawn_cow(&world, 2.0);
         seed_world(&world, 42);
         adult.blocked_by_item(defender.as_ref());
         let velocity = defender.get_entity().velocity.load();
-        srv.shutdown().await;
 
         // HoglinBase.throwTarget with seed 42 passes -2 directly to Vec3.yRot.
         assert!((velocity.x + 0.09460857).abs() < 1.0e-7);
@@ -544,8 +539,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn hurt_adult_targets_attacker_and_rallies_visible_adults() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
         let adult = hoglin_at(&world, 0.0);
         let ally = hoglin_at(&world, 2.0);
@@ -560,7 +554,6 @@ mod tests {
         assert!(hurt_by(&adult, &attacker));
         let adult_target = attack_target_of(&adult);
         let ally_target = attack_target_of(&ally);
-        srv.shutdown().await;
 
         assert_eq!(adult_target, (Some(attacker_id), Some(200), false));
         assert_eq!(ally_target, (Some(attacker_id), Some(200), false));
@@ -569,8 +562,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn hurt_baby_retreats_from_attacker() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
         let baby = hoglin_at(&world, 0.0);
         baby.set_baby(true);
@@ -587,7 +579,6 @@ mod tests {
                 brain.time_until_expiry(types::AVOID_TARGET.id()),
             )
         });
-        srv.shutdown().await;
 
         assert_eq!(target, None);
         assert_eq!(avoid, Some(attacker_id));
@@ -596,16 +587,14 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn vetoed_retreat_keeps_the_attack_target() -> TestResult {
+    async fn vetoed_retreat_keeps_the_attack_target() {
         for redirect in [false, true] {
-            vetoed_retreat_keeps_target(redirect).await?;
+            vetoed_retreat_keeps_target(redirect);
         }
-        Ok(())
     }
 
-    async fn vetoed_retreat_keeps_target(redirect: bool) -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+    fn vetoed_retreat_keeps_target(redirect: bool) {
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
         let baby = hoglin_at(&world, 0.0);
         baby.set_baby(true);
@@ -636,26 +625,22 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        srv.shutdown().await;
 
         assert_eq!(kept, Some(target_id));
         assert_eq!(expiry, Some(ATTACK_TARGET_TTL));
         assert!(!avoiding);
         assert_eq!(reasons, vec![TargetReason::Fleeing]);
-        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn vetoed_breeding_drop_is_not_retried_every_tick() -> TestResult {
+    async fn vetoed_breeding_drop_is_not_retried_every_tick() {
         for redirect in [false, true] {
-            vetoed_breeding_drop_backs_off(redirect).await?;
+            vetoed_breeding_drop_backs_off(redirect);
         }
-        Ok(())
     }
 
-    async fn vetoed_breeding_drop_backs_off(redirect: bool) -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+    fn vetoed_breeding_drop_backs_off(redirect: bool) {
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
         let hoglin = hoglin_at(&world, 0.0);
         let partner: Arc<dyn EntityBase> = hoglin_at(&world, 1.0);
@@ -696,18 +681,15 @@ mod tests {
         hoglin.custom_server_ai_step(hoglin.as_ref());
         let after_cooldown = events();
         let kept = attack_target_of(&hoglin).0;
-        srv.shutdown().await;
 
         assert_eq!(kept, Some(target_id));
         assert_eq!(within_cooldown, vec![TargetReason::ForgotTarget]);
         assert_eq!(after_cooldown, vec![TargetReason::ForgotTarget; 2]);
-        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_love_mode_keeps_the_food() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
         let hoglin = hoglin_at(&world, 0.0);
         let (player, _peer) = java_sound_recipient(&srv, &world, "feeder")?;
@@ -725,7 +707,6 @@ mod tests {
             .persistence_required
             .load(Ordering::Relaxed);
         let in_love = hoglin.mob_entity.is_in_love();
-        srv.shutdown().await;
 
         assert!(handled);
         assert_eq!(food.item_count, 2);

@@ -430,7 +430,7 @@ impl Raider for VindicatorEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
     use pumpkin_util::math::vector3::Vector3;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -445,8 +445,7 @@ mod tests {
 
     #[tokio::test]
     async fn johnny_sticks_after_the_name_changes_and_is_saved() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let named = vindicator(&world);
 
         let rename = |vindicator: &VindicatorEntity, name: &str| {
@@ -479,7 +478,6 @@ mod tests {
         let mut calm = NbtCompound::new();
         vindicator(&world).mob_write_nbt(&mut calm);
         assert!(calm.get_bool(TAG_JOHNNY).is_none());
-        world.level.shutdown().await;
         Ok(())
     }
 }

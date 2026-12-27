@@ -503,9 +503,8 @@ const IMITATIONS: &[(&EntityType, Sound)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::{
-        ageable::AgeableMob, ai::test_support::world, passive::tamable::TamableAnimal,
-    };
+    use crate::entity::{ageable::AgeableMob, passive::tamable::TamableAnimal};
+    use crate::test_support::TestWorld;
     use pumpkin_data::item::Item;
     use pumpkin_data::tag::{self, Taggable};
     use pumpkin_util::math::vector3::Vector3;
@@ -534,8 +533,7 @@ mod tests {
 
     #[tokio::test]
     async fn loading_a_perched_parrot_preserves_owner_variant_and_sit_order() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let parrot = ParrotEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -567,14 +565,12 @@ mod tests {
         parrot.mob_read_nbt(&NbtCompound::new());
         parrot.mob_write_nbt(&mut written);
         assert_eq!(written.get_int("Variant"), Some(0));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn negative_age_does_not_turn_a_parrot_into_a_baby_or_disable_its_loot() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let parrot = ParrotEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -590,7 +586,6 @@ mod tests {
         let mut saved = NbtCompound::new();
         EntityBase::write_nbt(parrot.as_ref(), &mut saved);
         assert!(saved.get("Age").is_none());
-        world.level.shutdown().await;
         Ok(())
     }
 }

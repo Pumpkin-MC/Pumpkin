@@ -959,7 +959,7 @@ mod tests {
     use super::test_support::{TestResult, scripted, set_tick, spawn_panda, stone_floor};
     use super::*;
     use crate::entity::ai::goal::{Goal, goal_selector::GoalSelector};
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
     use pumpkin_data::Block;
     use pumpkin_data::item::Item;
     use pumpkin_world::world::BlockFlags;
@@ -1005,8 +1005,7 @@ mod tests {
 
     #[tokio::test]
     async fn offspring_gets_attributes_for_its_genes() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let parent = spawn_panda(&world, 0.5, 0.5);
         let mate = spawn_panda(&world, 1.5, 0.5);
         for panda in [&parent, &mate] {
@@ -1022,14 +1021,12 @@ mod tests {
         // A mutation can make the foal normal, so compare against its own variant.
         let expected = if foal.is_weak() { 10.0 } else { 20.0 };
         assert!((foal.mob_entity.living_entity.get_max_health() - expected).abs() < f32::EPSILON);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn genes_round_trip_through_nbt_and_default_to_normal() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let source = spawn_panda(&world, 0.5, 0.5);
         source.set_main_gene(PandaGene::Brown);
         source.set_hidden_gene(PandaGene::Weak);
@@ -1046,15 +1043,13 @@ mod tests {
         loaded.read_custom_nbt(&NbtCompound::new());
         assert_eq!(loaded.get_main_gene(), PandaGene::Normal);
         assert_eq!(loaded.get_hidden_gene(), PandaGene::Normal);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn unhappy_panda_turns_to_its_target_by_at_most_90_degrees_with_a_signed_pitch()
     -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let unhappy = spawn_panda(&world, 0.5, 0.5);
         let north_east = spawn_panda(&world, 5.5, -4.5);
         let above = spawn_panda(&world, 5.5, 0.5);
@@ -1071,14 +1066,12 @@ mod tests {
         unhappy.mob_entity.set_target(Some(above));
         unhappy.post_tick();
         assert!((unhappy.get_entity().pitch.load() + 45.0).abs() < 0.01);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn breeding_needs_bamboo_nearby_and_sulks_once_per_cooldown() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         stone_floor(&world);
         let panda = spawn_panda(&world, 0.5, 0.5);
         let mate = spawn_panda(&world, 1.5, 0.5);
@@ -1122,14 +1115,12 @@ mod tests {
             !goal.can_start(panda.as_ref()),
             "a sulking panda started to breed"
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn the_sulk_points_the_look_goal_only_with_effective_ai() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         stone_floor(&world);
         let panda = spawn_panda(&world, 0.5, 0.5);
         let mate = spawn_panda(&world, 1.5, 0.5);
@@ -1164,14 +1155,12 @@ mod tests {
             !look.can_start(panda.as_ref()),
             "the sulk did not set the look target"
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn panda_panics_only_from_environmental_damage_and_stops_when_it_sits() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         stone_floor(&world);
         let hit = spawn_panda(&world, 0.5, 0.5);
         let pricked = spawn_panda(&world, 6.5, 0.5);
@@ -1219,14 +1208,12 @@ mod tests {
             pricked.is_navigator_idle(),
             "the panic path was kept while sitting"
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn hurt_panda_hits_back_alerts_aggressive_pandas_and_forgives_bamboo() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         stone_floor(&world);
         let attacker = spawn_panda(&world, 4.5, 0.5);
         let victim = spawn_panda(&world, 0.5, 0.5);
@@ -1265,14 +1252,12 @@ mod tests {
             !goal.should_continue(victim.as_ref()),
             "bamboo did not calm the panda"
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn a_cancelled_drop_keeps_the_held_item_and_an_allowed_one_drops_it() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         stone_floor(&world);
         let panda = spawn_panda(&world, 0.5, 0.5);
 
@@ -1291,14 +1276,12 @@ mod tests {
         assert!(panda.drop_main_hand_item_if(|held| held.item.id == Item::BAMBOO.id));
         assert!(panda.main_hand_item().is_empty());
         assert_eq!(dropped_items(&world, &panda), 1);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn a_panda_sits_to_eat_and_sits_again_on_its_goal_tick_after_damage() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         stone_floor(&world);
         let panda = spawn_panda(&world, 0.5, 0.5);
         hold(&panda, &Item::BAMBOO);
@@ -1325,14 +1308,12 @@ mod tests {
         // A full selector pass can end the sit goal before its recovery tick.
         GoalSelector::tick_goals(&panda.mob_entity.goals_selector, panda.as_ref(), true);
         assert!(panda.is_sitting(), "the running sit goal did not sit again");
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn eating_and_sitting_roll_their_chances_in_vanilla_order() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let panda = spawn_panda(&world, 0.5, 0.5);
         hold(&panda, &Item::BAMBOO);
         let eat = |calls: &[(i32, i32)]| scripted(calls, |next| panda.handle_eating_with(next));
@@ -1375,14 +1356,12 @@ mod tests {
         panda.set_main_gene(PandaGene::Lazy);
         assert!(keeps(&[(1000, 0)]));
         assert!(!keeps(&[(1000, 1)]));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn feeding_a_panda_that_cannot_breed_swaps_its_item_for_the_food() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         stone_floor(&world);
         let panda = spawn_panda(&world, 0.5, 0.5);
         let mut bamboo = ItemStack::new(3, &Item::BAMBOO);
@@ -1407,15 +1386,13 @@ mod tests {
         let baby = spawn_panda(&world, -8.5, 8.5);
         baby.set_age(-1200);
         assert!(!baby.sit_and_eat(&mut bamboo, GameMode::Survival));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn a_panda_takes_the_whole_stack_it_eats_from_the_ground_and_nothing_else() -> TestResult
     {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         stone_floor(&world);
         let panda = spawn_panda(&world, 0.5, 0.5);
         let drop_item = |stack: ItemStack| {
@@ -1458,7 +1435,6 @@ mod tests {
         let more = drop_item(ItemStack::new(2, &Item::BAMBOO));
         pick_up();
         assert!(!more.get_entity().is_removed(), "a full mouth took more");
-        world.level.shutdown().await;
         Ok(())
     }
 }

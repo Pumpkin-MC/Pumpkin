@@ -55,13 +55,13 @@ mod tests {
 
     use super::*;
     use crate::entity::ai::brain::{Brain, activity::ActivityData};
-    use crate::entity::ai::test_support::server;
     use crate::entity::{Entity, EntityBase};
     use crate::plugin::{
         BoxFuture, EventRwHandler,
         api::events::{EventPriority, entity::entity_pose_change::EntityPoseChangeEvent},
     };
     use crate::server::Server;
+    use crate::test_support::TestServer;
 
     struct VetoSleepingPose;
 
@@ -82,8 +82,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn wake_clears_the_bed_after_a_vetoed_sleeping_pose()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         world
             .level
@@ -122,7 +121,6 @@ mod tests {
 
         assert_eq!(brain.get(types::LAST_WOKEN), Some(&42));
         assert!(!WhiteBedLikeProperties::from_state_id(world.get_block_state(&bed).id).occupied);
-        server.shutdown().await;
         Ok(())
     }
 }

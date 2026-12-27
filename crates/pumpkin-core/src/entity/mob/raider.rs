@@ -758,16 +758,15 @@ pub use crate::entity::ai::goal::pathfind_to_raid::PathfindToRaidGoal;
 mod tests {
     use super::*;
     use crate::entity::Entity;
-    use crate::entity::ai::test_support::world;
     use crate::entity::r#type::from_type;
+    use crate::test_support::TestWorld;
     use pumpkin_util::Difficulty;
     use pumpkin_util::math::position::BlockPos;
     use uuid::Uuid;
 
     #[tokio::test]
     async fn only_ominous_banners_attract_raiders() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let dropped = |stack, pickup_delay| {
             let item = ItemEntity::new(
                 Entity::new(
@@ -790,14 +789,12 @@ mod tests {
         assert!(!dropped(create_ominous_banner(), 1));
         assert!(!dropped(ItemStack::new(1, &Item::WHITE_BANNER), 0));
         assert!(!dropped(ItemStack::new(1, &Item::DIAMOND_SWORD), 0));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn joining_a_wave_gives_an_active_raid() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let vindicator = from_type(
             &EntityType::VINDICATOR,
             Vector3::new(0.5, 64.0, 0.5),
@@ -831,15 +828,13 @@ mod tests {
         assert!(!has_raid());
         raids().raid_map.remove(&1);
         assert!(!has_raid());
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn patrol_holds_ground_until_the_target_is_close()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let spawn = |entity_type, x| {
             from_type(
                 entity_type,
@@ -862,7 +857,6 @@ mod tests {
         goal.tick(mob);
         assert!(mob.get_mob_entity().is_attacking());
         assert!(!goal.should_continue(mob));
-        world.level.shutdown().await;
         Ok(())
     }
 }

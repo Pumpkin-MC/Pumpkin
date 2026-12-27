@@ -719,6 +719,7 @@ mod tests {
         EventPriority, EventRwHandler, api::events::entity::entity_damage::EntityDamageEvent,
     };
     use crate::server::Server;
+    use crate::test_support::TestServer;
     use futures::future::BoxFuture;
     use pumpkin_data::{dimension::Dimension, packet::CURRENT_MC_VERSION};
     use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
@@ -744,8 +745,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn immune_and_cancelled_arrows_do_not_trigger_wither_retaliation()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = Vector3::new(0.0, 64.0, 0.0);
         let wither = WitherEntity::new(Entity::new(world.clone(), pos, &EntityType::WITHER));
@@ -802,14 +802,12 @@ mod tests {
                 .iter()
                 .all(|idle| idle.load(Ordering::Relaxed) == 6)
         );
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn leaving_the_world_removes_the_wither_bar() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, peer) = test_support::java_sound_recipient(&server, &world, "WitherViewer")?;
         let client = player.client.java().ok_or("Missing Java client")?;
@@ -848,7 +846,6 @@ mod tests {
             })
             .collect();
         assert_eq!(actions, [0, 1], "expected one Add followed by one Remove");
-        server.shutdown().await;
         Ok(())
     }
 }

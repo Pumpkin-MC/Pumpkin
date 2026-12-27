@@ -2182,6 +2182,7 @@ impl GameTestWorld for ServerGameTestWorld {
 mod tests {
     use super::*;
     use crate::entity::ai::test_support::world as create_world;
+    use crate::test_support::TestWorld;
     use pumpkin_util::math::vector3::Vector3;
     use pumpkin_world::chunk::ChunkData;
     use std::time::Duration;
@@ -2189,6 +2190,8 @@ mod tests {
     #[tokio::test]
     async fn forced_chunk_waits_for_entities_then_becomes_ready()
     -> Result<(), Box<dyn std::error::Error>> {
+        // Keep level tasks on this test's current-thread runtime.
+        // The first readiness check must run before the entity task can make progress.
         let folder = tempfile::tempdir()?;
         let world = create_world(&folder);
         let chunk = Vector2::new(0, 0);
@@ -2291,8 +2294,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_structure_block_entity_does_not_fail_placement()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = create_world(&folder);
+        let world = TestWorld::new();
         let chunk = Vector2::new(0, 0);
         world
             .level
@@ -2313,7 +2315,6 @@ mod tests {
         assert_eq!(world.level.get_block_state(&position), block_state);
 
         drop(adapter);
-        world.level.shutdown().await;
         Ok(())
     }
 }

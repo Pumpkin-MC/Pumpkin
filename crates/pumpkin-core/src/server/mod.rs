@@ -2262,11 +2262,11 @@ fn world_folder(name: &Path) -> PathBuf {
 #[cfg(test)]
 mod worldgen_tests {
     use super::{Path, world_folder};
+    use crate::test_support::TestServer;
 
     #[tokio::test]
     async fn worker_world_creation_uses_storage_identity_and_saved_generator()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support;
         use pumpkin_data::{dimension::Dimension, noise_settings::NoiseSettings};
         use pumpkin_util::world_seed::Seed;
         use pumpkin_world::world_info::{
@@ -2275,8 +2275,7 @@ mod worldgen_tests {
         };
         use std::sync::Arc;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let dimension = Dimension::OVERWORLD;
         let seed = Seed(125);
         let mut settings = WorldGenSettings::new(seed);
@@ -2288,14 +2287,14 @@ mod worldgen_tests {
             .settings = Some(GeneratorSettings::Reference(
             "minecraft:floating_islands".into(),
         ));
-        let nested_path = folder.path().join("maps/arena");
+        let nested_path = server.basic_config.get_world_path().join("maps/arena");
         write_world_gen_settings(
             &nested_path,
             &settings,
             MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
         )?;
 
-        let (nested, top) = tokio::task::spawn_blocking({
+        let create_worlds = {
             let server = server.clone();
             move || {
                 assert!(
@@ -2339,13 +2338,13 @@ mod worldgen_tests {
                 assert!(Arc::ptr_eq(&same, &nested));
                 Ok::<_, String>((nested, top))
             }
-        })
-        .await??;
+        };
+        let (nested, top) = server.runtime.spawn_blocking(create_worlds).await??;
 
         assert_eq!(nested.level.level_folder.root_folder, nested_path);
         assert_eq!(
             top.level.level_folder.root_folder,
-            folder.path().join("arena")
+            server.basic_config.get_world_path().join("arena")
         );
         assert_eq!(nested.level.seed.0, seed.0);
         let found = server
@@ -2356,8 +2355,7 @@ mod worldgen_tests {
             .get_world_by_name("arena")
             .ok_or("missing top-level world")?;
         assert!(Arc::ptr_eq(&found, &top));
-        assert!(!folder.path().join("bad").exists());
-        server.shutdown().await;
+        assert!(!server.basic_config.get_world_path().join("bad").exists());
         Ok(())
     }
 
@@ -2373,12 +2371,11 @@ mod worldgen_tests {
         };
         use std::sync::Arc;
 
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
-        let path = folder.path().join("imported");
+        let server = TestServer::new();
+        let path = server.basic_config.get_world_path().join("imported");
         let original = WorldGenSettings::new(Seed(125));
         write_world_gen_settings(&path, &original, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)?;
-        let reopened = tokio::task::spawn_blocking({
+        let reopen_world = {
             let server = server.clone();
             move || {
                 server.create_world_with_generator(
@@ -2391,14 +2388,14 @@ mod worldgen_tests {
                     },
                 )
             }
-        })
-        .await??;
+        };
+        let reopened = server.runtime.spawn_blocking(reopen_world).await??;
         assert_eq!(reopened.level.seed.0, 1234);
         assert_eq!(reopened.level_info.load().world_gen_settings.seed, 1234);
         let settings = read_world_gen_settings(&path).ok_or("missing settings")?;
         assert_eq!(settings.seed, 1234);
         assert_eq!(settings.dimensions, original.dimensions);
-        let blocked_root = folder.path().join("blocked");
+        let blocked_root = server.basic_config.get_world_path().join("blocked");
         write_world_gen_settings(
             &blocked_root,
             &original,
@@ -2432,7 +2429,6 @@ mod worldgen_tests {
             125
         );
         assert!(server.get_world_by_name("blocked").is_none());
-        server.shutdown().await;
         Ok(())
     }
 
@@ -2459,10 +2455,9 @@ mod worldgen_tests {
                 Some(BlockPos::new(42, 80, -10))
             }
         }
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = TestServer::new();
         let primary = server.level_info.load_full();
-        let world = tokio::task::spawn_blocking({
+        let create_nether = {
             let server = server.clone();
             move || {
                 server.create_world_with_generator(
@@ -2472,11 +2467,11 @@ mod worldgen_tests {
                     |_| Ok(Arc::new(WorldGenerator::Custom(Arc::new(Worker)))),
                 )
             }
-        })
-        .await??;
+        };
+        let world = server.runtime.spawn_blocking(create_nether).await??;
         assert_eq!(world.get_spawn_location().0, BlockPos::new(42, 80, -10));
         assert!(Arc::ptr_eq(&primary, &server.level_info.load_full()));
-        let path = folder.path().join("worker");
+        let path = server.basic_config.get_world_path().join("worker");
         assert_eq!(
             read_world_gen_settings(&path).ok_or("missing seed")?.seed,
             1234
@@ -2489,11 +2484,11 @@ mod worldgen_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .tick(false);
-        let overworld = tokio::task::spawn_blocking({
+        let create_overworld = {
             let server = server.clone();
             move || server.create_world("worker".into(), Dimension::OVERWORLD)
-        })
-        .await?;
+        };
+        let overworld = server.runtime.spawn_blocking(create_overworld).await?;
         assert!(Arc::ptr_eq(&overworld.level_info, &world.level_info));
         assert_eq!(overworld.get_world_age(), 1);
         let conflict = server.create_world_with_generator(
@@ -2531,7 +2526,6 @@ mod worldgen_tests {
         assert_eq!(saved.spawn_dimension, Dimension::OVERWORLD.minecraft_name);
         assert!(!saved.game_rules.mob_griefing);
         assert_eq!(server.level_info.load().spawn_x, primary.spawn_x);
-        server.shutdown().await;
         Ok(())
     }
 
@@ -2565,6 +2559,7 @@ mod tests {
         BoxFuture, EventRoHandler,
         api::events::{EventPriority, world::world_load::WorldUnloadEvent},
     };
+    use crate::test_support::TestServer;
     use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::chunk::{ChunkData, io::Dirtiable};
@@ -2579,10 +2574,9 @@ mod tests {
 
     #[tokio::test]
     async fn disconnect_releases_player_and_inventory() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::{java_sound_recipient, server};
+        use crate::entity::ai::test_support::java_sound_recipient;
 
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server
             .worlds
             .load()
@@ -2601,9 +2595,6 @@ mod tests {
         server.remove_player(&player);
         drop(player);
         assert!(weak.upgrade().is_none());
-        for world in server.worlds.load().iter() {
-            world.shutdown().await?;
-        }
         Ok(())
     }
 
@@ -2649,14 +2640,16 @@ mod tests {
         };
         let mut advanced = AdvancedConfiguration::default();
         advanced.world.chunk = ChunkConfig::Anvil(AnvilChunkConfig::default());
-        let server = Server::new(
-            basic,
-            advanced,
-            TelemetryConfig::default(),
-            VanillaData::default(),
-            vec![],
+        let server = TestServer::configured(
+            folder,
+            Server::new(
+                basic,
+                advanced,
+                TelemetryConfig::default(),
+                VanillaData::default(),
+                vec![],
+            ),
         )
-        .await
         .unwrap();
 
         let pos = Vector2::new(64, 64);
@@ -2673,7 +2666,10 @@ mod tests {
             );
 
         for retain_world in [false, true] {
-            let world = server.create_world("arena".to_owned(), Dimension::OVERWORLD);
+            let world = {
+                let _runtime = server.runtime.enter();
+                server.create_world("arena".to_owned(), Dimension::OVERWORLD)
+            };
             let root = world.level.level_folder.root_folder.clone();
             let chunk = ChunkData::empty_sync(pos.x, pos.y);
             chunk.mark_dirty(true);
@@ -2694,6 +2690,5 @@ mod tests {
             assert!(weak.upgrade().is_none());
             fs::remove_dir_all(&root).unwrap();
         }
-        server.shutdown().await;
     }
 }

@@ -853,8 +853,9 @@ mod tests {
     use pumpkin_world::chunk::{ChunkData, format::anvil::SingleChunkDataSerializer};
 
     use super::*;
+    use crate::test_support::{TestServer, TestWorld};
     use crate::{
-        entity::ai::test_support::{load_entities, server, world},
+        entity::ai::test_support::load_entities,
         plugin::{
             BoxFuture, EventRwHandler,
             api::events::{
@@ -990,8 +991,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn heart_effects_stop_when_a_game_event_removes_the_protector()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let position = BlockPos::new(8, 64, 8);
         let block_entity = place_awake_heart(&world, position, &[position.up(), position.down()])?;
@@ -1043,7 +1043,6 @@ mod tests {
         heart.creaking_hurt(&world, &protector);
         assert_eq!(resin_calls.load(Relaxed), 1);
         assert!(protector.get_entity().is_removed());
-        server.shutdown().await;
         Ok(())
     }
 
@@ -1052,8 +1051,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::block_properties::{Axis, PaleOakWoodLikeProperties};
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let edge = BlockPos::new(29_999_999, 64, 8);
         let chunk = edge.chunk_position();
         world
@@ -1067,7 +1065,6 @@ mod tests {
             CreakingHeartBlock::has_required_logs(&world, &edge, Axis::X),
             Some(false)
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -1076,8 +1073,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::block_properties::{Axis, PaleOakWoodLikeProperties};
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let pos = BlockPos::new(15, 64, 8);
         let home = ChunkData::empty_sync(0, 0);
         let east = pos.east().chunk_position();
@@ -1154,7 +1150,6 @@ mod tests {
             assert!(!world.is_block_tick_scheduled(&pos, &Block::CREAKING_HEART));
             assert!(!home.is_dirty(), "consumed {creaking_heart_state:?} check");
         }
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -1163,8 +1158,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::block_properties::{Axis, PaleOakWoodLikeProperties};
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let position = BlockPos::new(15, 64, 8);
         let chunk = position.chunk_position();
         world
@@ -1245,7 +1239,6 @@ mod tests {
                 .creaking_heart_state,
             CreakingHeartState::Uprooted
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -1308,8 +1301,7 @@ mod tests {
         };
         use pumpkin_util::GameMode;
 
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let position = BlockPos::new(104, 64, 104);
         let chunk = position.chunk_position();
@@ -1363,7 +1355,6 @@ mod tests {
                 assert_eq!(experience, 0, "natural={natural}, owned={owned}");
             }
         }
-        server.shutdown().await;
         Ok(())
     }
 
@@ -1372,8 +1363,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_util::GameMode;
 
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let position = BlockPos::new(104, 64, 104);
         let chunk = position.chunk_position();
@@ -1461,15 +1451,13 @@ mod tests {
                 .break_block(&position, Some(player.player()), BlockFlags::NOTIFY_ALL)
                 .is_some()
         );
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn adopted_protector_is_in_the_chunk_save_until_the_link_expires()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let position = BlockPos::new(0, 64, 0);
         let chunk_pos = position.chunk_position();
         let chunk = ChunkData::empty_sync(chunk_pos.x, chunk_pos.y);
@@ -1515,7 +1503,6 @@ mod tests {
         let cleared = saved_nbt()?;
         assert!(cleared.get("creaking").is_none());
         assert_eq!(cleared.get_int("other_data"), Some(42));
-        world.level.shutdown().await;
         Ok(())
     }
 }

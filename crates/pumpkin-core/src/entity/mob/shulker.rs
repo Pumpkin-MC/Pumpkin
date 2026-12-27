@@ -1066,8 +1066,8 @@ impl LookControlTrait for ShulkerLookControl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
     use crate::entity::passive::cow::CowEntity;
+    use crate::test_support::TestWorld;
     use crate::world::BlockFlags;
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::chunk::ChunkData;
@@ -1086,8 +1086,7 @@ mod tests {
 
     #[tokio::test]
     async fn opening_shulker_box_teleports_a_shulker_in_the_lids_path() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         for chunk in [Vector2::new(0, 0), Vector2::new(0, -1)] {
             world
                 .level
@@ -1123,14 +1122,12 @@ mod tests {
             shulker.get_entity().block_pos.load(),
             BlockPos::new(1, 67, -8)
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn bullet_cloning_uses_separate_entity_and_world_random_streams() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         for chunk in [Vector2::new(0, 0), Vector2::new(0, -1)] {
             world
                 .level
@@ -1185,14 +1182,12 @@ mod tests {
                 .map(ShulkerEntity::get_color),
             Some(Some(11))
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn vanilla_nbt_restores_peek_face_and_color_without_toggling_armor() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let shulker = spawn(&world);
         let mut nbt = NbtCompound::new();
         nbt.put_float("AttachFace", -5.75);
@@ -1259,14 +1254,12 @@ mod tests {
         assert_eq!(shulker.get_attach_face(), BlockDirection::Down);
         assert!(shulker.is_closed());
         assert_eq!(shulker.get_color(), None);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn closing_uses_the_armor_attribute_and_rejects_direct_arrows() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let shulker = spawn(&world);
         let living = &shulker.mob_entity.living_entity;
         living.entity.velocity.store(Vector3::new(1.0, 2.0, 3.0));
@@ -1296,14 +1289,12 @@ mod tests {
         living.set_health(0.0);
         assert!(!shulker.is_collidable(None));
         assert!(!shulker.teleport_somewhere());
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn attachment_requires_support_and_room_for_the_whole_open_shell() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         world
             .level
             .loaded_chunks
@@ -1344,14 +1335,12 @@ mod tests {
         );
         shulker.post_tick();
         assert_eq!(shulker.get_attach_face(), BlockDirection::East);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn opening_shell_displaces_entities_without_adding_momentum() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let shulker = spawn(&world);
         let cow = CowEntity::new(Entity::new(
             world.clone(),
@@ -1366,14 +1355,12 @@ mod tests {
         shulker.on_peek_amount_change();
         assert!(cow.get_entity().pos.load().y > 65.0);
         assert_eq!(cow.get_entity().velocity.load(), velocity);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn mounted_peek_relocates_before_rider_position_is_restored() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let shulker = spawn(&world);
         let entity = shulker.get_entity();
         let vehicle = Arc::new(Entity::new(
@@ -1409,14 +1396,12 @@ mod tests {
         assert_eq!(entity.get_eye_height(), 1.0);
         crate::entity::position_rider(vehicle.as_ref(), shulker.as_ref());
         assert_eq!(entity.pos.load(), restored);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn teleport_ejects_passengers() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         for x in -1..=0 {
             for z in -1..=0 {
                 world
@@ -1451,14 +1436,12 @@ mod tests {
         assert!(!entity.has_passengers());
         assert!(!passenger.has_vehicle());
         assert_eq!(entity.block_pos.load(), candidate);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn teleport_faces_require_legal_support_and_loaded_clearance() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         world
             .level
             .loaded_chunks
@@ -1519,14 +1502,12 @@ mod tests {
             flags,
         );
         assert_eq!(shulker.find_teleport_attachment(&edge), None);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn dismount_clearance_uses_the_snapped_shell() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         world
             .level
             .loaded_chunks
@@ -1549,14 +1530,12 @@ mod tests {
         );
         assert_eq!(position.y, 65.0);
         assert!(world.is_space_empty(bounds));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn teleport_checks_clearance_before_unride_and_keeps_the_selected_face() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         for x in -1..=0 {
             for z in -1..=0 {
                 world
@@ -1598,14 +1577,12 @@ mod tests {
         // Once unlinked, the same boat blocks clearance. Vanilla does not recheck it.
         assert!(shulker.find_teleport_attachment(&candidate).is_none());
         assert_eq!(shulker.get_attach_face(), BlockDirection::Down);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn look_control_turns_in_each_attachment_plane() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let shulker = spawn(&world);
         for (face, delta, expected_yaw) in [
             (BlockDirection::Down, Vector3::new(1.0, 0.0, 0.0), -90.0),
@@ -1627,14 +1604,12 @@ mod tests {
             look.tick(shulker.as_ref());
             assert_eq!(shulker.get_entity().head_yaw.load(), expected_yaw);
         }
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn attack_waits_twenty_ticks_and_drops_a_target_at_twenty_blocks() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let shulker = spawn(&world);
         shulker.set_attach_face(BlockDirection::East);
         let target = CowEntity::new(Entity::new(
@@ -1668,7 +1643,6 @@ mod tests {
         assert!(shulker.mob_entity.get_target().is_none());
         goal.stop(shulker.as_ref());
         assert!(shulker.is_closed());
-        world.level.shutdown().await;
         Ok(())
     }
 }

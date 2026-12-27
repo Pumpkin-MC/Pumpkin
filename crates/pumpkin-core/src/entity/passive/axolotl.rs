@@ -622,7 +622,6 @@ mod tests {
     use pumpkin_util::math::vector3::Vector3;
 
     use super::*;
-    use crate::entity::ai::test_support::world;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -676,8 +675,7 @@ mod tests {
 
     #[tokio::test]
     async fn axolotl_dries_out_once_the_air_is_below_minus_20() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let axolotl = axolotl(&world);
         let living = &axolotl.mob_entity.living_entity;
         assert!(living.get_last_damage_source().is_none());
@@ -711,7 +709,6 @@ mod tests {
         axolotl.base_tick();
         assert_eq!(air_supply(&axolotl), 0);
         assert!((living.last_damage_taken.load() - 2.0).abs() < 1e-6);
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -732,8 +729,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_brain_hunts_a_cod_in_the_water_and_rests_after_the_kill() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let axolotl = axolotl(&world);
         axolotl
             .get_entity()
@@ -772,7 +768,6 @@ mod tests {
                 brain.is_value(types::HAS_HUNTING_COOLDOWN, &true),
             )
         });
-        world.level.shutdown().await;
 
         assert_eq!(
             hunting,
@@ -788,8 +783,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_saved_memories_come_back_from_nbt() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let original = axolotl(&world);
         let prey = cod(&world, 2.0);
         original.mob_entity.with_brain(original.as_ref(), |brain| {
@@ -813,7 +807,6 @@ mod tests {
                 brain.get_active_non_core_activity(),
             )
         });
-        world.level.shutdown().await;
 
         assert!(!flag_before);
         assert!(loaded.is_playing_dead());
@@ -830,8 +823,7 @@ mod tests {
 
     #[tokio::test]
     async fn hits_set_the_play_dead_memory_only_when_the_conditions_hold() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let attacker = cod(&world, 2.0);
         let play_dead_ticks = |axolotl: &Arc<AxolotlEntity>| {
             axolotl.mob_entity.with_brain(axolotl.as_ref(), |brain| {
@@ -888,7 +880,6 @@ mod tests {
             brain.set(types::PLAY_DEAD_TICKS, 77);
         });
         hurt(&resting, 0.1, true, true);
-        world.level.shutdown().await;
 
         assert_eq!(play_dead_ticks(&hit), Some(200));
         assert_eq!(play_dead_ticks(&only_source), Some(200));
@@ -903,8 +894,7 @@ mod tests {
 
     #[tokio::test]
     async fn bucket_round_trip_preserves_variant_age_and_cooldown() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let source = axolotl(&world);
         source.set_variant(AxolotlVariant::Gold);
         source.get_entity().age.store(-24000, Ordering::Relaxed);
@@ -962,7 +952,6 @@ mod tests {
         });
         assert!(!has_cooldown);
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

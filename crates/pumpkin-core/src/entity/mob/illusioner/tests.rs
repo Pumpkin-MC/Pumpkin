@@ -11,11 +11,11 @@ use pumpkin_util::{
 use pumpkin_world::chunk::ChunkData;
 
 use super::{IllusionerEntity, spell_effect};
+use crate::test_support::TestWorld;
 use crate::{
     entity::{
         Entity, EntityBase,
         ageable::AgeableMob,
-        ai::test_support,
         living::LivingEntity,
         mob::{Mob, spawn::EntitySpawnReason},
         passive::villager::VillagerEntity,
@@ -52,8 +52,7 @@ fn run_ai(mob: &IllusionerEntity, ticks: u32) {
 
 #[tokio::test]
 async fn finalized_illusioner_holds_a_bow() -> Result<(), Box<dyn std::error::Error>> {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let mob = illusioner(&world);
     mob.finalize_spawn(&world, EntitySpawnReason::Command, None);
     let main_hand = mob
@@ -64,15 +63,13 @@ async fn finalized_illusioner_holds_a_bow() -> Result<(), Box<dyn std::error::Er
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(&EquipmentSlot::MAIN_HAND);
     assert_eq!(main_hand.item, &Item::BOW);
-    world.level.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn spares_baby_villagers_and_recognizes_illager_friends()
 -> Result<(), Box<dyn std::error::Error>> {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let mob = illusioner(&world);
     let villager = VillagerEntity::new(Entity::new(
         world.clone(),
@@ -85,15 +82,13 @@ async fn spares_baby_villagers_and_recognizes_illager_friends()
     assert!(mob.can_attack(villager.as_ref()));
     assert!(!mob.considers_entity_as_ally(villager.as_ref()));
     assert!(mob.considers_entity_as_ally(illusioner(&world).as_ref()));
-    world.level.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn short_spell_ticks_survive_loading_and_resume_counting_down()
 -> Result<(), Box<dyn std::error::Error>> {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let mob = illusioner(&world);
     let mut data = NbtCompound::new();
     data.put_short("SpellTicks", 120);
@@ -102,14 +97,12 @@ async fn short_spell_ticks_survive_loading_and_resume_counting_down()
     let mut saved = NbtCompound::new();
     mob.write_nbt(&mut saved);
     assert_eq!(saved.get_int("SpellTicks"), Some(119));
-    world.level.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn mirror_warms_up_and_survives_a_reload() -> Result<(), Box<dyn std::error::Error>> {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let mob = illusioner(&world);
     let enemy = target(&world);
     mob.mob_entity.set_target(Some(enemy.clone()));
@@ -138,15 +131,13 @@ async fn mirror_warms_up_and_survives_a_reload() -> Result<(), Box<dyn std::erro
             .remove_effect(&StatusEffect::INVISIBILITY)
     );
     assert!(!reloaded.get_entity().invisible.load(Relaxed));
-    world.level.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn losing_the_target_interrupts_mirror_but_keeps_its_cooldown()
 -> Result<(), Box<dyn std::error::Error>> {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     world.set_difficulty(Difficulty::Easy);
     let mob = illusioner(&world);
     let enemy = target(&world);
@@ -159,15 +150,15 @@ async fn losing_the_target_interrupts_mirror_but_keeps_its_cooldown()
     assert!(!mob.get_entity().invisible.load(Relaxed));
     run_ai(&mob, 1);
     assert!(mob.get_entity().invisible.load(Relaxed));
-    world.level.shutdown().await;
+    // The mob only keeps a weak reference to its target.
+    drop(enemy);
     Ok(())
 }
 
 #[tokio::test]
 async fn blindness_requires_local_difficulty_and_a_new_target()
 -> Result<(), Box<dyn std::error::Error>> {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     world.set_difficulty(Difficulty::Normal);
     let chunk = ChunkData::empty_sync(0, 0);
     world
@@ -197,15 +188,13 @@ async fn blindness_requires_local_difficulty_and_a_new_target()
     mob.mob_entity.set_target(Some(second.clone()));
     run_ai(&mob, 20);
     assert!(second.has_effect(&StatusEffect::BLINDNESS));
-    world.level.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn blindness_remembers_the_target_at_warmup_but_hits_the_current_target()
 -> Result<(), Box<dyn std::error::Error>> {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     world.set_difficulty(Difficulty::Hard);
     let mob = illusioner(&world);
     mob.mob_entity
@@ -221,6 +210,5 @@ async fn blindness_remembers_the_target_at_warmup_but_hits_the_current_target()
     mob.mob_entity.set_target(Some(first.clone()));
     run_ai(&mob, 200);
     assert!(!first.has_effect(&StatusEffect::BLINDNESS));
-    world.level.shutdown().await;
     Ok(())
 }

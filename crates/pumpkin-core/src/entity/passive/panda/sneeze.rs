@@ -177,13 +177,13 @@ impl Goal for PandaSneezeGoal {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::TestWorld;
     use std::sync::Arc;
 
     use pumpkin_data::item::Item;
 
     use super::super::test_support::{TestResult, scripted, spawn_panda, stone_floor};
     use super::*;
-    use crate::entity::ai::test_support::world;
 
     #[test]
     fn weak_babies_roll_the_short_odds_first_and_others_only_the_long_ones() {
@@ -200,8 +200,7 @@ mod tests {
     #[tokio::test]
     async fn a_sneeze_lasts_21_ticks_and_only_grounded_adults_that_can_act_within_ten_blocks_jump()
     -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         stone_floor(&world);
         let sneezer = spawn_panda(&world, 0.5, 0.5);
         let near = spawn_panda(&world, 5.5, 0.5);
@@ -248,14 +247,12 @@ mod tests {
         ] {
             assert_eq!(jump_speed(panda) > 0.3, jumped, "{name}");
         }
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn sneeze_gift_drops_at_the_panda_only_with_mob_drops_on() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let panda = spawn_panda(&world, 0.5, 0.5);
         let winning_seed = (0..100_000)
             .find(|seed| !panda.roll_sneeze_gift(*seed).is_empty())
@@ -282,7 +279,6 @@ mod tests {
         world.level_info.store(Arc::new(level_info));
         assert!(panda.drop_sneeze_gift(winning_seed));
         assert_eq!(items_near(), 1);
-        world.level.shutdown().await;
         Ok(())
     }
 }

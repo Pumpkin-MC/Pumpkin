@@ -791,7 +791,7 @@ mod tests {
     use super::*;
     use crate::entity::Entity;
     use crate::entity::ai::brain::memory::GlobalPos;
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
 
     fn villager_brain(world: &Arc<World>, baby: bool) -> Brain {
         let entity = Entity::new(
@@ -806,8 +806,7 @@ mod tests {
 
     #[tokio::test]
     async fn work_and_play_depend_on_the_villagers_age() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
 
         let mut adult = villager_brain(&world, false);
         adult.set(
@@ -821,7 +820,6 @@ mod tests {
         assert!(baby.activity_requirements_are_met(Activity::Play));
         assert!(!baby.activity_requirements_are_met(Activity::Work));
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

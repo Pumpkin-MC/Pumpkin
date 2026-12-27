@@ -408,9 +408,9 @@ impl Goal for BowAttackGoal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
     use crate::entity::mob::illusioner::IllusionerEntity;
     use crate::entity::passive::cow::CowEntity;
+    use crate::test_support::{TestServer, TestWorld};
     use crate::world::World;
     use pumpkin_data::Block;
     use pumpkin_data::entity::EntityType;
@@ -453,8 +453,7 @@ mod tests {
         use pumpkin_nbt::compound::NbtCompound;
         use std::borrow::Cow;
 
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (shooter, _target, mut goal) = bow_and_target(&world);
         let mut bow = ItemStack::new(1, &Item::BOW);
@@ -502,15 +501,13 @@ mod tests {
         assert!(shot.get_entity().is_removed());
         let (last, health) = &victims[3];
         assert_eq!(last.get_mob_entity().living_entity.health.load(), *health);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn illusioner_keeps_drawing_after_equipping_armor()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let (illusioner, _target, mut goal) = bow_and_target(&world);
         let mob = &illusioner.mob_entity;
         for tick in 0..=60 {
@@ -532,15 +529,13 @@ mod tests {
         }
         mob.set_item_slot(&EquipmentSlot::MAIN_HAND, ItemStack::EMPTY.clone());
         assert!(!goal.should_continue(illusioner.as_ref()));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn moving_the_bow_to_the_other_hand_restarts_the_draw()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let (illusioner, _target, mut goal) = bow_and_target(&world);
         let mob = illusioner.as_ref();
         for _ in 0..20 {
@@ -557,15 +552,13 @@ mod tests {
         assert!(world.entities.load().is_empty());
         goal.tick(mob);
         assert_eq!(world.entities.load().len(), 1);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn illusioner_strafes_at_fifteen_blocks_and_cancels_draw_when_hidden()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let (illusioner, target, mut goal) = bow_and_target(&world);
         let mob = illusioner.as_ref();
         for _ in 0..19 {
@@ -597,7 +590,6 @@ mod tests {
         assert!(!BowAttackGoal::is_using_item(mob));
         assert!(!mob.is_navigator_idle());
         assert_eq!(world.entities.load().len(), 1, "shot while hidden");
-        world.level.shutdown().await;
         Ok(())
     }
 }

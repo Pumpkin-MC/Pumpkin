@@ -122,16 +122,14 @@ impl EntityBase for SnowballEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::{
-        ai::test_support::world, mob::blaze::BlazeEntity, passive::snow_golem::SnowGolemEntity,
-    };
+    use crate::entity::{mob::blaze::BlazeEntity, passive::snow_golem::SnowGolemEntity};
+    use crate::test_support::TestWorld;
     use pumpkin_util::math::vector3::Vector3;
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test]
     async fn snowball_damage_records_the_golem_as_attacker() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let owner = SnowGolemEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -156,7 +154,6 @@ mod tests {
             target.entity.living_entity.get_last_damage_source(),
             Some((DamageType::THROWN, owner.get_entity().entity_id))
         );
-        world.level.shutdown().await;
         Ok(())
     }
 }

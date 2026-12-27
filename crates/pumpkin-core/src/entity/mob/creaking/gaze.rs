@@ -228,11 +228,9 @@ mod tests {
     use pumpkin_world::chunk::ChunkData;
 
     use super::*;
+    use crate::test_support::TestServer;
     use crate::{
-        entity::{
-            Entity,
-            ai::{brain::memory::types, test_support::server},
-        },
+        entity::{Entity, ai::brain::memory::types},
         plugin::{
             BoxFuture, EventRwHandler,
             api::events::{
@@ -295,8 +293,7 @@ mod tests {
     #[tokio::test]
     async fn creaking_counts_bright_light_once_per_tick() -> Result<(), Box<dyn std::error::Error>>
     {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let chunk = ChunkData::empty_sync(0, 0);
         let position = Vector3::new(8.5, 64.0, 8.5);
@@ -311,8 +308,7 @@ mod tests {
             .level
             .loaded_chunks
             .insert(position.to_block_pos().chunk_position(), chunk);
-        let creaking =
-            CreakingEntity::new(Entity::new(world.clone(), position, &EntityType::CREAKING));
+        let creaking = CreakingEntity::new(Entity::new(world, position, &EntityType::CREAKING));
         creaking.tick(creaking.as_ref(), &server);
         assert_eq!(
             creaking
@@ -322,7 +318,6 @@ mod tests {
                 .load(Relaxed),
             3
         );
-        server.shutdown().await;
         Ok(())
     }
 
@@ -349,8 +344,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_protocol::bedrock::client::set_actor_data::{CreakingState, PropertySyncData};
 
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let position = Vector3::new(8.5, 64.0, 8.5);
         let chunk = position.to_block_pos().chunk_position();
@@ -399,15 +393,13 @@ mod tests {
         }
         creaking.set_tearing_down();
         pose(CreakingState::Twitching);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn distant_watcher_keeps_creaking_frozen_after_activation()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let position = Vector3::new(8.5, 64.0, 14.5);
         world.level.loaded_chunks.insert(
@@ -463,15 +455,13 @@ mod tests {
         assert_eq!(observer.actions.load(Relaxed), 2);
         assert!(creaking.is_active());
         assert!(!creaking.can_move());
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn gaze_rechecks_the_creaking_and_target_after_listeners()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let position = Vector3::new(8.5, 64.0, 8.5);
         let chunk = position.to_block_pos().chunk_position();
@@ -564,7 +554,6 @@ mod tests {
             Some(cow.get_entity().entity_id),
         );
         assert_turning_away_prevents_freeze(&server, viewer.player().clone(), &watching());
-        server.shutdown().await;
 
         assert!(creaking.mob_entity.living_entity.is_dead_or_dying());
         assert!(deactivating.get_entity().is_removed());

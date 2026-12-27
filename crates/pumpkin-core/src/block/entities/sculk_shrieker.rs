@@ -219,6 +219,7 @@ impl GameEventListener for SculkShriekerBlockEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestServer;
     use crate::{
         block::{BlockBehaviour, OnEntityStepArgs},
         entity::{
@@ -240,8 +241,7 @@ mod tests {
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
     struct Fixture {
-        _folder: tempfile::TempDir,
-        server: Arc<Server>,
+        server: TestServer,
         _peer: tokio::io::DuplexStream,
         world: Arc<World>,
         player: Arc<Player>,
@@ -249,9 +249,8 @@ mod tests {
     }
 
     impl Fixture {
-        async fn new() -> Result<Self, Box<dyn std::error::Error>> {
-            let folder = tempfile::tempdir()?;
-            let server = test_support::server(&folder).await?;
+        fn new() -> Result<Self, Box<dyn std::error::Error>> {
+            let server = TestServer::new();
             let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
             for x in -1..=1 {
                 for z in -1..=1 {
@@ -279,7 +278,6 @@ mod tests {
                 BlockFlags::NOTIFY_ALL,
             );
             Ok(Self {
-                _folder: folder,
                 server,
                 _peer: peer,
                 world,
@@ -329,7 +327,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sensor_dependency_four_tick_travel() -> Result<(), Box<dyn std::error::Error>> {
-        let f = Fixture::new().await?;
+        let f = Fixture::new()?;
         let time = f.world.get_world_age();
         f.emit(
             GameEvent::SculkSensorTendrilsClicking,
@@ -353,7 +351,6 @@ mod tests {
             f.world.tick(&f.server);
             observed.push(f.shrieking());
         }
-        f.world.level.shutdown().await;
         assert_eq!(observed, [false, false, false, true]);
         Ok(())
     }
@@ -361,7 +358,7 @@ mod tests {
     async fn simultaneous_shriekers_share_one_warning_without_duplicate_shrieks()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::mob::warden_spawn_tracker::WardenSpawnTracker;
-        let f = Fixture::new().await?;
+        let f = Fixture::new()?;
         let server = f.world.server.upgrade().ok_or("Server stopped")?;
         f.player
             .get_entity()
@@ -411,7 +408,6 @@ mod tests {
                 "One shared warning cooldown must suppress the other shriekers in the same tick"
             );
         }
-        f.world.level.shutdown().await;
         Ok(())
     }
 
@@ -419,7 +415,7 @@ mod tests {
     async fn summoned_warden_uses_emerging_spawn_data_and_requires_full_headroom()
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::entity::EntityPose;
-        let f = Fixture::new().await?;
+        let f = Fixture::new()?;
         f.player
             .get_entity()
             .set_pos(f.pos.to_centered_f64().add_raw(20.0, 0.0, 20.0));
@@ -468,14 +464,13 @@ mod tests {
                 .any(|entity| entity.get_entity().entity_type == &EntityType::WARDEN),
             "Emerging pose dimensions must not permit spawning under a low ceiling"
         );
-        f.world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn pending_vibration_keeps_the_source_player_after_they_leave_the_world()
     -> Result<(), Box<dyn std::error::Error>> {
-        let f = Fixture::new().await?;
+        let f = Fixture::new()?;
         f.emit(
             GameEvent::SculkSensorTendrilsClicking,
             Some(f.player.as_ref()),
@@ -487,13 +482,12 @@ mod tests {
             f.shrieking(),
             "An in-memory vibration retains its source entity in Vanilla"
         );
-        f.world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn stepping_requires_a_shrieker_block_entity() -> Result<(), Box<dyn std::error::Error>> {
-        let f = Fixture::new().await?;
+        let f = Fixture::new()?;
         f.world.remove_block_entity(&f.pos);
         SculkShriekerBlock.on_entity_step(OnEntityStepArgs {
             world: &f.world,
@@ -506,13 +500,12 @@ mod tests {
             !f.shrieking(),
             "A missing block entity must not produce an untracked shriek"
         );
-        f.world.level.shutdown().await;
         Ok(())
     }
     #[tokio::test]
     async fn vibration_selection_travel_reload_and_adjacent_chunk_gate()
     -> Result<(), Box<dyn std::error::Error>> {
-        let f = Fixture::new().await?;
+        let f = Fixture::new()?;
         let origin = f.pos.to_centered_f64().add_raw(3.0, 0.0, 0.0);
         f.emit(
             GameEvent::SculkSensorTendrilsClicking,
@@ -567,14 +560,13 @@ mod tests {
             f.shrieking(),
             "The saved vibration must arrive once its chunks tick"
         );
-        f.world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn shrieker_filters_events_sources_range_and_wool_occlusion()
     -> Result<(), Box<dyn std::error::Error>> {
-        let f = Fixture::new().await?;
+        let f = Fixture::new()?;
         let origin = f.pos.to_centered_f64().add_raw(4.0, 0.0, 0.0);
         for (event, source, distance, blocker, mode, accepted) in [
             (
@@ -651,14 +643,13 @@ mod tests {
                 blocker.name
             );
         }
-        f.world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn projectile_owner_survives_projectile_removal_and_vibration_reload()
     -> Result<(), Box<dyn std::error::Error>> {
-        let f = Fixture::new().await?;
+        let f = Fixture::new()?;
         let projectile = Arc::new(SnowballEntity::new_shot(
             Entity::new(
                 f.world.clone(),
@@ -689,14 +680,13 @@ mod tests {
             f.shrieking(),
             "The saved projectile owner must receive attribution"
         );
-        f.world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn player_owned_items_trigger_shrieker_but_uncontrolled_passengers_do_not()
     -> Result<(), Box<dyn std::error::Error>> {
-        let f = Fixture::new().await?;
+        let f = Fixture::new()?;
         let item = ItemEntity::new(
             Entity::new(f.world.clone(), f.pos.to_centered_f64(), &EntityType::ITEM),
             ItemStack::new(1, &Item::STONE),
@@ -743,7 +733,6 @@ mod tests {
             !f.shrieking(),
             "An arbitrary first passenger is not a controlling passenger"
         );
-        f.world.level.shutdown().await;
         Ok(())
     }
 
@@ -778,7 +767,7 @@ mod tests {
                 })
             }
         }
-        let f = Fixture::new().await?;
+        let f = Fixture::new()?;
         f.player
             .get_entity()
             .set_pos(f.pos.to_centered_f64().add_raw(20.0, 0.0, 20.0));
@@ -823,14 +812,13 @@ mod tests {
                 .get_int("last_vibration_frequency"),
             Some(11)
         );
-        f.world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn removing_reloaded_active_shrieker_keeps_its_response()
     -> Result<(), Box<dyn std::error::Error>> {
-        let f = Fixture::new().await?;
+        let f = Fixture::new()?;
         let mut props = SculkShriekerLikeProperties::default(&Block::SCULK_SHRIEKER);
         props.shrieking = true;
         props.can_summon = true;
@@ -849,7 +837,6 @@ mod tests {
             f.player.living_entity.has_effect(&StatusEffect::DARKNESS),
             "Breaking a reloaded active shrieker must still apply Darkness"
         );
-        f.world.level.shutdown().await;
         Ok(())
     }
 
@@ -857,7 +844,7 @@ mod tests {
     async fn warnings_exclude_players_exactly_sixteen_blocks_away()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::mob::warden_spawn_tracker::WardenSpawnTracker;
-        let f = Fixture::new().await?;
+        let f = Fixture::new()?;
         let server = f.world.server.upgrade().ok_or("Server stopped")?;
         let (other, _peer) = test_support::java_sound_recipient(&server, &f.world, "WarningEdge")?;
         other
@@ -876,14 +863,13 @@ mod tests {
                 .get_int("warning_level"),
             Some(0)
         );
-        f.world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn warnings_exclude_dead_players_on_cooldown() -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::mob::warden_spawn_tracker::WardenSpawnTracker;
-        let f = Fixture::new().await?;
+        let f = Fixture::new()?;
         let (other, _peer) = test_support::java_sound_recipient(&f.server, &f.world, "Bystander")?;
         other
             .get_entity()
@@ -898,7 +884,6 @@ mod tests {
             WardenSpawnTracker::try_warn(&f.world, &f.pos, &other),
             Some(1)
         );
-        f.world.level.shutdown().await;
         Ok(())
     }
 
@@ -907,7 +892,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::block::{BlockIsReplacing, BlockPlaceContext, OnPlaceArgs};
         use pumpkin_data::BlockDirection;
-        let f = Fixture::new().await?;
+        let f = Fixture::new()?;
         let server = f.world.server.upgrade().ok_or("Server stopped")?;
         let place_context = BlockPlaceContext {
             clicked_pos: f.pos,
@@ -930,7 +915,6 @@ mod tests {
                 "Water level {level} must waterlog a placed shrieker"
             );
         }
-        f.world.level.shutdown().await;
         Ok(())
     }
 }

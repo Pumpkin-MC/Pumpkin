@@ -1138,8 +1138,7 @@ async fn busy_advancements_preserve_blowback_on_tick_or_disconnect()
     use crate::entity::ai::test_support;
     use pumpkin_data::{Advancement, dimension::Dimension};
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = crate::test_support::TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     for disconnect in [false, true] {
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "KillCredit")?;
@@ -1184,7 +1183,5 @@ async fn busy_advancements_preserve_blowback_on_tick_or_disconnect()
             pumpkin_util::math::experience::total_to_level_and_points(blowback.reward.experience)
         );
     }
-    server.stop();
-    server.shutdown().await;
     Ok(())
 }

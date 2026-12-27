@@ -1079,6 +1079,7 @@ impl AbstractArrow for ArrowEntity {
 #[cfg(test)]
 mod tests {
     use super::ArrowEntity;
+    use crate::test_support::{TestServer, TestWorld};
     use pumpkin_data::data_component::DataComponent;
     use pumpkin_data::data_component_impl::{
         DataComponentImpl, PotionContentsImpl, PotionDurationScaleImpl,
@@ -1266,8 +1267,7 @@ mod tests {
         use pumpkin_inventory::player::player_inventory::PlayerInventory;
         use pumpkin_util::GameMode;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Archer")?;
         for slot in 0..PlayerInventory::MAIN_SIZE {
@@ -1303,7 +1303,6 @@ mod tests {
         assert!(!spawned.entity.is_removed());
 
         player.remove().await;
-        server.shutdown().await;
         Ok(())
     }
 
@@ -1311,13 +1310,11 @@ mod tests {
     async fn arrow_and_spectral_nbt_round_trip_and_absent_reset()
     -> Result<(), Box<dyn std::error::Error>> {
         use super::{ArrowPickup, Entity, EntityBase, Ordering};
-        use crate::entity::ai::test_support::world;
         use pumpkin_data::sound::Sound;
         use pumpkin_nbt::compound::NbtCompound;
         use pumpkin_util::math::vector3::Vector3;
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
 
         let arrow = ArrowEntity::new(
             Entity::new(
@@ -1402,14 +1399,12 @@ mod tests {
             ArrowEntity::DEFAULT_SPECTRAL_DURATION
         );
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn weapon_enchantments_apply_on_hit() -> Result<(), Box<dyn std::error::Error>> {
         use super::{ArrowPickup, Entity, EntityBase, Ordering, ProjectileHit};
-        use crate::entity::ai::test_support::server;
         use crate::entity::mob::Mob;
         use crate::entity::passive::cow::CowEntity;
         use pumpkin_data::Enchantment;
@@ -1420,8 +1415,7 @@ mod tests {
         use pumpkin_world::chunk::ChunkData;
         use std::borrow::Cow;
 
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         world
             .level
@@ -1503,7 +1497,6 @@ mod tests {
         );
         assert!(victim.get_entity().velocity.load().x > plain_vx);
 
-        server.shutdown().await;
         Ok(())
     }
 
@@ -1511,7 +1504,6 @@ mod tests {
     async fn spectral_arrow_uses_duration_and_ignores_potion_contents()
     -> Result<(), Box<dyn std::error::Error>> {
         use super::{ArrowPickup, Entity, EntityBase, Ordering, ProjectileHit};
-        use crate::entity::ai::test_support::server;
         use crate::entity::mob::Mob;
         use crate::entity::passive::cow::CowEntity;
         use pumpkin_data::data_component_impl::StatusEffectInstance;
@@ -1522,8 +1514,7 @@ mod tests {
         use pumpkin_world::chunk::ChunkData;
         use std::borrow::Cow;
 
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         world
             .level
@@ -1577,7 +1568,6 @@ mod tests {
         );
         assert!(!living.has_effect(&StatusEffect::SPEED));
 
-        server.shutdown().await;
         Ok(())
     }
 
@@ -1585,7 +1575,6 @@ mod tests {
     async fn piston_move_dislodges_in_ground_arrow() -> Result<(), Box<dyn std::error::Error>> {
         use super::{AbstractArrow, Entity, EntityBase, Ordering};
         use crate::entity::MoverType;
-        use crate::entity::ai::test_support::world;
         use pumpkin_data::Block;
         use pumpkin_util::math::position::BlockPos;
         use pumpkin_util::math::vector2::Vector2;
@@ -1593,8 +1582,7 @@ mod tests {
         use pumpkin_world::chunk::ChunkData;
         use pumpkin_world::world::BlockFlags;
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         world
             .level
             .loaded_chunks
@@ -1621,7 +1609,6 @@ mod tests {
         assert_eq!(arrow.flight.life.load(Ordering::Relaxed), 0);
         assert_eq!(arrow.flight.in_ground_time.load(Ordering::Relaxed), 599);
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

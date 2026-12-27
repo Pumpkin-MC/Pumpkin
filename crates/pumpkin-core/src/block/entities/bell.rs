@@ -288,7 +288,8 @@ mod tests {
     use super::*;
     use crate::block::blocks::redstone::bell::{BellBlock, ring_bell};
     use crate::block::{BlockBehaviour, OnSyncedBlockEventArgs};
-    use crate::entity::ai::test_support::{self, world};
+    use crate::entity::ai::test_support;
+    use crate::test_support::{TestServer, TestWorld};
     use crate::world::{BlockInteraction, Explosion};
     use pumpkin_data::Block;
     use pumpkin_data::dimension::Dimension;
@@ -312,8 +313,7 @@ mod tests {
     async fn breeze_burst_sends_one_bell_event_when_mob_griefing_is_enabled() -> TestResult {
         use crate::entity::ai::test_support::read_java_packets_through_marker;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         world
@@ -360,7 +360,6 @@ mod tests {
             assert_eq!(bell_events, usize::from(enabled));
         }
 
-        server.shutdown().await;
         Ok(())
     }
 
@@ -369,8 +368,7 @@ mod tests {
         use crate::entity::ai::test_support::read_java_packets_through_marker;
 
         // Vanilla `runBlockEvents` sends to players within 64 blocks, not to chunk viewers.
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         world
@@ -406,14 +404,12 @@ mod tests {
             assert_eq!(bell_events, expected);
         }
 
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn bell_ring_syncs_event_sets_villager_memory_and_glows_raiders() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         for chunk_x in -3..=3 {
             for chunk_z in -3..=3 {
                 world.level.loaded_chunks.insert(
@@ -506,7 +502,6 @@ mod tests {
             "raider at exact 48.0 distance must be excluded"
         );
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

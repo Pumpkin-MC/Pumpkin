@@ -321,10 +321,8 @@ mod tests {
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
     use super::*;
-    use crate::entity::{
-        Entity, ai::test_support::world, mob::zombie::ZombieEntityBase,
-        passive::villager::VillagerEntity,
-    };
+    use crate::entity::{Entity, mob::zombie::ZombieEntityBase, passive::villager::VillagerEntity};
+    use crate::test_support::TestWorld;
     use crate::world::World;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -375,8 +373,7 @@ mod tests {
 
     #[tokio::test]
     async fn melee_attack_paths_into_target_block_against_fence_corner() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         build_fence_deck(&world);
         world
             .level_time
@@ -416,14 +413,12 @@ mod tests {
         assert!(goal.should_continue(zombie.as_ref()));
         drop(target);
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn melee_attack_can_start_requires_path_or_attack_range() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         build_fence_deck(&world);
         world
             .level_time
@@ -461,14 +456,12 @@ mod tests {
         );
         drop((far_target, close_target));
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn melee_attack_backs_off_fifteen_ticks_when_repath_fails() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         build_fence_deck(&world);
         world
             .level_time
@@ -502,14 +495,12 @@ mod tests {
         );
         drop(target);
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn melee_attack_recomputes_stale_cached_path_on_start() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         build_fence_deck(&world);
         world
             .level_time
@@ -549,7 +540,6 @@ mod tests {
         );
         drop(target);
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

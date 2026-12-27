@@ -11274,8 +11274,7 @@ mod tests {
             }
         }
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Sleeper")?;
         let target = Vector3::new(8.5, 64.0, 8.5);
@@ -11291,7 +11290,6 @@ mod tests {
         assert!(!player.is_sleeping());
         // The forced wake from teleport must not be replaced by a normal wake countdown.
         assert_eq!(player.get_sleep_timer(), 0);
-        server.shutdown().await;
         Ok(())
     }
 
@@ -11325,8 +11323,7 @@ mod tests {
                 })
             }
         }
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Miner")?;
         player
@@ -11369,7 +11366,6 @@ mod tests {
                 1
             );
         }
-        server.shutdown().await;
         Ok(())
     }
 

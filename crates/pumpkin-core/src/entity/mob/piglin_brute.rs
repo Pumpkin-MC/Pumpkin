@@ -185,10 +185,9 @@ impl Mob for PiglinBruteEntity {
 mod tests {
     use super::*;
     use crate::entity::ai::brain::sensing::DEFAULT_SCAN_RATE;
-    use crate::entity::ai::test_support::{java_sound_recipient, server};
+    use crate::entity::ai::test_support::java_sound_recipient;
     use crate::entity::mob::piglin::PiglinEntity;
     use crate::entity::r#type::from_type;
-    use crate::test_support::TestWorld;
     use pumpkin_data::damage::DamageType;
     use pumpkin_util::math::vector3::Vector3;
     use uuid::Uuid;
@@ -198,6 +197,7 @@ mod tests {
         api::events::entity::entity_target::{EntityTargetEvent, TargetReason},
     };
     use crate::server::Server;
+    use crate::test_support::{TestServer, TestWorld};
     use futures::future::BoxFuture;
     use std::sync::Mutex;
 
@@ -225,8 +225,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn vetoed_brute_retries_immediately_when_the_same_target_attacks() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
         let brute = brute_in(&world, 0.5);
         let attacker = from_type(
@@ -267,7 +266,6 @@ mod tests {
                 TargetReason::TargetAttackedEntity
             ]
         );
-        srv.shutdown().await;
         Ok(())
     }
 
@@ -334,8 +332,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn gold_does_not_deter_a_brute_and_retaliation_overrides_the_player() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
         let brute = brute_in(&world, 0.5);
         let piglin = PiglinEntity::new(Entity::new(
@@ -414,7 +411,6 @@ mod tests {
         assert!(!brute.mob_entity.is_attacking());
         brute.custom_server_ai_step(brute.as_ref());
         assert_eq!(target(), Some(uuid));
-        srv.shutdown().await;
         Ok(())
     }
 }

@@ -123,15 +123,15 @@ pub fn bucket_mob_pickup(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::{ai::test_support::world, r#type::from_type};
+    use crate::entity::r#type::from_type;
+    use crate::test_support::TestWorld;
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::vector3::Vector3;
     use uuid::Uuid;
 
     #[tokio::test]
     async fn fish_buckets_restore_only_bucketable_data() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let source = from_type(
             &EntityType::COD,
             Vector3::new(0.0, 64.0, 0.0),
@@ -198,7 +198,6 @@ mod tests {
                 .persistence_required
                 .load(Relaxed)
         );
-        world.level.shutdown().await;
         Ok(())
     }
 }

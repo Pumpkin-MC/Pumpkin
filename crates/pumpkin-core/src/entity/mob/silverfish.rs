@@ -374,13 +374,13 @@ fn cancelled_block_change(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{TestServer, TestWorld};
 
     #[tokio::test]
     async fn riding_a_boat_turns_the_body_and_limits_the_head()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::vehicle::boat::BoatEntity;
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let pos = Vector3::new(0.5, 64.0, 0.5);
         let boat = Arc::new(BoatEntity::new(Entity::new(
             world.clone(),
@@ -399,7 +399,6 @@ mod tests {
         assert_eq!(entity.yaw.load(), 120.0);
         assert_eq!(entity.body_yaw.load(), 120.0);
         assert_eq!(entity.head_yaw.load(), 45.0);
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -407,6 +406,8 @@ mod tests {
     async fn wake_up_resumes_at_an_unloaded_nest() -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_world::chunk::ChunkData;
 
+        // Keep level tasks on this test's current-thread runtime.
+        // The nest must be installed before the chunk request can run.
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
         world.level_info.rcu(|info| {
@@ -469,8 +470,7 @@ mod tests {
         use pumpkin_util::GameMode;
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         world
@@ -498,7 +498,6 @@ mod tests {
         assert!(can_spawn(EntitySpawnReason::Spawner));
         player.gamemode.store(GameMode::Creative);
         assert!(can_spawn(EntitySpawnReason::Natural));
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -509,8 +508,7 @@ mod tests {
         use crate::entity::ai::goal::goal_selector::GoalSelector;
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let nest = BlockPos::new(8, 64, 9);
         world
@@ -558,7 +556,6 @@ mod tests {
                     .any(|e| e.get_entity().entity_type == &EntityType::ITEM)
             );
         }
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -567,13 +564,12 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::ai::goal::goal_selector::GoalSelector;
 
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let pos = Vector3::new(0.0, 64.0, 0.0);
         let silverfish =
             SilverfishEntity::new(Entity::new(world.clone(), pos, &EntityType::SILVERFISH));
-        let attacker = Entity::new(world.clone(), pos, &EntityType::COW);
+        let attacker = Entity::new(world, pos, &EntityType::COW);
         let goals = &silverfish.entity.goals_selector;
 
         assert!(silverfish.damage(silverfish.as_ref(), 2.0, DamageType::GENERIC));
@@ -591,15 +587,13 @@ mod tests {
         GoalSelector::tick(goals, silverfish.as_ref());
         assert!(goals.is_running::<SilverfishWakeUpFriendsGoal>());
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn looking_to_the_side_continues_across_ticks() -> Result<(), Box<dyn std::error::Error>>
     {
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let silverfish = SilverfishEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -622,7 +616,6 @@ mod tests {
         assert_eq!(entity.body_yaw.load().to_bits(), 5.0f32.to_bits());
         assert_eq!(entity.head_yaw.load().to_bits(), 20.0f32.to_bits());
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

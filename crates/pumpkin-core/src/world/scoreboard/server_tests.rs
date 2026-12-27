@@ -32,6 +32,7 @@ use crate::net::java::JavaClient;
 use crate::net::java::pending::PendingConnection;
 use crate::net::{ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig};
 use crate::server::Server;
+use crate::test_support::TestServer;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -39,28 +40,24 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const MARKER: i32 = i32::MAX;
 
 /// A server with an overworld and a nether.
-async fn server(folder: &tempfile::TempDir) -> Result<Arc<Server>, Box<dyn std::error::Error>> {
-    let basic = BasicConfiguration {
-        default_level_name: folder.path().to_string_lossy().into_owned(),
-        allow_end: false,
-        ..Default::default()
-    };
-    let mut advanced = AdvancedConfiguration::default();
-    advanced.networking.bedrock.online_mode = false;
-    Ok(Server::new(
-        basic,
-        advanced,
-        TelemetryConfig::default(),
-        VanillaData::default(),
-        Vec::new(),
-    )
-    .await?)
-}
-
-async fn shutdown(server: &Server) {
-    for world in server.worlds.load().iter() {
-        world.level.shutdown().await;
-    }
+fn server() -> Result<TestServer, pumpkin_world::world_info::WorldInfoError> {
+    TestServer::start(async |folder| {
+        let basic = BasicConfiguration {
+            default_level_name: folder.path().to_string_lossy().into_owned(),
+            allow_end: false,
+            ..Default::default()
+        };
+        let mut advanced = AdvancedConfiguration::default();
+        advanced.networking.bedrock.online_mode = false;
+        Server::new(
+            basic,
+            advanced,
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            Vec::new(),
+        )
+        .await
+    })
 }
 
 fn scoreboard(world: &World) -> MutexGuard<'_, Scoreboard> {
@@ -235,8 +232,7 @@ impl ClientScoreboard {
 
 #[tokio::test]
 async fn scoreboard_snapshot_precedes_live_updates_during_login() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [overworld, nether] = &worlds[..] else {
         return Err("an overworld and a nether".into());
@@ -255,14 +251,12 @@ async fn scoreboard_snapshot_precedes_live_updates_during_login() -> TestResult 
             ("red".to_string(), TeamMethod::AddPlayers as u8),
         ]
     );
-    shutdown(&server).await;
     Ok(())
 }
 
 #[tokio::test]
 async fn a_team_made_in_the_overworld_holds_its_player_in_the_nether() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [overworld, nether] = &worlds[..] else {
         return Err("an overworld and a nether".into());
@@ -298,7 +292,6 @@ async fn a_team_made_in_the_overworld_holds_its_player_in_the_nether() -> TestRe
         (team.name.as_str(), team.color),
         ("red", Some(NamedColor::Red))
     );
-    shutdown(&server).await;
     Ok(())
 }
 
@@ -317,8 +310,7 @@ async fn travel_to_nether(player: &Arc<Player>, nether: &Arc<World>) {
 
 #[tokio::test]
 async fn packets_after_a_change_of_world_fit_what_the_client_holds() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [overworld, nether] = &worlds[..] else {
         return Err("an overworld and a nether".into());
@@ -346,14 +338,12 @@ async fn packets_after_a_change_of_world_fit_what_the_client_holds() -> TestResu
     scoreboard(nether).add_player_to_team(nether, "blue", "player1".to_string());
     scoreboard(nether).set_score_value(nether, "player1", "kills", 3);
     client.apply(&traveller.received().await?)?;
-    shutdown(&server).await;
     Ok(())
 }
 
 #[tokio::test]
 async fn a_player_between_two_worlds_gets_the_scoreboard_packets() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [overworld, nether] = &worlds[..] else {
         return Err("an overworld and a nether".into());
@@ -369,14 +359,12 @@ async fn a_player_between_two_worlds_gets_the_scoreboard_packets() -> TestResult
     scoreboard(nether).add_team(nether, team("red", &[]));
     let created = ("red".to_string(), TeamMethod::Create as u8);
     assert_eq!(traveller.team_changes().await?, [created]);
-    shutdown(&server).await;
     Ok(())
 }
 
 #[tokio::test]
 async fn scoreboard_displays_a_staged_java_slot_after_the_objective_exists() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [world, ..] = &worlds[..] else {
         return Err("an overworld".into());
@@ -411,14 +399,12 @@ async fn scoreboard_displays_a_staged_java_slot_after_the_objective_exists() -> 
         ScoreboardDisplaySlot::Sidebar as i32
     );
     assert_eq!(payload.get_str()?.as_ref(), "kills");
-    shutdown(&server).await;
     Ok(())
 }
 
 #[tokio::test]
 async fn shared_java_objectives_follow_their_first_and_last_display_slot() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [world, ..] = worlds.as_slice() else {
         return Err("an overworld".into());
@@ -459,14 +445,12 @@ async fn shared_java_objectives_follow_their_first_and_last_display_slot() -> Te
     assert_eq!(run("scoreboard objectives remove hidden")?, 1);
     assert!(client.received().await?.is_empty());
 
-    shutdown(&server).await;
     Ok(())
 }
 
 #[tokio::test]
 async fn a_plugin_scoreboard_is_isolated_from_shared_updates() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [overworld, ..] = &worlds[..] else {
         return Err("an overworld".into());
@@ -525,14 +509,12 @@ async fn a_plugin_scoreboard_is_isolated_from_shared_updates() -> TestResult {
         .map_err(|error| error.message.get_text())?;
     private_state.apply(&private.received().await?)?;
     assert!(!private_state.objectives.contains("kills"));
-    shutdown(&server).await;
     Ok(())
 }
 
 #[tokio::test]
 async fn an_objective_of_another_world_cannot_be_added_again() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [overworld, nether] = &worlds[..] else {
         return Err("an overworld and a nether".into());
@@ -546,7 +528,6 @@ async fn an_objective_of_another_world_cannot_be_added_again() -> TestResult {
         serde_json::to_value(error.message)?["translate"],
         translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_ADD_DUPLICATE
     );
-    shutdown(&server).await;
     Ok(())
 }
 
@@ -554,8 +535,7 @@ async fn an_objective_of_another_world_cannot_be_added_again() -> TestResult {
 async fn unchanged_trigger_scores_keep_their_lock_without_resending() -> TestResult {
     use crate::entity::EntityBase;
 
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [world, ..] = &worlds[..] else {
         return Err("an overworld".into());
@@ -609,14 +589,12 @@ async fn unchanged_trigger_scores_keep_their_lock_without_resending() -> TestRes
     assert_eq!(client.player.get_display_name().get_text(), "[player1]");
     assert_eq!(client.player.get_name().get_text(), "player1");
 
-    shutdown(&server).await;
     Ok(())
 }
 
 #[tokio::test]
 async fn save_all_waits_for_the_shared_scoreboard_file() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     run(&server, &world, "scoreboard objectives add points dummy")
         .map_err(|error| error.message.get_text())?;
@@ -625,10 +603,10 @@ async fn save_all_waits_for_the_shared_scoreboard_file() -> TestResult {
 
     server.save_all().await?;
     assert_eq!(
-        Scoreboard::load(folder.path())?.get_score_value("Player", "points"),
+        Scoreboard::load(&server.basic_config.get_world_path())?
+            .get_score_value("Player", "points"),
         Some(12)
     );
-    shutdown(&server).await;
     Ok(())
 }
 
@@ -702,8 +680,7 @@ fn text(payload: &mut Cursor<&[u8]>) -> Result<serde_json::Value, Box<dyn std::e
 
 #[tokio::test]
 async fn team_commands_return_the_vanilla_results() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [world, ..] = &worlds[..] else {
         return Err("an overworld".into());
@@ -746,14 +723,12 @@ async fn team_commands_return_the_vanilla_results() -> TestResult {
     assert_eq!(run("scoreboard players get #add out")?, 1);
     assert_eq!(run("scoreboard players get #color out")?, 0);
     assert_eq!(run("scoreboard players get #colored out")?, 1);
-    shutdown(&server).await;
     Ok(())
 }
 
 #[tokio::test]
 async fn joining_without_members_adds_the_executing_entity() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [world, ..] = &worlds[..] else {
         return Err("an overworld".into());
@@ -773,14 +748,12 @@ async fn joining_without_members_adds_the_executing_entity() -> TestResult {
     run(&server, world, "execute as player1 run team join red")
         .map_err(|error| error.message.get_text())?;
     assert_eq!(scoreboard(world).get_teams()["red"].players, ["player1"]);
-    shutdown(&server).await;
     Ok(())
 }
 
 #[tokio::test]
 async fn operations_send_new_zero_scores_only_when_they_are_written() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [world, ..] = &worlds[..] else {
         return Err("an overworld".into());
@@ -817,14 +790,12 @@ async fn operations_send_new_zero_scores_only_when_they_are_written() -> TestRes
     for name in ["left", "right"] {
         assert_eq!(scoreboard(world).get_score_value(name, "points"), Some(0));
     }
-    shutdown(&server).await;
     Ok(())
 }
 
 #[tokio::test]
 async fn swapping_with_a_read_only_source_fails_after_writing_the_target() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [world, ..] = &worlds[..] else {
         return Err("an overworld".into());
@@ -858,14 +829,12 @@ async fn swapping_with_a_read_only_source_fails_after_writing_the_target() -> Te
     let result = run("scoreboard players operation Alice points += Bob hp")
         .map_err(|error| error.message.get_text())?;
     assert_eq!(result, 40);
-    shutdown(&server).await;
     Ok(())
 }
 
 #[tokio::test]
 async fn holders_outlive_their_objectives_until_they_are_reset() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [world, ..] = &worlds[..] else {
         return Err("an overworld".into());
@@ -904,14 +873,12 @@ async fn holders_outlive_their_objectives_until_they_are_reset() -> TestResult {
     assert_eq!(run("scoreboard players list")?, 0);
     run("scoreboard players reset Bob")?;
     assert!(client.score_resets().await?.is_empty());
-    shutdown(&server).await;
     Ok(())
 }
 
 #[tokio::test]
 async fn enable_suggests_triggers_locked_for_any_target() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [world, ..] = &worlds[..] else {
         return Err("an overworld".into());
@@ -943,14 +910,12 @@ async fn enable_suggests_triggers_locked_for_any_target() -> TestResult {
     assert_eq!(suggestions("Alice"), ["second"]);
     assert_eq!(suggestions("Bob"), ["first", "second"]);
     assert_eq!(suggestions("*"), ["first", "second"]);
-    shutdown(&server).await;
     Ok(())
 }
 
 #[tokio::test]
 async fn feedback_shows_formatted_names() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [world, ..] = &worlds[..] else {
         return Err("an overworld".into());
@@ -1042,7 +1007,6 @@ async fn feedback_shows_formatted_names() -> TestResult {
         );
     }
     check_stored_team_name(&server, world, &client)?;
-    shutdown(&server).await;
     Ok(())
 }
 
@@ -1080,8 +1044,7 @@ fn check_stored_team_name(server: &Arc<Server>, world: &World, client: &Client) 
 
 #[tokio::test]
 async fn team_messages_reach_members_in_every_world() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [overworld, nether] = &worlds[..] else {
         return Err("an overworld and a nether".into());
@@ -1177,14 +1140,12 @@ async fn team_messages_reach_members_in_every_world() -> TestResult {
             assert_eq!(message, "hi @s and @x");
         }
     }
-    shutdown(&server).await;
     Ok(())
 }
 
 #[tokio::test]
 async fn a_client_completes_score_holders_and_their_objectives() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = server()?;
     let worlds = server.worlds.load();
     let [world, ..] = &worlds[..] else {
         return Err("an overworld".into());
@@ -1245,6 +1206,5 @@ async fn a_client_completes_score_holders_and_their_objectives() -> TestResult {
         result.splice(start..start + length, completion.encode_utf16());
         assert_eq!(String::from_utf16(&result)?, format!("{prefix}{completed}"));
     }
-    shutdown(&server).await;
     Ok(())
 }

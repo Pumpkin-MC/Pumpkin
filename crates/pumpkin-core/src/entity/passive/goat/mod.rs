@@ -427,7 +427,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
     use crate::world::World;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -442,8 +442,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_horn_selects_instrument_deterministically_from_uuid() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
 
         let fixed_uuid = Uuid::from_u128(0x1234_5678_9abc_4def_8012_3456_789a_bcde);
         let goat = GoatEntity::new(Entity::from_uuid(
@@ -463,8 +462,6 @@ mod tests {
             .get_data_component::<InstrumentImpl>()
             .map(|c| c.instrument.to_string());
 
-        world.level.shutdown().await;
-
         assert_eq!(regular.as_deref(), Some("minecraft:seek_goat_horn"));
         assert_eq!(screaming.as_deref(), Some("minecraft:yearn_goat_horn"));
         Ok(())
@@ -472,8 +469,7 @@ mod tests {
 
     #[tokio::test]
     async fn drop_horn_requires_adult_and_exhausts_both_horns() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let goat = spawn_goat(&world);
 
         goat.set_baby(true);
@@ -486,8 +482,6 @@ mod tests {
         let after_second = (goat.has_left_horn(), goat.has_right_horn());
         let third_drop = goat.drop_horn();
 
-        world.level.shutdown().await;
-
         assert!(!dropped_as_baby);
         assert!(first_drop);
         assert_ne!(after_first.0, after_first.1);
@@ -499,8 +493,7 @@ mod tests {
 
     #[tokio::test]
     async fn nbt_round_trips_goat_flags_and_restores_defaults() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let goat = spawn_goat(&world);
 
         goat.set_screaming(true);
@@ -523,8 +516,6 @@ mod tests {
             restored.has_left_horn(),
             restored.has_right_horn(),
         );
-
-        world.level.shutdown().await;
 
         assert_eq!(restored_state, (true, false, true));
         assert_eq!(default_state, (false, true, true));

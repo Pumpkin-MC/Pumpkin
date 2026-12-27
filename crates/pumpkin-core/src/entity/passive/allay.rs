@@ -650,15 +650,14 @@ impl Mob for AllayEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
     use pumpkin_data::item::Item;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test]
     async fn duplication_cools_down_both_allays_and_persists_the_child() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let allay = AllayEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -692,7 +691,6 @@ mod tests {
         restored.set_duplication_cooldown(1);
         restored.post_tick();
         assert!(restored.can_duplicate());
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -700,8 +698,7 @@ mod tests {
     async fn going_to_a_wanted_item_reads_the_cooldown_from_the_ticking_brain() -> TestResult {
         use crate::entity::ai::brain::{activity::ActivityData, behavior::go_to_wanted_item};
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let allay = AllayEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -728,15 +725,13 @@ mod tests {
         let walking = allay.mob_entity.with_brain(allay.as_ref(), |brain| {
             brain.has_memory_value(types::WALK_TARGET.id())
         });
-        world.level.shutdown().await;
         assert!(walking);
         Ok(())
     }
 
     #[tokio::test]
     async fn no_ai_pickup_respects_capacity_cooldown_and_living_state() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let allay = AllayEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -803,7 +798,6 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .is_empty()
         );
-        world.level.shutdown().await;
         Ok(())
     }
 }

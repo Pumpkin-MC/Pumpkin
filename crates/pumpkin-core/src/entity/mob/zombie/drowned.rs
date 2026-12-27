@@ -842,15 +842,14 @@ impl Goal for DrownedSwimUpGoal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
     use crate::entity::passive::zombie_nautilus::ZombieNautilusEntity;
+    use crate::test_support::TestWorld;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test]
     async fn drowned_jockey_blocks_leashing_zombie_nautilus_while_mounted() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mount = ZombieNautilusEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 60.0, 0.0),
@@ -873,7 +872,6 @@ mod tests {
             .remove_passenger(rider.get_entity().entity_id);
         assert!(mount.can_be_leashed());
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

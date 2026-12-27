@@ -778,15 +778,14 @@ impl Goal for FollowPlayerRiddenEntityGoal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
     use pumpkin_data::item::Item;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test]
     async fn treasure_goal_keeps_fish_when_interrupted_for_air() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let dolphin = DolphinEntity::new(Entity::new(
             world.clone(),
             Vector3::new(4.5, 64.5, 0.5),
@@ -806,14 +805,12 @@ mod tests {
         dolphin.get_entity().set_pos(Vector3::new(4.49, 64.5, 0.5));
         goal.stop(dolphin.as_ref());
         assert!(!dolphin.got_fish());
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn item_play_picks_up_and_throws_the_whole_stack_with_a_delay() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let dolphin = DolphinEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -854,7 +851,6 @@ mod tests {
         assert_eq!(delay, 40);
         assert_eq!(thrower, Some(dolphin.get_entity().entity_uuid));
         assert!(!drop_item(dolphin.as_ref()));
-        world.level.shutdown().await;
         Ok(())
     }
 }

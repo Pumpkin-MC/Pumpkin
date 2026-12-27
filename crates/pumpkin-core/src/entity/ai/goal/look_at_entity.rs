@@ -266,14 +266,13 @@ mod tests {
 
     use super::*;
     use crate::entity::Entity;
-    use crate::entity::ai::test_support::world;
     use crate::entity::passive::cow::CowEntity;
+    use crate::test_support::TestWorld;
 
     #[tokio::test]
     async fn a_target_set_through_the_slot_is_looked_at_and_cleared_again()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let spawn = |x: f64| {
             CowEntity::new(Entity::new(
                 world.clone(),
@@ -314,7 +313,6 @@ mod tests {
             !goal.should_continue(looker.as_ref()),
             "the cleared target was kept"
         );
-        world.level.shutdown().await;
         Ok(())
     }
 }

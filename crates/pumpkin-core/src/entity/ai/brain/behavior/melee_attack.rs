@@ -99,7 +99,6 @@ mod tests {
     use crate::entity::ai::brain::Brain;
     use crate::entity::ai::brain::activity::ActivityData;
     use crate::entity::ai::brain::memory::NearestVisibleLivingEntities;
-    use crate::entity::ai::test_support::{server, world};
     use crate::entity::mob::{Mob, MobEntity};
     use crate::entity::passive::axolotl::AxolotlEntity;
     use crate::entity::passive::cow::CowEntity;
@@ -108,6 +107,7 @@ mod tests {
         api::events::{EventPriority, entity::entity_damage_by_entity::EntityDamageByEntityEvent},
     };
     use crate::server::Server;
+    use crate::test_support::{TestServer, TestWorld};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -176,8 +176,7 @@ mod tests {
 
     #[tokio::test]
     async fn hits_once_per_cooldown_and_plays_the_sound_for_damaging_hits() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let body = biter(&world, true);
         let prey = cow(&world, 1.5);
         let mut brain = brain_for(&prey, true);
@@ -199,7 +198,6 @@ mod tests {
         let during_cooldown = body.hits.load(Ordering::Relaxed);
         brain.tick(&world, &body, 121);
         let after_cooldown = body.hits.load(Ordering::Relaxed);
-        world.level.shutdown().await;
 
         assert_eq!(cooldown, Some(20));
         assert_eq!(looks_at_it, Some(prey.get_entity().entity_id));
@@ -247,8 +245,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn axolotl_damage_callback_reads_brain_before_cooldown() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let axolotl = AxolotlEntity::new(Entity::new(
             world.clone(),
@@ -274,7 +271,6 @@ mod tests {
             1,
             vec![Box::new(OneShot::new("AfterMelee", Vec::new(), {
                 let after_attack = after_attack.clone();
-                let prey = prey.clone();
                 move |tick| {
                     after_attack.store(
                         prey.get_mob_entity().living_entity.health.load() < health
@@ -288,7 +284,6 @@ mod tests {
         let mob = axolotl.get_mob_entity();
         mob.set_brain(brain);
         mob.tick_brain(axolotl.as_ref());
-        server.shutdown().await;
 
         assert!(handler.0.load(Ordering::Relaxed));
         assert!(after_attack.load(Ordering::Relaxed));

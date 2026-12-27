@@ -177,15 +177,14 @@ impl Mob for MagmaCubeEntity {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::TestWorld;
     use pumpkin_data::entity::EntityType;
 
     use super::*;
-    use crate::entity::ai::test_support::world;
 
     #[tokio::test]
     async fn jumps_grow_with_the_size() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let cube = MagmaCubeEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -200,7 +199,6 @@ mod tests {
         let mut in_water = Vector3::default();
         cube.jump_in_liquid(&mut in_water, false);
         let delays: Vec<_> = (0..200).map(|_| cube.get_jump_delay()).collect();
-        world.level.shutdown().await;
 
         assert_eq!((from_ground.x, from_ground.z), (0.0, 0.0));
         assert!((from_ground.y - 0.82).abs() < 1.0e-6);

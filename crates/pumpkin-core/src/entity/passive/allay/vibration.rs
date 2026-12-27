@@ -188,10 +188,8 @@ fn vibration_payload(entity_id: i32, eye_offset: f32, delay: i32) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::{
-        Entity,
-        ai::{brain::memory::types, test_support::world},
-    };
+    use crate::entity::{Entity, ai::brain::memory::types};
+    use crate::test_support::TestWorld;
     use pumpkin_data::entity::EntityType;
 
     #[test]
@@ -206,8 +204,7 @@ mod tests {
     #[tokio::test]
     async fn wool_occludes_notes_but_a_solid_stone_block_does_not()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         world.level.loaded_chunks.insert(
             pumpkin_util::math::vector2::Vector2::new(0, 0),
             pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
@@ -258,15 +255,13 @@ mod tests {
                 .candidate
                 .is_none()
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn note_delivery_waits_for_travel_and_survives_reload()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let allay = AllayEntity::new(Entity::new(
             world.clone(),
             Vector3::new(3.5, 64.0, 0.5),
@@ -318,7 +313,6 @@ mod tests {
                 .map(|liked| liked.pos)),
             Some(origin)
         );
-        world.level.shutdown().await;
         Ok(())
     }
 }

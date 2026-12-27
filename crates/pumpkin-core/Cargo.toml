@@ -115,6 +115,7 @@ xxhash-rust.workspace = true
 libc = { workspace = true }
 
 [dev-dependencies]
+pumpkin-world = { workspace = true, features = ["test-fixtures"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

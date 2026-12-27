@@ -554,9 +554,8 @@ impl EntityIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::{
-        Entity, ai::test_support::world, interaction::InteractionEntity, passive::cow::CowEntity,
-    };
+    use crate::entity::{Entity, interaction::InteractionEntity, passive::cow::CowEntity};
+    use crate::test_support::TestWorld;
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::vector3::Vector3;
 
@@ -571,8 +570,7 @@ mod tests {
     #[tokio::test]
     async fn queries_follow_moves_resizes_and_registry_replacement()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let body = CowEntity::new(Entity::new(
             world.clone(),
             Vector3::new(-4.7, 64.0, 0.0),
@@ -629,15 +627,13 @@ mod tests {
         assert!(ids(&world, &area).is_empty());
         drop(replacement);
         assert!(removed.upgrade().is_none());
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn queries_keep_order_and_coverage_across_cells_and_oversized_bounds()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let near = InteractionEntity::new(Entity::new(
             world.clone(),
             Vector3::new(-0.1, 64.0, 0.0),
@@ -684,17 +680,14 @@ mod tests {
                 .collect::<Vec<_>>(),
             [near.entity.entity_id]
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn transferred_bounds_update_the_destination_index()
     -> Result<(), Box<dyn std::error::Error>> {
-        let source_folder = tempfile::tempdir()?;
-        let destination_folder = tempfile::tempdir()?;
-        let source = world(&source_folder);
-        let destination = world(&destination_folder);
+        let source = TestWorld::new();
+        let destination = TestWorld::new();
         let body = CowEntity::new(Entity::new(
             source.clone(),
             Vector3::new(1.0, 64.0, 0.0),
@@ -714,8 +707,6 @@ mod tests {
             ids(&destination, &area.expand(20.0, 0.0, 0.0)),
             [body.get_entity().entity_id]
         );
-        source.level.shutdown().await;
-        destination.level.shutdown().await;
         Ok(())
     }
 }

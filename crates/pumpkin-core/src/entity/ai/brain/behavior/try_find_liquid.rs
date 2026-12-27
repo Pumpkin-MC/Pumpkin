@@ -95,15 +95,15 @@ mod tests {
     use crate::entity::Entity;
     use crate::entity::ai::brain::Brain;
     use crate::entity::ai::brain::activity::ActivityData;
-    use crate::entity::ai::test_support::world;
     use crate::entity::passive::cow::CowEntity;
+    use crate::test_support::TestWorld;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     const SPEED: f32 = 0.15;
 
-    fn world_with_chunk(folder: &tempfile::TempDir) -> Arc<World> {
-        let world = world(folder);
+    fn world_with_chunk() -> TestWorld {
+        let world = TestWorld::new();
         world
             .level
             .loaded_chunks
@@ -151,8 +151,7 @@ mod tests {
 
     #[tokio::test]
     async fn walks_to_water_with_air_above_it_rather_than_to_covered_water() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world_with_chunk(&folder);
+        let world = world_with_chunk();
         let body = cow(&world);
         place(&world, 3, 64, 0, &Block::WATER);
         place(&world, 3, 65, 0, &Block::STONE);
@@ -160,7 +159,6 @@ mod tests {
         let mut brain = brain();
 
         brain.tick(&world, &*body, 100);
-        world.level.shutdown().await;
 
         assert_eq!(
             walking_to(&brain),

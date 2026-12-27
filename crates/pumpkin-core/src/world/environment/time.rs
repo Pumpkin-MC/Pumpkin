@@ -343,6 +343,7 @@ pub fn calculate_celestial_angle(time_of_day: i64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestServer;
     use crate::world::time::ClockInstance;
 
     #[test]
@@ -384,8 +385,7 @@ mod tests {
     {
         use pumpkin_world::world_info::{WorldInfoReader, anvil::AnvilLevelInfo};
 
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let game_time = {
             let mut clock = world
@@ -405,7 +405,6 @@ mod tests {
         assert_eq!(overworld.world_age, game_time);
         assert_eq!(nether.world_age, overworld.world_age);
         assert_eq!(nether.time_of_day, 0);
-        server.shutdown().await;
         Ok(())
     }
 
@@ -425,17 +424,14 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn send_world_info_sends_the_world_clock() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::{
-            java_sound_recipient, server, wait_for_java_packets,
-        };
+        use crate::entity::ai::test_support::{java_sound_recipient, wait_for_java_packets};
         use pumpkin_data::{
             game_rules::{GameRule, GameRuleValue},
             packet::clientbound::play::SET_TIME,
         };
         use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
 
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         assert!(world.set_game_rule(&GameRule::AdvanceTime, GameRuleValue::Bool(false)));
         let (player, mut peer) = java_sound_recipient(&server, &world, "ClockTest")?;
@@ -456,7 +452,6 @@ mod tests {
         .await??;
         // The clock rate is the last field: 0 while time is frozen.
         assert_eq!(clock[clock.len() - 4..], 0f32.to_be_bytes());
-        server.shutdown().await;
         Ok(())
     }
 }

@@ -514,9 +514,9 @@ mod tests {
     use pumpkin_util::math::vector3::Vector3;
 
     use super::*;
-    use crate::entity::ai::test_support::world;
     use crate::entity::mob::zombie::zombie::ZombieEntity;
     use crate::entity::passive::pig::PigEntity;
+    use crate::test_support::TestWorld;
     use crate::world::World;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -541,8 +541,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_scare_box_is_seven_blocks_wider_and_remembers_the_attacker() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let armadillo = armadillo(&world);
         let pig = PigEntity::new(Entity::new(
             world.clone(),
@@ -564,7 +563,6 @@ mod tests {
             .living_entity
             .set_last_hurt_by_mob(Some(pig.as_ref()));
         let remembered = armadillo.is_scared_by(pig.as_ref());
-        world.level.shutdown().await;
 
         assert_eq!(results, (true, false, true, false, false));
         assert!(remembered);
@@ -573,8 +571,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_baby_keeps_counting_down_until_it_can_shed() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let armadillo = armadillo(&world);
         armadillo.set_baby(true);
         armadillo.scute_time.store(1, Relaxed);
@@ -584,7 +581,6 @@ mod tests {
         armadillo.set_baby(false);
         armadillo.shed_scute();
         let as_adult = armadillo.scute_time.load(Relaxed);
-        world.level.shutdown().await;
 
         assert_eq!(as_baby, 0);
         assert!(as_adult >= SCUTE_DROP_TICKS);
@@ -593,14 +589,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_scute_timer_read_from_nbt_at_the_integer_minimum_does_not_overflow() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let armadillo = armadillo(&world);
         armadillo.scute_time.store(i32::MIN, Relaxed);
 
         armadillo.shed_scute();
         let wrapped = armadillo.scute_time.load(Relaxed);
-        world.level.shutdown().await;
 
         assert_eq!(wrapped, i32::MAX);
         Ok(())
@@ -608,8 +602,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_hit_by_a_living_attacker_stops_it_and_rolls_it_up_unless_it_dies() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let (killed, hurt) = (armadillo(&world), armadillo(&world));
         let attacker = zombie(&world, 1.5, 64.0);
         for armadillo in [&killed, &hurt] {
@@ -632,7 +625,6 @@ mod tests {
         let after_kill = (killed.get_state(), killed.get_entity().velocity.load());
         let after_hit = (hurt.get_state(), hurt.get_entity().velocity.load());
         let still_in_love = (killed.mob_entity.is_in_love(), hurt.mob_entity.is_in_love());
-        world.level.shutdown().await;
 
         assert_eq!(
             after_kill,
@@ -645,8 +637,7 @@ mod tests {
 
     #[tokio::test]
     async fn it_rolls_up_while_a_zombie_is_near_and_unrolls_after_it_is_gone() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let armadillo = armadillo(&world);
         let zombie = zombie(&world, 3.5, 64.0);
         let with_zombie: Vec<Arc<dyn EntityBase>> = vec![armadillo.clone(), zombie];
@@ -671,7 +662,6 @@ mod tests {
                 states.push(armadillo.get_state());
             }
         }
-        world.level.shutdown().await;
 
         assert_eq!(
             states,

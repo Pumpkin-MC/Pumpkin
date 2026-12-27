@@ -78,7 +78,6 @@ mod tests {
     use crate::entity::Entity;
     use crate::entity::ai::brain::Brain;
     use crate::entity::ai::brain::activity::ActivityData;
-    use crate::entity::ai::test_support::server;
     use crate::entity::mob::piglin::PiglinEntity;
     use crate::entity::passive::cow::CowEntity;
     use crate::plugin::{
@@ -86,6 +85,7 @@ mod tests {
         api::events::{EventPriority, entity::entity_dismount::EntityDismountEvent},
     };
     use crate::server::Server;
+    use crate::test_support::TestServer;
 
     struct CancelDismount {
         cancel: Arc<AtomicBool>,
@@ -117,8 +117,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_dismount_keeps_ride_target_and_retries()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
         world
             .level
@@ -159,7 +158,7 @@ mod tests {
             0,
             vec![Box::new(create(8, |_, _| true))],
         ));
-        brain.set(types::RIDE_TARGET, vehicle.clone());
+        brain.set(types::RIDE_TARGET, vehicle);
         rider.mob_entity.set_brain(brain);
 
         rider.mob_entity.tick_brain(rider.as_ref());
@@ -175,7 +174,6 @@ mod tests {
             b.has_memory_value(types::RIDE_TARGET.id())
         }));
 
-        srv.shutdown().await;
         Ok(())
     }
 }

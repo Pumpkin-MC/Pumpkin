@@ -257,8 +257,8 @@ mod tests {
     use crate::entity::ai::brain::behavior::Timed;
     use crate::entity::ai::brain::memory::walk_target::WalkTarget;
     use crate::entity::ai::pathfinder::Navigator;
-    use crate::entity::ai::test_support::world;
     use crate::entity::mob::MobEntity;
+    use crate::test_support::TestWorld;
     use crate::world::World;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -307,8 +307,7 @@ mod tests {
 
     #[tokio::test]
     async fn walks_to_the_target_and_forgets_it_on_arrival() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mob = flying_mob(world.clone());
         let mut brain = walking_to(BlockPos::new(8, 64, 0));
 
@@ -329,7 +328,6 @@ mod tests {
             .entity
             .set_pos(Vector3::new(8.5, 64.0, 0.5));
         brain.tick(&world, &mob, 3);
-        world.level.shutdown().await;
 
         assert!(walking);
         assert!(!cant_reach);
@@ -342,8 +340,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_target_records_when_it_became_unreachable() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mob = flying_mob(world.clone());
         mob.0
             .living_entity
@@ -351,7 +348,6 @@ mod tests {
         let mut brain = walking_to(BlockPos::new(8, 64, 0));
 
         brain.tick(&world, &mob, 7);
-        world.level.shutdown().await;
 
         assert_eq!(brain.get(types::CANT_REACH_WALK_TARGET_SINCE), Some(&7));
         Ok(())
@@ -367,8 +363,7 @@ mod tests {
         use crate::entity::mob::piglin::PiglinEntity;
         use crate::entity::passive::cow::CowEntity;
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         world
             .level
             .loaded_chunks
@@ -422,7 +417,6 @@ mod tests {
             .set_pos(Vector3::new(8.0, 64.0, 0.5));
         brain.erase(types::WALK_TARGET.id());
         brain.tick(&world, mob.as_ref(), 2);
-        world.level.shutdown().await;
 
         assert!(mob.mob_entity.living_entity.entity.has_vehicle());
         Ok(())

@@ -305,6 +305,7 @@ impl BlockEntity for ConduitBlockEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestWorld;
     use pumpkin_nbt::tag::NbtTag;
 
     #[tokio::test]
@@ -312,8 +313,7 @@ mod tests {
     {
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let pos = BlockPos::new(14, 64, 8);
         let conduit = ConduitBlockEntity::new(pos);
         let level = &world.level;
@@ -372,7 +372,6 @@ mod tests {
         assert!(conduit.active.load(Ordering::Relaxed));
         tick(120);
         assert!(!conduit.active.load(Ordering::Relaxed));
-        level.shutdown().await;
         Ok(())
     }
 

@@ -668,7 +668,7 @@ impl CrossbowAttackMob for PiglinEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world_in_dimension;
+    use crate::test_support::TestWorld;
     use pumpkin_data::attributes::Attributes;
     use pumpkin_data::data_component_impl::EquipmentSlot;
     use pumpkin_data::dimension::Dimension;
@@ -698,8 +698,7 @@ mod tests {
 
     #[tokio::test]
     async fn metadata_uses_piglin_field_ids_and_masks_internal_mob_flags() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        let world = TestWorld::in_dimension(Dimension::THE_NETHER);
         let piglin = piglin_in(&world);
 
         // Fresh piglins have `can_pick_up_loot == true` internally (bit 8); it must not leak
@@ -747,14 +746,12 @@ mod tests {
         expected.push(255);
         assert_eq!(&*java, expected.as_slice());
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn baby_speed_modifier_and_finalize_spawn_equipment_parity() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        let world = TestWorld::in_dimension(Dimension::THE_NETHER);
 
         let baby = piglin_in(&world);
         let base_speed = baby
@@ -802,14 +799,12 @@ mod tests {
         assert!(!structure.is_baby());
         assert!(structure.main_hand_item().is_empty());
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn nbt_round_trip_and_inventory_slot_offset() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::OVERWORLD.clone());
+        let world = TestWorld::new();
         let piglin = piglin_in(&world);
 
         assert!(piglin.mob_entity.can_pick_up_loot());
@@ -861,22 +856,19 @@ mod tests {
         bare.mob_read_nbt(&NbtCompound::new());
         assert!(bare.mob_entity.can_pick_up_loot());
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn overworld_zombification_adds_nausea_and_drops_inventory() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let nether = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        let nether = TestWorld::in_dimension(Dimension::THE_NETHER);
         let nether_piglin = piglin_in(&nether);
         nether_piglin.set_time_in_overworld(250);
         assert!(!nether_piglin.is_converting(&nether));
         nether_piglin.custom_server_ai_step(nether_piglin.as_ref());
         assert_eq!(nether_piglin.time_in_overworld(), 0);
 
-        let overworld_folder = tempfile::tempdir()?;
-        let overworld = world_in_dimension(&overworld_folder, Dimension::OVERWORLD.clone());
+        let overworld = TestWorld::new();
         overworld.level_info.rcu(|info| {
             let mut next = (**info).clone();
             next.difficulty = pumpkin_util::Difficulty::Normal;
@@ -944,15 +936,12 @@ mod tests {
         });
         assert!(dropped_gold);
 
-        nether.level.shutdown().await;
-        overworld.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn death_inventory_drops_respect_mob_drops_rule() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        let world = TestWorld::in_dimension(Dimension::THE_NETHER);
 
         let piglin_no_drops = piglin_in(&world);
         assert!(
@@ -985,14 +974,12 @@ mod tests {
         });
         assert!(has_nuggets);
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn baby_hoglin_ride_stack_limit() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        let world = TestWorld::in_dimension(Dimension::THE_NETHER);
 
         // Vanilla `Piglin.startRiding` stacks baby piglins up to depth 3 for any mount path.
         let hoglin = crate::entity::r#type::from_type(
@@ -1051,7 +1038,6 @@ mod tests {
         );
         assert!(!p4.get_entity().has_vehicle());
 
-        world.level.shutdown().await;
         Ok(())
     }
 }
