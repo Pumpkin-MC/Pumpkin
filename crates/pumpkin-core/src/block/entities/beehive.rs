@@ -345,6 +345,15 @@ impl BeehiveBlockEntity {
     }
 
     pub fn add_occupant(&self, world: &World, bee: &BeeEntity) {
+        self.admit_bee(world, bee, || {});
+    }
+
+    pub(crate) fn admit_bee(
+        &self,
+        world: &World,
+        bee: &BeeEntity,
+        on_unleash_cancelled: impl FnOnce(),
+    ) {
         // Reserve before dismounting or dropping the lead. A full or busy hive
         // must leave the incoming bee and its passengers untouched.
         let Some(_admission) = self.with_live_owner(world, || HiveReservation::reserve(Some(self)))
@@ -366,6 +375,7 @@ impl BeehiveBlockEntity {
             return;
         };
         let Some(leash) = entity.prepare_leash_drop() else {
+            on_unleash_cancelled();
             return;
         };
         let mut data = NbtCompound::new();

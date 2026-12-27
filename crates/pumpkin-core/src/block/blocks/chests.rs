@@ -318,9 +318,15 @@ fn get_chest_comparator_output(args: &GetComparatorOutputArgs<'_>) -> Option<u8>
 
     // Vanilla reads every slot through getItem, which unpacks pending loot first.
     let second_chest = other_pos.and_then(|pos| args.world.get_existing_block_entity(&pos));
+    let supplemental =
+        args.world
+            .template_chest_read(&first_chest, other_pos, second_chest.as_ref());
+    if supplemental && !args.world.comparator_input_is_current(args.position) {
+        return None;
+    }
     for chest in std::iter::once(&first_chest)
         .chain(&second_chest)
-        .filter(|chest| chest.has_loot_table())
+        .filter(|chest| !supplemental && chest.has_loot_table())
     {
         args.world.track_chest_read(
             args.block.id,

@@ -5,7 +5,7 @@
 //! their world by slot instead of holding an `Arc` each.
 
 use std::cell::{Cell, RefCell};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use arc_swap::ArcSwap;
 
@@ -294,6 +294,7 @@ struct ActiveComparator {
     update: Option<Arc<ComparatorUpdate>>,
     input: Option<BlockPos>,
     chest: Option<ChestRead>,
+    supplemental: bool,
     superseded: bool,
 }
 
@@ -632,17 +633,188 @@ impl ComparatorReader {
 
 pub(in crate::world) fn refresh_template_readers(
     world: &Arc<World>,
-    readers: Vec<(BlockPos, Arc<ComparatorUpdate>)>,
+    readers: Vec<(BlockPos, Arc<ComparatorUpdate>, bool)>,
 ) {
     let pending = readers
         .into_iter()
-        .filter_map(|(target, update)| ComparatorReader::capture(target, update))
+        .filter_map(|(target, update, supplemental)| {
+            Some((ComparatorReader::capture(target, update)?, supplemental))
+        })
         .collect::<Vec<_>>();
-    for reader in pending {
+    for (reader, supplemental) in pending {
         if let Some(state) = reader.current_state() {
             world.with_comparator_reader(reader.target, state, Some(&reader.update), || {
+                PENDING_UPDATES.with_borrow_mut(|stack| {
+                    if let Some(active) = &mut stack.active_comparator {
+                        active.supplemental = supplemental;
+                    }
+                });
                 world.refresh_comparator(&reader.target);
             });
+        }
+    }
+}
+
+/// A supplemental template read must not roll loot. Keep only the identities
+/// needed to retry it once the ordinary consumer has populated the inventory.
+pub(in crate::world) struct DeferredReader {
+    world: Weak<World>,
+    source: Weak<dyn BlockEntity>,
+    target: Weak<dyn BlockEntity>,
+    first: Weak<dyn BlockEntity>,
+    second: Option<Weak<dyn BlockEntity>>,
+    other: Option<BlockPos>,
+}
+
+impl DeferredReader {
+    fn capture(
+        world: &Arc<World>,
+        source: &Arc<dyn BlockEntity>,
+        target: &Arc<dyn BlockEntity>,
+        first: &Arc<dyn BlockEntity>,
+        other: Option<BlockPos>,
+        second: Option<&Arc<dyn BlockEntity>>,
+    ) -> Self {
+        Self {
+            world: Arc::downgrade(world),
+            source: Arc::downgrade(source),
+            target: Arc::downgrade(target),
+            first: Arc::downgrade(first),
+            second: second.map(Arc::downgrade),
+            other,
+        }
+    }
+
+    pub(in crate::world) fn same_target(&self, other: &Self) -> bool {
+        self.target.ptr_eq(&other.target)
+    }
+
+    pub(in crate::world) fn live(&self) -> bool {
+        self.world.strong_count() != 0
+            && self.source.strong_count() != 0
+            && self.target.strong_count() != 0
+            && self.first.strong_count() != 0
+            && self
+                .second
+                .as_ref()
+                .is_none_or(|owner| owner.strong_count() != 0)
+    }
+
+    pub(in crate::world) fn resume(self) {
+        use crate::block::blocks::redstone::comparator::ComparatorBlock;
+        let (Some(world), Some(source), Some(target), Some(first)) = (
+            self.world.upgrade(),
+            self.source.upgrade(),
+            self.target.upgrade(),
+            self.first.upgrade(),
+        ) else {
+            return;
+        };
+        let pos = first.get_position();
+        let reader = target.get_position();
+        if !world.is_registered_block_entity(&source)
+            || !world.is_registered_block_entity(&target)
+            || !world.is_registered_block_entity(&first)
+            || world
+                .get_block_state_id_if_loaded(&reader)
+                .and_then(|state| ComparatorBlock::analog_input(&world, reader, state))
+                != Some(pos)
+            || world
+                .get_block_state_id_if_loaded(&pos)
+                .and_then(|state| world.connected_chest(&pos, state))
+                != self.other
+        {
+            return;
+        }
+        if let Some(other) = self.other {
+            let second = self.second.as_ref().and_then(Weak::upgrade);
+            if self.second.is_some() != second.is_some()
+                || !ComparatorUpdate::matches_owner(&world, &other, second.as_ref())
+            {
+                return;
+            }
+        }
+        let input = source.get_position();
+        let Some(state) = world.get_block_state_id_if_loaded(&input) else {
+            return;
+        };
+        let update = ComparatorUpdate::observe(&world, input, Some(&source), state.to_block().id);
+        refresh_template_readers(&world, vec![(reader, update, true)]);
+    }
+}
+
+impl World {
+    /// Returns true for an additional template read, which may only inspect
+    /// existing slots. A pending roll also invalidates this power calculation.
+    pub(crate) fn template_chest_read(
+        &self,
+        first: &Arc<dyn BlockEntity>,
+        other: Option<BlockPos>,
+        second: Option<&Arc<dyn BlockEntity>>,
+    ) -> bool {
+        PENDING_UPDATES.with_borrow_mut(|stack| {
+            let Some(active) = stack.active_comparator.as_mut().filter(|a| {
+                a.supplemental
+                    && a.input == Some(first.get_position())
+                    && std::ptr::eq(self, a.world.as_ref())
+            }) else {
+                return false;
+            };
+            let Some(source) = active
+                .update
+                .as_ref()
+                .and_then(|update| update.owner.entity())
+            else {
+                return true;
+            };
+            // The neighboring chunk can be loaded before its saved comparator
+            // has been activated. Promote that record without filling a vacancy.
+            let target = if source.get_position() == first.get_position()
+                || Some(source.get_position()) == other
+            {
+                self.get_existing_block_entity(&active.target)
+            } else {
+                None
+            };
+            for chest in std::iter::once(first).chain(second) {
+                let reader = target.as_ref().map(|target| {
+                    DeferredReader::capture(&active.world, source, target, first, other, second)
+                });
+                if crate::world::loot::defer_chest_reader(chest, reader) {
+                    active.superseded = true;
+                    break;
+                }
+            }
+            true
+        })
+    }
+
+    /// Unloading invalidates weak readers. Recheck the saved circuit without
+    /// rolling either inventory or sending physics events during activation.
+    pub(in crate::world) fn restore_chest_reader(self: &Arc<Self>, target: BlockPos) {
+        use crate::block::blocks::redstone::comparator::ComparatorBlock;
+        let Some(pos) = self
+            .get_block_state_id_if_loaded(&target)
+            .filter(|state| state.to_block() == &Block::COMPARATOR)
+            .and_then(|state| ComparatorBlock::analog_input(self, target, state))
+        else {
+            return;
+        };
+        let Some(other) = self
+            .get_block_state_id_if_loaded(&pos)
+            .and_then(|state| self.connected_chest(&pos, state))
+        else {
+            return;
+        };
+        if let (Some(reader), Some(first), Some(second)) = (
+            self.get_existing_block_entity(&target),
+            self.get_existing_block_entity(&pos),
+            self.get_existing_block_entity(&other),
+        ) {
+            // The roll may have finished while the reader was absent. The
+            // supplemental read defers again only if loot is still pending.
+            DeferredReader::capture(self, &first, &reader, &first, Some(other), Some(&second))
+                .resume();
         }
     }
 }
@@ -781,6 +953,7 @@ impl World {
                 update: update.cloned(),
                 input: None,
                 chest: None,
+                supplemental: false,
                 superseded: false,
             })
         }));

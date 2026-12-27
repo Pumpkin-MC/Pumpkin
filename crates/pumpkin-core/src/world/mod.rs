@@ -7377,34 +7377,77 @@ impl World {
         self.notify_input_comparators(&entity.get_position(), Some(entity));
     }
 
-    fn refresh_template_comparators(&self, entities: impl Iterator<Item = Arc<dyn BlockEntity>>) {
-        let Some(world) = self.registered_world() else {
-            if self.server.upgrade().is_none() {
-                for entity in entities {
-                    self.refresh_input_comparators(&entity.get_position());
-                }
-            }
+    fn refresh_template_comparators(
+        &self,
+        entities: impl Iterator<Item = (Arc<dyn BlockEntity>, bool)>,
+    ) {
+        let entities: Vec<_> = entities.collect();
+        let tagged: FxHashSet<_> = entities
+            .iter()
+            .filter(|(_, tag)| *tag)
+            .map(|(owner, _)| owner.get_position())
+            .collect();
+        let world = self.registered_world();
+        if world.is_none() && self.server.upgrade().is_some() {
             return;
-        };
-        // Strict placement skips neighbor physics. Capture all readers before the first
-        // loot callback so a replacement can invalidate the rest of the template batch.
+        }
         let mut readers = Vec::new();
-        for entity in entities {
+        for (entity, has_tag) in entities {
             let pos = entity.get_position();
-            if let Some(state) = self.get_block_state_id_if_loaded(&pos)
-                && state.has_analog_output_signal()
-            {
-                block_update::updater::collect_comparator_readers(
-                    &world,
-                    pos,
-                    self.connected_chest(&pos, state),
-                    state.to_block().id,
-                    || Some(&entity),
-                    &mut readers,
-                );
+            let Some(state) = self
+                .get_block_state_id_if_loaded(&pos)
+                .filter(|state| state.has_analog_output_signal())
+            else {
+                continue;
+            };
+            // A tagged half has its own vanilla setChanged notification. The
+            // opposite-half refresh must never supersede it, even on reentry.
+            let partner = self
+                .connected_chest(&pos, state)
+                .filter(|other| !tagged.contains(other));
+            let update = std::cell::OnceCell::new();
+            for source in std::iter::once(pos).chain(partner) {
+                let supplemental = !has_tag || source != pos;
+                self.for_each_comparator(&source, |target| {
+                    if let Some(world) = &world {
+                        use block_update::updater::{ComparatorOwner, ComparatorUpdate};
+                        if let Some(update) = update.get_or_init(|| {
+                            ComparatorUpdate::begin(
+                                world,
+                                pos,
+                                pos,
+                                state.to_block().id,
+                                ComparatorOwner::Present(entity.clone()),
+                            )
+                        }) {
+                            readers.push((*target, update.clone(), supplemental));
+                        }
+                    } else if !supplemental || !self.template_reader_has_loot(*target) {
+                        self.refresh_comparator(target);
+                    }
+                });
             }
         }
-        block_update::updater::refresh_template_readers(&world, readers);
+        if let Some(world) = world {
+            block_update::updater::refresh_template_readers(&world, readers);
+        }
+    }
+
+    fn template_reader_has_loot(&self, target: BlockPos) -> bool {
+        use crate::block::blocks::redstone::comparator::ComparatorBlock;
+        let Some(pos) = self
+            .get_block_state_id_if_loaded(&target)
+            .and_then(|state| ComparatorBlock::analog_input(self, target, state))
+        else {
+            return false;
+        };
+        let partner = self
+            .get_block_state_id_if_loaded(&pos)
+            .and_then(|state| self.connected_chest(&pos, state));
+        std::iter::once(pos).chain(partner).any(|p| {
+            self.get_existing_block_entity(&p)
+                .is_some_and(|owner| owner.has_loot_table())
+        })
     }
 
     fn refresh_input_comparators(&self, position: &BlockPos) {
@@ -7542,6 +7585,7 @@ impl World {
     }
 
     fn migrate_pending_block_entities(&self, chunk_pos: Vector2<i32>) {
+        let mut saved_circuit = Vec::new();
         let mut detached = Vec::new();
         let Some(migrated) = self.level.read_chunk_sync(&chunk_pos, |chunk| {
             let is_valid_position =
@@ -7575,6 +7619,17 @@ impl World {
                         rebuilt_input: &mut rebuilt_input,
                     },
                 );
+                // A signal lookup can promote a saved owner before activation.
+                // Restore its deferred reads even when no broadcast is needed.
+                if rebuilt_input.is_none()
+                    && let Some(entity) = &current
+                    && matches!(
+                        block_entity_path(entity.resource_location()),
+                        Some("comparator" | "chest" | "trapped_chest")
+                    )
+                {
+                    saved_circuit.push(pos);
+                }
                 if let Some(old) = previous {
                     if current.as_ref().is_some_and(|new| Arc::ptr_eq(new, &old)) {
                         continue;
@@ -7602,6 +7657,29 @@ impl World {
                 self.refresh_rebuilt_input(&entity);
             }
             self.broadcast_block_entity(&entity);
+        }
+        let mut readers = FxHashSet::default();
+        for pos in saved_circuit {
+            let Some(state) = self.get_block_state_id_if_loaded(&pos) else {
+                continue;
+            };
+            if state.to_block() == &Block::COMPARATOR {
+                readers.insert(pos);
+            } else if let Some(other) = self.connected_chest(&pos, state) {
+                // Either half or the comparator can be activated last.
+                for input in [pos, other] {
+                    self.for_each_comparator(&input, |reader| {
+                        readers.insert(*reader);
+                    });
+                }
+            }
+        }
+        if !readers.is_empty()
+            && let Some(world) = self.registered_world()
+        {
+            for reader in readers {
+                world.restore_chest_reader(reader);
+            }
         }
     }
 

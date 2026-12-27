@@ -53,7 +53,7 @@ pub(super) fn register(bee: &BeeEntity) {
         0,
         Box::new(MeleeAttackGoal::new(1.4, true).gated_by(super::can_sting)),
     );
-    selector.add_goal(1, Box::new(BeeEnterHiveGoal));
+    selector.add_goal(1, Box::<BeeEnterHiveGoal>::default());
     selector.add_goal(2, BreedGoal::new(1.0));
     selector.add_goal(
         3,
@@ -366,11 +366,30 @@ impl Goal for BeeWanderGoal {
     }
 }
 
-struct BeeEnterHiveGoal;
+#[derive(Default)]
+struct BeeEnterHiveGoal {
+    // Only automatic attempts back off after a plugin veto. Explicit entry
+    // and vanilla's saved CannotEnterHiveTicks are independent.
+    cancelled_at: Option<i32>,
+}
+
+const UNLEASH_RETRY_TICKS: i32 = 20;
 
 impl Goal for BeeEnterHiveGoal {
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         let Some(bee) = bee(mob) else { return false };
+        if let Some(start) = self.cancelled_at {
+            if bee
+                .get_entity()
+                .tick_count
+                .load(Relaxed)
+                .wrapping_sub(start)
+                < UNLEASH_RETRY_TICKS
+            {
+                return false;
+            }
+            self.cancelled_at = None;
+        }
         let Some(pos) = bee.hive_pos.load() else {
             return false;
         };
@@ -402,7 +421,10 @@ impl Goal for BeeEnterHiveGoal {
             && let Some(hive) = bee.hive()
             && let Some(hive) = hive.as_any().downcast_ref::<BeehiveBlockEntity>()
         {
-            hive.add_occupant(&bee.get_entity().world.load(), bee);
+            let entity = bee.get_entity();
+            hive.admit_bee(&entity.world.load(), bee, || {
+                self.cancelled_at = Some(entity.tick_count.load(Relaxed));
+            });
         }
     }
 }
@@ -759,4 +781,94 @@ fn grow_crop(world: &std::sync::Arc<World>, pos: &BlockPos) -> Option<BlockState
             // `TorchflowerCropBlock.getStateForAge(2)` turns the crop into the flower.
             (block == &Block::TORCHFLOWER_CROP).then_some(Block::TORCHFLOWER.default_state.id)
         })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{Entity, ai::goal::goal_selector::GoalSelector};
+    use crate::plugin::{
+        BoxFuture, EventRwHandler,
+        api::events::{EventPriority, entity::entity_unleash::EntityUnleashEvent},
+    };
+    use crate::server::Server;
+    use pumpkin_data::entity::EntityType;
+    use std::sync::{Arc, atomic::AtomicUsize};
+
+    struct VetoTwice(AtomicUsize);
+    impl EventRwHandler<EntityUnleashEvent> for VetoTwice {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut EntityUnleashEvent,
+        ) -> BoxFuture<'a, ()> {
+            event.cancelled = self.0.fetch_add(1, Relaxed) < 2;
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hive_entry_retries_only_after_cooldown() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = BlockPos::new(104, 64, 104);
+        let key = pos.chunk_position();
+        world.level.loaded_chunks.insert(
+            key,
+            pumpkin_world::chunk::ChunkData::empty_sync(key.x, key.y),
+        );
+        world.set_block_state(
+            &pos,
+            Block::BEEHIVE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let owner = world.get_block_entity(&pos).unwrap();
+        let hive = owner.as_any().downcast_ref::<BeehiveBlockEntity>().unwrap();
+        let veto = Arc::new(VetoTwice(AtomicUsize::new(0)));
+        server
+            .plugin_manager
+            .register_blocking(veto.clone(), EventPriority::Normal, None);
+        for explicit in [false, true] {
+            veto.0.store(0, Relaxed);
+            let spawn = || {
+                let bee = BeeEntity::new(Entity::new(
+                    world.clone(),
+                    pos.to_centered_f64(),
+                    &EntityType::BEE,
+                ));
+                assert!(world.spawn_entity(bee.clone()));
+                bee
+            };
+            let bee = spawn();
+            let holder: Arc<dyn EntityBase> = spawn();
+            bee.set_hive_pos(pos);
+            bee.set_has_nectar(true);
+            let entity = bee.get_entity();
+            assert!(entity.attach_leash(&holder));
+            let tick = |age| {
+                entity.tick_count.store(age, Relaxed);
+                GoalSelector::tick(&bee.mob_entity.goals_selector, bee.as_ref());
+            };
+            tick(1);
+            assert_eq!(veto.0.load(Relaxed), 1);
+            tick(2);
+            tick(20);
+            assert_eq!(veto.0.load(Relaxed), 1);
+            tick(21);
+            tick(22);
+            assert_eq!(veto.0.load(Relaxed), 2);
+            assert!(entity.is_leashed());
+            assert_eq!(hive.occupant_count(), usize::from(explicit));
+            if explicit {
+                hive.add_occupant(&world, &bee);
+            } else {
+                tick(41);
+            }
+            assert_eq!(veto.0.load(Relaxed), 3);
+            assert_eq!(hive.occupant_count(), usize::from(explicit) + 1);
+            assert!(entity.is_removed());
+        }
+        server.shutdown().await;
+        Ok(())
+    }
 }

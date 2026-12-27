@@ -8414,3 +8414,310 @@ async fn hive_cleanup_unload_during_admission_counts_bee_once()
     world.level.shutdown().await;
     Ok(())
 }
+mod template_loot {
+    use super::super::block_placer::WorldBlockPlacer;
+    use super::*;
+    use crate::plugin::api::events::{EventPriority, world::loot_generate::LootGenerateEvent};
+    use pumpkin_world::generation::structure::template::BlockPlacer;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    fn reset(world: &super::super::World, pos: BlockPos, tagged: bool) {
+        let mut placer = WorldBlockPlacer::new(world);
+        let state = world.get_block_state(&pos);
+        if tagged {
+            placer.set_block_with_nbt(&pos.0, state, block_record("minecraft:chest", pos));
+        } else {
+            placer.place_without_data(&pos.0, state);
+        }
+        placer.finalize();
+    }
+
+    #[tokio::test]
+    async fn template_keeps_unopened_partner_until_first_roll()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        for (x, tagged) in [
+            (8, true),
+            (24, false),
+            (46, true),
+            (62, true),
+            (88, true),
+            (110, true),
+            (142, true),
+        ] {
+            let pos = BlockPos::new(x, 64, 8);
+            let chunk = load_ticking_test_chunk(&world, pos).await;
+            pair_reloaded_chest(&world, pos)?;
+            let reader = pos.east().east();
+            let saved_reader = reader.chunk_position() != pos.chunk_position();
+            let chunk = if saved_reader {
+                load_ticking_test_chunk(&world, reader).await
+            } else {
+                chunk
+            };
+            add_comparator_reader(&world, reader, HorizontalFacing::West);
+            world
+                .get_block_entity(&pos)
+                .unwrap()
+                .get_inventory()
+                .unwrap()
+                .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+            assert!(tick_comparator(&world, &reader));
+            pack_chest_for_read(&world, pos.east());
+            let pending = world.get_live_block_entity(&pos.east()).unwrap();
+            if saved_reader {
+                world.sync_block_entities_to_chunk(&chunk, true);
+                assert!(world.get_live_block_entity(&reader).is_none());
+                assert_eq!(
+                    pending_record(&chunk, reader)
+                        .unwrap()
+                        .get_int("OutputSignal"),
+                    Some(1)
+                );
+            }
+            for _ in 0..2 {
+                reset(&world, pos, tagged);
+                assert!(pending.has_loot_table());
+                assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+            }
+            // Reload after registration, before the first empty roll.
+            // At x=62 only the reader reloads. At x=88 both halves reload too.
+            if matches!(x, 62 | 88 | 110 | 142) {
+                world.sync_block_entities_to_chunk(&chunk, true);
+                assert!(world.get_live_block_entity(&reader).is_none());
+            }
+            if matches!(x, 110 | 142) {
+                // A signal lookup can promote the saved reader before activation.
+                assert!(world.get_existing_block_entity(&reader).is_some());
+            }
+            if (saved_reader || x == 88) && x != 142 {
+                world.migrate_pending_block_entities(reader.chunk_position());
+                assert!(world.get_live_block_entity(&reader).is_some());
+            }
+            let pending = world.get_live_block_entity(&pos.east()).unwrap();
+            assert!(pending.has_loot_table());
+            assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+            let mut rolls = 0;
+            pending.unpack_loot_table_with(&mut |_, _| {
+                rolls += 1;
+                Vec::new()
+            });
+            assert_eq!(rolls, 1);
+            if x == 142 {
+                // The first open can finish before the reader chunk activates.
+                world.migrate_pending_block_entities(reader.chunk_position());
+            }
+            assert_eq!(comparator_batch(&world, &chunk), [reader]);
+            assert!(!tick_comparator(&world, &reader));
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn template_preserves_perpendicular_loot_until_direct_notification()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        for (x, reverse) in [(8, false), (24, true)] {
+            let pos = BlockPos::new(x, 64, 8);
+            load_ticking_test_chunk(&world, pos).await;
+            pair_reloaded_chest(&world, pos)?;
+            let reader = pos.east().east();
+            let side = reader.north();
+            world.set_block_state(&side, Block::CHEST.default_state.id, BlockFlags::NOTIFY_ALL);
+            add_comparator_reader(&world, reader, HorizontalFacing::North);
+            pack_chest_for_read(&world, side);
+            let pending = world.get_live_block_entity(&side).unwrap();
+            reset(&world, pos, true);
+            assert!(pending.has_loot_table());
+            let mut placer = WorldBlockPlacer::new(&world);
+            let mut cells = [pos, pos.east()];
+            if reverse {
+                cells.reverse();
+            }
+            for cell in cells {
+                placer.set_block_with_nbt(
+                    &cell.0,
+                    world.get_block_state(&cell),
+                    block_record("minecraft:chest", cell),
+                );
+            }
+            placer.finalize();
+            assert!(!pending.has_loot_table());
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn template_waits_for_slots_after_key_extraction()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        load_ticking_test_chunk(&world, pos).await;
+        pair_reloaded_chest(&world, pos)?;
+        let reader = pos.east().east();
+        add_comparator_reader(&world, reader, HorizontalFacing::West);
+        world
+            .get_block_entity(&pos)
+            .unwrap()
+            .get_inventory()
+            .unwrap()
+            .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+        assert!(tick_comparator(&world, &reader));
+        pack_chest_for_read(&world, pos.east());
+        let pending = world.get_live_block_entity(&pos.east()).unwrap();
+        let mut generated = false;
+        pending.unpack_loot_table_with(&mut |_, _| {
+            generated = true;
+            assert!(!pending.has_loot_table());
+            replace_during_loot(true, || reset(&world, pos, true));
+            assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+            vec![ItemStack::new(64, &Item::DIAMOND)]
+        });
+        assert!(generated);
+        assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+        assert!(tick_comparator(&world, &reader));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    struct ResetPartner {
+        pos: BlockPos,
+        concurrent: bool,
+        rolls: AtomicUsize,
+    }
+    impl EventRwHandler<LootGenerateEvent> for ResetPartner {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut LootGenerateEvent,
+        ) -> BoxFuture<'a, ()> {
+            event.cancelled = true;
+            if self.rolls.fetch_add(1, Relaxed) == 0 {
+                let world =
+                    server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+                replace_during_loot(self.concurrent, || reset(&world, self.pos.east(), false));
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn template_nested_reset_keeps_direct_readers() -> Result<(), Box<dyn std::error::Error>>
+    {
+        for concurrent in [false, true] {
+            let folder = tempfile::tempdir()?;
+            let server = crate::entity::ai::test_support::server(&folder).await?;
+            let world =
+                server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+            let pos = BlockPos::new(8, 64, 8);
+            let chunk = load_ticking_test_chunk(&world, pos).await;
+            pair_reloaded_chest(&world, pos)?;
+            let reader = pos.west();
+            add_comparator_reader(&world, reader, HorizontalFacing::East);
+            world
+                .get_block_entity(&pos)
+                .unwrap()
+                .get_inventory()
+                .unwrap()
+                .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+            assert!(tick_comparator(&world, &reader));
+            let handler = Arc::new(ResetPartner {
+                pos,
+                concurrent,
+                rolls: AtomicUsize::new(0),
+            });
+            server
+                .plugin_manager
+                .register_blocking(handler.clone(), EventPriority::Normal, None);
+            let mut placer = WorldBlockPlacer::new(&world);
+            let mut tag = block_record("minecraft:chest", pos);
+            tag.put_string("LootTable", "minecraft:blocks/dirt".into());
+            placer.set_block_with_nbt(&pos.0, world.get_block_state(&pos), tag);
+            placer.finalize();
+            assert_eq!(handler.rolls.load(Relaxed), 1);
+            assert_eq!(comparator_batch(&world, &chunk), [reader]);
+            assert!(!tick_comparator(&world, &reader));
+            server.shutdown().await;
+        }
+        Ok(())
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nested_template_does_not_run_the_next_direct_reader_inside_the_first_event()
+    -> Result<(), Box<dyn std::error::Error>> {
+        struct ResetOnce(BlockPos, AtomicUsize);
+        impl EventRwHandler<LootGenerateEvent> for ResetOnce {
+            fn handle<'a>(
+                &'a self,
+                server: &'a Arc<Server>,
+                event: &'a mut LootGenerateEvent,
+            ) -> BoxFuture<'a, ()> {
+                event.cancelled = true;
+                if self.1.fetch_add(1, Relaxed) == 0 {
+                    let world = server
+                        .get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+                    reset(&world, self.0.east(), false);
+                    assert_eq!(self.1.load(Relaxed), 1);
+                }
+                Box::pin(std::future::ready(()))
+            }
+        }
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        load_ticking_test_chunk(&world, pos).await;
+        pair_reloaded_chest(&world, pos)?;
+        let sides = [
+            (pos.north(), pos.north().north(), HorizontalFacing::North),
+            (pos.south(), pos.south().south(), HorizontalFacing::South),
+        ];
+        for (reader, side, facing) in sides {
+            world.set_block_state(&side, Block::CHEST.default_state.id, BlockFlags::NOTIFY_ALL);
+            add_comparator_reader(&world, reader, facing);
+        }
+        for (_, side, _) in sides {
+            pack_chest_for_read(&world, side);
+        }
+        let handler = Arc::new(ResetOnce(pos, AtomicUsize::new(0)));
+        server
+            .plugin_manager
+            .register_blocking(handler.clone(), EventPriority::Normal, None);
+        reset(&world, pos, true);
+        assert_eq!(handler.1.load(Relaxed), 2);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn template_roll_cannot_refresh_a_replacement_chest()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        load_ticking_test_chunk(&world, pos).await;
+        pair_reloaded_chest(&world, pos)?;
+        let reader = pos.east().east();
+        add_comparator_reader(&world, reader, HorizontalFacing::West);
+        pack_chest_for_read(&world, pos.east());
+        let old = world.get_live_block_entity(&pos.east()).unwrap();
+        reset(&world, pos, true);
+        assert!(old.has_loot_table());
+        pack_chest_for_read(&world, pos.east());
+        let replacement = world.get_live_block_entity(&pos.east()).unwrap();
+        old.unpack_loot_table_with(&mut |_, _| Vec::new());
+        assert!(!old.has_loot_table());
+        assert!(replacement.has_loot_table());
+        assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+        server.shutdown().await;
+        Ok(())
+    }
+}

@@ -32,7 +32,7 @@ impl World {
 
 pub struct WorldBlockPlacer<'a> {
     world: &'a World,
-    comparator_updates: Vec<Weak<dyn BlockEntity>>,
+    comparator_updates: Vec<(Weak<dyn BlockEntity>, bool)>,
     pub structure_entity_nbts: Vec<(NbtCompound, bool)>,
     pub changed_positions: Vec<(BlockPos, BlockStateId)>,
 }
@@ -79,7 +79,8 @@ impl<'a> WorldBlockPlacer<'a> {
                     && change.previous.to_block_id() == state.id.to_block_id()
                     && change.previous.has_analog_output_signal();
                 if tagged || reset_inventory {
-                    self.comparator_updates.push(Arc::downgrade(&entity));
+                    self.comparator_updates
+                        .push((Arc::downgrade(&entity), tagged));
                 }
                 self.world.broadcast_block_entity(&entity);
             }
@@ -94,8 +95,8 @@ impl<'a> WorldBlockPlacer<'a> {
             self.world.refresh_template_comparators(
                 self.comparator_updates
                     .iter()
-                    .filter_map(Weak::upgrade)
-                    .filter(|entity| self.world.is_registered_block_entity(entity)),
+                    .filter_map(|(owner, tagged)| Some((owner.upgrade()?, *tagged)))
+                    .filter(|(entity, _)| self.world.is_registered_block_entity(entity)),
             );
         }
         if let Some(world) = self.world.weak_self().and_then(|weak| weak.upgrade()) {
