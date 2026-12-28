@@ -491,6 +491,116 @@ async fn bedrock_spectator_prediction_is_corrected_before_survival_retry() -> Te
     Ok(())
 }
 
+#[tokio::test]
+async fn bedrock_prediction_only_repairs_reachable_tracked_blocks() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = placement_world(&server);
+    let (client, player, mut packets) = bedrock_builder(&server, &world).await?;
+    let source = ItemStack::new(2, &Item::DIRT);
+    player.inventory().set_selected_slot(4);
+    player.inventory().set_held_item(source.clone());
+    player.gamemode.store(GameMode::Spectator);
+    let edge = BlockPos::new(15, 63, 8);
+    let across = edge.offset(BlockDirection::East.to_offset());
+    let air = BlockState::to_be_network_id(Block::AIR.default_state.id);
+    for (x, clicked, face, expected) in [
+        (1.0, SUPPORT, 5, vec![]),
+        (14.5, edge, 5, vec![(edge, air)]),
+        (14.5, across, 5, vec![]),
+        (14.5, across, 4, vec![(edge, air)]),
+    ] {
+        player.get_entity().set_pos(Vector3::new(x, 64.0, 7.5));
+        let mut click = bedrock_click(&source, HandSlot::Mainhand, WINDOW_ID_INVENTORY, 4, 7);
+        let TransactionData::UseItem(data) = &mut click.transaction_data else {
+            return Err("Expected a block use transaction".into());
+        };
+        data.block_position = clicked;
+        data.block_face = face;
+        while packets.try_recv().is_ok() {}
+        client.handle_inventory_action_with_id(&player, click, Some(source.uid));
+        let blocks = assert_bedrock_correction(
+            &mut packets,
+            WINDOW_ID_INVENTORY as u32,
+            4,
+            &source,
+            None,
+            7,
+        )?;
+        assert_eq!(blocks, expected);
+    }
+    client.clear_player();
+    client.close().await;
+    server.shutdown().await;
+    Ok(())
+}
+
+struct EditOnPass;
+
+impl crate::item::ItemMetadata for EditOnPass {
+    fn ids() -> Box<[u16]> {
+        Box::new([Item::ARROW.id, Item::DIRT.id])
+    }
+}
+
+impl crate::item::ItemBehaviour for EditOnPass {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn use_on_block(
+        &self,
+        stack: &mut ItemStack,
+        _: &Player,
+        _: BlockPos,
+        _: BlockDirection,
+        _: Vector3<f32>,
+        _: &Block,
+        _: &Server,
+    ) -> crate::block::registry::BlockActionResult {
+        stack.set_custom_name("Edited".into());
+        crate::block::registry::BlockActionResult::Pass
+    }
+}
+
+#[tokio::test]
+async fn bedrock_pass_keeps_inventory_edits_without_placing_an_edited_block() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    crate::item::items::CONFIGURE_REGISTRY.set(Some(|registry| registry.register(EditOnPass)));
+    let server = test_support::server(&folder).await?;
+    let world = placement_world(&server);
+    let (client, player, mut packets) = bedrock_builder(&server, &world).await?;
+    player.inventory().set_selected_slot(4);
+    for item in [&Item::DIRT, &Item::ARROW] {
+        let source = ItemStack::new(2, item);
+        player.inventory().set_held_item(source.clone());
+        while packets.try_recv().is_ok() {}
+        client.handle_inventory_action_with_id(
+            &player,
+            bedrock_click(&source, HandSlot::Mainhand, WINDOW_ID_INVENTORY, 4, 0),
+            Some(source.uid),
+        );
+        let mut expected = source;
+        if item == &Item::ARROW {
+            expected.set_custom_name("Edited".into());
+        }
+        assert!(player.inventory().held_item().are_equal(&expected));
+        assert_eq!(world.get_block(&TARGET), &Block::AIR);
+        assert_bedrock_correction(
+            &mut packets,
+            WINDOW_ID_INVENTORY as u32,
+            4,
+            &expected,
+            Some(Block::AIR.default_state.id),
+            0,
+        )?;
+    }
+    client.clear_player();
+    client.close().await;
+    server.shutdown().await;
+    Ok(())
+}
+
 async fn bedrock_builder(
     server: &Arc<Server>,
     world: &Arc<World>,
@@ -516,6 +626,17 @@ async fn bedrock_builder(
         GameMode::Survival,
     ));
     prepare_player(&player);
+    player
+        .watched_section
+        .store(pumpkin_world::cylindrical_chunk_iterator::Cylindrical::new(
+            SUPPORT.chunk_position(),
+            std::num::NonZero::new(2).unwrap(),
+        ));
+    player
+        .chunk_sender
+        .lock()
+        .unwrap()
+        .mark_sent_out_of_band(SUPPORT.chunk_position());
     client.set_player(player.clone());
     world.add_player(&player)?;
 
@@ -1565,7 +1686,7 @@ fn assert_bedrock_correction(
     expected: &ItemStack,
     rejected_target: Option<BlockStateId>,
     legacy_request_id: i32,
-) -> TestResult {
+) -> Result<Vec<(BlockPos, u32)>, Box<dyn std::error::Error>> {
     let mut blocks = Vec::new();
     let mut corrections = Vec::new();
     let mut legacy_response = None;
@@ -1632,7 +1753,7 @@ fn assert_bedrock_correction(
         legacy_response,
         (legacy_request_id != 0).then_some(legacy_request_id)
     );
-    Ok(())
+    Ok(blocks)
 }
 
 async fn assert_java_slot_correction(

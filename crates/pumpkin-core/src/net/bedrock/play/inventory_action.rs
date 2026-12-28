@@ -208,12 +208,31 @@ impl BedrockClient {
                     return;
                 };
 
-                let reject_use = |source: &PlacementSource| {
-                    if data.client_prediction == 1 {
-                        player.sync_block_state(&world, data.block_position);
-                        player
-                            .sync_block_state(&world, data.block_position.offset(face.to_offset()));
+                let repair_prediction = || {
+                    let clicked = data.block_position;
+                    if data.client_prediction != 1 || !crate::world::World::is_valid(clicked) {
+                        return;
                     }
+                    // The two cells can be in chunks at different stages of delivery.
+                    for position in [clicked, clicked.offset(face.to_offset())] {
+                        let chunk = position.chunk_position();
+                        if player.can_interact_with_block_at(&position, 1.0)
+                            && player
+                                .watched_section
+                                .load()
+                                .is_within_distance(chunk.x, chunk.y)
+                            && player
+                                .chunk_sender
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .is_chunk_ready(&chunk)
+                        {
+                            player.sync_block_state(&world, position);
+                        }
+                    }
+                };
+                let reject_use = |source: &PlacementSource| {
+                    repair_prediction();
                     source.sync(player);
                 };
                 if player.gamemode.load() == GameMode::Spectator {
@@ -377,11 +396,17 @@ impl BedrockClient {
                                 hand,
                             );
 
-                            if should_try_block_placement(&item_result)
-                                && can_continue()
-                                && stack.are_equal(&source.stack)
-                                && let Some(placed_block) = Block::from_item_id(stack.item.id)
-                            {
+                            if should_try_block_placement(&item_result) && can_continue() {
+                                let Some(placed_block) = Block::from_item_id(stack.item.id) else {
+                                    // Pass can still edit the hand without placing a block.
+                                    repair_prediction();
+                                    finish_use(&stack);
+                                    break 'use_item;
+                                };
+                                if !stack.are_equal(&source.stack) {
+                                    reject_use(source);
+                                    break 'use_item;
+                                }
                                 let place_context = crate::block::BlockPlaceContext {
                                     clicked_pos: data.block_position,
                                     clicked_face: face,
