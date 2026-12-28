@@ -472,7 +472,9 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
             .flat_map(|e| &e.fields)
             .map(|field| {
                 let core = format_ident!("{}", field.sources[0]);
-                if needs_clone(&field.ty) {
+                if needs_clone(&field.ty)
+                    || resource(&field.conversion, quote!(_), quote!(_)).is_some()
+                {
                     quote!(#core: self.#core.clone())
                 } else {
                     quote!(#core: self.#core)
@@ -520,6 +522,9 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
     let mut extensions = Vec::new();
     for extension in &event.extensions {
         let record = format_ident!("{}", extension.name.to_upper_camel_case());
+        let mut ext_allocations = Vec::new();
+        let mut ext_handles = Vec::new();
+        let mut ext_cleanups = Vec::new();
         let mut encode = Vec::new();
         let mut names = Vec::new();
         let mut values = Vec::new();
@@ -528,21 +533,55 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
             let wire = format_ident!("{}", field.name.to_snake_case());
             let value = quote!(self.#core);
             let input = quote!(data.#wire);
-            let Value::Both(outgoing, incoming) = value_conversion(event, field, &value, &input)?
-            else {
-                return Err(format!(
-                    "{}: extension field {} needs a plain two-way conversion",
-                    extension.name, field.name
-                ));
-            };
-            encode.push(quote!(#wire: #outgoing));
-            if field.writable {
-                names.push(core);
-                values.push(incoming);
+            match value_conversion(event, field, &value, &input)? {
+                Value::Both(outgoing, incoming) => {
+                    encode.push(quote!(#wire: #outgoing));
+                    if field.writable {
+                        names.push(core);
+                        values.push(incoming);
+                    }
+                }
+                Value::Resource if !field.writable => {
+                    let Some((allocate, _)) = resource(&field.conversion, value, input) else {
+                        return Err(format!(
+                            "{}: unsupported extension resource for {}: {:?}",
+                            extension.name, field.name, field.conversion
+                        ));
+                    };
+                    let handle = format_ident!("handle_{}", wire);
+                    let add = if ext_handles.is_empty() {
+                        quote!(#allocate?)
+                    } else {
+                        quote! {
+                            match #allocate {
+                                Ok(handle) => handle,
+                                Err(error) => {
+                                    #(#ext_handles.cleanup_event(state);)*
+                                    return Err(error);
+                                }
+                            }
+                        }
+                    };
+                    ext_allocations.push(quote!(let #handle = #add;));
+                    ext_handles.push(handle.clone());
+                    ext_cleanups.push(quote!(data.#wire.cleanup_event(state);));
+                    encode.push(quote!(#wire: #handle));
+                }
+                _ => {
+                    return Err(format!(
+                        "{}: extension field {} needs a plain two-way conversion",
+                        extension.name, field.name
+                    ));
+                }
             }
         }
         let writable = !names.is_empty();
-        let data = if names.is_empty() {
+        let ext_state = if ext_handles.is_empty() {
+            quote!(_state)
+        } else {
+            quote!(state)
+        };
+        let data = if names.is_empty() && ext_cleanups.is_empty() {
             quote!(_data)
         } else {
             quote!(data)
@@ -550,10 +589,12 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
         extensions.push(quote! {
             impl EventExtension<pumpkin::plugin::event::#record> for #payload {
                 const WRITABLE: bool = #writable;
-                fn to_wasm_extension(&self, _state: &mut PluginHostState) -> wasmtime::Result<pumpkin::plugin::event::#record> {
+                fn to_wasm_extension(&self, #ext_state: &mut PluginHostState) -> wasmtime::Result<pumpkin::plugin::event::#record> {
+                    #(#ext_allocations)*
                     Ok(pumpkin::plugin::event::#record { #(#encode),* })
                 }
-                fn apply_wasm_extension(&mut self, #data: pumpkin::plugin::event::#record, _state: &mut PluginHostState) -> wasmtime::Result<()> {
+                fn apply_wasm_extension(&mut self, #data: pumpkin::plugin::event::#record, #ext_state: &mut PluginHostState) -> wasmtime::Result<()> {
+                    #(#ext_cleanups)*
                     (#(self.#names,)*) = (#(#values,)*);
                     Ok(())
                 }

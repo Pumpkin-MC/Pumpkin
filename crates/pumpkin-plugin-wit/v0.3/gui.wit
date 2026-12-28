@@ -1,17 +1,71 @@
 // Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface gui {
+    use common.{block-pos};
     use common.{click-type};
     use screens.{screen};
+    use uuid.{uuid};
     use inventory.{inventory};
     use item-stack.{item-stack};
     use text.{text-component};
 
+    /// Take and put permissions for an interactive GUI slot.
     @since(version = 0.3.0)
-    record gui-change {
-        slot: u32,
-        /// None clears the slot.
+    record slot-access {
+        take: bool,
+        put: bool,
+    }
+
+    /// Per-slot policy for a plugin-owned GUI slot.
+    @since(version = 0.3.0)
+    variant slot-policy {
+        /// Inherit the GUI's default grab and put flags.
+        inherit,
+        /// Read-only display slot (no take, no put, no button ID).
+        locked,
+        /// Read-only display slot that attaches a plugin-defined button ID to click details.
+        button(u32),
+        /// Interactive slot with explicit take and put permissions.
+        interactive(slot-access),
+        /// Temporary deposit/output slot returned to its viewer on close.
+        /// The slot must start empty and restricts the menu to one viewer at a time.
+        /// Pass true to allow depositing, or false for a take-only output slot.
+        return-slot(bool),
+    }
+
+    /// Per-viewer override for a locked GUI slot.
+    @since(version = 0.3.0)
+    record display-item {
+        /// None renders an empty slot.
         item: option<item-stack>,
+        /// Optional per-viewer button ID override.
+        button: option<u32>,
+    }
+
+    /// Display patch operation for a locked GUI slot.
+    @since(version = 0.3.0)
+    variant display-patch {
+        /// Show a viewer-private icon and optional button ID.
+        show(display-item),
+        /// Restore the shared GUI slot contents and base slot policy.
+        reset,
+    }
+
+    @since(version = 0.3.0)
+    record slot-display-patch {
+        slot: u32,
+        patch: display-patch,
+    }
+
+    /// Error returned by checked `InventoryView` mutations.
+    @since(version = 0.3.0)
+    enum view-error {
+        closed,
+        busy,
+        unsupported,
+        invalid-slot,
+        interactive-slot,
+        duplicate-slot,
     }
 
     @since(version = 0.3.0)
@@ -24,10 +78,16 @@ interface gui {
 
     resource gui {
         constructor(%type: screen, title: text-component);
+        /// Stable ID identifying this shared GUI across all viewers and events.
+        @since(version = 0.3.0)
+        id: func() -> u64;
         /// Returns the underlying inventory handle for this GUI.
         get-inventory: async func() -> inventory;
         set-item: async func(slot: u32, item: item-stack);
         get-item: async func(slot: u32) -> option<item-stack>;
+        /// Clears a single slot in this GUI.
+        @since(version = 0.3.0)
+        clear-slot: async func(slot: u32);
         /// Returns the type of this GUI.
         get-type: async func() -> screen;
         /// Returns the title of this GUI.
@@ -44,28 +104,34 @@ interface gui {
         set-allow-put-items: async func(allow: bool);
         /// Returns whether players can put items into the inventory from their own.
         get-allow-put-items: async func() -> bool;
-        /// Overrides take and put permissions for one GUI slot on future opens.
+        /// Sets the slot policy for one GUI slot on future opens.
+        /// Fails if the slot is out of bounds, a return slot is non-empty, or any viewer has the GUI open.
         @since(version = 0.3.0)
-        set-slot-rule: async func(slot: u32, take: bool, put: bool) -> bool;
-        /// Returns the slot's contents to its viewer on close. Use false for a take-only output.
-        /// The slot must start empty. A menu with return slots allows one viewer at a time.
+        set-slot-policy: async func(slot: u32, policy: slot-policy) -> bool;
+        /// Returns active open views for this GUI.
         @since(version = 0.3.0)
-        set-return-slot: async func(slot: u32, allow-put: bool) -> bool;
-        /// View IDs can be matched against click and close event details.
-        @since(version = 0.3.0)
-        view-ids: async func() -> list<u64>;
-        /// Makes the slot read-only and attaches a button ID to click details.
-        @since(version = 0.3.0)
-        set-button: async func(slot: u32, button: u32) -> bool;
+        views: async func() -> list<inventory-view>;
     }
 
     resource inventory-view {
         /// Identifies this session even if the client reuses a window ID.
         @since(version = 0.3.0)
         id: func() -> u64;
-        /// False when the player left, switched views or the handler is busy.
+        /// Returns the shared plugin GUI ID when this view was opened from a `Gui`.
+        @since(version = 0.3.0)
+        gui-id: func() -> option<u64>;
+        /// False when the player disconnected or switched to another view.
         @since(version = 0.3.0)
         is-current: func() -> bool;
+        /// UUID of the player viewing this screen, if the view is still current.
+        @since(version = 0.3.0)
+        viewer-uuid: func() -> option<uuid>;
+        /// Current display title of the open screen, if available.
+        @since(version = 0.3.0)
+        title: func() -> option<text-component>;
+        /// World block position that backs this open container screen, if any.
+        @since(version = 0.3.0)
+        block-pos: func() -> option<block-pos>;
         /// Client synchronization counter. This wraps and is not a storage version.
         @since(version = 0.3.0)
         revision: func() -> option<u32>;
@@ -76,7 +142,7 @@ interface gui {
         /// Resolves a raw menu slot using its actual backing inventory.
         @since(version = 0.3.0)
         resolve-slot: func(raw-slot: u32) -> option<view-slot>;
-        /// The upper inventory for plugin menus or containers backed by one inventory.
+        /// The upper backing inventory for plugin menus and storage/workstation containers.
         /// Plugin menu handles expire on close. Use the GUI inventory for persistent access.
         @since(version = 0.3.0)
         top: func() -> option<inventory>;
@@ -87,11 +153,22 @@ interface gui {
         item: func(raw-slot: u32) -> option<item-stack>;
         @since(version = 0.3.0)
         cursor: func() -> option<item-stack>;
-        /// Updates locked icons for this viewer only. Rejects duplicate, interactive or invalid slots.
+        /// Sets the cursor stack only if this view is still current, syncing to Java and Bedrock clients.
         @since(version = 0.3.0)
-        patch: async func(changes: list<gui-change>) -> bool;
+        set-cursor: async func(item: option<item-stack>) -> result<_, view-error>;
+        /// Updates or resets locked display slots for this viewer only.
+        /// Rejects duplicate, interactive or out-of-range slots.
+        @since(version = 0.3.0)
+        patch-display: async func(changes: list<slot-display-patch>) -> result<_, view-error>;
         /// Retitles a Java plugin menu without replacing the session or cursor.
         @since(version = 0.3.0)
-        set-title: func(title: text-component) -> bool;
+        set-title: func(title: text-component) -> result<_, view-error>;
+        /// Sends a container property update (e.g. furnace progress, brewing time, lectern page)
+        /// to this viewer when the view is a plugin menu.
+        @since(version = 0.3.0)
+        set-property: func(property: u16, value: s16) -> result<_, view-error>;
+        /// Closes this view only if it is still the player's active view.
+        @since(version = 0.3.0)
+        close: async func() -> result<_, view-error>;
     }
 }

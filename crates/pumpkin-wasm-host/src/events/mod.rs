@@ -187,6 +187,7 @@ macro_rules! impl_event_getter_setter {
             data: pumpkin::plugin::event::$record,
         ) -> wasmtime::Result<Result<(), ()>> {
             if !<$event_type as EventExtension<pumpkin::plugin::event::$record>>::WRITABLE {
+                data.cleanup_event(self);
                 return Ok(Err(()));
             }
             set_event_inner(

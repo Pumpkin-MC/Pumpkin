@@ -18,7 +18,6 @@ pub enum InventoryAction {
     OffhandSwap,
     CloneStack,
     Drop,
-    Drag,
     Collect,
     Nothing,
 }
@@ -31,6 +30,7 @@ pub enum InventoryTarget {
 }
 
 /// Event that is triggered when a player clicks in an inventory.
+/// On Java, a drag over several slots only fires the inventory drag event, so protected menus must cancel both.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct InventoryClickEvent {
@@ -63,6 +63,8 @@ pub struct InventoryClickEvent {
 
     #[event(read_only_extension = "inventory-click-details")]
     pub view_id: u64,
+    #[event(read_only_extension = "inventory-click-details")]
+    pub gui_id: Option<u64>,
     #[event(read_only_extension = "inventory-click-details")]
     pub slot_target: InventoryTarget,
     /// Index in the underlying inventory. The legacy slot field remains a raw index.
@@ -113,6 +115,7 @@ impl InventoryClickEvent {
             cursor,
             hotbar_button,
             view_id: 0,
+            gui_id: None,
             slot_target: InventoryTarget::Outside,
             local_slot: None,
             action: InventoryAction::Nothing,

@@ -18,6 +18,7 @@ use crate::{
     player::player_inventory::PlayerInventory,
     screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenProperty},
     slot::NormalSlot,
+    viewer::ViewerCountTracker,
     window_property::PropertyDelegate,
 };
 
@@ -135,6 +136,7 @@ pub struct GenericContainerScreenHandler {
     /// Whether the opener is in spectator mode.
     pub is_spectator: bool,
     viewer_registered: bool,
+    block_viewers: Option<Arc<ViewerCountTracker>>,
     /// Core screen handler behavior (slots, sync ID, listeners).
     behaviour: ScreenHandlerBehaviour,
 }
@@ -222,6 +224,9 @@ impl ScreenHandler for GenericContainerScreenHandler {
         let items = self.take_cursor_items();
         if std::mem::take(&mut self.viewer_registered) {
             self.inventory.on_close();
+            if let Some(viewers) = &self.block_viewers {
+                viewers.close_container();
+            }
         }
         items
     }

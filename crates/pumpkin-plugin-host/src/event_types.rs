@@ -22,6 +22,12 @@ pub type InventoryTarget =
 pub type InventoryCloseReason =
     pumpkin_core::plugin::api::events::player::inventory_close::InventoryCloseReason;
 #[api(import = "event", generate_from)]
+pub type InventoryDragType =
+    pumpkin_core::plugin::api::events::inventory::inventory_drag::InventoryDragType;
+#[api(import = "event", generate_from)]
+pub type InventoryChangeCause =
+    pumpkin_core::plugin::api::events::inventory::inventory_contents_change::InventoryChangeCause;
+#[api(import = "event", generate_from)]
 pub type TeleportCause = pumpkin_core::plugin::api::events::player::player_teleport::TeleportCause;
 #[api(import = "event")]
 pub type JavaConnectionState = pumpkin_protocol::ConnectionState;

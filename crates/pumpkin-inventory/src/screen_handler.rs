@@ -764,6 +764,8 @@ pub trait ScreenHandler: Send + Sync {
             return;
         }
         let slot = slots[slot_index].clone();
+        let inventories = [slot.get_inventory()];
+        let _gates = crate::transaction::begin_interaction(&inventories);
         let mut stack = slot.get_stack();
         if stack
             .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
@@ -775,7 +777,7 @@ pub trait ScreenHandler: Send + Sync {
             stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
         {
             bundle.toggle_selected_item(selected_item_index);
-            slot.get_inventory().set_stack(slot.get_index(), stack);
+            inventories[0].set_stack(slot.get_index(), stack);
         }
     }
 
@@ -1514,6 +1516,22 @@ impl ScreenHandlerBehaviour {
             allow_put_items: true,
             container_slots: 0,
         }
+    }
+
+    /// The distinct inventories behind this screen's slots.
+    #[must_use]
+    pub fn inventories(&self) -> Vec<Arc<dyn Inventory>> {
+        let mut inventories: Vec<Arc<dyn Inventory>> = Vec::with_capacity(2);
+        for slot in &self.slots {
+            let inventory = slot.get_inventory();
+            if !inventories
+                .iter()
+                .any(|known| std::ptr::addr_eq(Arc::as_ptr(known), Arc::as_ptr(&inventory)))
+            {
+                inventories.push(inventory);
+            }
+        }
+        inventories
     }
 
     #[must_use]

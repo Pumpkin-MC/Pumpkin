@@ -5,20 +5,6 @@
 //!
 //! # Examples
 //!
-//! ## Inspecting and Modifying a Player's Inventory
-//! ```rust,ignore
-//! use pumpkin_plugin_api::{Player, ItemStack};
-//!
-//! async fn equip_player(player: &Player) {
-//!     let inv = player.get_inventory();
-//!     inv.set_helmet(Some(ItemStack::new("minecraft:diamond_helmet", 1))).await;
-//!     inv.set_boots(Some(ItemStack::new("minecraft:diamond_boots", 1))).await;
-//!
-//!     let storage = inv.as_inventory();
-//!     storage.set_item(0, Some(ItemStack::new("minecraft:diamond_sword", 1))).await;
-//! }
-//! ```
-//!
 //! ## Showing a shop
 //! ```rust,no_run
 //! use pumpkin_plugin_api::{Gui, ItemStack, Player, Screen, TextComponent};
@@ -28,53 +14,169 @@
 //!     menu.lock().await;
 //!     menu.button(13, 1, icon).await;
 //!     if let Some(view) = player.try_open_gui(&menu).await {
-//!         // Match view.id() and button_id in inventory_click_details().
-//!         let _ = view.id();
+//!         // Match menu.id() against gui_id and button_id in inventory_click_details().
+//!         let _ = (menu.id(), view.id());
 //!     }
 //! }
 //! ```
 
 use crate::ItemStack;
 pub use crate::wit::pumpkin::plugin::{
-    event::{InventoryAction, InventoryCloseReason, InventoryTarget},
-    gui::{Gui, GuiChange, InventoryView, ViewSlot},
+    event::{
+        InventoryAction, InventoryChangeCause, InventoryCloseReason, InventoryDragType,
+        InventoryTarget,
+    },
+    gui::{
+        DisplayItem, DisplayPatch, Gui, InventoryView, SlotAccess, SlotDisplayPatch, SlotPolicy,
+        ViewError, ViewSlot,
+    },
     inventory::{Inventory, InventoryTransfer, PlayerInventory, SlotChange, TransactionError},
 };
 
 impl Gui {
-    /// Locks all slots without individual permission overrides for future viewers.
+    /// Locks all slots without individual policy overrides for future viewers.
     pub async fn lock(&self) {
         self.set_allow_grab_items(false).await;
         self.set_allow_put_items(false).await;
     }
 
-    /// Places a read-only icon and routes clicks by ID. Fails for invalid slots and menus with active viewers.
+    /// Places a read-only icon and routes clicks by ID.
+    /// Fails for invalid slots and menus with active viewers.
     pub async fn button(&self, slot: u32, id: u32, icon: ItemStack) -> bool {
-        if !self.set_button(slot, id).await {
+        if !self.set_slot_policy(slot, SlotPolicy::Button(id)).await {
             return false;
         }
         self.set_item(slot, icon).await;
         true
     }
+
+    /// Places a read-only decorative icon with no button ID.
+    /// Fails for invalid slots and menus with active viewers.
+    pub async fn locked_icon(&self, slot: u32, icon: ItemStack) -> bool {
+        if !self.set_slot_policy(slot, SlotPolicy::Locked).await {
+            return false;
+        }
+        self.set_item(slot, icon).await;
+        true
+    }
+
+    /// Marks an empty slot as a temporary player deposit/output slot returned on close.
+    pub async fn return_slot(&self, slot: u32, allow_put: bool) -> bool {
+        self.set_slot_policy(slot, SlotPolicy::ReturnSlot(allow_put))
+            .await
+    }
+
+    /// Configures explicit take and put permissions for one slot on future opens.
+    pub async fn interactive_slot(&self, slot: u32, take: bool, put: bool) -> bool {
+        self.set_slot_policy(slot, SlotPolicy::Interactive(SlotAccess { take, put }))
+            .await
+    }
 }
 
 impl InventoryView {
-    /// Replaces a page in a single update, clearing unused slots on the last page.
+    /// Replaces a page of locked slots in a single update, clearing unused slots on the last page.
+    /// Each entry supplies the displayed item and an optional per-viewer button ID.
+    ///
+    /// # Errors
+    /// Returns [`ViewError`] if the view is closed, busy, unsupported, or any slot is interactive or out of range.
     pub async fn set_page(
         &self,
         slots: std::ops::Range<u32>,
-        items: impl IntoIterator<Item = ItemStack>,
-    ) -> bool {
-        if slots.is_empty() || self.slot_count().is_none_or(|count| slots.end > count) {
-            return false;
+        items: impl IntoIterator<Item = (ItemStack, Option<u32>)>,
+    ) -> Result<(), ViewError> {
+        if !self.is_current() {
+            return Err(ViewError::Closed);
+        }
+        if slots.is_empty() {
+            return Err(ViewError::InvalidSlot);
+        }
+        let top = if let Some(top) = self.top() {
+            top
+        } else {
+            // Probe the host to distinguish Closed, Busy, and Unsupported without allocating.
+            self.patch_display(Vec::new()).await?;
+            self.top().ok_or(ViewError::Busy)?
+        };
+        if slots.end > top.get_size() {
+            return Err(if self.is_current() {
+                ViewError::InvalidSlot
+            } else {
+                ViewError::Closed
+            });
         }
         let mut items = items.into_iter();
         let changes = slots
-            .map(|slot| GuiChange {
-                slot,
-                item: items.next(),
+            .map(|slot| {
+                let (item, button) = match items.next() {
+                    Some((item, button)) => (Some(item), button),
+                    None => (None, None),
+                };
+                SlotDisplayPatch {
+                    slot,
+                    patch: DisplayPatch::Show(DisplayItem { item, button }),
+                }
             })
             .collect();
-        self.patch(changes).await
+        self.patch_display(changes).await
+    }
+
+    /// Resets patched locked slots back to the shared GUI storage and base policy.
+    ///
+    /// # Errors
+    /// Returns [`ViewError`] if the view is closed, busy, unsupported, or any slot is invalid.
+    pub async fn reset_slots(&self, slots: impl IntoIterator<Item = u32>) -> Result<(), ViewError> {
+        let changes = slots
+            .into_iter()
+            .map(|slot| SlotDisplayPatch {
+                slot,
+                patch: DisplayPatch::Reset,
+            })
+            .collect();
+        self.patch_display(changes).await
+    }
+}
+
+/// Builder for checked single-inventory or two-inventory atomic slot edits.
+#[derive(Default)]
+pub struct SlotEditBatch {
+    changes: Vec<SlotChange>,
+}
+
+impl SlotEditBatch {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            changes: Vec::new(),
+        }
+    }
+
+    /// Expects `expected` in `slot` and replaces it with `replacement`.
+    #[must_use]
+    pub fn replace(
+        mut self,
+        slot: u32,
+        expected: Option<ItemStack>,
+        replacement: Option<ItemStack>,
+    ) -> Self {
+        self.changes.push(SlotChange {
+            slot,
+            expected,
+            replacement,
+        });
+        self
+    }
+
+    /// Consumes the builder into raw [`SlotChange`] entries.
+    #[must_use]
+    pub fn build(self) -> Vec<SlotChange> {
+        self.changes
+    }
+
+    /// Atomically applies all changes to `inventory`.
+    ///
+    /// # Errors
+    /// Returns [`TransactionError`] without mutating any slot if validation fails.
+    pub async fn commit(self, inventory: &Inventory) -> Result<(), TransactionError> {
+        inventory.apply_checked(self.changes).await
     }
 }

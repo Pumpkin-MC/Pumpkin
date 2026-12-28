@@ -11,6 +11,7 @@ use crate::entity_equipment::EntityEquipment;
 use crate::screen_handler::InventoryPlayer;
 
 use crate::inventory::{Clearable, Inventory};
+use crate::transaction::TransactionGate;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -42,6 +43,7 @@ pub struct PlayerInventory {
     ///
     /// This is separate from the main inventory and is rendered on the player model.
     pub entity_equipment: Arc<Mutex<EntityEquipment>>,
+    pub gate: TransactionGate,
 }
 
 impl PlayerInventory {
@@ -51,6 +53,8 @@ impl PlayerInventory {
     const HOTBAR_SIZE: usize = 9;
     /// Slot index for the off-hand (40).
     pub const OFF_HAND_SLOT: usize = 40;
+    /// Main storage, armor and off-hand.
+    pub const TOTAL_SIZE: usize = Self::OFF_HAND_SLOT + 1;
 
     /// Creates a new player inventory.
     ///
@@ -67,6 +71,7 @@ impl PlayerInventory {
             equipment_slots,
             selected_slot: AtomicU8::new(0),
             entity_equipment,
+            gate: TransactionGate::default(),
         }
     }
 
@@ -446,6 +451,43 @@ impl PlayerInventory {
         }
     }
 
+    /// Brings `previous` up to date and returns the slot, old and new stack of every change.
+    pub fn update_snapshot(
+        &self,
+        previous: &mut [ItemStack; Self::TOTAL_SIZE],
+    ) -> Vec<(usize, ItemStack, ItemStack)> {
+        let mut changes = Vec::new();
+        let mut compare = |slot: usize, old: &mut ItemStack, new: &ItemStack| {
+            if !old.is_same_stack(new) {
+                changes.push((slot, std::mem::replace(old, new.clone()), new.clone()));
+            }
+        };
+        let (main, equipment) = previous.split_at_mut(Self::MAIN_SIZE);
+        {
+            let current = self
+                .main_inventory
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (slot, (old, new)) in main.iter_mut().zip(current.iter()).enumerate() {
+                compare(slot, old, new);
+            }
+        }
+        let current = self
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (slot, old) in (Self::MAIN_SIZE..).zip(equipment) {
+            let new = self
+                .equipment_slots
+                .get(&slot)
+                .and_then(|slot_type| current.equipment.get(slot_type))
+                .unwrap_or(ItemStack::EMPTY);
+            compare(slot, old, new);
+        }
+        drop(current);
+        changes
+    }
+
     /// Sets the item in the specified slot (synchronously).
     pub fn set_slot(&self, slot: usize, stack: ItemStack) {
         if slot < Self::MAIN_SIZE {
@@ -654,6 +696,10 @@ impl Inventory for PlayerInventory {
     }
 
     fn mark_dirty(&self) {}
+
+    fn transaction_gates<'a>(&'a self, gates: &mut Vec<&'a TransactionGate>) {
+        gates.push(&self.gate);
+    }
 
     fn as_any(&self) -> &dyn Any {
         self

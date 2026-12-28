@@ -901,6 +901,12 @@ impl ItemStack {
         self.item_count == other.item_count && self.are_items_and_components_equal(other)
     }
 
+    /// Like [`Self::are_equal`], but all empty stacks count as the same.
+    #[must_use]
+    pub fn is_same_stack(&self, other: &Self) -> bool {
+        (self.is_empty() && other.is_empty()) || self.are_equal(other)
+    }
+
     /// Determines the mining speed for a block based on tool rules.
     /// Direct matches return immediately, tagged blocks are checked separately.
     /// If no match is found, returns the tool's default mining speed or `1.0`.

@@ -489,6 +489,17 @@ pub(crate) enum BlockEntityLookup {
     Loaded(Option<Arc<dyn BlockEntity>>),
 }
 
+/// Plugins can keep a container handle after its block is gone. Runs before the contents drop.
+fn close_transactions(entity: &Arc<dyn BlockEntity>) {
+    if let Some(inventory) = entity.clone().get_inventory() {
+        let mut gates = Vec::new();
+        inventory.transaction_gates(&mut gates);
+        for gate in gates {
+            gate.mark_removed();
+        }
+    }
+}
+
 impl World {
     const TAB_LIST_ADD_FLAGS: u8 = PlayerInfoFlags::ADD_PLAYER.bits()
         | PlayerInfoFlags::UPDATE_LISTED.bits()
@@ -1452,6 +1463,10 @@ impl World {
         };
         if block_entities.is_empty() {
             return;
+        }
+        if remove_from_world {
+            // A transaction after the save would be lost with the live entity.
+            block_entities.iter().for_each(close_transactions);
         }
 
         let needs_sync = chunk.is_dirty() || {
@@ -5189,6 +5204,7 @@ impl World {
         let block_moved = flags.contains(BlockFlags::MOVED);
 
         if let Some(entity) = change.outgoing_entity {
+            close_transactions(&entity);
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
                 entity.pre_remove_side_effects(self, replaced_block_state_id);
                 entity.clone().on_block_replaced(self, position);
@@ -5219,6 +5235,7 @@ impl World {
             && !detach_before_callbacks(old_block, new_block)
             && let Some(entity) = self.get_block_entity(position)
         {
+            close_transactions(&entity);
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
                 entity.pre_remove_side_effects(self, replaced_block_state_id);
                 entity.on_block_replaced(self, position);
@@ -6666,8 +6683,14 @@ impl World {
         if !heart {
             self.track_ticking_block_entity(chunk_pos, block_pos, &block_entity);
         }
+        let replaced = live
+            .remove(&block_pos)
+            .filter(|old| !Arc::ptr_eq(old, &block_entity));
         live.insert(block_pos, block_entity);
         drop(live);
+        if let Some(replaced) = replaced {
+            close_transactions(&replaced);
+        }
         if heart {
             self.level.read_chunk_sync(&chunk_pos, |chunk| {
                 self.refresh_heart_ticker(chunk, block_pos);
@@ -6762,6 +6785,7 @@ impl World {
                 removed
             });
         if let Some(entity) = detached {
+            close_transactions(&entity);
             entity.set_removed(self);
         }
         self.moving_blocks.untrack(block_pos);

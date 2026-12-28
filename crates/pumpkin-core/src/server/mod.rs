@@ -1547,6 +1547,14 @@ impl Server {
 
     /// Adds the player to `world` unless shutdown already closed admission.
     pub(crate) fn admit_player(&self, world: &World, player: &Arc<Player>) -> bool {
+        use crate::plugin::api::events::player::PlayerInventorySlotChangeEvent;
+
+        if self
+            .plugin_manager
+            .has_handlers::<PlayerInventorySlotChangeEvent>()
+        {
+            player.snapshot_inventory_slots();
+        }
         let closed = self
             .admission_closed
             .read()

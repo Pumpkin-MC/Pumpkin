@@ -17,10 +17,54 @@ impl JavaClient {
             CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING,
         };
         use pumpkin_data::screen::WindowType;
-        use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
+        use pumpkin_inventory::{
+            Inventory, crafting::recipe_provider::RecipeProvider, transaction::begin_interaction,
+        };
 
         let target_id = packet.recipe_display_id.0 as usize;
         let use_max = packet.use_max_items;
+
+        let screen_handler_arc = player
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let view_id = player.active_view_id();
+        let (window_type, grid_width, crafting_inv) = {
+            let handler = screen_handler_arc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if view_id == 0
+                || handler.get_behaviour().view_id != view_id
+                || i32::from(handler.sync_id()) != i32::from(packet.container_id)
+                || player.is_spectator()
+                || !handler.can_use(player.as_ref())
+                || handler
+                    .as_any()
+                    .is::<crate::plugin::api::gui::PluginScreenHandler>()
+            {
+                return;
+            }
+            let win_type = handler.window_type();
+            match win_type {
+                Some(WindowType::Crafting) => (
+                    win_type,
+                    3usize,
+                    handler.get_behaviour().slots[1].get_inventory(),
+                ),
+                None => (
+                    win_type,
+                    2usize,
+                    handler.get_behaviour().slots[1].get_inventory(),
+                ),
+                Some(WindowType::Furnace | WindowType::BlastFurnace | WindowType::Smoker) => (
+                    win_type,
+                    1usize,
+                    handler.get_behaviour().slots[0].get_inventory(),
+                ),
+                _ => return,
+            }
+        };
 
         let mut click_event = crate::plugin::api::events::player::player_recipe_book_click::PlayerRecipeBookClickEvent::new(
             player.clone(),
@@ -45,36 +89,6 @@ impl JavaClient {
             .count();
         let cooking_display_count = RECIPES_COOKING.len();
         let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
-
-        let (window_type, grid_width, crafting_inv) = {
-            let screen_handler_arc = player
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let handler = screen_handler_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let win_type = handler.window_type();
-            match win_type {
-                Some(WindowType::Crafting) => (
-                    win_type,
-                    3usize,
-                    handler.get_behaviour().slots[1].get_inventory(),
-                ),
-                None => (
-                    win_type,
-                    2usize,
-                    handler.get_behaviour().slots[1].get_inventory(),
-                ),
-                Some(WindowType::Furnace | WindowType::BlastFurnace | WindowType::Smoker) => (
-                    win_type,
-                    1usize,
-                    handler.get_behaviour().slots[0].get_inventory(),
-                ),
-                _ => return,
-            }
-        };
 
         let is_cooking_window = matches!(
             window_type,
@@ -195,6 +209,23 @@ impl JavaClient {
             }
         }
 
+        // A recipe listener may have replaced the menu, even with the same container ID.
+        let Some(_transition) = player.begin_screen_transition() else {
+            return;
+        };
+        if player.active_view_id() != view_id
+            || player.is_spectator()
+            || !screen_handler_arc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .can_use(player.as_ref())
+        {
+            return;
+        }
+        let slot_inventories: [Arc<dyn Inventory>; 2] =
+            [player.inventory.clone(), crafting_inv.clone()];
+        let _gates = begin_interaction(&slot_inventories);
+
         // Check if this exact recipe is already placed (determines stacking vs fresh fill).
         let recipe_matches = {
             let mut ok = true;
@@ -253,36 +284,89 @@ impl JavaClient {
             1
         };
 
-        if amount_to_craft == 0 {
-            let screen_handler_arc = player
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            screen_handler_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .send_content_updates();
-            return;
-        }
-
-        // Fill each grid slot with exactly `amount_to_craft` matching items.
-        for (idx, ing) in ingredient_slots.iter().enumerate() {
-            let Some(ingredient) = ing else { continue };
-            let taken = take_n_ingredient(&player.inventory, ingredient, amount_to_craft);
-            if !taken.is_empty() {
-                crafting_inv.set_stack(idx, taken);
+        if amount_to_craft > 0 {
+            // Fill each grid slot with exactly `amount_to_craft` matching items.
+            for (idx, ing) in ingredient_slots.iter().enumerate() {
+                let Some(ingredient) = ing else { continue };
+                let taken = take_n_ingredient(&player.inventory, ingredient, amount_to_craft);
+                if !taken.is_empty() {
+                    crafting_inv.set_stack(idx, taken);
+                }
             }
         }
-
-        let screen_handler_arc = player
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
         screen_handler_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .send_content_updates();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, SPlaceRecipe, Server};
+    use crate::{
+        entity::ai::test_support,
+        plugin::{
+            BoxFuture, EventPriority, EventRwHandler,
+            player::player_recipe_book_click::PlayerRecipeBookClickEvent,
+        },
+    };
+    use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn recipe_click_rejects_reopened_grid() -> Result<(), Box<dyn std::error::Error>> {
+        struct ReopenOnce(AtomicBool);
+        impl EventRwHandler<PlayerRecipeBookClickEvent> for ReopenOnce {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerRecipeBookClickEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if !self.0.swap(true, Ordering::Relaxed) {
+                        assert!(event.player.open_ender_chest().is_some());
+                        event.player.close_handled_screen();
+                        event
+                            .player
+                            .player_screen_handler
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .get_slot(1)
+                            .set_stack(ItemStack::new(1, &Item::BEDROCK));
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Viewer")?;
+        let listener = Arc::new(ReopenOnce(AtomicBool::new(false)));
+        server
+            .plugin_manager
+            .register_blocking(listener.clone(), EventPriority::Normal, None);
+        let client = player.client.java().ok_or("missing Java client")?;
+        let mut packet = SPlaceRecipe {
+            container_id: 1,
+            recipe_display_id: 0.into(),
+            use_max_items: false,
+        };
+        let slot = player
+            .player_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_slot(1);
+        client.handle_place_recipe(&server, &player, &packet);
+        assert!(!listener.0.load(Ordering::Relaxed));
+
+        packet.container_id = 0;
+        client.handle_place_recipe(&server, &player, &packet);
+        assert_eq!(slot.get_stack().item.id, Item::BEDROCK.id);
+        client.handle_place_recipe(&server, &player, &packet);
+        assert!(slot.get_stack().is_empty());
+        server.shutdown().await;
+        Ok(())
     }
 }

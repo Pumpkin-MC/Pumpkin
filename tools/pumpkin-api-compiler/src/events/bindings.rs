@@ -97,9 +97,9 @@ pub(crate) fn generate(
                 .get(&extension.name)
                 .ok_or_else(|| format!("missing extension record {}", extension.name))?;
             let info = types.get(*id);
-            if info.has_borrow_handle || info.has_own_handle {
+            if info.has_borrow_handle {
                 return Err(format!(
-                    "{}: extension records cannot contain resource handles",
+                    "{}: extension records cannot contain borrowed resource handles",
                     extension.name
                 ));
             }
@@ -108,7 +108,11 @@ pub(crate) fn generate(
                 extensions,
                 "        {record} => {name}, set_{name}, {}{};",
                 extension.name.to_upper_camel_case(),
-                if info.has_list { ", &" } else { "" }
+                if info.has_list && !info.has_own_handle {
+                    ", &"
+                } else {
+                    ""
+                }
             )
             .unwrap();
         }

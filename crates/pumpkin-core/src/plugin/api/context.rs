@@ -522,6 +522,19 @@ impl Context {
     /// # Constraints
     /// The handler must implement the `DynEventHandler` trait.
     pub fn register_event_dyn(&self, event_type: &'static str, handler: &Arc<dyn DynEventHandler>) {
+        use super::events::player::PlayerInventorySlotChangeEvent;
+
+        // A late subscriber needs the state before the first interaction.
+        if event_type == PlayerInventorySlotChangeEvent::get_name_static()
+            && !self
+                .plugin_manager
+                .has_handlers::<PlayerInventorySlotChangeEvent>()
+            && !self.is_closed()
+        {
+            for player in self.server.get_all_players() {
+                player.snapshot_inventory_slots();
+            }
+        }
         self.plugin_manager
             .register_dyn_if(event_type, handler, || !self.is_closed());
     }

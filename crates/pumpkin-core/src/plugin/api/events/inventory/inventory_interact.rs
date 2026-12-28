@@ -2,7 +2,7 @@ use crate::entity::player::Player;
 use pumpkin_macros::{Event, cancellable};
 use std::sync::Arc;
 
-/// Base event triggered during inventory interaction.
+/// An event that occurs when a player interacts with an inventory.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct InventoryInteractEvent {
@@ -10,18 +10,17 @@ pub struct InventoryInteractEvent {
     pub player: Arc<Player>,
     #[event(read_only_extension = "inventory-interact-details")]
     pub view_id: u64,
-    /// Native menu button ID. None for slot clicks.
     #[event(read_only_extension = "inventory-interact-details")]
-    pub menu_button: Option<u32>,
+    pub gui_id: Option<u64>,
 }
 
 impl InventoryInteractEvent {
     #[must_use]
-    pub const fn new(player: Arc<Player>, view_id: u64, menu_button: Option<u32>) -> Self {
+    pub const fn new(player: Arc<Player>, view_id: u64, gui_id: Option<u64>) -> Self {
         Self {
             player,
             view_id,
-            menu_button,
+            gui_id,
             cancelled: false,
         }
     }

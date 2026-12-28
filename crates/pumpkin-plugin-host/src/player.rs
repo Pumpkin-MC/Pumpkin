@@ -22,12 +22,9 @@ use pumpkin_core::{
     },
     net::ClientPlatform,
     plugin::{
-        api::{
-            events::{
-                dialog::{dialog_clear::DialogClearEvent, dialog_show::DialogShowEvent},
-                player::player_kick::PlayerKickEvent,
-            },
-            gui::PluginGui,
+        api::events::{
+            dialog::{dialog_clear::DialogClearEvent, dialog_show::DialogShowEvent},
+            player::player_kick::PlayerKickEvent,
         },
         player::player_teleport::TeleportCause,
     },
@@ -105,7 +102,7 @@ pub type Entity = Arc<dyn EntityBase>;
 #[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
 #[api(import = "gui")]
-pub type Gui = Arc<tokio::sync::Mutex<PluginGui>>;
+pub type Gui = Arc<crate::gui::PluginGuiHandle>;
 #[api(import = "gui")]
 pub type InventoryView = crate::gui::InventoryViewState;
 #[api(import = "scoreboard")]
@@ -2016,9 +2013,9 @@ impl Player {
         self.0.increment_screen_handler_sync_id();
         let sync_id = self.0.screen_handler_sync_id.load(Ordering::Relaxed);
         let (handler, title) = {
-            let mut gui = gui_ref.blocking_lock();
+            let mut gui = gui_ref.inner.blocking_lock();
             (
-                gui.create_view(sync_id, self.0.inventory())?,
+                gui.create_view(sync_id, Arc::downgrade(&self.0), self.0.inventory())?,
                 gui.title.clone(),
             )
         };

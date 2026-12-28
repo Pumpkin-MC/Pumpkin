@@ -105,7 +105,6 @@ interface event {
         offhand-swap,
         clone-stack,
         drop,
-        drag,
         collect,
         nothing,
     }
@@ -121,6 +120,23 @@ interface event {
         server,
         replacement,
         disconnect,
+    }
+
+    /// How items are distributed across slots in a completed drag.
+    enum inventory-drag-type {
+        even,
+        single,
+        creative-clone,
+    }
+
+    /// What triggered a committed change in a plugin menu.
+    enum inventory-change-cause {
+        player-click,
+        player-drag,
+        quick-move,
+        swap,
+        drop,
+        bedrock-request,
     }
 
     /// Why a player is teleported.
@@ -528,6 +544,7 @@ interface event {
     }
 
     /// Event that is triggered when a player clicks in an inventory.
+    /// On Java, a drag over several slots only fires the inventory drag event, so protected menus must cancel both.
     record inventory-click-event {
         /// The player who performed the interaction.
         player: player,
@@ -551,6 +568,7 @@ interface event {
 
     record inventory-click-details {
         view-id: u64,
+        gui-id: option<u64>,
         slot-target: inventory-target,
         /// Index in the underlying inventory. The legacy slot field remains a raw index.
         local-slot: option<u32>,
@@ -569,6 +587,7 @@ interface event {
 
     record inventory-close-details {
         view-id: u64,
+        gui-id: option<u64>,
         reason: inventory-close-reason
     }
 
@@ -1501,10 +1520,11 @@ interface event {
     }
 
     record inventory-open-details {
-        view-id: u64
+        view-id: u64,
+        gui-id: option<u64>
     }
 
-    /// An event that occurs when a player drags items across inventory slots.
+    /// An event that occurs when a player drags items across multiple inventory slots.
     record inventory-drag-event {
         /// The player dragging items.
         player: player,
@@ -1513,8 +1533,16 @@ interface event {
 
     record inventory-drag-details {
         view-id: u64,
+        gui-id: option<u64>,
+        drag-type: inventory-drag-type,
         /// Selected raw slots at the end of a drag.
-        raw-slots: list<u32>
+        raw-slots: list<u32>,
+        /// Cursor stack before the drag is applied.
+        old-cursor: option<item-stack>,
+        /// Proposed cursor stack after the drag is applied.
+        new-cursor: option<item-stack>,
+        /// Proposed resulting stacks parallel to `raw_slots`.
+        new-items: list<item-stack>
     }
 
     /// An event that occurs when a player crafts an item.
@@ -1613,7 +1641,7 @@ interface event {
         cancelled: bool
     }
 
-    /// Base event triggered during inventory interaction.
+    /// An event that occurs when a player interacts with an inventory.
     record inventory-interact-event {
         /// The player interacting with the inventory.
         player: player,
@@ -1622,8 +1650,7 @@ interface event {
 
     record inventory-interact-details {
         view-id: u64,
-        /// Native menu button ID. None for slot clicks.
-        menu-button: option<u32>
+        gui-id: option<u64>
     }
 
     /// An event that occurs when an item is moved between inventories.
@@ -1638,6 +1665,11 @@ interface event {
         /// The quantity of item moved.
         item-amount: u32,
         cancelled: bool
+    }
+
+    record inventory-move-item-details {
+        /// Full item stack (preserving data components) being moved.
+        item: option<item-stack>
     }
 
     /// An event that occurs when a container (like a hopper) picks up an item entity.
@@ -3220,13 +3252,37 @@ interface event {
         kick-message: text-component
     }
 
-    /// Slots observed to change during a player interaction with a plugin menu.
-    /// Direct plugin writes do not trigger this event but can overlap the interaction.
+    /// Slots observed to change during an interaction with a plugin menu.
     record inventory-contents-change-event {
         player: player,
         view-id: u64,
+        gui-id: option<u64>,
+        cause: inventory-change-cause,
         /// Changed slots in the plugin inventory, in ascending order.
-        slots: list<u32>
+        slots: list<u32>,
+        /// Previous stacks parallel to `slots`.
+        old-items: list<option<item-stack>>,
+        /// New stacks parallel to `slots`.
+        new-items: list<option<item-stack>>
+    }
+
+    /// Fired when a Java player clicks a container button (e.g. plugin GUI button packet,
+    /// enchantment option, lectern page/take, loom pattern, or stonecutter recipe).
+    record inventory-button-click-event {
+        player: player,
+        view-id: u64,
+        gui-id: option<u64>,
+        button-id: u32,
+        cancelled: bool
+    }
+
+    /// Fired after a slot in a player's inventory (0..36 main storage, 36..40 armor
+    /// `[boots, leggings, chestplate, helmet]`, 40 offhand) changes.
+    record player-inventory-slot-change-event {
+        player: player,
+        slot: u32,
+        old-item: option<item-stack>,
+        new-item: option<item-stack>
     }
 
     enum event-type {
@@ -3519,6 +3575,8 @@ interface event {
         player-chat-viewer,
         player-authentication-failed,
         inventory-contents-change,
+        inventory-button-click,
+        player-inventory-slot-change,
     }
 
     resource event {
@@ -3932,6 +3990,9 @@ interface event {
 
         get-inventory-move-item: func() -> result<inventory-move-item-event>;
         set-inventory-move-item: func(data: inventory-move-item-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        inventory-move-item-details: func() -> result<inventory-move-item-details>;
+        set-inventory-move-item-details: func(data: inventory-move-item-details) -> result;
 
         get-inventory-pickup-item: func() -> result<inventory-pickup-item-event>;
         set-inventory-pickup-item: func(data: inventory-pickup-item-event) -> result;
@@ -4406,5 +4467,11 @@ interface event {
 
         get-inventory-contents-change: func() -> result<inventory-contents-change-event>;
         set-inventory-contents-change: func(data: inventory-contents-change-event) -> result;
+
+        get-inventory-button-click: func() -> result<inventory-button-click-event>;
+        set-inventory-button-click: func(data: inventory-button-click-event) -> result;
+
+        get-player-inventory-slot-change: func() -> result<player-inventory-slot-change-event>;
+        set-player-inventory-slot-change: func(data: player-inventory-slot-change-event) -> result;
     }
 }

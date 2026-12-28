@@ -199,7 +199,8 @@ macro_rules! sdk_exports {
         sdk_exports!(types screens);
     };
     (types gui) => {
-        pub use $crate::host::gui:: { GuiChange, ViewSlot, Gui, InventoryView };
+        pub use $crate::host::gui:: { SlotAccess, SlotPolicy, DisplayItem, DisplayPatch,
+        SlotDisplayPatch, ViewError, ViewSlot, Gui, InventoryView };
     };
     (gui) => {
         sdk_exports!(types gui);
@@ -383,24 +384,24 @@ macro_rules! sdk_exports {
         EventPriority, PlayerFishState, EntityInteractionAction, InteractAction,
         ServerListPingAddress, ServerLoadType, RawPacket, JavaConnectionState,
         TargetReason, InventoryAction, InventoryTarget, InventoryCloseReason,
-        TeleportCause, EnchantmentOffer, EnchantmentValue, LoginQuery, LoginQueryAnswer,
-        LoginIdentity, LoginDecision, PlayerJoinEvent, PlayerLeaveEvent,
-        PlayerTransferEvent, PlayerLoginEvent, PlayerChatEvent, PlayerCommandSendEvent,
-        PlayerPermissionCheckEvent, PlayerMoveEvent, PlayerTeleportEvent,
-        TeleportDetails, PlayerChangeWorldEvent, PlayerRespawnEvent,
-        PlayerExpChangeEvent, PlayerItemHeldEvent, PlayerChangedMainHandEvent,
-        PlayerGamemodeChangeEvent, PlayerCustomPayloadEvent, PlayerFishEvent,
-        PlayerEggThrowEvent, PlayerInteractUnknownEntityEvent, PlayerInteractEntityEvent,
-        PlayerInteractEvent, PlayerToggleSneakEvent, PlayerToggleFlightEvent,
-        PlayerToggleSprintEvent, InventoryClickEvent, InventoryClickDetails,
-        InventoryCloseEvent, InventoryCloseDetails, BlockRedstoneEvent, BlockBreakEvent,
-        BlockBurnEvent, BlockDestroyEvent, BlockCanBuildEvent, BlockGrowEvent,
-        BlockPlaceEvent, BedrockFormResponseEvent, DialogClickActionEvent,
-        DialogShowEvent, DialogClearEvent, ServerCommandEvent, ServerListPingEvent,
-        ServerLoadEvent, SpawnChangeEvent, ServerBroadcastEvent, ServerTickStartEvent,
-        ServerTickEndEvent, TabCompleteEvent, PluginEnableEvent, PluginDisableEvent,
-        ServiceRegisterEvent, ServiceUnregisterEvent, PacketReceivedEvent,
-        PacketSentEvent, JavaConnectionPacketReceivedEvent,
+        InventoryDragType, InventoryChangeCause, TeleportCause, EnchantmentOffer,
+        EnchantmentValue, LoginQuery, LoginQueryAnswer, LoginIdentity, LoginDecision,
+        PlayerJoinEvent, PlayerLeaveEvent, PlayerTransferEvent, PlayerLoginEvent,
+        PlayerChatEvent, PlayerCommandSendEvent, PlayerPermissionCheckEvent,
+        PlayerMoveEvent, PlayerTeleportEvent, TeleportDetails, PlayerChangeWorldEvent,
+        PlayerRespawnEvent, PlayerExpChangeEvent, PlayerItemHeldEvent,
+        PlayerChangedMainHandEvent, PlayerGamemodeChangeEvent, PlayerCustomPayloadEvent,
+        PlayerFishEvent, PlayerEggThrowEvent, PlayerInteractUnknownEntityEvent,
+        PlayerInteractEntityEvent, PlayerInteractEvent, PlayerToggleSneakEvent,
+        PlayerToggleFlightEvent, PlayerToggleSprintEvent, InventoryClickEvent,
+        InventoryClickDetails, InventoryCloseEvent, InventoryCloseDetails,
+        BlockRedstoneEvent, BlockBreakEvent, BlockBurnEvent, BlockDestroyEvent,
+        BlockCanBuildEvent, BlockGrowEvent, BlockPlaceEvent, BedrockFormResponseEvent,
+        DialogClickActionEvent, DialogShowEvent, DialogClearEvent, ServerCommandEvent,
+        ServerListPingEvent, ServerLoadEvent, SpawnChangeEvent, ServerBroadcastEvent,
+        ServerTickStartEvent, ServerTickEndEvent, TabCompleteEvent, PluginEnableEvent,
+        PluginDisableEvent, ServiceRegisterEvent, ServiceUnregisterEvent,
+        PacketReceivedEvent, PacketSentEvent, JavaConnectionPacketReceivedEvent,
         JavaConnectionPacketSentEvent, BedrockConnectionPacketReceivedEvent,
         BedrockConnectionPacketSentEvent, ChunkLoadEvent, ChunkSaveEvent, ChunkSendEvent,
         EntityDamageEvent, EntityDeathEvent, PlayerDeathEvent, EntitySpawnEvent,
@@ -424,15 +425,16 @@ macro_rules! sdk_exports {
         BrewEvent, BrewingStandFuelEvent, FurnaceBurnEvent, FurnaceExtractEvent,
         FurnaceStartSmeltEvent, HopperInventorySearchEvent, InventoryCreativeEvent,
         InventoryInteractEvent, InventoryInteractDetails, InventoryMoveItemEvent,
-        InventoryPickupItemEvent, PrepareAnvilEvent, PrepareGrindstoneEvent,
-        PrepareInventoryResultEvent, PrepareItemCraftEvent, PrepareSmithingEvent,
-        SmithItemEvent, TradeSelectEvent, VehicleBlockCollisionEvent,
-        VehicleCollisionEvent, VehicleCreateEvent, VehicleDamageEvent,
-        VehicleDestroyEvent, VehicleEnterEvent, VehicleEntityCollisionEvent,
-        VehicleExitEvent, VehicleMoveEvent, VehicleUpdateEvent, PrepareItemEnchantEvent,
-        EnchantItemEvent, MapInitializeEvent, HangingBreakEvent,
-        HangingBreakByEntityEvent, HangingPlaceEvent, BellResonateEvent, BellRingEvent,
-        BlockBrushEvent, BlockCookEvent, BlockDamageAbortEvent, BlockDispenseArmorEvent,
+        InventoryMoveItemDetails, InventoryPickupItemEvent, PrepareAnvilEvent,
+        PrepareGrindstoneEvent, PrepareInventoryResultEvent, PrepareItemCraftEvent,
+        PrepareSmithingEvent, SmithItemEvent, TradeSelectEvent,
+        VehicleBlockCollisionEvent, VehicleCollisionEvent, VehicleCreateEvent,
+        VehicleDamageEvent, VehicleDestroyEvent, VehicleEnterEvent,
+        VehicleEntityCollisionEvent, VehicleExitEvent, VehicleMoveEvent,
+        VehicleUpdateEvent, PrepareItemEnchantEvent, EnchantItemEvent,
+        MapInitializeEvent, HangingBreakEvent, HangingBreakByEntityEvent,
+        HangingPlaceEvent, BellResonateEvent, BellRingEvent, BlockBrushEvent,
+        BlockCookEvent, BlockDamageAbortEvent, BlockDispenseArmorEvent,
         BlockDispenseLootEvent, BlockDropItemEvent, BlockExpEvent, BlockFertilizeEvent,
         BlockMultiPlaceEvent, BlockReceiveGameEvent, BlockShearEntityEvent,
         BlockSpreadEvent, BrewingStartEvent, CampfireStartEvent,
@@ -475,7 +477,8 @@ macro_rules! sdk_exports {
         PlayerUnregisterChannelEvent, RaidFinishEvent, RaidSpawnWaveEvent, RaidStopEvent,
         RaidTriggerEvent, LightningStrikeEvent, PlayerChatRenderEvent,
         PlayerChatViewerEvent, PlayerAuthenticationFailedEvent,
-        InventoryContentsChangeEvent, EventType, Event };
+        InventoryContentsChangeEvent, InventoryButtonClickEvent,
+        PlayerInventorySlotChangeEvent, EventType, Event };
     };
     (event) => {
         sdk_exports!(types event);

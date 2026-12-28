@@ -27,6 +27,10 @@ interface inventory {
     enum transaction-error {
         unsupported-inventory,
         disconnected,
+        view-closed,
+        /// The container block was removed or its chunk unloaded.
+        inventory-removed,
+        /// A menu interaction or another transaction is using the inventory. Try again.
         busy,
         invalid-slot,
         duplicate-slot,
@@ -37,16 +41,26 @@ interface inventory {
     }
 
     resource inventory {
+        /// Creates a standalone virtual inventory independent of any open GUI.
+        /// Size must be between 1 and 256 slots.
+        @since(version = 0.3.0)
+        create: static func(size: u32) -> option<inventory>;
         /// Returns the number of slots in this inventory.
         get-size: func() -> u32;
         /// Atomically replace distinct slots if all snapshots still match.
-        /// Supports player storage, ender chests and plugin GUI inventories.
+        /// Supports player storage, ender chests, plugin inventories, and standard block containers.
         @since(version = 0.3.0)
         apply-checked: async func(changes: list<slot-change>) -> result<_, transaction-error>;
         /// Move the entire requested amount only if both slots still match and it fits.
-        /// Supports player storage, ender chests and plugin GUI inventories.
+        /// Supports player storage, ender chests, plugin inventories, and standard block containers.
         @since(version = 0.3.0)
         transfer-to: async func(destination: borrow<inventory>, transfer: inventory-transfer) -> result<_, transaction-error>;
+        /// Atomically validates and applies slot replacements across this inventory and `other`.
+        /// When `require-view` is provided, checks that `self`'s player (or `other`'s player when
+        /// `self` is not a player inventory) still has that view open before committing.
+        /// Rejects all changes without writing if any snapshot mismatches or lock target is invalid.
+        @since(version = 0.3.0)
+        exchange: async func(other: borrow<inventory>, self-changes: list<slot-change>, other-changes: list<slot-change>, require-view: option<u64>) -> result<_, transaction-error>;
         /// Returns true if all slots in this inventory are empty.
         is-empty: func() -> bool;
         /// Returns the item in the specified slot index, or none if empty.
@@ -59,8 +73,11 @@ interface inventory {
         clear: async func();
         /// Returns all items in this inventory as a list of slots.
         get-all-items: func() -> list<option<item-stack>>;
-        /// Sets all items in this inventory from a list.
+        /// Sets all items in this inventory from a list (writes prefix only; trailing slots stay untouched).
         set-all-items: async func(items: list<option<item-stack>>);
+        /// Replaces every slot in this inventory from a list, clearing any trailing slots beyond `items.len()`.
+        @since(version = 0.3.0)
+        replace-all-items: async func(items: list<option<item-stack>>);
         /// Returns all storage items in this inventory (excluding armor/offhand for player inventories).
         get-storage-contents: func() -> list<option<item-stack>>;
         /// Sets the storage items in this inventory from a list.

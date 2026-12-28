@@ -105,7 +105,6 @@ interface event {
         offhand-swap,
         clone-stack,
         drop,
-        drag,
         collect,
         nothing,
     }
@@ -121,6 +120,23 @@ interface event {
         server,
         replacement,
         disconnect,
+    }
+
+    /// How items are distributed across slots in a completed drag.
+    enum inventory-drag-type {
+        even,
+        single,
+        creative-clone,
+    }
+
+    /// What triggered a committed change in a plugin menu.
+    enum inventory-change-cause {
+        player-click,
+        player-drag,
+        quick-move,
+        swap,
+        drop,
+        bedrock-request,
     }
 
     /// Why a player is teleported.

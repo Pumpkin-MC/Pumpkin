@@ -290,5 +290,7 @@
   "player-chat-render",
   "player-chat-viewer",
   "player-authentication-failed",
-  "inventory-contents-change"
+  "inventory-contents-change",
+  "inventory-button-click",
+  "player-inventory-slot-change"
 ]

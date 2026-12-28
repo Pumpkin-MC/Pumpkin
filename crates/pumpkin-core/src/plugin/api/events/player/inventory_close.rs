@@ -25,6 +25,8 @@ pub struct InventoryCloseEvent {
     #[event(read_only_extension = "inventory-close-details")]
     pub view_id: u64,
     #[event(read_only_extension = "inventory-close-details")]
+    pub gui_id: Option<u64>,
+    #[event(read_only_extension = "inventory-close-details")]
     pub reason: InventoryCloseReason,
 }
 
@@ -43,12 +45,14 @@ impl InventoryCloseEvent {
         player: &Arc<Player>,
         window_type: Option<WindowType>,
         view_id: u64,
+        gui_id: Option<u64>,
         reason: InventoryCloseReason,
     ) -> Self {
         Self {
             player: Arc::clone(player),
             window_type,
             view_id,
+            gui_id,
             reason,
         }
     }
