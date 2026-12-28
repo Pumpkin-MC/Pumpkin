@@ -466,6 +466,7 @@ pub(super) fn server_started(server: &Arc<pumpkin_core::server::Server>) {
     neoforge::post(None, &neoforge::Event::Server(neoforge::SERVER_STARTED, server.clone()), false);
     neoforge::STARTED.store(true, std::sync::atomic::Ordering::Relaxed);
     resources::close_archive();
+    TAGS_SETTLED.store(true, std::sync::atomic::Ordering::Relaxed);
     // Some 28 MB: a mod's villages and ruins were 100 MB after a while of travelling.
     pumpkin_world::generation::structure::template::global_cache().limit_blocks(500_000);
 }
@@ -1669,7 +1670,7 @@ fn constant(object: Object, same: impl Fn(&Object) -> bool) -> i64 {
     // stale entry (a reclaimed run's constant, see `reclaimable`) is only a miss.
     if let Some(key) = constant_key(&object) {
         let mut index = CONSTANT_INDEX.lock().unwrap_or_else(PoisonError::into_inner);
-        let index = index.get_or_insert_with(HashMap::new);
+        let index = index.get_or_insert_default();
         if let Some(&at) = index.get(&key)
             && constants.found(at, &same)
         {
@@ -1697,7 +1698,25 @@ fn constant(object: Object, same: impl Fn(&Object) -> bool) -> i64 {
 
 /// Where `constant` put each of the common constants: by `constant_key`. Locked after
 /// `CONSTANTS`, never alone before it.
-static CONSTANT_INDEX: Mutex<Option<HashMap<u64, usize>>> = Mutex::new(None);
+static CONSTANT_INDEX: Mutex<Option<HashMap<u64, usize, std::hash::BuildHasherDefault<Hashed>>>> = Mutex::new(None);
+
+/// The hash of a key that is one already.
+#[derive(Default)]
+struct Hashed(u64);
+
+impl std::hash::Hasher for Hashed {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("only `u64` keys")
+    }
+
+    fn write_u64(&mut self, key: u64) {
+        self.0 = key;
+    }
+}
 
 /// A hash of what a common constant is, for `constant`'s index; `None` for the rare ones,
 /// which a scan finds.
@@ -2607,6 +2626,17 @@ fn value_text(object: &Object) -> Option<String> {
     }
 }
 
+/// Whether two objects are the same value: their `value_text`s, without writing the common ones.
+fn same_value(one: &Object, other: Option<&Object>) -> bool {
+    let Some(other) = other else { return false };
+    match (one, other) {
+        (Object::Identifier(a), Object::Identifier(b)) => a == b,
+        (Object::ResourceKey(a) | Object::Key(a), Object::ResourceKey(b) | Object::Key(b)) => a == b,
+        (Object::Player(_) | Object::Entity(_), Object::Player(_) | Object::Entity(_)) => uuid_of(one) == uuid_of(other),
+        _ => value_text(one).is_some_and(|one| value_text(other) == Some(one)),
+    }
+}
+
 /// `String.hashCode`.
 fn java_hash(text: &str) -> i32 {
     text.encode_utf16()
@@ -2619,11 +2649,7 @@ fn java_hash(text: &str) -> i32 {
 fn identity(name: &str, receiver: u64, this: &Object, arguments: &[i64]) -> Option<i64> {
     if name == "equals" {
         let other_handle = pumpkin_hybrid_compat::aot::general_runtime::handle_of(arguments[0]);
-        let same = match (value_text(this), argument(arguments[0]).as_ref().and_then(value_text)) {
-            (Some(a), Some(b)) => a == b,
-            (Some(_), None) => false,
-            (None, _) => other_handle == Some(receiver),
-        };
+        let same = other_handle == Some(receiver) || same_value(this, argument(arguments[0]).as_ref());
         return Some(i64::from(same));
     }
     let hash = match this {
@@ -2667,7 +2693,8 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
     // A generation worker gives the module to the server's waiting threads here, at a call of
     // its own code: never in `equals`, `hashCode`, `toString` or `compareTo`, which the
     // module's collections call halfway through a change.
-    if known(slot).is_some_and(|known| known.between) {
+    let noted = known(slot);
+    if noted.is_some_and(|known| known.between) {
         pumpkin_hybrid_compat::aot::general_runtime::yield_to_others();
         pumpkin_hybrid_compat::aot::general_runtime::collect_between_calls();
     }
@@ -2679,9 +2706,13 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
     if *TRACE_ENTER.get_or_init(|| std::env::var_os("PUMPKIN_AOT_TRACE_ENTER").is_some()) {
         eprintln!("ENTER {}.{}", slot.class, slot.name);
     }
-    let answer = serve_slot(slot, receiver, arguments)
-        .or_else(|| inert_codec(slot, receiver))
-        .or_else(|| unmodelled_registration(slot, receiver, arguments));
+    let answer = serve_noted(slot, noted, receiver, arguments).or_else(|| {
+        let answer = inert_codec(slot, receiver).or_else(|| unmodelled_registration(slot, receiver, arguments))?;
+        if let Some(known) = noted {
+            known.keep(answer);
+        }
+        Some(answer)
+    });
     if let Some(started) = started
         && trace_on()
         && started.elapsed().as_millis() > 1000
@@ -2992,7 +3023,12 @@ enum Hot {
     Random,
     StackEmpty,
     StacksMatch,
+    StackCopy,
     StateValue,
+    LevelQuery,
+    FluidQuery,
+    EmptyText,
+    IdentifierPath,
 }
 
 impl Hot {
@@ -3032,6 +3068,11 @@ impl Hot {
             ("RandomSource", "nextInt" | "nextFloat" | "nextDouble" | "nextBoolean" | "nextLong" | "nextGaussian") => Self::Random,
             ("ItemStack", "isEmpty") => Self::StackEmpty,
             ("ItemStack", "matches") => Self::StacksMatch,
+            ("ItemStack", "copy") => Self::StackCopy,
+            ("HostLevel", "entities" | "collisions" | "any" | "border") => Self::LevelQuery,
+            ("FluidState", "getTags" | "getHeight" | "getFlow") => Self::FluidQuery,
+            ("Component", "empty") if full.starts_with("net/minecraft/") => Self::EmptyText,
+            ("Identifier", "getPath") => Self::IdentifierPath,
             ("BlockState" | "StateHolder", "getValue") => Self::StateValue,
             (_, "instanceof") if full.starts_with("net/minecraft/world/level/block/") => Self::BlockClassInstance,
             _ => Self::Cold,
@@ -3250,6 +3291,14 @@ fn hot(known: &Known, hot: Hot, this: Option<&Object>, arguments: &[i64]) -> Opt
                 })
             })??
         }
+        (Hot::StackCopy, Some(stack @ (Object::Stack(_) | Object::HandStack(..)))) => {
+            add(Object::Stack(Rc::new(RefCell::new(items::with_stack(stack, ItemStack::clone)?))))
+        }
+        (Hot::LevelQuery, None) | (Hot::FluidQuery, Some(Object::FluidState(_))) => {
+            return level::serve((known.class(), known.name, known.descriptor), this, arguments).flatten();
+        }
+        (Hot::EmptyText, None) => return texts::serve((known.full, known.class(), known.name, known.descriptor), None, arguments).flatten(),
+        (Hot::IdentifierPath, Some(Object::Identifier(id))) => string(id.split_once(':').map_or(id, |(_, path)| path)),
         (Hot::StateValue, Some(Object::State(id))) => state_value(BlockStateId::from_raw(*id)?, argument(arguments[0])?)?,
         _ => return None,
     })
@@ -3300,10 +3349,13 @@ fn mth_random(name: &str, descriptor: &str, arguments: &[i64]) -> Option<Option<
     })
 }
 
-#[allow(clippy::too_many_lines)]
 fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i64> {
+    serve_noted(slot, known(slot), receiver, arguments)
+}
+
+fn serve_noted(slot: &HostSlot, noted: Option<&'static Known>, receiver: Option<u64>, arguments: &[i64]) -> Option<i64> {
     let made;
-    let known = if let Some(known) = known(slot) {
+    let known = if let Some(known) = noted {
         known
     } else {
         // SAFETY: only this call reads it, and `slot` outlives the call.
@@ -3313,6 +3365,12 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     let kept = known.kept.load(std::sync::atomic::Ordering::Acquire);
     if kept != 0 {
         return Some(kept);
+    }
+    let tagged = matches!(known.hot, Hot::StateIs | Hot::FluidIs | Hot::HolderIs)
+        .then(|| TagAnswer::of(receiver?, handle_of(*arguments.first()?)?))
+        .flatten();
+    if let Some(answer) = tagged.as_ref().and_then(TagAnswer::known) {
+        return Some(answer.into());
     }
     let this = get(receiver);
     let of_level = known.hot_of_level.filter(|_| matches!(this, Some(Object::World(_))));
@@ -3325,11 +3383,55 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         && let Some(answer) = hot(known, fast, this.as_ref(), arguments)
     {
         known.keep(answer);
+        if let Some(tagged) = tagged {
+            tagged.keep(answer != 0);
+        }
         return Some(answer);
     }
     let answer = serve_stages(slot, class, receiver, this, arguments)?;
     known.keep(answer);
     Some(answer)
+}
+
+/// Whether a state's block, a fluid or a biome is in a tag, which creatures ask tens of millions of
+/// times. The tags of those three do not change once the server started: a reload only replaces
+/// the items'.
+struct TagAnswer(u64);
+
+/// Set when the server started.
+static TAGS_SETTLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+const TAG_ANSWERS: usize = 1 << 11;
+
+thread_local! {
+    /// The question with its answer in the lowest bit, 0 for none.
+    static TAGS_ANSWERED: Box<[Cell<u64>]> = vec![const { Cell::new(0) }; TAG_ANSWERS].into();
+}
+
+impl TagAnswer {
+    /// For a server object with a coded handle and a constant.
+    fn of(receiver: u64, tag: u64) -> Option<Self> {
+        use pumpkin_hybrid_compat::aot::general_runtime::CODED;
+        let of = receiver.checked_sub(CODED)?;
+        let tag = tag.checked_sub(CONSTANT).filter(|_| tag < CODED)?;
+        Some(Self(tag << 24 | of << 2 | 2))
+    }
+
+    fn place(&self) -> usize {
+        (self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 53) as usize
+    }
+
+    fn known(&self) -> Option<bool> {
+        let kept = TAGS_ANSWERED.with(|answers| answers[self.place()].get());
+        (kept & !1 == self.0).then_some(kept & 1 != 0)
+    }
+
+    fn keep(&self, answer: bool) {
+        // Only a constant that lasts: another's place may be a different tag's later.
+        if TAGS_SETTLED.load(std::sync::atomic::Ordering::Relaxed) && lasts(CONSTANT + (self.0 >> 24)) {
+            TAGS_ANSWERED.with(|answers| answers[self.place()].set(self.0 | u64::from(answer)));
+        }
+    }
 }
 
 /// What is known about one of the module's slots; `None` for one the server made for a call.
@@ -6926,6 +7028,41 @@ mod tests {
             let handle = coded(&Object::Block(block)).unwrap() - pumpkin_hybrid_compat::aot::general_runtime::CODED;
             assert!(matches!(decoded(handle), Some(Object::Block(read)) if read.id == block.id), "{}", block.name);
         }
+    }
+
+    #[test]
+    fn values_are_equal_by_what_they_name() {
+        let id = |id: &str| Object::Identifier(id.to_owned());
+        let key = Object::ResourceKey("a:b".to_owned());
+        assert!(same_value(&id("a:b"), Some(&id("a:b"))) && !same_value(&id("a:b"), Some(&id("a:c"))));
+        assert!(!same_value(&id("a:b"), Some(&key)) && !same_value(&id("a:b"), None));
+        assert!(same_value(&key, Some(&Object::Key("a:b".to_owned()))));
+        assert!(same_value(&Object::Pos(1, 2, 3), Some(&Object::Pos(1, 2, 3))) && !same_value(&Object::Pos(1, 2, 3), Some(&Object::Pos(3, 2, 1))));
+        assert!(!same_value(&Object::Inert, Some(&Object::Inert)));
+    }
+
+    #[test]
+    fn a_tag_answer_is_kept_for_its_own_question() {
+        let [stone, water] = [Object::State(1), Object::FluidState(&pumpkin_data::fluid::Fluid::WATER)].map(|of| coded(&of).unwrap());
+        let tag = |id: &str| {
+            let mut constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
+            CONSTANT + constants.push(Object::Tag("minecraft:block", id.to_owned())) as u64
+        };
+        let (one, other) = (tag("a:one"), tag("a:other"));
+        let asked = |of, tag| TagAnswer::of(of, tag).unwrap();
+        // Before the server starts its tags may still change.
+        TAGS_SETTLED.store(false, std::sync::atomic::Ordering::Relaxed);
+        asked(stone, one).keep(true);
+        assert_eq!(asked(stone, one).known(), None);
+        TAGS_SETTLED.store(true, std::sync::atomic::Ordering::Relaxed);
+        asked(stone, one).keep(true);
+        assert_eq!(asked(stone, one).known(), Some(true));
+        asked(water, one).keep(false);
+        assert_eq!(asked(water, one).known(), Some(false));
+        assert_eq!(asked(stone, other).known(), None);
+        // A run's own constant may give its place to another; a block is no tag.
+        assert!(TagAnswer::of(stone, stone).is_none() && TagAnswer::of(one, one).is_none());
+        TAGS_SETTLED.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[test]

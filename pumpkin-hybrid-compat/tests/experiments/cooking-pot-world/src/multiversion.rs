@@ -180,6 +180,9 @@ pub(super) fn registry_sync(
 /// The number each entry of the synced registries has for the clients.
 static CLIENT_IDS: std::sync::OnceLock<BTreeMap<String, BTreeMap<String, u16>>> = std::sync::OnceLock::new();
 
+/// Read once: a creature's packets ask for ids all the time.
+static VANILLA: std::sync::LazyLock<Vec<(&str, Vec<&str>)>> = std::sync::LazyLock::new(vanilla_1_21_1);
+
 /// The client's number of a registry's entry: vanilla's order, then the mods' entries.
 // shortcut: only 1.21.1's, as `registry_sync`.
 pub(super) fn client_id(registry: &str, key: &str) -> Option<i32> {
@@ -192,7 +195,7 @@ pub(super) fn client_id(registry: &str, key: &str) -> Option<i32> {
     if let Some(ids) = CLIENT_IDS.get().and_then(|known| known.get(registry)) {
         return ids.get(key).map(|&id| id.into());
     }
-    let vanilla = vanilla_1_21_1();
+    let vanilla = &*VANILLA;
     let (_, keys) = vanilla.iter().find(|(name, _)| *name == registry)?;
     keys.iter().position(|known| *known == key).and_then(|id| i32::try_from(id).ok())
 }
@@ -202,7 +205,7 @@ pub(super) fn client_key(registry: &str, id: i32) -> Option<String> {
     if let Some(ids) = CLIENT_IDS.get().and_then(|known| known.get(registry)) {
         return ids.iter().find(|(_, known)| i32::from(**known) == id).map(|(key, _)| key.clone());
     }
-    let vanilla = vanilla_1_21_1();
+    let vanilla = &*VANILLA;
     let (_, keys) = vanilla.iter().find(|(name, _)| *name == registry)?;
     Some((*keys.get(usize::try_from(id).ok()?)?).to_owned())
 }

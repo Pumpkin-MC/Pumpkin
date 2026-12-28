@@ -565,6 +565,27 @@ La misma partida de 40 minutos, una vez, dio 1267 MiB de media al final (antes 1
 
 De los 1228 MiB, unos 410 son del área (180 vivos; el resto son sobre todo huecos pequeños, porque los objetos no se mueven), unos 620 del resto del proceso (470 en uso) y unos 185 de ficheros. Sigue por encima del objetivo de 1 GB y aún sube despacio durante la partida.
 
+### Consultas del mod al servidor
+
+Una partida con `PUMPKIN_AOT_PROFILE_SLOTS` cuenta cada consulta (los tiempos incluyen unos 0,17 µs de la propia medida):
+
+| Consulta | Llamadas | Tiempo |
+|---|---|---|
+| `Holder.is(TagKey)` | 51,6 M | 58 s |
+| `HostLevel.entities` | 9,7 M | 55 s |
+| `Level.getBlockState` | 61,7 M | 46 s |
+| `BlockState.is(TagKey)` | 66,6 M | 45 s |
+| `Level.getFluidState` | 41,7 M | 38 s |
+| `FluidState.is(TagKey)` | 77,7 M | 34 s |
+| `IdMap.getIdOrThrow` | 36 379 | 27 s |
+
+- `getIdOrThrow` volvía a leer la tabla de registros de 1.21.1 en cada llamada; ahora se lee una vez.
+- La pertenencia de un estado, un fluido o un bioma a una etiqueta se recuerda por hilo (`TagAnswer`) desde que el servidor arranca: una recarga solo cambia las etiquetas de ítems.
+- `equals` compara identificadores, claves y entidades sin escribir su texto.
+- `ItemStack.copy`, `Component.empty`, `Identifier.getPath` y las consultas de entidades, choques y fluidos no recorren las etapas.
+
+La misma partida, una vez: 49 avisos de retraso (antes 63), 3576 s de CPU (3714), 4,7 s en la gema más lenta (5,3 s) y 1290 MiB de media al final (1228). La comparación con el servidor Fabric real está en [CONTINUAR.md](CONTINUAR.md#comparación-con-el-servidor-fabric-real).
+
 Desde esta fecha los perfiles `iter` y `perf` no usan ThinLTO entre unidades (compilar tras un cambio baja de 645 a 67 s). Sus tiempos de CPU no se comparan con los anteriores; los perfiles de publicación no cambian.
 
 La recolección solo existe en Linux x86-64.
