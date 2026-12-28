@@ -4139,11 +4139,9 @@ impl Entity {
 
     /// Vanilla `gameEvent(event)`: at the entity, with itself as the source.
     pub(crate) fn emit_own_game_event(&self, caller: &dyn EntityBase, event: GameEvent) {
-        self.world.load().emit_game_event_with_context(
-            event.name(),
-            self.pos.load(),
-            &crate::world::game_event::GameEventContext::new(Some(caller), None),
-        );
+        self.world
+            .load()
+            .game_event(Some(caller), event, self.pos.load());
     }
 
     pub fn push_out_of_blocks(&self, center_pos: Vector3<f64>) {
@@ -7135,6 +7133,11 @@ impl Entity {
         );
 
         vehicle.on_passenger_added(passenger.as_ref(), is_first_passenger);
+        world.game_event(
+            Some(passenger.as_ref()),
+            GameEvent::EntityMount,
+            vehicle_entity.pos.load(),
+        );
         true
     }
 
@@ -7319,7 +7322,12 @@ impl Entity {
 
             // Vanilla: ridingCooldown = 60 (prevents immediate re-mount)
             passenger_entity.riding_cooldown.store(60, Relaxed);
-            // TODO: world.emitGameEvent(passenger, GameEvent.ENTITY_DISMOUNT, vehicle.pos)
+            let world = self.world.load();
+            world.game_event(
+                Some(passenger.as_ref()),
+                GameEvent::EntityDismount,
+                self.pos.load(),
+            );
 
             passenger_entity
                 .bedrock_flags
@@ -7332,7 +7340,6 @@ impl Entity {
             passenger_entity.send_bedrock_actor_data(&rider_meta);
 
             // Send CSetPassengers directly to the dismounting player before broadcasting it.
-            let world = self.world.load();
             let passengers_packet = CSetPassengers::new(VarInt(self.entity_id), &passenger_ids);
             let be_unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
                 link: pumpkin_protocol::bedrock::client::common::ActorLink {

@@ -4,6 +4,7 @@ use pumpkin_util::math::position::BlockPos;
 /// An event that occurs when a structure is asynchronously generated.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct AsyncStructureGenerateEvent {
     pub world_name: String,
     pub structure_name: String,

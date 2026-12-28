@@ -15,7 +15,7 @@ use pumpkin_data::{
 
 use crate::{
     player::player_inventory::PlayerInventory,
-    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, offer_or_drop_stack},
+    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour},
     slot::{NormalSlot, Slot},
 };
 
@@ -338,22 +338,16 @@ impl ScreenHandler for MerchantScreenHandler {
         &mut self.behaviour
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
         if let Some(on_close) = &self.on_close {
             on_close();
         }
-        self.default_on_closed(player);
+
         self.inventory.on_close();
-        // Vanilla drops items from merchant container on close
-        for i in 0..2 {
-            // Drop inputs only, output is virtual/ghost in some sense or just cleared
-            let stack = self.inventory.remove_stack(i);
-            if !stack.is_empty() {
-                offer_or_drop_stack(player, stack);
-            }
-        }
+        let items = self.take_close_items(self.inventory.as_ref(), 2);
         // Clear output slot
         self.inventory.set_stack(2, ItemStack::EMPTY.clone());
+        items
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {

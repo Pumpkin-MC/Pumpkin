@@ -12,6 +12,7 @@ pub struct BlockDamageEvent {
     pub player: Arc<Player>,
 
     /// The block being damaged.
+    #[event(hidden = "air")]
     pub block: &'static Block,
 
     /// The position of the block.

@@ -34,7 +34,7 @@ impl BlockEntity for EnderChestBlockEntity {
     {
         Self {
             position,
-            viewers: Arc::new(ViewerCountTracker::new()),
+            viewers: Arc::new(ViewerCountTracker::at(position)),
         }
     }
 
@@ -42,6 +42,10 @@ impl BlockEntity for EnderChestBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         Some(NbtCompound::new())
+    }
+
+    fn viewer_tracker(&self) -> Option<&ViewerCountTracker> {
+        Some(&self.viewers)
     }
 
     fn is_active_ticker(&self) -> bool {
@@ -100,7 +104,7 @@ impl EnderChestBlockEntity {
     pub fn new(position: BlockPos) -> Self {
         Self {
             position,
-            viewers: Arc::new(ViewerCountTracker::new()),
+            viewers: Arc::new(ViewerCountTracker::at(position)),
         }
     }
 

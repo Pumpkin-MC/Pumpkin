@@ -9,6 +9,7 @@ use crate::entity::player::Player;
 /// An event that occurs when a player takes a book from a lectern.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PlayerTakeLecternBookEvent {
     /// The player taking the book.
     pub player: Arc<Player>,
