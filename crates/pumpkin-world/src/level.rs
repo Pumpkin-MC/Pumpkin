@@ -2253,7 +2253,7 @@ mod tests {
         assert_eq!(cached.data.lock().unwrap().len(), 1);
     }
 
-    // TODO: this fails when run alone, and also in full runs: the first fetch times out after 5 s.
+    // TODO: this fails when run alone, and also in full runs: a chunk fetch times out after 5 s.
     #[tokio::test]
     async fn saved_pump_chunk_waits_for_its_custom_biome() {
         use crate::biome::custom;
