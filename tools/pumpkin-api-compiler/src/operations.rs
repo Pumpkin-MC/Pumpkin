@@ -1191,7 +1191,10 @@ fn discard_value(ty: &Value, expr: TokenStream, depth: usize) -> TokenStream {
         Value::OwnedRecord(_) => quote!(#expr.discard(state);),
         Value::Option(inner) => {
             let discard = discard_value(inner, quote!(#item), depth + 1);
-            quote!(if let Some(#item) = #expr { #discard })
+            quote!(
+                #[allow(clippy::possible_missing_else, reason = "Independent handle cleanups render on the same line")]
+                if let Some(#item) = #expr { #discard }
+            )
         }
         Value::List(inner) => match inner.as_ref() {
             Value::Option(element) => {

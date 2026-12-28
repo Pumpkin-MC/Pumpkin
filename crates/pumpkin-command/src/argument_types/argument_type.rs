@@ -55,6 +55,12 @@ pub trait ArgumentType<S: CommandSource = DummySource>: Send + Sync {
         None
     }
 
+    /// The complete set of allowed words when the client can present an enum.
+    #[must_use]
+    fn choices(&self) -> Option<&[String]> {
+        None
+    }
+
     /// Gets a selected list of examples which are considered
     /// valid when parsed into type `T`.
     ///
@@ -106,6 +112,12 @@ pub trait AnyArgumentType<S: CommandSource = DummySource>: sealed::Sealed<S> + S
     /// is returned.
     #[must_use]
     fn override_suggestion_providers(&self) -> Option<SuggestionProviders> {
+        None
+    }
+
+    /// The complete set of allowed words when the client can present an enum.
+    #[must_use]
+    fn choices(&self) -> Option<&[String]> {
         None
     }
 
@@ -162,6 +174,10 @@ where
 
     fn override_suggestion_providers(&self) -> Option<SuggestionProviders> {
         self.override_suggestion_providers()
+    }
+
+    fn choices(&self) -> Option<&[String]> {
+        self.choices()
     }
 
     fn examples(&self) -> Vec<String> {

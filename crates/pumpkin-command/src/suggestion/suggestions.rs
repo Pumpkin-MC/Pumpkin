@@ -15,6 +15,7 @@ pub struct SuggestionsBuilder {
 
     /// Represents the lowercase version of the input of the [`SuggestionsBuilder`].
     pub input_lowercase: String,
+    lowercase_offset: (usize, usize),
 
     /// The eventual result of this [`SuggestionsBuilder`].
     pub result: Vec<Suggestion>,
@@ -28,6 +29,7 @@ impl SuggestionsBuilder {
         Self {
             input: input.to_string(),
             input_lowercase: input.to_lowercase(),
+            lowercase_offset: (start, Self::lowercase_offset(input, start)),
             start,
             result: Vec::new(),
         }
@@ -42,7 +44,28 @@ impl SuggestionsBuilder {
     /// Gets the remaining substring of the underlying lowercased input string.
     #[must_use]
     pub fn remaining_lowercase(&self) -> &str {
-        &self.input_lowercase[self.start.min(self.input_lowercase.len())..]
+        let (start, mapped) = self.lowercase_offset;
+        // Native callers can also change the public start field directly.
+        let offset = if self.start == start {
+            mapped
+        } else {
+            Self::lowercase_offset(&self.input, self.start)
+        };
+        &self.input_lowercase[offset..]
+    }
+
+    fn lowercase_offset(input: &str, start: usize) -> usize {
+        let prefix = &input[..input.floor_char_boundary(start)];
+        // Unicode case conversion can change byte offsets before the argument.
+        if prefix.is_ascii() {
+            prefix.len()
+        } else {
+            prefix
+                .chars()
+                .flat_map(char::to_lowercase)
+                .map(char::len_utf8)
+                .sum()
+        }
     }
 
     /// Builds the [`Suggestions`] object, consuming itself in the process.
@@ -100,6 +123,7 @@ impl SuggestionsBuilder {
         Self {
             input: self.input.clone(),
             input_lowercase: self.input_lowercase.clone(),
+            lowercase_offset: (start, Self::lowercase_offset(&self.input, start)),
             start,
             result: Vec::new(),
         }

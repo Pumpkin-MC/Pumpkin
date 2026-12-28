@@ -5065,8 +5065,23 @@ impl Player {
         command_dispatcher: &CommandDispatcher,
     ) {
         self.permission_lvl.store(lvl);
-        self.send_permission_lvl_update();
+        self.sync_permissions(server, command_dispatcher);
+    }
 
+    pub fn sync_permissions(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        command_dispatcher: &CommandDispatcher,
+    ) {
+        self.send_permission_lvl_update();
+        self.refresh_commands(server, command_dispatcher);
+    }
+
+    pub fn refresh_commands(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        command_dispatcher: &CommandDispatcher,
+    ) {
         if let ClientPlatform::Bedrock(_) = self.client.as_ref() {
             client_suggestions::send_bedrock_commands_packet(self, server, command_dispatcher);
         } else {

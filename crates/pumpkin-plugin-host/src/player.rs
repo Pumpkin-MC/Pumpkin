@@ -12,6 +12,7 @@ use crate::{
 };
 use bytes::Bytes;
 use pumpkin_core::{
+    command::errors::{command_syntax_error::CommandSyntaxError, error_types::TemplateText},
     entity::{
         EntityBase,
         player::{
@@ -826,6 +827,33 @@ pub struct JavaPlayerSettings {
     pub server_listing: bool,
 }
 
+/// Command failure with the original localized component and, when available,
+/// the command input and UTF-8 byte offset where parsing failed.
+#[api(since = "0.3.0")]
+pub struct CommandFailure {
+    pub kind: String,
+    pub message_json: String,
+    pub input: Option<String>,
+    pub cursor: Option<u32>,
+}
+
+impl From<CommandSyntaxError> for CommandFailure {
+    fn from(error: CommandSyntaxError) -> Self {
+        let kind = match error.error_type.text() {
+            TemplateText::TranslationKey(key, _) | TemplateText::Literal(key) => key.to_owned(),
+        };
+        Self {
+            kind,
+            message_json: <&crate::text::Text>::from(&error.message).to_json(),
+            cursor: error
+                .context
+                .as_ref()
+                .and_then(|ctx| ctx.cursor.try_into().ok()),
+            input: error.context.map(|ctx| ctx.input),
+        }
+    }
+}
+
 /// Why the server rejected a player message or slash command.
 #[api(mirror = pumpkin_core::net::chat::PlayerChatError)]
 #[derive(Clone, Copy, Debug)]
@@ -1481,12 +1509,36 @@ impl Player {
     /// Executes a command as this player, checking permissions and returning true if parsed successfully.
     #[api(blocking)]
     pub fn perform_command(&self, ctx: &HostContext<'_>, command: &str) -> HostResult<bool> {
+        Ok(self.try_perform_command(ctx, command)?.is_ok())
+    }
+
+    /// Executes with normal sender feedback. A successful result may be zero.
+    /// Forked commands return the number of successful branches. Zero can mean
+    /// no targets or all branches failed. The result does not identify failed targets.
+    #[api(since = "0.3.0", blocking)]
+    pub fn try_perform_command(
+        &self,
+        ctx: &HostContext<'_>,
+        command: &str,
+    ) -> HostResult<Result<i32, CommandFailure>> {
         let server = ctx.require_server()?;
-        let command_str = command.strip_prefix('/').unwrap_or(command);
-        let dispatcher = server.command_dispatcher.load();
+        // Player input includes the chat slash, so /foo runs foo and //foo runs /foo.
+        let command = command.strip_prefix('/').unwrap_or(command);
         let source = self.0.get_command_source(server);
-        dispatcher.handle_command(&source, command_str);
-        Ok(true)
+        Ok(server
+            .command_dispatcher
+            .load()
+            .try_handle_command(&source, command)
+            .map_err(Into::into))
+    }
+
+    /// Resends the visible command tree after changing this player's permissions.
+    #[api(since = "0.3.0", blocking)]
+    pub fn refresh_commands(&self, ctx: &HostContext<'_>) -> HostResult<()> {
+        let server = ctx.require_server()?;
+        self.0
+            .refresh_commands(server, &server.command_dispatcher.load());
+        Ok(())
     }
 
     /// Makes the player send a chat message, or executes a command if it begins with '/'.

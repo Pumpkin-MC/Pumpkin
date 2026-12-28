@@ -52,6 +52,11 @@ pub trait PluginLoader: Send + Sync {
     /// Checks if the plugin can be safely unloaded.
     fn can_unload(&self) -> bool;
 
+    /// Whether in-flight command snapshots may hold code in the loaded library.
+    fn commands_require_library(&self) -> bool {
+        true
+    }
+
     /// Whether the plugin file at `path` carries a valid signature. Loaders without signing accept every file.
     fn is_signed(&self, _path: &Path) -> bool {
         true
@@ -90,7 +95,7 @@ pub enum LoaderError {
     LibraryInUse,
 
     #[error(
-        "Commands of the plugin stay in the command tree, its library stays loaded until restart"
+        "Outstanding command snapshots may still use this plugin, its library stays loaded until restart"
     )]
     CommandsResident,
 

@@ -82,6 +82,13 @@ pub trait ArgumentBuilder: Sized {
     fn build(self) -> Self::Node;
 }
 
+impl LiteralArgumentBuilder {
+    #[must_use]
+    pub fn suggests(self, provider: impl SuggestionProvider + 'static) -> Self {
+        Self(self.0.suggests(SuggestionProviderAdapter(provider)))
+    }
+}
+
 impl RequiredArgumentBuilder {
     #[must_use]
     pub fn suggests(self, provider: impl SuggestionProvider + 'static) -> Self {
