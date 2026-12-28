@@ -626,16 +626,80 @@ pub(crate) fn finish_loot_with_entity(
     block_entity: Option<&dyn entities::BlockEntity>,
     player: Option<&Arc<Player>>,
 ) -> Vec<ItemStack> {
+    let Some(block_entity) = block_entity else {
+        return fire_block_drop_event(world, pos, player, items);
+    };
+    let rolled: Vec<ItemStack> = items
+        .iter()
+        .filter(|stack| block_entity.is_loot_item(block, stack))
+        .cloned()
+        .collect();
     // Components are copied after the event, so they include inventory changes made during it.
     let mut items = fire_block_drop_event(world, pos, player, items);
-    if let Some(block_entity) = block_entity {
-        for stack in &mut items {
-            if block_entity.is_loot_item(block, stack) {
-                block_entity.collect_loot_components(stack, tool);
-            }
+    collect_drop_components(block_entity, block, tool, &rolled, &mut items);
+    items
+}
+
+/// Copies the block entity's components onto the drops a listener returned.
+///
+/// They go to at most as many items as the loot table rolled, so added stacks cannot
+/// multiply an inventory, and they do not replace components the listener set.
+fn collect_drop_components(
+    block_entity: &dyn entities::BlockEntity,
+    block: &Block,
+    tool: Option<&ItemStack>,
+    rolled: &[ItemStack],
+    items: &mut Vec<ItemStack>,
+) {
+    let mut remaining: u32 = rolled.iter().map(|stack| u32::from(stack.item_count)).sum();
+    let mut targets: Vec<usize> = (0..items.len())
+        .filter(|&index| block_entity.is_loot_item(block, &items[index]))
+        .collect();
+    // Unedited drops come before stacks the listener added or changed.
+    targets.sort_by_key(|&index| {
+        !rolled
+            .iter()
+            .any(|stack| stack.are_items_and_components_equal(&items[index]))
+    });
+
+    let mut uncopied = Vec::new();
+    for index in targets {
+        let stack = &mut items[index];
+        let count =
+            u8::try_from(remaining).map_or(stack.item_count, |rest| rest.min(stack.item_count));
+        if count == 0 {
+            continue;
+        }
+        remaining -= u32::from(count);
+        if count < stack.item_count {
+            uncopied.push(stack.copy_with_count(stack.item_count - count));
+            stack.item_count = count;
+        }
+
+        let edited: Vec<_> = stack
+            .patch
+            .iter()
+            .filter(|(id, value)| {
+                !rolled.iter().any(|original| {
+                    original.item == stack.item
+                        && original.patch.iter().any(|(other_id, other)| {
+                            other_id == id
+                                && match (value, other) {
+                                    (Some(value), Some(other)) => value.equal(other.as_ref()),
+                                    (value, other) => value.is_none() && other.is_none(),
+                                }
+                        })
+                })
+            })
+            .cloned()
+            .collect();
+        block_entity.collect_loot_components(stack, tool);
+        for (id, value) in edited {
+            stack.patch.retain(|(other, _)| *other != id);
+            stack.patch.push((id, value));
         }
     }
-    items
+    items.extend(uncopied);
 }
 
 pub(crate) fn fire_block_drop_event(

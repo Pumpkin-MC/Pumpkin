@@ -467,7 +467,9 @@ mod tests {
         },
         server::Server,
     };
-    use pumpkin_data::{Block, dimension::Dimension, item::Item};
+    use pumpkin_data::{
+        Block, data_component_impl::CustomNameImpl, dimension::Dimension, item::Item,
+    };
     use pumpkin_world::world::BlockFlags;
     use std::sync::Arc;
 
@@ -481,17 +483,20 @@ mod tests {
         assert_eq!(nbt.get_string("CustomName"), Some("Box"));
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn drop_reflects_inventory_changes_made_during_block_drop_event()
-    -> Result<(), Box<dyn std::error::Error>> {
-        struct Withdraw(Arc<ShulkerBoxBlockEntity>);
-        impl EventRwHandler<BlockDropItemEvent> for Withdraw {
+    type DropEdit = Box<dyn Fn(&ShulkerBoxBlockEntity, &mut Vec<ItemStack>) + Send + Sync>;
+
+    /// Breaks a shulker box named "Box", holding a diamond and an emerald, while `edit` listens.
+    async fn drops_with_listener(
+        edit: DropEdit,
+    ) -> Result<Vec<ItemStack>, Box<dyn std::error::Error>> {
+        struct Listener(Arc<ShulkerBoxBlockEntity>, DropEdit);
+        impl EventRwHandler<BlockDropItemEvent> for Listener {
             fn handle<'a>(
                 &'a self,
                 _: &'a Arc<Server>,
-                _: &'a mut BlockDropItemEvent,
+                event: &'a mut BlockDropItemEvent,
             ) -> BoxFuture<'a, ()> {
-                self.0.set_stack(0, ItemStack::EMPTY.clone());
+                (self.1)(&self.0, &mut event.items);
                 Box::pin(std::future::ready(()))
             }
         }
@@ -510,28 +515,90 @@ mod tests {
             BlockFlags::NOTIFY_ALL,
         );
         let shulker = Arc::new(ShulkerBoxBlockEntity::new(pos));
+        let mut named = ItemStack::new(1, &Item::SHULKER_BOX);
+        named.set_custom_name("Box".to_string());
+        shulker.apply_item_components(&named);
         shulker.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+        shulker.set_stack(1, ItemStack::new(1, &Item::EMERALD));
         world.add_block_entity(shulker.clone());
         server.plugin_manager.register_blocking(
-            Arc::new(Withdraw(shulker)),
+            Arc::new(Listener(shulker, edit)),
             EventPriority::Normal,
             None,
         );
 
-        let drops = crate::block::finish_loot(
+        Ok(crate::block::finish_loot(
             &world,
             &Block::SHULKER_BOX,
             &pos,
             None,
             vec![ItemStack::new(1, &Item::SHULKER_BOX)],
             None,
-        );
+        ))
+    }
+
+    fn contents(stack: &ItemStack) -> Vec<u16> {
+        stack
+            .get_data_component::<ContainerImpl>()
+            .map_or_else(Vec::new, |container| {
+                container
+                    .items
+                    .iter()
+                    .map(|(_, item)| item.item.id)
+                    .collect()
+            })
+    }
+
+    fn name(stack: &ItemStack) -> Option<String> {
+        stack
+            .get_data_component::<CustomNameImpl>()
+            .map(|name| name.name.clone().get_text())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn drop_reflects_inventory_changes_made_during_block_drop_event()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let drops = drops_with_listener(Box::new(|shulker, _| {
+            shulker.set_stack(0, ItemStack::EMPTY.clone());
+        }))
+        .await?;
         let drop = drops.first().ok_or("missing shulker drop")?;
-        // The item has an empty container by default.
-        assert!(
-            drop.get_data_component::<ContainerImpl>()
-                .is_none_or(|container| container.items.is_empty())
-        );
+        assert_eq!(contents(drop), [Item::EMERALD.id]);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn drop_listener_cannot_multiply_block_entity_data()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let drops = drops_with_listener(Box::new(|_, items| {
+            let copy = items[0].clone();
+            items[0].item_count = 2;
+            items.push(copy);
+            let mut bonus = ItemStack::new(1, &Item::SHULKER_BOX);
+            bonus.set_custom_name("Bonus".to_string());
+            items.insert(0, bonus);
+        }))
+        .await?;
+        let filled: Vec<_> = drops
+            .iter()
+            .filter(|stack| !contents(stack).is_empty())
+            .map(|stack| (stack.item_count, name(stack)))
+            .collect();
+        assert_eq!(filled, [(1, Some("Box".to_string()))]);
+        assert_eq!(drops.iter().map(|stack| stack.item_count).sum::<u8>(), 4);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn drop_listener_edits_survive_the_component_copy()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let drops = drops_with_listener(Box::new(|_, items| {
+            items[0].set_custom_name("Renamed".to_string());
+        }))
+        .await?;
+        let drop = drops.first().ok_or("missing shulker drop")?;
+        assert_eq!(name(drop).as_deref(), Some("Renamed"));
+        assert_eq!(contents(drop), [Item::DIAMOND.id, Item::EMERALD.id]);
         Ok(())
     }
 }
