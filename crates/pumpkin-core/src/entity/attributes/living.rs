@@ -816,8 +816,11 @@ impl LivingEntity {
                                 owner == attribute.id && owned == &*modifier.id
                             })
                         })
-                        .map(|modifier| modifier.id.clone())
-                        .collect::<Vec<ModifierId>>(),
+                        .map(|modifier| {
+                            let value = modifier_value(modifier.amount, modifier.operation);
+                            (modifier.id.clone(), value)
+                        })
+                        .collect::<Vec<_>>(),
                 )
             })
         else {
@@ -844,7 +847,12 @@ impl LivingEntity {
             base
         };
         let mut approvals = Vec::with_capacity(modifiers.len());
-        for id in modifiers {
+        for (id, value) in modifiers {
+            // One a listener changed since the reset began is not the reset's to remove.
+            let current = self.get_attribute_modifier(attribute, &id);
+            if current.map(|(amount, operation)| modifier_value(amount, operation)) != Some(value) {
+                continue;
+            }
             let Some(approval) = self.approve_modifier_removal(attribute, &id, cause) else {
                 return false;
             };
@@ -2847,6 +2855,60 @@ mod tests {
                     Some((amount, ModifierOperation::AddValue))
                 );
             }
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reset_leaves_a_modifier_a_listener_changes_before_its_turn() -> TestResult {
+        use std::sync::atomic::AtomicBool;
+
+        const FIRST: &str = "test:first";
+        const SECOND: &str = "test:second";
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let armor = &Attributes::ARMOR;
+        let modifier = |id: &'static str, amount| Modifier {
+            id: id.into(),
+            amount,
+            operation: ModifierOperation::AddValue,
+        };
+        // Changed while the base value is asked about, and while the first modifier is.
+        for action in [AttributeAction::SetBase, AttributeAction::RemoveModifier] {
+            let living = Arc::new(test_support::living(&world, &EntityType::PLAYER));
+            living.set_attribute_base(armor, 5.0, AttributeCause::Command);
+            for id in [FIRST, SECOND] {
+                living.add_attribute_modifier(armor, modifier(id, 1.0), AttributeCause::Command);
+            }
+            let asked = Arc::new(AtomicBool::new(false));
+            let (inner, second_asked) = (living.clone(), asked.clone());
+            server.plugin_manager.register_blocking(
+                Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                    if event.entity_id != inner.entity.entity_id
+                        || event.action == AttributeAction::AddModifier
+                    {
+                        return;
+                    }
+                    if event.modifier_id.as_deref() == Some(SECOND) {
+                        second_asked.store(true, Ordering::Relaxed);
+                    } else if event.action == action {
+                        let changed = modifier(SECOND, 2.0);
+                        inner.add_attribute_modifier(armor, changed, AttributeCause::Plugin);
+                    }
+                })),
+                EventPriority::Normal,
+                None,
+            );
+
+            assert!(living.reset_attribute(armor, AttributeCause::Plugin));
+            assert!(living.get_attribute_modifier(armor, FIRST).is_none());
+            assert_eq!(
+                living.get_attribute_modifier(armor, SECOND),
+                Some((2.0, ModifierOperation::AddValue))
+            );
+            assert!(!asked.load(Ordering::Relaxed));
         }
         server.shutdown().await;
         Ok(())
