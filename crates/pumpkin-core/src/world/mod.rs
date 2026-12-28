@@ -5611,7 +5611,7 @@ impl World {
         player: Option<&Arc<Player>>,
     ) {
         // The stack already owns the outgoing hive's components.
-        for item in crate::block::fire_block_drop_event(self, position, player, vec![stack]) {
+        for item in crate::block::finish_creative_hive_drop(self, position, player, stack) {
             self.spawn_item_at(position.to_f64(), item);
         }
     }

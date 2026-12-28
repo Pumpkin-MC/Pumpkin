@@ -1007,6 +1007,60 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn drop_listener_cannot_multiply_creative_hive_bees()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::plugin::{
+            BoxFuture, EventRwHandler,
+            api::events::{EventPriority, block::block_drop_item::BlockDropItemEvent},
+        };
+        use crate::server::Server;
+        use pumpkin_data::dimension::Dimension;
+
+        struct CopyHive;
+        impl EventRwHandler<BlockDropItemEvent> for CopyHive {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut BlockDropItemEvent,
+            ) -> BoxFuture<'a, ()> {
+                if let Some(hive) = event.items.first_mut() {
+                    hive.item_count = 2;
+                    let copy = hive.copy_with_count(3);
+                    event.items.push(copy);
+                }
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        server
+            .plugin_manager
+            .register_blocking(Arc::new(CopyHive), EventPriority::Normal, None);
+        let mut stack = ItemStack::new(1, &pumpkin_data::item::Item::BEEHIVE);
+        stack.set_data_component(BeesImpl {
+            bees: vec![NbtTag::Compound(NbtCompound::new())],
+        });
+
+        let drops = crate::block::finish_creative_hive_drop(&world, &BlockPos::ZERO, None, stack);
+
+        let dropped: u32 = drops.iter().map(|drop| u32::from(drop.item_count)).sum();
+        let with_bees: u32 = drops
+            .iter()
+            .filter(|drop| {
+                drop.get_data_component::<BeesImpl>()
+                    .is_some_and(|hive| !hive.bees.is_empty())
+            })
+            .map(|drop| u32::from(drop.item_count))
+            .sum();
+        assert_eq!((dropped, with_bees), (5, 1));
+
+        server.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn generated_nest_preserves_initial_bee_timers() -> Result<(), Box<dyn std::error::Error>>
     {

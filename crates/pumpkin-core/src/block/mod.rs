@@ -23,7 +23,8 @@ use crate::entity::EntityBase;
 use crate::server::Server;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::block_rotation::{Mirror, Rotation};
-use pumpkin_data::data_component_impl::EquipmentSlot;
+use pumpkin_data::data_component::DataComponent;
+use pumpkin_data::data_component_impl::{BeesImpl, EquipmentSlot};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::screen_handler::ScreenHandlerFactory;
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -636,24 +637,28 @@ pub(crate) fn finish_loot_with_entity(
         .collect();
     // Components are copied after the event, so they include inventory changes made during it.
     let mut items = fire_block_drop_event(world, pos, player, items);
-    collect_drop_components(block_entity, block, tool, &rolled, &mut items);
+    collect_drop_components(
+        &rolled,
+        &mut items,
+        |stack| block_entity.is_loot_item(block, stack),
+        |stack| block_entity.collect_loot_components(stack, tool),
+    );
     items
 }
 
-/// Copies the block entity's components onto the drops a listener returned.
+/// Copies stored block data onto the drops a listener returned.
 ///
-/// They go to at most as many items as the loot table rolled, so added stacks cannot
-/// multiply an inventory, and they do not replace components the listener set.
+/// It goes to at most as many items as `rolled` holds, so added stacks cannot multiply
+/// an inventory, and it does not replace components the listener set.
 fn collect_drop_components(
-    block_entity: &dyn entities::BlockEntity,
-    block: &Block,
-    tool: Option<&ItemStack>,
     rolled: &[ItemStack],
     items: &mut Vec<ItemStack>,
+    takes_data: impl Fn(&ItemStack) -> bool,
+    copy_data: impl Fn(&mut ItemStack),
 ) {
     let mut remaining: u32 = rolled.iter().map(|stack| u32::from(stack.item_count)).sum();
     let mut targets: Vec<usize> = (0..items.len())
-        .filter(|&index| block_entity.is_loot_item(block, &items[index]))
+        .filter(|&index| takes_data(&items[index]))
         .collect();
     // Unedited drops come before stacks the listener added or changed.
     targets.sort_by_key(|&index| {
@@ -693,13 +698,41 @@ fn collect_drop_components(
             })
             .cloned()
             .collect();
-        block_entity.collect_loot_components(stack, tool);
+        copy_data(stack);
         for (id, value) in edited {
             stack.patch.retain(|(other, _)| *other != id);
             stack.patch.push((id, value));
         }
     }
     items.extend(uncopied);
+}
+
+/// Fires the drop event for a creative player's hive. As with other block entity data,
+/// the bees are added after the event, so added stacks cannot multiply them.
+pub(crate) fn finish_creative_hive_drop(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    player: Option<&Arc<Player>>,
+    mut stack: ItemStack,
+) -> Vec<ItemStack> {
+    let bees = stack
+        .get_data_component::<BeesImpl>()
+        .filter(|hive| !hive.bees.is_empty())
+        .cloned();
+    if bees.is_some() {
+        stack.patch.retain(|(id, _)| *id != DataComponent::Bees);
+    }
+    let rolled = [stack];
+    let mut items = fire_block_drop_event(world, pos, player, rolled.to_vec());
+    if let Some(bees) = bees {
+        collect_drop_components(
+            &rolled,
+            &mut items,
+            |stack| rolled.iter().any(|hive| hive.item == stack.item),
+            |stack| stack.set_data_component(bees.clone()),
+        );
+    }
+    items
 }
 
 pub(crate) fn fire_block_drop_event(
