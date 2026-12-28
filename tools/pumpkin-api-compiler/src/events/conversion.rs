@@ -516,12 +516,12 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
         } else {
             quote!(state)
         };
-        // An item list that cannot be read back must not drop the handler's veto.
-        let veto = (writes_item_list && names.iter().any(|name| name == "cancelled"))
-            .then(|| quote!(self.cancelled |= data.cancelled;));
+        // The handler's flag applies even when its item list cannot be read back.
+        let flag = (writes_item_list && names.iter().any(|name| name == "cancelled"))
+            .then(|| quote!(self.cancelled = data.cancelled;));
         quote! {
             fn apply_wasm_event(&mut self, data: Self::Wit, #state: &mut PluginHostState) -> wasmtime::Result<()> {
-                #veto
+                #flag
                 #(#updates)*
                 (#(self.#names,)*) = (#(#values,)*);
                 #retarget

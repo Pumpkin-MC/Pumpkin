@@ -408,12 +408,20 @@ impl DynEventHandler for WasmPluginEventHandler {
 mod tests {
     use super::{CleanupEvent, PluginHostState, ToFromWasmEvent};
     use crate::pumpkin::plugin::event::{LoginDecision as WitLoginDecision, LoginIdentity};
+    use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
     use pumpkin_core::plugin::{
+        block::block_drop_item::BlockDropItemEvent,
         events::player::{LoginDecision, LoginQueryAnswer, PlayerAuthenticationFailedEvent},
         server::server_broadcast::ServerBroadcastEvent,
         vehicle::vehicle_move::VehicleMoveEvent,
     };
-    use pumpkin_util::{math::vector3::Vector3, text::TextComponent};
+    use pumpkin_core::{data::VanillaData, server::Server};
+    use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+    use pumpkin_util::{
+        math::{position::BlockPos, vector3::Vector3},
+        text::TextComponent,
+    };
+    use std::sync::Arc;
 
     #[test]
     fn failed_broadcast_allocation_releases_the_first_handle() {
@@ -470,6 +478,68 @@ mod tests {
         event.apply_wasm_event(data, &mut state)?;
         assert_eq!(event.message, TextComponent::text("server"));
         assert_eq!(event.sender, TextComponent::text("hello"));
+        assert!(state.resource_table.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn block_drop_writeback_applies_the_flag_even_if_items_cannot_be_read()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::pumpkin::plugin::item_stack::ItemStack as ItemStackResource;
+
+        let folder = tempfile::tempdir()?;
+        let basic = BasicConfiguration {
+            default_level_name: folder.path().to_string_lossy().into_owned(),
+            allow_nether: false,
+            allow_end: false,
+            allow_chat_reports: false,
+            ..Default::default()
+        };
+        let mut advanced = AdvancedConfiguration::default();
+        advanced.update_checker.enabled = false;
+        advanced.networking.java.online_mode = false;
+        advanced.networking.bedrock.enabled = false;
+        let server = Server::new(
+            basic,
+            advanced,
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            Vec::new(),
+        )
+        .await?;
+
+        let mut state = PluginHostState::new();
+        let mut event = BlockDropItemEvent::new(
+            BlockPos::new(0, 64, 0),
+            server.get_world_from_dimension(&Dimension::OVERWORLD),
+            None,
+            vec![ItemStack::new(1, &Item::STONE)],
+        );
+
+        let mut data = event.to_wasm_event(&mut state)?;
+        data.items.cleanup_event(&mut state);
+        data.items = vec![
+            state.add::<ItemStackResource>(Arc::new(tokio::sync::Mutex::new(ItemStack::new(
+                3,
+                &Item::DIAMOND,
+            ))))?,
+        ];
+        event.apply_wasm_event(data, &mut state)?;
+        assert_eq!(event.items[0].item.id, Item::DIAMOND.id);
+        assert_eq!(event.items[0].item_count, 3);
+
+        for cancelled in [true, false] {
+            event.cancelled = !cancelled;
+            let mut data = event.to_wasm_event(&mut state)?;
+            data.items[0].cleanup_event(&mut state);
+            data.cancelled = cancelled;
+            // Takes the freed slot, so the stale item handle has the wrong type.
+            let filler = state.add::<super::WasmEvent>(None)?;
+            assert!(event.apply_wasm_event(data, &mut state).is_err());
+            state.drop(filler)?;
+            assert_eq!(event.cancelled, cancelled);
+            assert_eq!(event.items[0].item.id, Item::DIAMOND.id);
+        }
         assert!(state.resource_table.is_empty());
         Ok(())
     }
