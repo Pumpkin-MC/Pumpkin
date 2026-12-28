@@ -873,7 +873,7 @@ pub trait ScreenHandler: Send + Sync {
                     && !cursor_stack.is_empty()
                     && slot.can_insert(&cursor_stack)
                     && (stack.are_items_and_components_equal(&cursor_stack) || stack.is_empty())
-                    && slot.get_max_item_count_for_stack(&cursor_stack) > stack.item_count
+                    && stack.item_count <= cursor_stack.get_max_stack_size()
                 {
                     behaviour.drag_slots.push(slot_index as u32);
                 }
@@ -894,8 +894,17 @@ pub trait ScreenHandler: Send + Sync {
                     .cursor_stack
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let initial_count = cursor_stack.item_count;
-                let slots_count = behaviour.drag_slots.len();
+                if cursor_stack.is_empty() {
+                    behaviour.drag_slots.clear();
+                    return;
+                }
+                let mut remaining = cursor_stack.item_count;
+                let per_slot = match drag_button {
+                    0 => (usize::from(remaining) / behaviour.drag_slots.len()) as u8,
+                    1 => 1,
+                    2 => cursor_stack.get_max_stack_size(),
+                    _ => 0,
+                };
                 for slot_index in &behaviour.drag_slots {
                     let Some(slot) = behaviour.slots.get(*slot_index as usize).cloned() else {
                         continue;
@@ -906,23 +915,10 @@ pub trait ScreenHandler: Send + Sync {
                         && (stack.are_items_and_components_equal(&cursor_stack) || stack.is_empty())
                         && slot.can_insert(&cursor_stack)
                     {
-                        let mut inserting_count = match drag_button {
-                            0 => (initial_count as usize)
-                                .checked_div(slots_count)
-                                .map_or(0, |c| c as u8),
-                            1 => 1,
-                            2 => {
-                                cursor_stack.item_count = cursor_stack.get_max_stack_size();
-                                cursor_stack.item_count
-                            }
-                            _ => 0,
-                        };
-                        inserting_count = inserting_count
-                            .min(
-                                slot.get_max_item_count_for_stack(&cursor_stack)
-                                    .saturating_sub(stack.item_count),
-                            )
-                            .min(cursor_stack.item_count);
+                        let inserting_count = per_slot.min(
+                            slot.get_max_item_count_for_stack(&cursor_stack)
+                                .saturating_sub(stack.item_count),
+                        );
                         if inserting_count > 0 {
                             let mut new_stack = stack;
                             if new_stack.is_empty() {
@@ -930,19 +926,17 @@ pub trait ScreenHandler: Send + Sync {
                             }
                             new_stack.increment(inserting_count);
                             slot.set_stack(new_stack);
-                            if drag_button != 2 {
-                                cursor_stack.decrement(inserting_count);
-                            }
-                            if cursor_stack.is_empty() {
-                                *cursor_stack = ItemStack::EMPTY.clone();
+                            remaining = remaining.saturating_sub(inserting_count);
+                            if remaining == 0 && drag_button != 2 {
                                 break;
                             }
                         }
                     }
                 }
 
-                if drag_button == 2 {
-                    *cursor_stack = ItemStack::EMPTY.clone();
+                cursor_stack.set_count(remaining);
+                if cursor_stack.is_empty() {
+                    cursor_stack.clear();
                 }
                 behaviour.drag_slots.clear();
             }

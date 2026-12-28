@@ -421,4 +421,31 @@ mod tests {
         assert_eq!(handler.get_slot(12).get_stack().item_count, 1);
         assert_eq!(handler.get_slot(13).get_stack().item_count, 1);
     }
+
+    #[test]
+    fn drag_counts_full_slots() {
+        for (button, before, after, remaining) in [(0, 0, 5, 5), (8, 63, 64, 9), (8, 64, 64, 10)] {
+            let (mut handler, player) = make_handler(button == 8);
+            handler
+                .get_slot(11)
+                .set_stack(ItemStack::new(10, &Item::COBBLESTONE));
+            handler
+                .get_slot(12)
+                .set_stack(ItemStack::new(64, &Item::COBBLESTONE));
+            if before > 0 {
+                handler
+                    .get_slot(13)
+                    .set_stack(ItemStack::new(before, &Item::COBBLESTONE));
+            }
+            handler.on_slot_click(11, 0, SlotActionType::Pickup, &player);
+            handler.on_slot_click(-999, button, SlotActionType::QuickCraft, &player);
+            handler.on_slot_click(12, button + 1, SlotActionType::QuickCraft, &player);
+            handler.on_slot_click(13, button + 1, SlotActionType::QuickCraft, &player);
+            handler.on_slot_click(-999, button + 2, SlotActionType::QuickCraft, &player);
+            handler.on_slot_click(11, 0, SlotActionType::Pickup, &player);
+            assert_eq!(handler.get_slot(12).get_stack().item_count, 64);
+            assert_eq!(handler.get_slot(13).get_stack().item_count, after);
+            assert_eq!(handler.get_slot(11).get_stack().item_count, remaining);
+        }
+    }
 }
