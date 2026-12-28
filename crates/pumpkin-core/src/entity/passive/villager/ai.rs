@@ -1,4 +1,4 @@
-use pumpkin_data::block_properties::WhiteBedLikeProperties as BedProperties;
+use crate::block::blocks::bed::BedBlock;
 use pumpkin_data::entity::{EntityStatus, EntityType, MobCategory};
 use pumpkin_data::environment_attribute::Activity;
 use pumpkin_data::poi_type::PoiType;
@@ -752,7 +752,7 @@ fn can_breed_entity(entity: &dyn EntityBase) -> bool {
 fn validate_bed_poi(world: &World, block_pos: BlockPos) -> bool {
     let (block, state) = world.get_block_and_state(&block_pos);
     block.has_tag(&BlockTag::MINECRAFT_VILLAGERS_CAN_SLEEP_ON_BED)
-        && !BedProperties::from_state_id(state.id).occupied
+        && !BedBlock::is_occupied(block, state.id)
 }
 
 const fn poi_acquisition_event() -> (EntityStatus, ActorEventID) {

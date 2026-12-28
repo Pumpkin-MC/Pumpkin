@@ -35,18 +35,13 @@ pub fn asset_path(path: &str) -> PathBuf {
 }
 
 /// Resolves a path relative to the vanilla datapack's `minecraft` namespace.
-pub fn data_path(path: &str) -> PathBuf {
+fn data_path(path: &str) -> PathBuf {
     ASSETS_DIR.join(VANILLA_DATA).join(path)
 }
 
 /// Parses a JSON file relative to `assets/`.
 pub fn read_json<T: DeserializeOwned>(path: &str) -> T {
     parse_json_file(&asset_path(path))
-}
-
-/// Parses a JSON file relative to the vanilla datapack's `minecraft` namespace.
-pub fn read_data_json<T: DeserializeOwned>(path: &str) -> T {
-    parse_json_file(&data_path(path))
 }
 
 /// Parses every JSON file below a vanilla datapack directory, keyed by its

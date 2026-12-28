@@ -71,14 +71,14 @@ impl ChickenVariant {
     pub fn select_for_biome(biome_name: &str) -> Self {
         let bare = biome_name.strip_prefix("minecraft:").unwrap_or(biome_name);
         if crate::tag::WorldgenBiome::MINECRAFT_SPAWNS_COLD_VARIANT_FARM_ANIMALS
-            .0
-            .contains(&bare)
+            .values()
+            .contains(bare)
         {
             return Self::Cold;
         }
         if crate::tag::WorldgenBiome::MINECRAFT_SPAWNS_WARM_VARIANT_FARM_ANIMALS
-            .0
-            .contains(&bare)
+            .values()
+            .contains(bare)
         {
             return Self::Warm;
         }

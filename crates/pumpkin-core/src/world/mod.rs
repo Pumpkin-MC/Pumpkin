@@ -2891,11 +2891,16 @@ impl World {
             client.send_game_packet(data).await;
         }
 
+        let recipes = server.bedrock_crafting_data();
+        let stonecutter_recipes = crate::net::bedrock::recipe::stonecutter_recipes(&recipes);
         let crafting_data = pumpkin_protocol::bedrock::client::CCraftingData {
-            recipes: crate::net::bedrock::recipe::crafting_data(&server.recipe_manager),
+            recipes,
             clean_recipes: true,
         };
         if let Ok(data) = client.serialize_packet(&crafting_data) {
+            client
+                .stonecutter_recipes
+                .store(Arc::new(stonecutter_recipes));
             client.send_game_packet(data).await;
         }
 
@@ -3191,17 +3196,7 @@ impl World {
         if client.version.load() < JavaMinecraftVersion::V_1_20_2
             && client.version.load() >= JavaMinecraftVersion::V_1_13
         {
-            let version = client.version.load();
-            let mut tags = Vec::new();
-            for &key in pumpkin_data::tag::RegistryKey::NETWORK_KEYS {
-                if pumpkin_data::tag::get_registry_key_tags(version, key)
-                    .is_some_and(|map| !map.is_empty())
-                {
-                    tags.push(key);
-                }
-            }
-            let packet = pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(&tags);
-            client.send_packet(&packet).await;
+            server.send_tags(client);
         }
 
         let (position, yaw, pitch) = if player.has_played_before.load(Ordering::Relaxed) {
@@ -3444,6 +3439,8 @@ impl World {
             .living_entity
             .send_current_equipment_attribute_modifiers();
 
+        // TODO: send `CUpdateRecipes` here and on a reload, like vanilla `PlayerList`: the client
+        // lists the stonecutter recipes from it.
         if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
             && server.advanced_config.recipe.send_recipes
             && java_client.version.load() >= JavaMinecraftVersion::V_1_21_2
@@ -4761,6 +4758,13 @@ impl World {
             vehicle
                 .get_entity()
                 .remove_passenger_on_disconnect(base_entity.entity_id);
+            if reason.should_destroy() {
+                self.game_event(
+                    Some(entity),
+                    pumpkin_data::game_event::GameEvent::EntityDismount,
+                    vehicle.get_entity().pos.load(),
+                );
+            }
         }
         let passengers = base_entity
             .passengers
@@ -4858,6 +4862,9 @@ impl World {
             new_entities
         });
 
+        // Let tests interleave a watcher even when chunk IO completes in the first poll.
+        #[cfg(test)]
+        tokio::task::yield_now().await;
         self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
             .await;
         drop(save_guard);
@@ -5009,7 +5016,7 @@ impl World {
         position: &BlockPos,
         block_state_id: BlockStateId,
         flags: BlockFlags,
-        condition: impl Fn(BlockStateId) -> bool,
+        condition: impl FnOnce(BlockStateId) -> bool,
     ) -> Option<BlockStateId> {
         if !self.is_in_build_limit(*position) {
             return None;
@@ -5050,7 +5057,7 @@ impl World {
         &self,
         position: &BlockPos,
         block_state_id: BlockStateId,
-        condition: impl Fn(BlockStateId) -> bool,
+        condition: impl FnOnce(BlockStateId) -> bool,
     ) -> Option<BlockChange> {
         self.write_block_state_checked(position, block_state_id, condition, |_| true)
     }
@@ -5059,7 +5066,7 @@ impl World {
         &self,
         position: &BlockPos,
         block_state_id: BlockStateId,
-        condition: impl Fn(BlockStateId) -> bool,
+        condition: impl FnOnce(BlockStateId) -> bool,
         matches_heart: impl Fn(Option<&Arc<dyn BlockEntity>>) -> bool,
     ) -> Option<BlockChange> {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
@@ -5247,6 +5254,13 @@ impl World {
                 crate::block::entities::create_block_entity_for_state(block_state_id, *position)
         {
             self.add_block_entity(entity);
+        }
+
+        if !is_new_block && new_block == &Block::CREAKING_HEART {
+            self.level
+                .read_chunk_sync(&position.chunk_position(), |chunk| {
+                    self.refresh_heart_ticker(chunk, *position);
+                });
         }
 
         // Level.java setBlock
@@ -5997,9 +6011,9 @@ impl World {
         structures: &pumpkin_data::tag::Tag,
     ) -> bool {
         let wanted: Vec<_> = structures
-            .0
+            .values()
             .iter()
-            .filter_map(|name| pumpkin_data::structures::StructureKeys::from_name(name))
+            .filter_map(pumpkin_data::structures::StructureKeys::from_name)
             .collect();
         self.level
             .world_gen
@@ -6442,9 +6456,18 @@ impl World {
                 .insert(*block_pos, custom_data.clone());
         }
         live.insert(*block_pos, entity.clone());
-        self.track_ticking_block_entity(chunk_pos, *block_pos, &entity);
+        let heart = entity
+            .as_any()
+            .is::<crate::block::entities::creaking_heart::CreakingHeartBlockEntity>();
+        if !heart {
+            self.track_ticking_block_entity(chunk_pos, *block_pos, &entity);
+        }
         // MovingBlocks::tick holds the order lock while it reads block_entities.
         drop(live);
+        drop(pending);
+        if heart {
+            self.refresh_heart_ticker(chunk, *block_pos);
+        }
         if MovingBlocks::is_moving_block(entity.as_ref()) {
             self.moving_blocks.track_restored(*block_pos);
         }
@@ -6525,11 +6548,12 @@ impl World {
         chunk_data_nbt: Option<&NbtCompound>,
     ) -> Option<NbtCompound> {
         let chunk_data_nbt = chunk_data_nbt?;
-        // Spawner client tags omit the potentials and other persistent configuration.
+        // Spawner and vault client tags omit persistent server data.
         if matches!(
             block_entity.resource_location(),
             crate::block::entities::mob_spawner::MobSpawnerBlockEntity::ID
                 | crate::block::entities::trial_spawner::TrialSpawnerBlockEntity::ID
+                | crate::block::entities::vault::VaultBlockEntity::ID
         ) {
             return Some(block_entity_nbt(block_entity));
         }
@@ -6548,6 +6572,35 @@ impl World {
             }
         }
         Some(full_nbt)
+    }
+
+    fn refresh_heart_ticker(&self, chunk: &ChunkData, pos: BlockPos) {
+        use pumpkin_data::block_properties::{CreakingHeartLikeProperties, CreakingHeartState};
+
+        // Keep the same lock order as block replacement: section, live entities, tickers.
+        chunk.section.with_blocks(|sections| {
+            let y = (pos.0.y - chunk.section.min_y) as usize;
+            let Some(section) = sections.get(y / pumpkin_world::chunk::CHUNK_WIDTH) else {
+                return;
+            };
+            let local = pos.section_relative_position();
+            let state = section.get(local.x as usize, local.y as usize, local.z as usize);
+            if state.to_block() != &Block::CREAKING_HEART {
+                return;
+            }
+            let chunk_pos = pos.chunk_position();
+            if let Some(live) = self.block_entities.get(&chunk_pos)
+                && let Some(entity) = live.get(&pos)
+            {
+                if CreakingHeartLikeProperties::from_state_id(state).creaking_heart_state
+                    == CreakingHeartState::Uprooted
+                {
+                    self.untrack_ticking_block_entity(chunk_pos, &pos);
+                } else {
+                    self.track_ticking_block_entity(chunk_pos, pos, entity);
+                }
+            }
+        });
     }
 
     fn track_ticking_block_entity(
@@ -6609,9 +6662,17 @@ impl World {
         // Track after the insert: the moving block tick drops tracked positions it can't find.
         let moving = MovingBlocks::is_moving_block(block_entity.as_ref());
         let mut live = self.block_entities.entry(chunk_pos).or_default();
-        self.track_ticking_block_entity(chunk_pos, block_pos, &block_entity);
+        let heart = state.id.to_block() == &Block::CREAKING_HEART;
+        if !heart {
+            self.track_ticking_block_entity(chunk_pos, block_pos, &block_entity);
+        }
         live.insert(block_pos, block_entity);
         drop(live);
+        if heart {
+            self.level.read_chunk_sync(&chunk_pos, |chunk| {
+                self.refresh_heart_ticker(chunk, block_pos);
+            });
+        }
         if moving {
             self.moving_blocks.track(block_pos);
         }

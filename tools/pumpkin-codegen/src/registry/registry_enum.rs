@@ -102,7 +102,7 @@ impl<'a, T> RegistryEnum<'a, T> {
                 };
                 let matches = if biomes.starts_with('#') {
                     let tag = names::tag(biomes);
-                    quote! { crate::tag::WorldgenBiome::#tag.0.contains(&bare) }
+                    quote! { crate::tag::WorldgenBiome::#tag.values().contains(bare) }
                 } else {
                     let biome = names::bare(biomes);
                     quote! { bare == #biome }

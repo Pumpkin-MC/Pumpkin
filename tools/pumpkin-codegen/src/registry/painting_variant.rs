@@ -1,4 +1,4 @@
-use crate::assets::{read_data_dir, read_data_json};
+use crate::assets::read_data_dir;
 use crate::names;
 use crate::registry::registry_enum::{RegistryEnum, Translation};
 use std::collections::BTreeMap;
@@ -16,27 +16,8 @@ struct PaintingJson {
     author: Option<Translation>,
 }
 
-#[derive(Deserialize)]
-struct TagJson {
-    values: Vec<String>,
-}
-
 pub fn build() -> TokenStream {
-    let TagJson { values: placeable } = read_data_json("tags/painting_variant/placeable.json");
-    let is_placeable = |name: &str| placeable.iter().any(|id| names::bare(id) == name);
     let paintings: BTreeMap<String, PaintingJson> = read_data_dir("painting_variant");
-
-    let placeable_variants = paintings
-        .keys()
-        .filter(|name| is_placeable(name))
-        .map(|name| names::pascal(name));
-    let all_placeable = quote! {
-        #[doc = "Returns all placeable painting variants."]
-        #[must_use]
-        pub const fn all_placeable() -> &'static [Self] {
-            &[#(Self::#placeable_variants),*]
-        }
-    };
 
     RegistryEnum::new("PaintingVariant", "painting variant", &paintings)
         .str_getter(
@@ -76,15 +57,5 @@ pub fn build() -> TokenStream {
                 names::option(author.map(|author| &author.translate))
             },
         )
-        .getter(
-            "is_placeable",
-            "Returns whether this painting variant is placeable in survival mode (in `#minecraft:placeable`).",
-            quote! { bool },
-            |name, _| {
-                let placeable = is_placeable(name);
-                quote! { #placeable }
-            },
-        )
-        .method(all_placeable)
         .build()
 }

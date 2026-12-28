@@ -165,7 +165,11 @@ impl EntityBase for LeashKnotEntity {
             return false;
         }
 
-        world.emit_game_event(GameEvent::BlockAttach.name(), self.entity.pos.load());
+        world.game_event(
+            Some(player.as_ref()),
+            GameEvent::BlockAttach,
+            self.entity.pos.load(),
+        );
         Self::play_placement_sound(&self.entity);
         true
     }

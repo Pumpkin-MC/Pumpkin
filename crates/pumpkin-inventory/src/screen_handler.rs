@@ -402,33 +402,32 @@ pub trait ScreenHandler: Send + Sync {
         }
     }
 
-    /// Called when the container is closed by the player.
-    ///
-    /// Default implementation drops the cursor item.
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
+    /// Returns items to offer or drop after releasing the handler lock.
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
+        self.take_cursor_items()
     }
 
-    /// Default close behavior - drops the cursor item.
-    fn default_on_closed(&mut self, player: &dyn InventoryPlayer) {
-        let behaviour = self.get_behaviour_mut();
-
-        let mut cursor_stack_lock = behaviour
+    fn take_cursor_items(&self) -> Vec<ItemStack> {
+        let mut cursor = self
+            .get_behaviour()
             .cursor_stack
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        if !cursor_stack_lock.is_empty() {
-            offer_or_drop_stack(player, cursor_stack_lock.clone());
-            *cursor_stack_lock = ItemStack::EMPTY.clone();
+        if cursor.is_empty() {
+            Vec::new()
+        } else {
+            vec![std::mem::replace(&mut *cursor, ItemStack::EMPTY.clone())]
         }
     }
 
-    /// Drops all items from an inventory into the world.
-    fn drop_inventory(&self, player: &dyn InventoryPlayer, inventory: Arc<dyn Inventory>) {
-        for i in 0..inventory.size() {
-            offer_or_drop_stack(player, inventory.remove_stack(i));
-        }
+    fn take_close_items(&self, inventory: &dyn Inventory, slots: usize) -> Vec<ItemStack> {
+        let mut items = self.take_cursor_items();
+        items.extend(
+            (0..slots)
+                .map(|i| inventory.remove_stack(i))
+                .filter(|s| !s.is_empty()),
+        );
+        items
     }
 
     /// Copies tracked slot state from another screen handler.
@@ -1408,6 +1407,8 @@ pub trait ScreenHandlerFactory: Send + Sync {
         player_inventory: &Arc<PlayerInventory>,
         player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler>;
+    /// Called after the open event is accepted and before viewer registration.
+    fn on_opened(&self) {}
     fn get_display_name(&self) -> TextComponent;
 }
 

@@ -186,6 +186,7 @@ impl BlockEntity for CampfireBlockEntity {
             *self.cooking_total_times[slot]
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
+            world.block_change_event(None, &self.position, state_id.to_state());
             completed = true;
         }
 

@@ -241,9 +241,9 @@ pub(super) fn spawn_with_passengers(world: &Arc<World>, entities: &[Arc<dyn Enti
 
 fn same_spawn_class(a: &EntityType, b: &EntityType) -> bool {
     a.id == b.id
-        || (a.has_tag(&tag::EntityType::MINECRAFT_BOAT)
+        || (a.has_built_in_tag(&tag::EntityType::MINECRAFT_BOAT)
             && a != &EntityType::BAMBOO_RAFT
-            && b.has_tag(&tag::EntityType::MINECRAFT_BOAT)
+            && b.has_built_in_tag(&tag::EntityType::MINECRAFT_BOAT)
             && b != &EntityType::BAMBOO_RAFT)
         || (is_chest_boat(a)
             && a != &EntityType::BAMBOO_CHEST_RAFT
