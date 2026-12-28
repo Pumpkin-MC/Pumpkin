@@ -241,6 +241,7 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
     let mut decode = Vec::new();
     let mut assignments = Vec::new();
     let mut updates = Vec::new();
+    let mut writes_item_list = false;
     let mut reconstruct = true;
     let mut allocations = Vec::new();
     let mut handles = Vec::new();
@@ -406,6 +407,10 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
                         format!("{}: no reverse mapping for {}", event.record, field.name)
                     })?;
                     updates.push(quote!(let #handle = #expr;));
+                    writes_item_list |= matches!(
+                        &field.conversion,
+                        Conversion::List(inner) if **inner == Conversion::SharedItemStack
+                    );
                 } else if live_target {
                     updates.push(quote!(take_event_resource(state, data.#wire)?;));
                 } else {
@@ -511,8 +516,12 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
         } else {
             quote!(state)
         };
+        // An item list that cannot be read back must not drop the handler's veto.
+        let veto = (writes_item_list && names.iter().any(|name| name == "cancelled"))
+            .then(|| quote!(self.cancelled |= data.cancelled;));
         quote! {
             fn apply_wasm_event(&mut self, data: Self::Wit, #state: &mut PluginHostState) -> wasmtime::Result<()> {
+                #veto
                 #(#updates)*
                 (#(self.#names,)*) = (#(#values,)*);
                 #retarget
