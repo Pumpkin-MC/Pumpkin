@@ -5,6 +5,7 @@ use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::entity::projectile::owner::ProjectileOwner;
 use crate::entity::projectile::{ProjectileHit, ThrownItemEntity};
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::entity::ExpBottleEvent;
 use crate::server::Server;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -84,19 +85,34 @@ impl EntityBase for ExperienceBottleEntity {
         let world = entity.world.load();
         let hit_pos = hit.hit_pos();
         let block_pos = BlockPos::floored(hit_pos.x, hit_pos.y, hit_pos.z);
+        let mut rng = rand::rng();
+        let mut xp_count = 3 + rng.random_range(0..5) + rng.random_range(0..5);
+        let mut show_effect = true;
 
-        world.sync_world_event(
-            WorldEvent::ParticlesSpellPotionSplash,
-            block_pos,
-            WATER_COLOR,
-        );
-        if !entity.silent.load(Ordering::Relaxed) {
-            world.sync_world_event(WorldEvent::SoundSpellPotionSplash, block_pos, 0);
+        if let Some(server) = world.server.upgrade() {
+            let event = server.plugin_manager.fire_blocking(
+                &server,
+                ExpBottleEvent::new(entity.entity_id, xp_count, block_pos, show_effect),
+            );
+            if event.cancelled {
+                return;
+            }
+            xp_count = event.experience;
+            show_effect = event.show_effect;
         }
 
-        let mut rng = rand::rng();
-        let xp_count = 3 + rng.random_range(0..5) + rng.random_range(0..5);
-        ExperienceOrbEntity::spawn(&world, hit_pos, xp_count);
+        if show_effect {
+            world.sync_world_event(
+                WorldEvent::ParticlesSpellPotionSplash,
+                block_pos,
+                WATER_COLOR,
+            );
+            if !entity.silent.load(Ordering::Relaxed) {
+                world.sync_world_event(WorldEvent::SoundSpellPotionSplash, block_pos, 0);
+            }
+        }
+
+        ExperienceOrbEntity::spawn(&world, hit_pos, xp_count.max(0) as u32);
     }
 
     fn cast_any(&self) -> &dyn std::any::Any {
