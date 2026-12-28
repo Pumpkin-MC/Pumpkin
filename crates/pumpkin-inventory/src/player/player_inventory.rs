@@ -329,6 +329,8 @@ impl PlayerInventory {
     /// # Returns
     /// `true` if any items were inserted, `false` otherwise.
     pub fn insert_stack_anywhere(&self, stack: &mut ItemStack) -> bool {
+        // Slot selection and insertion must see the same contents during refunds.
+        let _interaction = self.gate.interact();
         self.insert_stack(-1, stack)
     }
 

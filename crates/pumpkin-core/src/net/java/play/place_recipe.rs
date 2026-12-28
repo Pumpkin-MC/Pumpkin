@@ -210,7 +210,7 @@ impl JavaClient {
         }
 
         // A recipe listener may have replaced the menu, even with the same container ID.
-        let Some(_transition) = player.begin_screen_transition() else {
+        let Some(transition) = player.begin_screen_transition() else {
             return;
         };
         if player.active_view_id() != view_id
@@ -224,7 +224,7 @@ impl JavaClient {
         }
         let slot_inventories: [Arc<dyn Inventory>; 2] =
             [player.inventory.clone(), crafting_inv.clone()];
-        let _gates = begin_interaction(&slot_inventories);
+        let gates = begin_interaction(&slot_inventories);
 
         // Check if this exact recipe is already placed (determines stacking vs fresh fill).
         let recipe_matches = {
@@ -266,10 +266,12 @@ impl JavaClient {
         };
 
         // Always clear the grid first, returning items to inventory.
+        let mut overflow = Vec::new();
         for i in 0..grid_size {
-            let stack = crafting_inv.remove_stack(i);
+            let mut stack = crafting_inv.remove_stack(i);
+            player.inventory.insert_stack_anywhere(&mut stack);
             if !stack.is_empty() {
-                player.inventory.offer(stack, false, player.as_ref());
+                overflow.push(stack);
             }
         }
 
@@ -298,6 +300,12 @@ impl JavaClient {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .send_content_updates();
+        drop(gates);
+        drop(transition);
+        // Dropping can fire a statistic listener that disconnects the player.
+        for stack in overflow {
+            player.drop_item(stack);
+        }
     }
 }
 

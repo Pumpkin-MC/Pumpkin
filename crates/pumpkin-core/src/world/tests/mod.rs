@@ -884,6 +884,121 @@ async fn comparator_callback_updates_and_saves_a_second_chest_in_the_same_flush(
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inventory_review_shulker_is_busy_while_its_drop_spawns()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        block::entities::shulker_box::ShulkerBoxBlockEntity,
+        plugin::{BoxFuture, EventPriority, EventRwHandler, entity::item_spawn::ItemSpawnEvent},
+        server::Server,
+    };
+    use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Probe(Arc<ShulkerBoxBlockEntity>, AtomicBool);
+    impl EventRwHandler<ItemSpawnEvent> for Probe {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            _: &'a mut ItemSpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+                let blocked = self.0.gate.try_transact().is_none()
+                    && world
+                        .load_block_entity_nbt(
+                            self.0.position,
+                            &pumpkin_nbt::compound::NbtCompound::new(),
+                        )
+                        .is_none();
+                self.1.store(blocked, Ordering::Relaxed);
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let pos = BlockPos::new(8, 64, 8);
+    world
+        .level
+        .loaded_chunks
+        .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+    world.set_block_state(
+        &pos,
+        Block::SHULKER_BOX.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    let storage = Arc::new(ShulkerBoxBlockEntity::new(pos));
+    storage.set_stack(0, ItemStack::new(1, &Item::EMERALD));
+    world.add_block_entity(storage.clone());
+    let state = world.get_block_state_id(&pos);
+    let reload = storage.loot_lock.lock().unwrap();
+    assert!(
+        world
+            .break_block_if_state(&pos, state, BlockFlags::NOTIFY_ALL, None)
+            .is_none()
+    );
+    assert_eq!(world.get_block_state_id(&pos), state);
+    drop(reload);
+    let probe = Arc::new(Probe(storage.clone(), AtomicBool::new(false)));
+    server
+        .plugin_manager
+        .register_blocking(probe.clone(), EventPriority::Normal, None);
+    world
+        .break_block(&pos, None, BlockFlags::NOTIFY_ALL)
+        .ok_or("break failed")?;
+    assert!(probe.1.load(Ordering::Relaxed));
+    assert!(storage.gate.is_removed());
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn inventory_review_stale_reload_preserves_successor_items()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::block::entities::chest::ChestBlockEntity;
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let pos = BlockPos::new(8, 64, 8);
+    world
+        .level
+        .loaded_chunks
+        .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+    world.set_block_state(&pos, Block::CHEST.default_state.id, BlockFlags::NOTIFY_ALL);
+    world.add_block_entity(Arc::new(ChestBlockEntity::new(pos)));
+    let original = world.get_block_entity(&pos).ok_or("missing chest")?;
+    let snapshot = world.get_block_entity_nbt(&pos).ok_or("missing snapshot")?;
+    world
+        .reload_block_entity_nbt(&original, &snapshot)
+        .ok_or("reload failed")?;
+    let successor = world.get_block_entity(&pos).ok_or("missing successor")?;
+    let slots = successor.clone().get_inventory().ok_or("missing slots")?;
+    slots.set_stack(0, ItemStack::new(1, &Item::EMERALD));
+    assert!(
+        world
+            .reload_block_entity_nbt(&original, &snapshot)
+            .is_none()
+    );
+    let live = world.get_block_entity(&pos).ok_or("missing live chest")?;
+    assert!(Arc::ptr_eq(&live, &successor));
+    assert_eq!(
+        live.get_inventory()
+            .ok_or("missing live slots")?
+            .get_stack(0)
+            .item
+            .id,
+        Item::EMERALD.id
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn delayed_chest_removal_preserves_the_replacement_inventory()
 -> Result<(), Box<dyn std::error::Error>> {

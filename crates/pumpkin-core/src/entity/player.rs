@@ -704,7 +704,7 @@ struct ScoreboardPlayerValues {
 }
 
 // Reject overlapping opens and closes without waiting on a plugin callback.
-pub(crate) struct ScreenTransition<'a>(&'a AtomicBool);
+pub struct ScreenTransition<'a>(&'a AtomicBool);
 
 impl Drop for ScreenTransition<'_> {
     fn drop(&mut self) {
@@ -860,6 +860,7 @@ pub struct Player {
     pub screen_handler_sync_id: AtomicU8,
     active_view_id: AtomicU64,
     pending_close_view: AtomicU64,
+    pending_client_close: AtomicU64,
     changing_screen: AtomicBool,
     pub screen_handler_listener: Arc<dyn ScreenHandlerListener>,
     pub inventory_changed: Arc<AtomicBool>,
@@ -1230,6 +1231,7 @@ impl Player {
             player_screen_handler: player_screen_handler.clone(),
             active_view_id: AtomicU64::new(initial_view_id),
             pending_close_view: AtomicU64::new(0),
+            pending_client_close: AtomicU64::new(0),
             current_screen_handler: std::sync::Mutex::new(player_screen_handler),
             current_screen_title: std::sync::Mutex::new(None),
             last_notified_slots: std::sync::Mutex::new(None),
@@ -8434,6 +8436,21 @@ impl Player {
     }
 
     fn close_pending_screen(&self) {
+        let client_view = self.pending_client_close.load(Ordering::Acquire);
+        if client_view != 0 {
+            let closed = self.close_client_view(client_view);
+            if closed && let Some(client) = self.client.bedrock() {
+                client.sync_after_container_close(self);
+            }
+            if closed || self.active_view_id() != client_view {
+                let _ = self.pending_client_close.compare_exchange(
+                    client_view,
+                    0,
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
+                );
+            }
+        }
         let view_id = self.pending_close_view.load(Ordering::Acquire);
         if view_id != 0 && self.close_view(view_id).is_some() {
             let _ = self.pending_close_view.compare_exchange(
@@ -8459,7 +8476,8 @@ impl Player {
         }
     }
 
-    pub(crate) fn begin_screen_transition(&self) -> Option<ScreenTransition<'_>> {
+    /// Pins the current menu for a synchronous edit. Release before invoking plugins.
+    pub fn begin_screen_transition(&self) -> Option<ScreenTransition<'_>> {
         self.changing_screen
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .ok()
@@ -8534,21 +8552,40 @@ impl Player {
     }
 
     pub(crate) fn close_client_screen(&self, sync_id: i32) -> bool {
-        let Some(transition) = self.begin_screen_transition() else {
-            return false;
-        };
         let current = self
             .current_screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        if i32::from(
-            current
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .sync_id(),
-        ) != sync_id
-        {
+        let handler = current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if i32::from(handler.sync_id()) != sync_id {
+            return false;
+        }
+        let view_id = handler.get_behaviour().view_id;
+        drop(handler);
+        self.close_client_view(view_id)
+    }
+
+    pub(crate) fn client_close_pending(&self) -> bool {
+        self.pending_client_close.load(Ordering::Acquire) != 0
+    }
+
+    fn close_client_view(&self, view_id: u64) -> bool {
+        if view_id == 0 || self.active_view_id() != view_id {
+            return false;
+        }
+        let Some(transition) = self.begin_screen_transition() else {
+            // A window ID can be reused before the next tick. Retry only this session.
+            let _ =
+                self.pending_client_close
+                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |_| {
+                        (self.active_view_id() == view_id).then_some(view_id)
+                    });
+            return false;
+        };
+        if self.active_view_id() != view_id {
             return false;
         }
         self.close_current_screen(InventoryCloseReason::Player, transition);
@@ -8778,33 +8815,6 @@ impl Player {
         }
     }
 
-    fn close_unopened_screen(&self, handler: &SharedScreenHandler) {
-        let items = handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .on_closed(self);
-        self.return_screen_items(items);
-    }
-
-    fn close_previous_screen(&self) -> bool {
-        if !self.has_open_handled_screen() {
-            return true;
-        }
-        self.close_handled_screen();
-        !self.has_open_handled_screen()
-    }
-
-    fn has_open_handled_screen(&self) -> bool {
-        !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
-    }
-
     pub fn open_handled_screen(
         &self,
         screen_handler_factory: &dyn ScreenHandlerFactory,
@@ -8994,7 +9004,13 @@ impl Player {
         if !self.fire_inventory_open(screen, pos) {
             return None;
         }
-        let transition = self.acquire_open_slot(previous);
+        let transition = self.acquire_open_slot(previous).and_then(|transition| {
+            // A retained personal handler must stop accepting edits before we publish the menu.
+            Self::try_lock_mutex(&self.player_screen_handler)?
+                .get_behaviour_mut()
+                .view_id = 0;
+            Some(transition)
+        });
         if transition.is_none() {
             self.abort_uncancelled_open(screen);
         }
@@ -12094,6 +12110,44 @@ mod tests {
         assert!(player.open_ender_chest().is_none());
         assert_eq!(player.active_view_id(), listener.0.load(Ordering::Relaxed));
         player.close_handled_screen();
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn inventory_review_busy_close_only_retries_the_original_view()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_inventory::screen_handler::ScreenHandler;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Viewer")?;
+        let id = player.open_ender_chest().ok_or("failed to open chest")?;
+        assert_eq!(
+            player
+                .player_screen_handler
+                .lock()
+                .unwrap()
+                .get_behaviour()
+                .view_id,
+            0
+        );
+        let transition = player.begin_screen_transition().ok_or("busy")?;
+        assert!(!player.close_client_screen(i32::from(id)));
+        drop(transition);
+        player.close_pending_screen();
+        assert!(player.is_default_screen());
+
+        let transition = player.begin_screen_transition().ok_or("busy")?;
+        assert!(!player.close_client_screen(0));
+        drop(transition);
+        player.open_ender_chest().ok_or("failed to reopen chest")?;
+        player.close_handled_screen();
+        let successor = player.active_view_id();
+        player.close_pending_screen();
+        assert_eq!(player.active_view_id(), successor);
         server.shutdown().await;
         Ok(())
     }

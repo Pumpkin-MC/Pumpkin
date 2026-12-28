@@ -9,7 +9,6 @@ use pumpkin_inventory::inventory::SimpleInventory;
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_inventory::screen_handler::{
     InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, SharedScreenHandler, SlotRule,
-    offer_or_drop_stack,
 };
 use pumpkin_inventory::slot::{NormalSlot, Slot};
 use pumpkin_inventory::{Clearable, Inventory};

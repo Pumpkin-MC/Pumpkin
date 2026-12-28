@@ -31,10 +31,12 @@ impl BedrockClient {
             server_initiated_close: false,
         });
 
-        if !closed {
-            return;
+        if closed {
+            self.sync_after_container_close(player);
         }
+    }
 
+    pub(crate) fn sync_after_container_close(&self, player: &Player) {
         // Sync the cursor (make it empty) to Bedrock client
         self.try_enqueue_client_packet(&CInventoryContent {
             container_id: VarUInt(59), // Cursor container ID

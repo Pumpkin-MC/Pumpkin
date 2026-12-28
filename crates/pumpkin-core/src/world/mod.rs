@@ -5,6 +5,7 @@ use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::potent_sulfur::PotentSulfurBlockEntity;
+use crate::block::entities::shulker_box::ShulkerBoxBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
@@ -5484,10 +5485,7 @@ impl World {
             .then(|| crate::block::roll_loot(self, broken_block, &params));
         let block_entity = player
             .filter(|_| broken_block != &Block::CREAKING_HEART && broken_block.has_block_entity())
-            .and_then(|player| {
-                self.get_block_entity(position)
-                    .map(|entity| (player, entity))
-            });
+            .and_then(|player| Some((player, self.get_block_entity(position)?)));
         // Publish the removal before a drop listener can refill a hive or replace the air.
         let removed = if broken_block == &Block::CREAKING_HEART {
             Some(self.remove_creaking_heart(position, state_id, flags, heart.as_ref(), |entity| {
@@ -5501,6 +5499,11 @@ impl World {
             Some(self.remove_block_before_loot(position, state.id, flags)?)
         } else {
             None
+        };
+        let shulker = self.shulker_for_drop(position, broken_block, drops);
+        let loot = match &shulker {
+            Some(entity) => Some(self.reserve_shulker_drop(entity)?),
+            None => None,
         };
         let committed = if expected.is_some() && removed.is_none() {
             let replacement = Fluid::fluid_state_of(state.id).1.block_state_id;
@@ -5528,6 +5531,7 @@ impl World {
 
         let (broken_state_id, new_state_id) =
             removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, committed));
+        drop(loot);
         if let Some(stack) = creative_beehive_drop {
             self.drop_creative_hive(position, stack);
         }
@@ -5542,6 +5546,39 @@ impl World {
         }
         self.notify_block_broken(position, broken_state_id, new_state_id, cause);
         Some(broken_state_id)
+    }
+
+    fn shulker_for_drop(
+        &self,
+        pos: &BlockPos,
+        block: &Block,
+        drops: bool,
+    ) -> Option<Arc<dyn BlockEntity>> {
+        use pumpkin_data::tag::Taggable;
+
+        if !drops || !block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES) {
+            return None;
+        }
+        self.get_block_entity(pos)
+    }
+
+    // Hold the box stable through loot capture and removal. A veto leaves it usable.
+    fn reserve_shulker_drop<'a>(
+        &self,
+        entity: &'a Arc<dyn BlockEntity>,
+    ) -> Option<(
+        std::sync::MutexGuard<'a, ()>,
+        std::sync::RwLockReadGuard<'a, ()>,
+    )> {
+        let storage = entity.as_any().downcast_ref::<ShulkerBoxBlockEntity>()?;
+        let loot = storage.loot_lock.try_lock().ok()?;
+        if !self
+            .get_live_block_entity(&storage.position)
+            .is_some_and(|live| Arc::ptr_eq(entity, &live))
+        {
+            return None;
+        }
+        Some((loot, storage.gate.interact()))
     }
 
     fn drop_creative_hive(self: &Arc<Self>, position: &BlockPos, stack: ItemStack) {
@@ -6227,6 +6264,23 @@ impl World {
         tag: &NbtCompound,
     ) -> Option<bool> {
         let existing = self.get_block_entity(&pos)?;
+        let inventory = existing.clone().get_inventory();
+        let _guards = pumpkin_inventory::transaction::begin_interaction(inventory.as_slice());
+        self.reload_block_entity_nbt(&existing, tag)
+    }
+
+    pub(crate) fn reload_block_entity_nbt(
+        self: &Arc<Self>,
+        existing: &Arc<dyn BlockEntity>,
+        tag: &NbtCompound,
+    ) -> Option<bool> {
+        let pos = existing.get_position();
+        let loot_lock = existing
+            .as_any()
+            .downcast_ref::<ShulkerBoxBlockEntity>()
+            .map(|storage| storage.loot_lock.try_lock())
+            .transpose()
+            .ok()?;
         let mut before = NbtCompound::new();
         existing.write_nbt(&mut before);
 
@@ -6262,10 +6316,11 @@ impl World {
         let changed = before != after;
 
         reloaded.set_world(Arc::downgrade(self));
-        self.add_block_entity(reloaded.clone());
+        let reloaded = self.install_block_entity(reloaded, Some(existing))?;
+        drop(loot_lock);
         let mut full_nbt = NbtCompound::new();
         reloaded.write_internal(&mut full_nbt);
-        self.add_block_entity_nbt(pos, &full_nbt);
+        self.store_block_entity_nbt(pos, &full_nbt, Some(&reloaded));
 
         reloaded.on_nbt_loaded(self, Some(existing.as_ref()));
         if changed {
@@ -6648,6 +6703,14 @@ impl World {
     }
 
     pub fn add_block_entity(&self, block_entity: Arc<dyn BlockEntity>) {
+        self.install_block_entity(block_entity, None);
+    }
+
+    fn install_block_entity(
+        &self,
+        block_entity: Arc<dyn BlockEntity>,
+        expected: Option<&Arc<dyn BlockEntity>>,
+    ) -> Option<Arc<dyn BlockEntity>> {
         if let Some(weak) = self.weak_self() {
             // Only live NBT applications resolve sign text. Pending chunk entities
             // load their text before receiving a level in vanilla.
@@ -6667,26 +6730,40 @@ impl World {
             block_entity_nbt.as_ref(),
         );
 
-        self.broadcast_block_entity_update(chunk_pos, block_pos, block_entity.as_ref());
-
         let state = self.get_block_state(&block_pos);
-        if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
-            .or_else(|| block_entity.bedrock_block_actor_data(state.id))
-        {
-            self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
+        let broadcast = || {
+            self.broadcast_block_entity_update(chunk_pos, block_pos, block_entity.as_ref());
+
+            if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
+                .or_else(|| block_entity.bedrock_block_actor_data(state.id))
+            {
+                self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
+            }
+        };
+        // A conditional reload must not send packets until it wins publication.
+        if expected.is_none() {
+            broadcast();
         }
 
         // Track after the insert: the moving block tick drops tracked positions it can't find.
         let moving = MovingBlocks::is_moving_block(block_entity.as_ref());
-        let mut live = self.block_entities.entry(chunk_pos).or_default();
+        let mut live = if let Some(expected) = expected {
+            // A second edit must not overwrite a successor that already accepted transfers.
+            let live = self.block_entities.get_mut(&chunk_pos)?;
+            if !Arc::ptr_eq(live.get(&block_pos)?, expected) {
+                return None;
+            }
+            live
+        } else {
+            self.block_entities.entry(chunk_pos).or_default()
+        };
         let heart = state.id.to_block() == &Block::CREAKING_HEART;
         if !heart {
             self.track_ticking_block_entity(chunk_pos, block_pos, &block_entity);
         }
         let replaced = live
-            .remove(&block_pos)
+            .insert(block_pos, block_entity.clone())
             .filter(|old| !Arc::ptr_eq(old, &block_entity));
-        live.insert(block_pos, block_entity);
         drop(live);
         if let Some(replaced) = replaced {
             close_transactions(&replaced);
@@ -6700,13 +6777,17 @@ impl World {
             self.moving_blocks.track(block_pos);
         }
 
+        if expected.is_some() {
+            broadcast();
+        }
         if let Some(full_nbt) = pending_nbt {
-            self.add_block_entity_nbt(block_pos, &full_nbt);
+            self.store_block_entity_nbt(block_pos, &full_nbt, Some(&block_entity));
         } else {
             self.level.read_chunk_sync(&chunk_pos, |chunk| {
                 chunk.mark_dirty(true);
             });
         }
+        Some(block_entity)
     }
 
     pub fn add_block_entity_nbt(&self, block_pos: BlockPos, nbt: &NbtCompound) {

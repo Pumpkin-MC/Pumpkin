@@ -34,6 +34,8 @@ pub struct ShulkerBoxBlockEntity {
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
     pub gate: TransactionGate,
+    // A drop listener must not reload the captured contents into another live box.
+    pub(crate) loot_lock: std::sync::Mutex<()>,
 
     // Viewer
     pub viewers: ViewerCountTracker,
@@ -59,6 +61,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             gate: TransactionGate::default(),
+            loot_lock: std::sync::Mutex::new(()),
             animation: AtomicCell::new(AnimationStatus::Closed),
             progress: AtomicCell::new(0.0),
             viewers: ViewerCountTracker::at(position),
@@ -231,6 +234,7 @@ impl ShulkerBoxBlockEntity {
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             gate: TransactionGate::default(),
+            loot_lock: std::sync::Mutex::new(()),
             animation: AtomicCell::new(AnimationStatus::Closed),
             progress: AtomicCell::new(0.0),
             viewers: ViewerCountTracker::at(position),

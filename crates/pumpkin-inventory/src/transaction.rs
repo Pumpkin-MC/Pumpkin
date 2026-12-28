@@ -11,7 +11,7 @@ pub struct TransactionGate {
 }
 
 impl TransactionGate {
-    fn interact(&self) -> RwLockReadGuard<'_, ()> {
+    pub fn interact(&self) -> RwLockReadGuard<'_, ()> {
         self.lock.read().unwrap_or_else(PoisonError::into_inner)
     }
 

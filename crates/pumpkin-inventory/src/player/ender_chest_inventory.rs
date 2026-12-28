@@ -8,11 +8,12 @@
 //! Lid viewers belong to the block that was opened, so the screen handler tracks them.
 
 use std::any::Any;
-use std::sync::RwLock;
+use std::sync::{Arc, Mutex, RwLock};
 
 use crate::{
     inventory::{Clearable, Inventory},
     transaction::TransactionGate,
+    viewer::ViewerCountTracker,
 };
 use pumpkin_data::item_stack::ItemStack;
 
@@ -25,6 +26,8 @@ pub struct EnderChestInventory {
     /// The 27 item slots in the ender chest.
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
     pub gate: TransactionGate,
+    /// Viewer count tracker for lid animation.
+    pub tracker: Mutex<Option<Arc<ViewerCountTracker>>>,
 }
 
 impl Default for EnderChestInventory {
@@ -43,7 +46,28 @@ impl EnderChestInventory {
         Self {
             items: RwLock::new(std::array::from_fn(|_| ItemStack::EMPTY.clone())),
             gate: TransactionGate::default(),
+            tracker: Mutex::new(None),
         }
+    }
+
+    /// Sets the viewer count tracker for this inventory.
+    pub fn set_tracker(&self, tracker: Arc<ViewerCountTracker>) {
+        let old = self
+            .tracker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(tracker);
+        if let Some(old_tracker) = old {
+            old_tracker.close_container();
+        }
+    }
+
+    /// Checks if this inventory has a tracker set.
+    pub fn has_tracker(&self) -> bool {
+        self.tracker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
     }
 }
 

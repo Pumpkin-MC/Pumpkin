@@ -525,7 +525,14 @@ impl Context {
         use super::events::player::PlayerInventorySlotChangeEvent;
 
         // A late subscriber needs the state before the first interaction.
-        if event_type == PlayerInventorySlotChangeEvent::get_name_static()
+        let registration =
+            (event_type == PlayerInventorySlotChangeEvent::get_name_static()).then(|| {
+                self.plugin_manager
+                    .slot_listener_registration
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+        if registration.is_some()
             && !self
                 .plugin_manager
                 .has_handlers::<PlayerInventorySlotChangeEvent>()

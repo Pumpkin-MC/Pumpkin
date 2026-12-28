@@ -786,39 +786,22 @@ fn execute_bedrock_request(
                         result = 1;
                         break;
                     }
-                    let available = handler.get_available_recipes(&input_stack);
-                    let server = player.world().server.upgrade();
-                    let recipe_idx = crate::net::bedrock::recipe::stonecutter_output_for_recipe_id(
-                        server.as_deref().map(|s| s.recipe_manager.as_ref()),
+                    let available = handler.recipes_for_input();
+                    let crate::net::ClientPlatform::Bedrock(bedrock) = player.client.as_ref()
+                    else {
+                        result = 1;
+                        break;
+                    };
+                    let Some(idx) = crate::net::bedrock::recipe::stonecutter_choice(
+                        &bedrock.stonecutter_recipes.load(),
                         recipe_id.0,
-                    )
-                    .and_then(|(out_id, out_aux)| {
-                        available.iter().position(|r| {
-                            let item_id = r
-                                .result_id
-                                .strip_prefix("minecraft:")
-                                .unwrap_or(&r.result_id);
-                            pumpkin_data::item::Item::from_registry_key(item_id)
-                                .and_then(|item| {
-                                    pumpkin_data::item::JavaToBedrockItemMapping::from_java_item_id(
-                                        item.id,
-                                    )
-                                })
-                                .is_some_and(|m| {
-                                    m.bedrock_item.id == out_id && m.bedrock_data == out_aux
-                                })
-                        })
-                    })
-                    .or_else(|| {
-                        ((recipe_id.0 as usize) < available.len()).then_some(recipe_id.0 as usize)
-                    });
-
-                    let Some(idx) = recipe_idx else {
+                        &available,
+                    ) else {
                         result = 1;
                         break;
                     };
 
-                    handler.set_selected_recipe(idx as u8);
+                    handler.set_selected_recipe(Some(idx));
                     handler.update_output();
 
                     let output_slot = handler.get_behaviour().slots[1].clone();

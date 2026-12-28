@@ -312,11 +312,11 @@ impl<'a> ResolvedStorage<'a> {
         }
     }
 
-    const fn is_player(&self) -> bool {
-        matches!(
-            self,
-            Self::Single(LeafStorage::PlayerMain(_) | LeafStorage::PlayerEnderChest(_))
-        )
+    fn player(&self) -> Option<&Player> {
+        match self {
+            Self::Single(LeafStorage::PlayerMain(p) | LeafStorage::PlayerEnderChest(p)) => Some(p),
+            _ => None,
+        }
     }
 
     fn check_live(&self, require_view: Option<u64>) -> Result<(), TransactionError> {
@@ -696,18 +696,15 @@ impl Inventory {
     ) -> Result<(), TransactionError> {
         let self_storage = ResolvedStorage::from_provider(&self.0)?;
         let other_storage = ResolvedStorage::from_provider(&other.0)?;
-        if let Some(view_id) = require_view {
-            if view_id == 0 {
-                return Err(TransactionError::ViewClosed);
-            }
-            if !self_storage.is_player() && !other_storage.is_player() {
-                return Err(TransactionError::UnsupportedInventory);
-            }
+        if require_view == Some(0) {
+            return Err(TransactionError::ViewClosed);
         }
-        let self_view = self_storage.is_player().then_some(require_view).flatten();
-        let other_view = (!self_storage.is_player())
-            .then_some(require_view)
-            .flatten();
+        let view_owner = self_storage.player().or_else(|| other_storage.player());
+        if require_view.is_some() && view_owner.is_none() {
+            return Err(TransactionError::UnsupportedInventory);
+        }
+        let self_view = require_view.filter(|_| self_storage.player().is_some());
+        let other_view = require_view.filter(|_| self_storage.player().is_none());
         self_storage.check_live(self_view)?;
         other_storage.check_live(other_view)?;
         let self_size = self.size();
@@ -757,6 +754,14 @@ impl Inventory {
 
         let leaves = collect_canonical_leaves(&[&self_storage, &other_storage]);
         lock_leaves_ordered(&leaves, |locked| {
+            let _transition = view_owner
+                .filter(|_| require_view.is_some())
+                .map(|player| {
+                    player
+                        .begin_screen_transition()
+                        .ok_or(TransactionError::Busy)
+                })
+                .transpose()?;
             self_storage.check_live(self_view)?;
             other_storage.check_live(other_view)?;
             for (leaf_id, local_slot, _, _, expected, _) in &edits {
