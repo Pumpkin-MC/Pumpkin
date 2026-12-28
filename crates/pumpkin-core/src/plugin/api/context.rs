@@ -254,7 +254,7 @@ impl Context {
         permission: P,
     ) {
         if let Err(reason) = self.try_register_command(node.into(), aliases, permission.into()) {
-            tracing::warn!(plugin = %self.metadata.name,"Could not register command: {reason}");
+            tracing::warn!(plugin = %self.metadata.name, "Could not register command: {reason}");
         }
     }
 
@@ -291,7 +291,7 @@ impl Context {
             format!("{}:{permission}", self.metadata.name)
         };
         node.meta.source = Some(self.metadata.name.clone());
-        node.owned.requirements.0.push(permission.into());
+        node.owned.requirements.0.insert(0, permission.into());
 
         let mut result = Ok(());
         let sealed = self.sealed.read().unwrap_or_else(PoisonError::into_inner);

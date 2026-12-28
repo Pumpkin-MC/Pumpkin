@@ -209,6 +209,21 @@ impl Parser<CommandSource> for CustomArgument {
 
 struct DifficultyArgument;
 
+impl DifficultyArgument {
+    fn choice_values() -> &'static [String] {
+        static VALUES: std::sync::LazyLock<[String; 4]> = std::sync::LazyLock::new(|| {
+            [
+                Difficulty::Peaceful,
+                Difficulty::Easy,
+                Difficulty::Normal,
+                Difficulty::Hard,
+            ]
+            .map(|difficulty| difficulty.name().to_owned())
+        });
+        VALUES.as_slice()
+    }
+}
+
 impl Parser<CommandSource> for DifficultyArgument {
     type Item = Difficulty;
 
@@ -225,21 +240,17 @@ impl Parser<CommandSource> for DifficultyArgument {
         Parser::<CommandSource>::client_side_parser(&StringArgumentType::SingleWord)
     }
 
+    fn choices(&self) -> Option<&[String]> {
+        Some(Self::choice_values())
+    }
+
     fn override_suggestion_providers(&self) -> Option<SuggestionProviders> {
         Some(SuggestionProviders::AskServer)
     }
 
     fn list_suggestions(&self, _: &CoreCommandContext, builder: SuggestionsBuilder) -> Suggestions {
         builder
-            .filter_and_suggest_iter(
-                [
-                    Difficulty::Peaceful,
-                    Difficulty::Easy,
-                    Difficulty::Normal,
-                    Difficulty::Hard,
-                ]
-                .map(Difficulty::name),
-            )
+            .filter_and_suggest_iter(Self::choice_values().iter().map(String::as_str))
             .build()
     }
 }

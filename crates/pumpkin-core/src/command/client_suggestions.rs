@@ -255,6 +255,7 @@ fn build_bedrock_commands_packet(
     // requirements must only run once per player, regardless of alias count.
     let mut usable: FxHashMap<NodeId, Option<usize>> =
         roots.iter().map(|(id, _)| (*id, None)).collect();
+    let mut denied: FxHashSet<NodeId> = FxHashSet::default();
     filter_sent_commands(player, server, &mut roots);
     for (id, name) in roots {
         let Some(name) = name else { continue };
@@ -265,11 +266,20 @@ fn build_bedrock_commands_packet(
             .redirect()
             .and_then(|link| tree.resolve(link))
             .filter(|&target| {
-                usable.contains_key(&target)
-                    || (matches!(
-                        tree[target],
-                        AttachedNode::Literal(_) | AttachedNode::Argument(_)
-                    ) && tree.can_use(target, &source))
+                if usable.contains_key(&target) {
+                    return true;
+                }
+                if denied.contains(&target) {
+                    return false;
+                }
+                let allowed = matches!(
+                    tree[target],
+                    AttachedNode::Literal(_) | AttachedNode::Argument(_)
+                ) && tree.can_use(target, &source);
+                if !allowed {
+                    denied.insert(target);
+                }
+                allowed
             })
             .unwrap_or(id);
         let description = match node {

@@ -95,13 +95,13 @@ pub fn build_consumed_args_from_context(
                 context.get_argument::<Angle>(name)?.get_angle(source),
             ))),
             Parser::Resource { ref identifier } if identifier == DAMAGE_TYPE_REGISTRY => {
-                Arg::DamageType(raw())
+                Arg::DamageType(resource_location(argument.result.as_ref(), raw))
             }
             Parser::Resource { ref identifier } if identifier == ENCHANTMENT_REGISTRY => {
-                Arg::Enchantment(raw())
+                Arg::Enchantment(resource_location(argument.result.as_ref(), raw))
             }
             Parser::ResourceKey { ref identifier } if identifier == ADVANCEMENT_REGISTRY => {
-                Arg::Advancement(raw())
+                Arg::Advancement(resource_location(argument.result.as_ref(), raw))
             }
             Parser::Resource { ref identifier } if identifier == MOB_EFFECT_REGISTRY => {
                 Arg::Effect(
@@ -136,9 +136,11 @@ fn resource_location(value: &dyn std::any::Any, raw: impl FnOnce() -> String) ->
     if let Some(key) = value.downcast_ref::<ResourceKey>() {
         return key.identifier.to_string();
     }
-    value
-        .downcast_ref::<Identifier>()
-        .map_or_else(raw, ToString::to_string)
+    if let Some(id) = value.downcast_ref::<Identifier>() {
+        return id.to_string();
+    }
+    let raw = raw();
+    raw.parse::<Identifier>().map_or(raw, |id| id.to_string())
 }
 
 fn coordinate_arg(parser: &Parser, coords: &Coordinates, context: &CommandContext) -> Arg {
