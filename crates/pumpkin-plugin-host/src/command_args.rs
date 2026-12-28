@@ -50,7 +50,7 @@ pub fn build_consumed_args_from_context(
             continue;
         }
         let raw = || argument.range.substring_slice(&context.input).to_owned();
-        let parser = node.meta.argument_type.client_side_parser();
+        let parser = &node.meta.client_parser;
         let value = match parser {
             Parser::Entity { flags } if flags & Parser::ENTITY_FLAG_PLAYERS_ONLY != 0 => {
                 Arg::Players(EntityArgumentType::get_optional_players(context, name)?)
@@ -82,7 +82,7 @@ pub fn build_consumed_args_from_context(
             | Parser::Vec3 { .. }
             | Parser::Vec2 { .. }
             | Parser::Rotation => {
-                coordinate_arg(&parser, context.get_argument::<Coordinates>(name)?, context)
+                coordinate_arg(parser, context.get_argument::<Coordinates>(name)?, context)
             }
             Parser::BlockState => Arg::Block(raw()),
             Parser::BlockPredicate => Arg::BlockPredicate(raw()),
@@ -94,22 +94,20 @@ pub fn build_consumed_args_from_context(
             Parser::Angle => Arg::Num(Ok(Number::Float32(
                 context.get_argument::<Angle>(name)?.get_angle(source),
             ))),
-            Parser::Resource { ref identifier } if identifier == DAMAGE_TYPE_REGISTRY => {
+            Parser::Resource { identifier } if identifier == DAMAGE_TYPE_REGISTRY => {
                 Arg::DamageType(resource_location(argument.result.as_ref(), raw))
             }
-            Parser::Resource { ref identifier } if identifier == ENCHANTMENT_REGISTRY => {
+            Parser::Resource { identifier } if identifier == ENCHANTMENT_REGISTRY => {
                 Arg::Enchantment(resource_location(argument.result.as_ref(), raw))
             }
-            Parser::ResourceKey { ref identifier } if identifier == ADVANCEMENT_REGISTRY => {
+            Parser::ResourceKey { identifier } if identifier == ADVANCEMENT_REGISTRY => {
                 Arg::Advancement(resource_location(argument.result.as_ref(), raw))
             }
-            Parser::Resource { ref identifier } if identifier == MOB_EFFECT_REGISTRY => {
-                Arg::Effect(
-                    ResourceArgument::get_mob_effect(context, name)?
-                        .minecraft_name
-                        .to_string(),
-                )
-            }
+            Parser::Resource { identifier } if identifier == MOB_EFFECT_REGISTRY => Arg::Effect(
+                ResourceArgument::get_mob_effect(context, name)?
+                    .minecraft_name
+                    .to_string(),
+            ),
             Parser::Resource { .. }
             | Parser::ResourceKey { .. }
             | Parser::ResourceLocation
@@ -229,6 +227,45 @@ mod tests {
         let input = format!("probe {value}");
         let parsed = dispatcher.parse_input(&input, &source());
         build_consumed_args_from_context(&parsed.context.build(&input)).ok()
+    }
+
+    #[test]
+    fn admitted_coordinates_use_the_declaration_after_retirement() {
+        use pumpkin_core::command::{
+            ArgumentType as CoreArgumentType,
+            argument_builder::{argument, command},
+            node::registration::CommandScope,
+            string_reader::StringReader,
+        };
+
+        struct Position(Arc<CommandScope>);
+        impl CoreArgumentType<CommandSource> for Position {
+            type Item = Coordinates;
+
+            fn parse(&self, reader: &mut StringReader) -> Result<Coordinates, CommandSyntaxError> {
+                Coordinates::parse_world_integers(reader)
+            }
+
+            fn client_side_parser(&self) -> Parser {
+                assert!(!self.0.is_closed(), "re-entered a retired parser");
+                Parser::BlockPos
+            }
+        }
+
+        let scope = Arc::new(CommandScope::default());
+        let registry =
+            pumpkin_core::command::node::registry::CommandRegistry::new(CommandDispatcher::new());
+        let node = command("move", "").then(argument("pos", Position(scope.clone())));
+        assert!(registry.register(&scope, &node.build(), &[], None).is_ok());
+        let dispatcher = registry.load();
+        let input = "move 1 2 3";
+        let parsed = dispatcher.parse_input(input, &source());
+        let context = parsed.context.build(input);
+        drop(registry.close(&scope));
+        assert!(matches!(
+            build_consumed_args_from_context(&context).ok().and_then(|args| args.try_get_value("pos")),
+            Some(Arg::BlockPos(pos)) if BlockPos::from(pos) == BlockPos::new(1, 2, 3)
+        ));
     }
 
     #[test]

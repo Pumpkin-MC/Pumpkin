@@ -45,26 +45,27 @@ pub fn kick_non_whitelisted_players(server: &Server) {
     if !server.basic_config.enforce_whitelist || !server.white_list.load(Ordering::Relaxed) {
         return;
     }
-    for player in server.get_all_players() {
-        // A kick handler can change either list, including for the next player.
-        {
-            let whitelist = server.data.whitelist_config.read().unwrap();
+    for player in server.player_list() {
+        // A kick handler can change either list before the next player is checked.
+        let is_op = {
             let ops = server.data.operator_config.read().unwrap();
-            if ops.get_entry(&player.gameprofile.id).is_some()
-                || whitelist.is_whitelisted(&player.gameprofile)
-            {
-                continue;
-            }
+            ops.get_entry(&player.gameprofile.id).is_some()
+        };
+        if is_op {
+            continue;
         }
-        player.kick(
-            DisconnectReason::Kicked,
-            &pumpkin_macros::translate_cross!(
-                translation::java::MULTIPLAYER_DISCONNECT_NOT_WHITELISTED,
-                translation::bedrock::DISCONNECT_KICKED
-            ),
-        );
-        if !server.white_list.load(Ordering::Relaxed) {
-            break;
+        let allowed = {
+            let whitelist = server.data.whitelist_config.read().unwrap();
+            whitelist.is_whitelisted(&player.gameprofile)
+        };
+        if !allowed {
+            player.kick(
+                DisconnectReason::Kicked,
+                &pumpkin_macros::translate_cross!(
+                    translation::java::MULTIPLAYER_DISCONNECT_NOT_WHITELISTED,
+                    translation::bedrock::DISCONNECT_KICKED
+                ),
+            );
         }
     }
 }

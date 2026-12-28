@@ -1,19 +1,23 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc, OnceLock, PoisonError, RwLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use crate::{
     LoggerOption,
-    command::CommandDispatcher,
+    command::{
+        CommandDispatcher, client_suggestions,
+        node::{
+            detached::CommandDetachedNode,
+            registration::{CommandScope, RegistrationError},
+        },
+    },
     entity::player::Player,
     plugin::{
         DynEventHandler, EventRoHandler, EventRwHandler, PluginManager, PluginMetadata,
         TypedEventRoHandler, TypedEventRwHandler,
+        player::player_command_send::PlayerCommandSendEvent,
     },
     plugin_log,
     server::Server,
@@ -28,13 +32,21 @@ use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
 use super::{EventPriority, Payload};
 
-/// The `Context` struct represents the context of a plugin, containing metadata,
-/// a server reference, and event handlers.
-///
-/// # Fields
-/// - `metadata`: Metadata of the plugin.
-/// - `server`: A reference to the server on which the plugin operates.
-/// - `handlers`: A map of event handlers, wrapped in `ArcSwap` for lock-free read access across threads.
+/// Tracks one plugin load without keeping its [`Context`] alive.
+#[derive(Clone)]
+pub struct PluginLifetime {
+    sealed: Arc<Mutex<bool>>,
+}
+
+impl PluginLifetime {
+    /// Returns whether final cleanup has begun for this load.
+    #[must_use]
+    pub fn is_sealed(&self) -> bool {
+        *self.sealed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Each load of a plugin gets its own registration context.
 #[repr(C)]
 pub struct Context {
     metadata: PluginMetadata,
@@ -42,27 +54,12 @@ pub struct Context {
     pub plugin_manager: Arc<PluginManager>,
     pub permission_manager: Arc<PermissionManager>,
     pub logger: Arc<OnceLock<LoggerOption>>,
-    /// Set when unload starts: handlers, services and loaders are refused from then on.
-    closed: AtomicBool,
-    /// A dispatcher snapshot may keep the plugin code alive after unload.
-    commands: AtomicBool,
-    /// Set before unload's last sweep, after `on_unload`: commands and permissions are refused.
-    /// A lock: sealing waits for in-flight command and permission registrations.
-    sealed: RwLock<bool>,
-    loading_commands: AtomicBool,
+    pub(in crate::plugin) commands: Arc<CommandScope>,
+    pub(in crate::plugin) lifetime: PluginLifetime,
 }
 impl Context {
-    /// Creates a new instance of `Context`.
-    ///
-    /// # Arguments
-    /// - `metadata`: The metadata of the plugin.
-    /// - `server`: A reference to the server.
-    /// - `handlers`: A collection containing the event handlers.
-    ///
-    /// # Returns
-    /// A new instance of `Context`.
     #[must_use]
-    pub fn new(
+    pub(in crate::plugin) fn new(
         metadata: PluginMetadata,
         server: Arc<Server>,
         plugin_manager: Arc<PluginManager>,
@@ -70,46 +67,35 @@ impl Context {
     ) -> Self {
         let permission_manager = server.permission_manager.clone();
         Self {
+            commands: Arc::new(CommandScope::loading(&metadata.name)),
             metadata,
             server,
             plugin_manager,
             permission_manager,
             logger,
-            closed: AtomicBool::new(false),
-            commands: AtomicBool::new(false),
-            sealed: RwLock::new(false),
-            loading_commands: AtomicBool::new(false),
+            lifetime: PluginLifetime {
+                sealed: Arc::new(Mutex::new(false)),
+            },
         }
     }
 
-    /// Refuses further handlers, services and loaders, set before unload takes them off.
-    pub(crate) fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+    /// Stops new command calls and command registrations before `on_unload`.
+    pub(in crate::plugin) fn close(&self) -> Option<Arc<CommandDispatcher>> {
+        self.server.command_dispatcher.close(&self.commands)
     }
 
     #[must_use]
     pub(crate) fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
+        self.commands.is_closed()
     }
 
-    /// Refuses further commands and permissions, set before unload's last sweep of them.
-    pub(crate) fn seal(&self) {
-        *self.sealed.write().unwrap_or_else(PoisonError::into_inner) = true;
-    }
-
-    #[must_use]
-    pub fn is_sealed(&self) -> bool {
-        *self.sealed.read().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Library must stay loaded: the command tree holds its code.
-    pub(crate) fn mark_commands(&self) {
-        self.commands.store(true, Ordering::SeqCst);
-    }
-
-    #[must_use]
-    pub(crate) fn has_commands(&self) -> bool {
-        self.commands.load(Ordering::SeqCst)
+    /// Closes permission and worldgen overlay registration after `on_unload`.
+    pub(in crate::plugin) fn seal(&self) {
+        *self
+            .lifetime
+            .sealed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = true;
     }
 
     #[must_use]
@@ -223,149 +209,85 @@ impl Context {
         <dyn Payload>::downcast_arc::<T>(service)
     }
 
-    /// Registers a new command to the server with a specified permission level.
+    /// Registers or extends a command and returns any slash alias skipped due to a conflict.
     ///
-    /// # Arguments
-    /// - `node`: The command node to register.
-    /// - `permission`: The permission level required to execute the command.
-    pub fn register_command<P: Into<String>>(
+    /// A name such as `/set` also requests `//set` as an alias, and vice versa.
+    ///
+    /// # Errors
+    /// The same errors apply as for [`Self::register_command_with_aliases`].
+    pub fn register_command(
         &self,
-        node: impl Into<crate::command::node::detached::CommandDetachedNode>,
-        permission: P,
-    ) {
-        self.register_command_with_aliases(node, &[], permission);
+        node: impl Into<CommandDetachedNode>,
+        permission: impl Into<String>,
+    ) -> Result<Vec<String>, RegistrationError> {
+        self.register_command_with_aliases(node, &[], permission)
     }
 
-    pub(crate) fn begin_command_registration(&self) {
-        self.loading_commands.store(true, Ordering::SeqCst);
-    }
-
-    pub(crate) fn finish_command_registration(&self) {
-        self.loading_commands.store(false, Ordering::SeqCst);
-        if self.has_commands() && !self.is_sealed() {
-            self.reload_commands_for_everyone();
-        }
-    }
-
-    pub fn register_command_with_aliases<P: Into<String>>(
+    /// Registers or extends a command and returns the aliases skipped due to conflicts.
+    ///
+    /// Only the plugin instance that registered a command can extend it.
+    /// Each additional permission applies to the whole command and all its aliases.
+    /// Put branch-specific checks on the child node.
+    /// Unqualified permissions use the plugin's namespace.
+    ///
+    /// Only literal paths can be extended. Declare an argument and its children together.
+    /// Redirect to `Redirection::Root`, a detached node's `owned.global_id`, or an
+    /// existing command's ID from `tree.command_global_id(name)`. Local IDs are rejected.
+    ///
+    /// # Errors
+    /// Returns [`RegistrationError`] if the context is closed, the primary name is
+    /// unavailable, or a node or redirect is invalid. The tree is unchanged on error.
+    pub fn register_command_with_aliases(
         &self,
-        node: impl Into<crate::command::node::detached::CommandDetachedNode>,
+        node: impl Into<CommandDetachedNode>,
         aliases: &[String],
-        permission: P,
-    ) {
-        if let Err(reason) = self.try_register_command(node.into(), aliases, permission.into()) {
-            tracing::warn!(plugin = %self.metadata.name, "Could not register command: {reason}");
-        }
+        permission: impl Into<String>,
+    ) -> Result<Vec<String>, RegistrationError> {
+        let permission = self.command_permission(permission.into())?;
+        // Convert plugin-defined builders before taking the registry's writer lock.
+        let node = node.into();
+        self.server
+            .command_dispatcher
+            .register(&self.commands, &node, aliases, Some(&permission))
     }
 
-    /// Registers a command and its aliases atomically, without merging into another owner.
+    /// Registers a new command and its aliases atomically.
+    ///
+    /// # Errors
+    /// Rejects occupied names, including commands from this load, and invalid registrations.
     pub fn try_register_command(
         &self,
-        mut node: crate::command::node::detached::CommandDetachedNode,
+        node: impl Into<CommandDetachedNode>,
         aliases: &[String],
         permission: String,
     ) -> Result<(), String> {
-        let mut names = std::collections::HashSet::new();
-        for name in
-            std::iter::once(node.meta.literal.as_ref()).chain(aliases.iter().map(String::as_str))
-        {
-            if name.starts_with("///")
-                || name.trim_start_matches('/').is_empty()
-                || name.contains(char::is_whitespace)
-            {
-                return Err(format!("Invalid command name '{name}'"));
-            }
-            let name = name.to_ascii_lowercase();
-            if !names.insert(name.clone()) {
-                return Err(format!("Duplicate command name '{name}'"));
-            }
-            if let Some(alternate) = CommandDispatcher::alternate_slash_name(&name)
-                && !names.insert(alternate.clone())
-            {
-                return Err(format!("Duplicate command name '{alternate}'"));
-            }
+        let permission = self
+            .command_permission(permission)
+            .map_err(|error| error.to_string())?;
+        self.server
+            .command_dispatcher
+            .register_new(&self.commands, &node.into(), aliases, Some(&permission))
+            .map_err(|error| error.to_string())
+    }
+
+    fn command_permission(&self, permission: String) -> Result<String, RegistrationError> {
+        if self.is_closed() || self.lifetime.is_sealed() {
+            return Err(RegistrationError::Closed);
         }
-        let permission = if permission.contains(':') {
+        Ok(if permission.contains(':') {
             permission
         } else {
             format!("{}:{permission}", self.metadata.name)
-        };
-        node.meta.source = Some(self.metadata.name.clone());
-        node.owned.requirements.0.insert(0, permission.into());
-
-        let mut result = Ok(());
-        let sealed = self.sealed.read().unwrap_or_else(PoisonError::into_inner);
-        if *sealed {
-            return Err("Plugin is unloading".to_owned());
-        }
-        self.server.command_dispatcher.rcu(|dispatcher| {
-            if let Some(name) = names.iter().find(|name| dispatcher.has_command(name)) {
-                result = Err(format!("Command '{name}' is already registered"));
-                return Arc::clone(dispatcher);
-            }
-            self.mark_commands();
-            let mut updated = (**dispatcher).clone();
-            updated.register_with_aliases(node.clone(), aliases);
-            result = Ok(());
-            Arc::new(updated)
-        });
-        drop(sealed);
-        result?;
-        // The command becomes executable immediately. Only client sync waits for on_load.
-        if !self.loading_commands.load(Ordering::SeqCst) {
-            self.reload_commands_for_everyone();
-        }
-        Ok(())
+        })
     }
 
-    pub fn unregister_command(&self, name: &str) {
-        self.try_unregister_command(name);
-    }
-
-    /// Removes only commands belonging to this plugin, including their aliases.
-    pub fn try_unregister_command(&self, name: &str) -> bool {
-        let mut removed = false;
-        self.server.command_dispatcher.rcu(|dispatcher| {
-            let primary = dispatcher.primary_command_name(name);
-            removed = !self.is_sealed()
-                && dispatcher.tree.get(&primary).is_some_and(|id| {
-                    dispatcher.tree[id].meta.source.as_deref() == Some(self.metadata.name.as_str())
-                });
-            if !removed {
-                return Arc::clone(dispatcher);
-            }
-            let mut updated = (**dispatcher).clone();
-            updated.deactivate_plugin_command_and_aliases(&primary);
-            Arc::new(updated)
-        });
-        if removed && !self.loading_commands.load(Ordering::SeqCst) {
-            self.reload_commands_for_everyone();
-        }
-        removed
-    }
-
-    pub(crate) fn unregister_commands(&self) {
-        // A joining player may have seen a command removed again before on_load failed.
-        let was_loading = self.loading_commands.swap(false, Ordering::SeqCst);
-        if !self.has_commands() {
-            return;
-        }
-        let mut removed = false;
-        self.server.command_dispatcher.rcu(|dispatcher| {
-            removed = dispatcher
-                .commands_from_source(&self.metadata.name)
-                .next()
-                .is_some();
-            if !removed {
-                return Arc::clone(dispatcher);
-            }
-            let mut updated = (**dispatcher).clone();
-            updated.deactivate_commands_from_source(&self.metadata.name);
-            Arc::new(updated)
-        });
-        if removed || was_loading {
-            self.reload_commands_for_everyone();
-        }
+    /// Removes a command and all its aliases by primary name or alias.
+    /// Returns `false` if this load does not own the named command.
+    #[must_use]
+    pub fn unregister_command(&self, name: &str) -> bool {
+        self.server
+            .command_dispatcher
+            .unregister(&self.commands, name)
     }
 
     /// Removes every permission node this plugin registered, so it is free again
@@ -394,27 +316,22 @@ impl Context {
         }
     }
 
-    /// Reloads (resends) all commands for all currently online players.
+    /// Resends each online player's command list.
     pub fn reload_commands_for_everyone(&self) {
-        for world in self.server.worlds.load().iter() {
-            for player in world.players.load().iter() {
-                self.reload_commands_for(player);
-            }
-        }
+        self.server.send_command_lists();
     }
 
-    /// Reloads (resends) all commands for a particular player on the server.
-    ///
-    /// # Arguments
-    /// - `player`: The player for which the commands will be reloaded.
+    /// Resends the player's command list.
     pub fn reload_commands_for(&self, player: &Arc<Player>) {
-        let command_dispatcher = self.server.command_dispatcher.load();
-        player.refresh_commands(&self.server, &command_dispatcher);
+        client_suggestions::send_commands(player, &self.server);
     }
 
-    /// Register a permission for this plugin
+    /// Registers a permission and requests a command list refresh.
+    ///
+    /// # Errors
+    /// Fails if the permission is outside this plugin's namespace, is already
+    /// registered, or this load has entered final cleanup.
     pub fn register_permission(&self, permission: Permission) -> Result<(), String> {
-        // Ensure the permission has the correct namespace
         if !permission
             .node
             .starts_with(&format!("{}:", self.metadata.name))
@@ -425,12 +342,18 @@ impl Context {
             ));
         }
 
-        // Held across the insert, so the last sweep comes after it
-        let sealed = self.sealed.read().unwrap_or_else(PoisonError::into_inner);
+        // Final cleanup must wait for any registration already in progress.
+        let sealed = self
+            .lifetime
+            .sealed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if *sealed {
             return Err(format!("Plugin {} is unloading", self.metadata.name));
         }
-        self.permission_manager.register_permission(permission)
+        self.permission_manager.register_permission(permission)?;
+        self.server.command_dispatcher.invalidate();
+        Ok(())
     }
 
     /// Check if a player has a permission
@@ -510,20 +433,18 @@ impl Context {
         self.register_event_dyn(E::get_name_static(), &handler);
     }
 
-    /// Registers an event handler for a specific event type.
-    ///
-    /// # Type Parameters
-    /// - `H`: The type of the event handler.
-    ///
-    /// # Arguments
-    /// - `handler`: A reference to the event handler.
-    /// - `priority`: The priority of the event handler.
-    ///
-    /// # Constraints
-    /// The handler must implement the `DynEventHandler` trait.
+    /// Registers a dynamic event handler at its declared priority.
+    /// Installing a blocking [`PlayerCommandSendEvent`] handler schedules a command list refresh.
     pub fn register_event_dyn(&self, event_type: &'static str, handler: &Arc<dyn DynEventHandler>) {
-        self.plugin_manager
+        let registered = self
+            .plugin_manager
             .register_dyn_if(event_type, handler, || !self.is_closed());
+        if registered
+            && event_type == PlayerCommandSendEvent::get_name_static()
+            && handler.is_blocking()
+        {
+            self.server.command_dispatcher.invalidate();
+        }
     }
 
     /// Registers a custom plugin loader that can load additional plugin types.

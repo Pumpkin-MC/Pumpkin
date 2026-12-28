@@ -24,7 +24,7 @@ use pumpkin_data::dimension::Dimension as CoreDimension;
 use pumpkin_macros::api;
 use pumpkin_nbt::{Nbt, compound::NbtCompound};
 use pumpkin_protocol::java::client::play::CDeleteChat;
-use pumpkin_util::{PermissionLvl, identifier::Identifier};
+use pumpkin_util::identifier::Identifier;
 use pumpkin_world::generation::generator::{
     HybridChunkGenerator, VanillaGenerator, WorldGenerator,
 };
@@ -246,52 +246,19 @@ impl OpManager {
         level: PermissionLevel,
         bypasses_player_limit: bool,
     ) {
-        let uuid = uuid::Uuid::from(id);
-        let internal_level: PermissionLvl = level.into();
-
-        let mut config = write_ignore_poison(&self.0.data.operator_config);
-        if let Some(existing) = config.ops.iter_mut().find(|o| o.uuid == uuid) {
-            existing.level = internal_level;
-            existing.name = name;
-            existing.bypasses_player_limit = bypasses_player_limit;
-        } else {
-            config
-                .ops
-                .push(Op::new(uuid, name, internal_level, bypasses_player_limit));
-        }
-        let player = self.0.get_player_by_uuid(uuid);
-        if let Some(player) = &player {
-            player.permission_lvl.store(internal_level);
-        }
-        config.save();
-        drop(config);
-
-        if let Some(player) = player {
-            player.sync_permissions(&self.0, &self.0.command_dispatcher.load());
-        }
+        self.0.grant_operator(Op::new(
+            id.into(),
+            name,
+            level.into(),
+            bypasses_player_limit,
+        ));
     }
 
     /// Revokes operator status from a player (online or offline). Returns true if the player was previously op.
     #[api(blocking)]
     #[must_use]
     pub fn deop_player(&self, id: Uuid) -> bool {
-        let uuid = uuid::Uuid::from(id);
-        let mut config = write_ignore_poison(&self.0.data.operator_config);
-        let Some(index) = config.ops.iter().position(|o| o.uuid == uuid) else {
-            return false;
-        };
-        config.ops.remove(index);
-        let player = self.0.get_player_by_uuid(uuid);
-        if let Some(player) = &player {
-            player.permission_lvl.store(PermissionLvl::Zero);
-        }
-        config.save();
-        drop(config);
-
-        if let Some(player) = player {
-            player.sync_permissions(&self.0, &self.0.command_dispatcher.load());
-        }
-        true
+        self.0.revoke_operator(id.into())
     }
 
     /// Returns a list of all operator entries on the server.
@@ -756,8 +723,7 @@ impl Server {
     ) -> Result<i32, CommandFailure> {
         let source = CoreCommandSender::from(sender).into_source(&self.0);
         self.0
-            .command_dispatcher
-            .load()
+            .command_dispatcher()
             .try_handle_command(&source, command)
             .map_err(Into::into)
     }
@@ -772,8 +738,7 @@ impl Server {
     ) -> Result<(), CommandFailure> {
         let source = CoreCommandSender::from(sender).into_source(&self.0);
         self.0
-            .command_dispatcher
-            .load()
+            .command_dispatcher()
             .validate_command(&source, command)
             .map_err(Into::into)
     }
@@ -783,13 +748,13 @@ impl Server {
     #[must_use]
     pub fn commands(&self, sender: CommandSender) -> Vec<CommandInfo> {
         let source = CoreCommandSender::from(sender).into_source(&self.0);
-        let dispatcher = self.0.command_dispatcher.load();
+        let dispatcher = self.0.command_dispatcher();
         dispatcher
             .get_permitted_command_summaries(&source)
             .map(|(meta, usage, aliases)| CommandInfo {
                 name: meta.literal.to_string(),
                 description: meta.description.to_string(),
-                owner: meta.source.clone(),
+                owner: dispatcher.command_owner(&meta.literal).map(str::to_owned),
                 usage,
                 aliases,
             })

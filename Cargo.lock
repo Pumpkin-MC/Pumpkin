@@ -3139,6 +3139,7 @@ dependencies = [
 name = "pumpkin-command"
 version = "0.3.1+26.4.1-26.70"
 dependencies = [
+ "arc-swap",
  "pumpkin-codecs",
  "pumpkin-data",
  "pumpkin-nbt",
@@ -3146,6 +3147,7 @@ dependencies = [
  "pumpkin-util",
  "rustc-hash",
  "serde_json",
+ "thiserror 2.0.21",
  "tracing",
  "uuid",
 ]

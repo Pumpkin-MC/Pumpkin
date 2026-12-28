@@ -1,5 +1,6 @@
 use super::unload::Registrations;
 use super::*;
+use crate::command::node::registration::RegistrationError;
 use crate::plugin::api::PluginFuture;
 use crate::test_support::TestServer;
 
@@ -18,15 +19,24 @@ struct Hooks {
 }
 
 /// One instance per load: a loader holding it would look like a running call.
-struct TestPlugin(Arc<Hooks>);
+struct TestPlugin {
+    hooks: Arc<Hooks>,
+    panic_on_drop: bool,
+}
+
+impl Drop for TestPlugin {
+    fn drop(&mut self) {
+        assert!(!self.panic_on_drop, "test instance destructor");
+    }
+}
 
 impl Plugin for TestPlugin {
     fn on_load(&self, context: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
-        (self.0.on_load)(context)
+        (self.hooks.on_load)(context)
     }
 
     fn on_unload(&self, context: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
-        (self.0.on_unload)(context)
+        (self.hooks.on_unload)(context)
     }
 }
 
@@ -38,6 +48,9 @@ struct TestLoader {
     unloaded: AtomicU64,
     /// Without `can_unload`
     resident: bool,
+    manager: std::sync::Weak<PluginManager>,
+    managed: bool,
+    panic_on_drop: bool,
 }
 
 impl TestLoader {
@@ -72,7 +85,10 @@ impl PluginLoader for TestLoader {
                 .get(path)
                 .cloned()
                 .ok_or(LoaderError::InvalidLoaderData)?;
-            let plugin: Arc<dyn Plugin> = Arc::new(TestPlugin(hooks));
+            let plugin: Arc<dyn Plugin> = Arc::new(TestPlugin {
+                hooks,
+                panic_on_drop: self.panic_on_drop,
+            });
             let name = path.file_stem().unwrap_or_default().to_string_lossy();
             let metadata = PluginMetadata {
                 name: name.into_owned(),
@@ -109,7 +125,18 @@ impl PluginLoader for TestLoader {
     }
 
     fn can_unload(&self) -> bool {
+        if let Some(manager) = self.manager.upgrade() {
+            assert!(manager.plugins.try_write().is_ok(), "plugin table locked");
+            assert!(
+                manager.plugin_states.try_write().is_ok(),
+                "plugin states locked"
+            );
+        }
         !self.resident
+    }
+
+    fn callbacks_own_code(&self) -> bool {
+        self.managed
     }
 }
 
@@ -262,34 +289,7 @@ impl PluginManager {
 }
 
 fn test_server(loader: Arc<TestLoader>) -> TestServer {
-    let world = tempfile::tempdir().unwrap();
-    let basic = pumpkin_config::BasicConfiguration {
-        default_level_name: world.path().to_string_lossy().into_owned(),
-        allow_nether: false,
-        allow_end: false,
-        ..Default::default()
-    };
-    let vanilla_data = crate::data::VanillaData {
-        banned_ip_list: SyncRwLock::default(),
-        banned_player_list: SyncRwLock::default(),
-        operator_config: SyncRwLock::default(),
-        user_cache: SyncRwLock::default(),
-        whitelist_config: SyncRwLock::default(),
-    };
-    let mut advanced = pumpkin_config::AdvancedConfiguration::default();
-    // Plugin lifecycle tests do not need to fetch Bedrock authentication keys.
-    advanced.networking.bedrock.online_mode = false;
-    TestServer::for_plugins(
-        world,
-        Server::new(
-            basic,
-            advanced,
-            pumpkin_config::TelemetryConfig::default(),
-            vanilla_data,
-            vec![loader],
-        ),
-    )
-    .expect("a fresh world sets up")
+    TestServer::with_plugin_loaders(vec![loader])
 }
 
 #[test]
@@ -499,23 +499,7 @@ fn owner_of_a_resident_plugin_stays_in_reload_all() {
         ..TestLoader::default()
     });
     let child = child_loader.add("c", ok(), ok());
-    let owner_loader = SyncMutex::new(Some(child_loader));
-    let owner = loader.add(
-        "p",
-        hook(move |context| {
-            let child_loader = owner_loader
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            async move {
-                if let Some(child_loader) = child_loader {
-                    context.register_plugin_loader(child_loader).await;
-                }
-                Ok(())
-            }
-        }),
-        ok(),
-    );
+    let owner = owner_of(&loader, &child_loader);
     let other = loader.add("q", ok(), ok());
     let server = test_server(Arc::clone(&loader));
     server.runtime.block_on(async {
@@ -524,44 +508,29 @@ fn owner_of_a_resident_plugin_stays_in_reload_all() {
             assert!(manager.try_load_plugin(&server, path).await.is_ok());
         }
 
-        let resident = manager.resident_plugins().await;
-        assert_eq!(resident, HashSet::from(["p".to_string(), "c".to_string()]));
+        assert_eq!(manager.reload_order(), [("q".to_string(), other)]);
     });
 }
 
 #[test]
 fn owner_turned_resident_after_the_snapshot_is_kept() {
     let loader = Arc::new(TestLoader::default());
+    let server = test_server(Arc::clone(&loader));
     let child_loader = Arc::new(TestLoader {
         resident: true,
+        manager: Arc::downgrade(&server.plugin_manager),
         ..TestLoader::default()
     });
     let child = child_loader.add("c", ok(), ok());
-    let owner_loader = SyncMutex::new(Some(child_loader));
-    let owner = loader.add(
-        "p",
-        hook(move |context| {
-            let child_loader = owner_loader
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            async move {
-                if let Some(child_loader) = child_loader {
-                    context.register_plugin_loader(child_loader).await;
-                }
-                Ok(())
-            }
-        }),
-        ok(),
-    );
-    let server = test_server(Arc::clone(&loader));
+    let owner = owner_of(&loader, &child_loader);
     server.runtime.block_on(async {
         let manager = &server.plugin_manager;
         assert!(manager.try_load_plugin(&server, &owner).await.is_ok());
-        assert!(manager.resident_plugins().await.is_empty());
+        assert_eq!(manager.reload_order(), [("p".to_string(), owner)]);
 
         // The child starts after the snapshot, before the owner is claimed
         assert!(manager.try_load_plugin(&server, &child).await.is_ok());
+        assert!(!manager.plugin_entry("c").await.unwrap().can_unload);
         assert!(manager.unload("p", None, true).await.is_ok());
         assert!(manager.is_plugin_active("p"));
         assert!(manager.is_plugin_active("c"));
@@ -597,14 +566,9 @@ fn child_of_an_unloading_owner_goes_to_another_loader() {
 
         // Where unload stands right after it closes the owner, before the children snapshot
         let context = manager
-            .plugins
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .find(|p| p.metadata.name == "p")
-            .map(|p| Arc::clone(&p.context))
+            .active_plugin_context("p")
             .expect("p was just loaded");
-        context.close();
+        drop(context.close());
         // Another loader for the file, the refused child goes to it
         let other = Arc::new(TestLoader::default());
         other.add("c", ok(), ok());
@@ -640,20 +604,18 @@ fn sealed_context_refuses_commands_and_permissions() {
         let manager = &server.plugin_manager;
         assert!(manager.try_load_plugin(&server, &path).await.is_ok());
         let context = manager
-            .plugins
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .find(|p| p.metadata.name == "a")
-            .map(|p| Arc::clone(&p.context))
+            .active_plugin_context("a")
             .expect("a was just loaded");
 
         context.seal();
-        context.register_command(
-            crate::command::argument_builder::command("late", ""),
-            "late",
+        assert_eq!(
+            context.register_command(
+                crate::command::argument_builder::command("late", ""),
+                "late"
+            ),
+            Err(RegistrationError::Closed)
         );
-        assert!(!context.has_commands());
+        assert!(!context.commands.has_published());
         let permission = pumpkin_util::permission::Permission::new(
             "a:late",
             "",
@@ -662,6 +624,459 @@ fn sealed_context_refuses_commands_and_permissions() {
         assert!(context.register_permission(permission).is_err());
         assert!(!server.permission_manager.registry.has_permission("a:late"));
     });
+}
+
+#[test]
+fn unload_keeps_the_library_while_a_rejected_command_is_dropping() {
+    use crate::command::{
+        CommandSource,
+        argument_builder::{ArgumentBuilder, command},
+    };
+    use std::sync::mpsc;
+
+    struct BlockOnDrop(Arc<Notify>, mpsc::SyncSender<()>);
+    impl Drop for BlockOnDrop {
+        fn drop(&mut self) {
+            self.0.notify_one();
+            let _ = self.1.send(());
+        }
+    }
+
+    let loader = Arc::new(TestLoader::default());
+    let path = loader.add("demo", ok(), ok());
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        manager.try_load_plugin(&server, &path).await.unwrap();
+        let context = manager.active_plugin_context("demo").unwrap();
+
+        let dropping = Arc::new(Notify::new());
+        let (wait, release) = mpsc::sync_channel(0);
+        let guard = BlockOnDrop(dropping.clone(), wait);
+        // The built-in help command forces rejection while the predicate still owns the guard.
+        let registration = tokio::task::spawn_blocking(move || {
+            let node = command("help", "").requires(move |_: &CommandSource| {
+                let _ = &guard;
+                true
+            });
+            context.register_command(node, "run")
+        });
+        tokio::time::timeout(HANDLER_DRAIN_TIMEOUT, dropping.notified())
+            .await
+            .unwrap();
+        let result =
+            tokio::time::timeout(HANDLER_DRAIN_TIMEOUT, manager.unload_plugin("demo")).await;
+        drop(release);
+        assert_eq!(
+            registration.await.unwrap(),
+            Err(RegistrationError::Occupied("help".into()))
+        );
+        assert!(matches!(
+            result,
+            Ok(Err(ManagerError::LoaderError(LoaderError::LibraryInUse)))
+        ));
+        assert_eq!(loader.unloaded(), 0);
+    });
+}
+
+#[test]
+fn managed_callbacks_do_not_pin_loader_data() {
+    let loader = Arc::new(TestLoader {
+        managed: true,
+        ..TestLoader::default()
+    });
+    let path = loader.add(
+        "demo",
+        hook(|context| async move {
+            context
+                .register_command(crate::command::argument_builder::command("demo", ""), "run")
+                .unwrap();
+            Ok(())
+        }),
+        ok(),
+    );
+    let server = test_server(loader.clone());
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        manager.try_load_plugin(&server, &path).await.unwrap();
+        let old = server.command_dispatcher();
+        assert!(old.has_command("demo"));
+        manager.unload_plugin("demo").await.unwrap();
+        assert!(!old.has_command("demo"));
+        assert_eq!(loader.unloaded(), 1);
+    });
+}
+
+#[test]
+fn panicking_instance_keeps_the_library_and_releases_the_name() {
+    let loader = Arc::new(TestLoader {
+        panic_on_drop: true,
+        ..TestLoader::default()
+    });
+    let server = test_server(loader.clone());
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        let path = loader.add("demo", ok(), ok());
+        manager.try_load_plugin(&server, &path).await.unwrap();
+        assert!(
+            manager
+                .unload_plugin("demo")
+                .await
+                .is_err_and(|e| e.is_library_in_use())
+        );
+        assert!(!manager.is_plugin_loaded("demo"));
+
+        let failed = loader.add("demo", hook(|_| async { Err("load failed".into()) }), ok());
+        assert!(matches!(
+            manager.try_load_plugin(&server, &failed).await,
+            Err(ManagerError::LoaderError(
+                LoaderError::InitializationFailed(_)
+            ))
+        ));
+        assert!(!manager.is_plugin_loaded("demo"));
+        assert_eq!(loader.unloaded(), 0);
+    });
+}
+
+#[test]
+fn command_destructors_run_after_the_hook_without_holding_the_plugin_name() {
+    use crate::command::{
+        CommandSource,
+        argument_builder::{ArgumentBuilder, command},
+    };
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+
+    struct Guard {
+        hook_done: Arc<AtomicBool>,
+        dropped: tokio::sync::mpsc::UnboundedSender<(bool, mpsc::Sender<()>)>,
+        panic_on_drop: bool,
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let (release, wait) = mpsc::channel();
+            let _ = self
+                .dropped
+                .send((self.hook_done.load(Ordering::Acquire), release));
+            assert!(!self.panic_on_drop, "test command destructor");
+            let _ = wait.recv_timeout(HANDLER_DRAIN_TIMEOUT * 2);
+        }
+    }
+
+    let loader = Arc::new(TestLoader::default());
+    let server = test_server(loader.clone());
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        for fail in [false, true] {
+            let hook_done = Arc::new(AtomicBool::new(false));
+            let done = hook_done.clone();
+            let (dropped, mut observed) = tokio::sync::mpsc::unbounded_channel();
+            let path = loader.add("demo", hook(move |ctx| {
+                let guard = Guard { hook_done: hook_done.clone(), dropped: dropped.clone(), panic_on_drop: fail };
+                async move {
+                    ctx.register_command(command("example", "").requires(move |_: &CommandSource| {
+                        let _ = &guard;
+                        true
+                    }), "run").unwrap();
+                    if fail { Err("failed on purpose".into()) } else { Ok(()) }
+                }
+            }), hook(move |_| {
+                done.store(true, Ordering::Release);
+                async { Ok(()) }
+            }));
+            let result = tokio::time::timeout(HANDLER_DRAIN_TIMEOUT, async {
+                manager.try_load_plugin(&server, &path).await?;
+                manager.unload_plugin("demo").await
+            }).await.unwrap();
+            assert!(matches!(result, Err(ManagerError::LoaderError(LoaderError::InitializationFailed(_))) if fail)
+                || matches!(result, Err(ManagerError::LoaderError(LoaderError::CommandsResident)) if !fail));
+            let (after_hook, release) = tokio::time::timeout(HANDLER_DRAIN_TIMEOUT, observed.recv()).await.unwrap().unwrap();
+            assert!(after_hook);
+            assert!(!manager.is_plugin_loaded("demo"));
+            assert!(!server.command_dispatcher.load().has_command("example"));
+            drop(release);
+        }
+        let fresh = loader.add("demo", ok(), ok());
+        manager.try_load_plugin(&server, &fresh).await.unwrap();
+        manager.unload_plugin("demo").await.unwrap();
+        assert_eq!(loader.unloaded(), 1);
+    });
+}
+
+#[test]
+fn replacement_commands_are_isolated_from_retired_contexts() {
+    use crate::command::{
+        CommandContext, CommandSender,
+        argument_builder::{ArgumentBuilder, command, literal},
+    };
+    struct Value(i32);
+    impl crate::command::node::CommandExecutor for Value {
+        fn execute(&self, _: &CommandContext) -> pumpkin_command::node::CommandExecutorResult {
+            Ok(self.0)
+        }
+    }
+
+    let loader = Arc::new(TestLoader::default());
+    let late_result = Arc::new(std::sync::OnceLock::new());
+    let observation = late_result.clone();
+    let path = loader.add(
+        "demo",
+        hook(|ctx| async move {
+            ctx.register_command_with_aliases(
+                command("example", "").then(literal("old").executes(Value(41))),
+                &["short".into()],
+                "run",
+            )
+            .unwrap();
+            ctx.register_command(command("example", "").executes(Value(40)), "run")
+                .unwrap();
+            Ok(())
+        }),
+        hook(move |ctx| {
+            let _ = observation.set(ctx.register_command(command("late", ""), "late"));
+            async { Ok(()) }
+        }),
+    );
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        let source = CommandSender::Console.into_source(&server);
+        let initial = server.command_dispatcher.load().tree.len();
+        assert!(manager.try_load_plugin(&server, &path).await.is_ok());
+        let old = server.command_dispatcher.load_full();
+        let pending = old.parse_input("short old", &source);
+        assert_eq!(old.execute_input("short", &source), Ok(40));
+        assert_eq!(old.execute_input("short old", &source), Ok(41));
+        let retired = manager.active_plugin_context("demo").unwrap();
+        assert!(matches!(
+            manager.unload_plugin("demo").await,
+            Err(ManagerError::LoaderError(LoaderError::CommandsResident))
+        ));
+        assert_eq!(
+            manager.plugin_entry("demo").await.unwrap().status,
+            PluginStatus::Unloaded
+        );
+        assert_eq!(server.command_dispatcher.load().tree.len(), initial);
+        assert_eq!(late_result.get(), Some(&Err(RegistrationError::Closed)));
+        assert!(old.execute(pending).is_err());
+
+        let replacement = loader.add(
+            "demo",
+            hook(|ctx| async move {
+                ctx.register_command(command("example", "").executes(Value(42)), "run")
+                    .unwrap();
+                Ok(())
+            }),
+            ok(),
+        );
+        assert!(manager.try_load_plugin(&server, &replacement).await.is_ok());
+        assert!(!retired.unregister_command("example"));
+        let current = server.command_dispatcher.load_full();
+        assert_eq!(current.execute_input("example", &source), Ok(42));
+        assert!(current.execute_input("example old", &source).is_err());
+        assert!(!current.has_command("short"));
+        assert!(!current.has_command("late"));
+        assert_eq!(current.tree.len(), initial + 1);
+        assert_eq!(loader.unloaded(), 0);
+    });
+}
+
+#[test]
+fn failed_initialization_retires_commands_before_on_unload() {
+    use crate::command::argument_builder::command;
+    use pumpkin_util::permission::{Permission, PermissionDefault};
+
+    let loader = Arc::new(TestLoader::default());
+    let observed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let on_unload = Arc::clone(&observed);
+    let path = loader.add(
+        "demo",
+        hook(|ctx| async move {
+            ctx.register_command_with_aliases(command("partial", ""), &["short".into()], "run")
+                .unwrap();
+            Err("failed after registration".into())
+        }),
+        hook(move |ctx| {
+            let observed = Arc::clone(&on_unload);
+            async move {
+                assert_eq!(
+                    ctx.register_command(command("late", ""), "run"),
+                    Err(RegistrationError::Closed)
+                );
+                ctx.register_permission(Permission::new(
+                    "demo:late",
+                    "",
+                    PermissionDefault::Allow,
+                ))?;
+                let commands = ctx.server.command_dispatcher.load();
+                observed.store(
+                    !commands.has_command("partial")
+                        && !commands.has_command("short")
+                        && !commands.has_command("late"),
+                    std::sync::atomic::Ordering::Release,
+                );
+                Ok(())
+            }
+        }),
+    );
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        let initial = server.command_dispatcher.load().tree.len();
+        assert!(matches!(
+            manager.try_load_plugin(&server, &path).await,
+            Err(ManagerError::LoaderError(
+                LoaderError::InitializationFailed(_)
+            ))
+        ));
+        assert!(observed.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(server.command_dispatcher.load().tree.len(), initial);
+        assert!(
+            !server
+                .permission_manager
+                .registry
+                .has_permission("demo:late")
+        );
+        assert!(matches!(
+            manager.plugin_entry("demo").await.unwrap().status,
+            PluginStatus::Failed(_)
+        ));
+        assert_eq!(loader.unloaded(), 0);
+    });
+}
+
+#[test]
+fn concurrent_extensions_survive_publication_and_unregister_together() {
+    use crate::command::{
+        CommandSender,
+        argument_builder::{ArgumentBuilder, command, literal},
+    };
+
+    let loader = Arc::new(TestLoader::default());
+    let path = loader.add("demo", ok(), ok());
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        manager.try_load_plugin(&server, &path).await.unwrap();
+        let context = manager.active_plugin_context("demo").unwrap();
+        let baseline = server.command_dispatcher.load().tree.len();
+        let start = std::sync::Barrier::new(4);
+        let names = ["north", "south", "east", "west"];
+        std::thread::scope(|threads| {
+            for name in names {
+                let (context, start) = (&context, &start);
+                threads.spawn(move || {
+                    start.wait();
+                    context
+                        .register_command_with_aliases(
+                            command("directions", "").then(literal(name)),
+                            &["dir".into()],
+                            "run",
+                        )
+                        .unwrap();
+                });
+            }
+        });
+        let current = server.command_dispatcher.load_full();
+        let source = CommandSender::Console.into_source(&server);
+        let suggestions = current.suggest("dir ", &source);
+        for name in names {
+            assert!(suggestions.iter().any(|s| s.suggestion == name));
+        }
+        assert!(context.unregister_command("dir"));
+        assert!(current.suggest("directions ", &source).is_empty());
+        assert_eq!(server.command_dispatcher.load().tree.len(), baseline);
+    });
+}
+
+#[test]
+fn permissions_and_late_filters_refresh_bedrock_commands() -> Result<(), Box<dyn std::error::Error>>
+{
+    use super::player::player_command_send::PlayerCommandSendEvent;
+    use crate::{
+        command::argument_builder::{ArgumentBuilder, command},
+        entity::player::Player,
+        net::{
+            ClientPlatform, GameProfile, PlayerConfig,
+            bedrock::nethernet::{test_client, test_packets},
+        },
+    };
+    use pumpkin_protocol::{
+        bedrock::client::available_commands::CAvailableCommands, codec::var_uint::VarUInt,
+        packet::Packet, serial::PacketRead,
+    };
+    use pumpkin_util::{
+        GameMode,
+        permission::{Permission, PermissionDefault},
+    };
+
+    struct HideShared;
+    impl EventRwHandler<PlayerCommandSendEvent> for HideShared {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerCommandSendEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move { event.commands.retain(|name| name != "shared") })
+        }
+    }
+
+    let loader = Arc::new(TestLoader::default());
+    let path = loader.add(
+        "demo",
+        hook(|ctx| async move {
+            ctx.register_permission(Permission::new("demo:use", "", PermissionDefault::Allow))
+        }),
+        ok(),
+    );
+    let server = test_server(loader);
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        manager.try_load_plugin(&server, &path).await?;
+        server.register_test_command(command("shared", "").requires("demo:use"));
+        let client = test_client(&server).await?;
+        let world = server.worlds.load().first().cloned().ok_or("No world")?;
+        let player = Arc::new(Player::new(
+            Arc::new(ClientPlatform::Bedrock(client.clone())),
+            GameProfile {
+                id: uuid::Uuid::new_v4(),
+                name: "CmdTest".into(),
+                properties: ArcSwap::default(),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            &world,
+            GameMode::Survival,
+        ));
+        assert!(server.admit_player(&world, &player));
+        server.flush_command_lists();
+        manager.unload_plugin("demo").await?;
+        server.flush_command_lists();
+        manager.try_load_plugin(&server, &path).await?;
+        server.flush_command_lists();
+        manager
+            .active_plugin_context("demo")
+            .unwrap()
+            .register_event_blocking(Arc::new(HideShared), EventPriority::Normal);
+        server.flush_command_lists();
+        server.flush_command_lists();
+
+        let packets = test_packets(&client).await;
+        let visible: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| {
+                let mut payload = packet.as_ref();
+                let id = VarUInt::read(&mut payload).ok()?.0 as i32;
+                (id == CAvailableCommands::PACKET_ID)
+                    .then(|| payload.windows(6).any(|name| name == b"shared"))
+            })
+            .collect();
+        assert_eq!(visible, [true, false, true, false]);
+        Ok(())
+    })
 }
 
 /// `p`, which registers `child_loader` as its loader on its first load.
@@ -773,11 +1188,13 @@ fn owner_unload_waits_for_a_failed_child_cleanup() {
     let child = child_loader.add(
         "c",
         hook(|context| async move {
-            // Its code stays in the tree, so p's library stays for good
-            context.register_command(
-                crate::command::argument_builder::command("late", ""),
-                "late",
-            );
+            // Publishing a command can keep the child library and its loader resident.
+            context
+                .register_command(
+                    crate::command::argument_builder::command("late", ""),
+                    "late",
+                )
+                .unwrap();
             Err("child fails".to_string())
         }),
         hook(move |_| {
@@ -811,7 +1228,6 @@ fn owner_unload_waits_for_a_failed_child_cleanup() {
         });
         started.notified().await;
 
-        // The child's commands pin p, so p's library must stay
         let unloading = Arc::clone(&server);
         let unload = tokio::spawn(async move { unloading.plugin_manager.unload_plugin("p").await });
         // Lets p's unload reach the child before its cleanup goes on
@@ -828,6 +1244,12 @@ fn owner_unload_waits_for_a_failed_child_cleanup() {
             "{unload:?}"
         );
         assert_eq!(loader.unloaded(), 0);
+
+        // The replacement has the same name but never supplied the retained loader.
+        let manager = &server.plugin_manager;
+        manager.try_load_plugin(&server, &owner).await.unwrap();
+        manager.unload_plugin("p").await.unwrap();
+        assert_eq!(loader.unloaded(), 1);
     });
 }
 

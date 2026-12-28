@@ -52,9 +52,12 @@ pub trait PluginLoader: Send + Sync {
     /// Checks if the plugin can be safely unloaded.
     fn can_unload(&self) -> bool;
 
-    /// Whether in-flight command snapshots may hold code in the loaded library.
-    fn commands_require_library(&self) -> bool {
-        true
+    /// Returns whether callbacks can safely outlive the loader data.
+    ///
+    /// Return `true` only if invoking or dropping a callback remains safe after
+    /// [`Self::unload`]. By default, publishing a command retains the library until restart.
+    fn callbacks_own_code(&self) -> bool {
+        false
     }
 
     /// Whether the plugin file at `path` carries a valid signature. Loaders without signing accept every file.
@@ -89,14 +92,10 @@ pub enum LoaderError {
     #[error("Runtime error: {0}")]
     RuntimeError(String),
 
-    #[error(
-        "Event handlers, services or IPC calls of the plugin are still in use, its library stays loaded until restart"
-    )]
+    #[error("The plugin still has active resources, which will be retained until restart")]
     LibraryInUse,
 
-    #[error(
-        "Outstanding command snapshots may still use this plugin, its library stays loaded until restart"
-    )]
+    #[error("Command callbacks may still be held, retaining plugin resources until restart")]
     CommandsResident,
 
     #[error("Invalid loader data")]

@@ -7,28 +7,18 @@ use crate::source::{CommandSource, DummySource};
 use crate::suggestion::provider::SuggestionProvider;
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
-use std::num::NonZero;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use uuid::Uuid;
 
-static NEXT_DETACHED_NODE_ID: AtomicU64 = AtomicU64::new(1);
-
-/// Represents a **global** integral number of
-/// any type of node which is unique at runtime.
-///
-/// This is important for nodes not bound to a
-/// tree.
+/// Identifies a node across snapshots and independently linked plugin libraries.
 #[derive(Copy, Clone, Hash, PartialEq, Eq, Debug)]
-pub struct GlobalNodeId(pub NonZero<u64>);
+pub struct GlobalNodeId(pub Uuid);
 
 impl GlobalNodeId {
-    /// Generates an ID that is guaranteed
-    /// to be unique at runtime, by using atomics.
+    /// Generates a UUID because each native plugin would have its own static counter.
+    #[must_use]
     pub fn new() -> Self {
-        Self(
-            NonZero::new(NEXT_DETACHED_NODE_ID.fetch_add(1, Ordering::Relaxed))
-                .expect("expected a non-zero id"),
-        )
+        Self(Uuid::new_v4())
     }
 }
 
@@ -68,13 +58,7 @@ impl<S: CommandSource> LiteralDetachedNode<S> {
         forks: bool,
     ) -> Self {
         Self {
-            owned: OwnedNodeData {
-                global_id,
-                requirements,
-                modifier,
-                forks,
-                command,
-            },
+            owned: OwnedNodeData::new(global_id, requirements, modifier, forks, command),
             children: FxHashMap::default(),
             redirect,
             meta: LiteralNodeMetadata::new(literal),
@@ -114,13 +98,7 @@ impl<S: CommandSource> CommandDetachedNode<S> {
         forks: bool,
     ) -> Self {
         Self {
-            owned: OwnedNodeData {
-                global_id,
-                requirements,
-                modifier,
-                forks,
-                command,
-            },
+            owned: OwnedNodeData::new(global_id, requirements, modifier, forks, command),
             children: FxHashMap::default(),
             redirect,
             meta: CommandNodeMetadata::new(literal, description),
@@ -158,13 +136,7 @@ impl<S: CommandSource> ArgumentDetachedNode<S> {
         suggestion_provider: Option<Arc<dyn SuggestionProvider<S>>>,
     ) -> Self {
         Self {
-            owned: OwnedNodeData {
-                global_id,
-                requirements,
-                modifier,
-                forks,
-                command,
-            },
+            owned: OwnedNodeData::new(global_id, requirements, modifier, forks, command),
             children: FxHashMap::default(),
             redirect,
             meta: ArgumentNodeMetadata::new(name, argument_type, suggestion_provider),

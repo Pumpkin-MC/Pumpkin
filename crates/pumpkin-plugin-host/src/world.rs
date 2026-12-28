@@ -2019,7 +2019,7 @@ impl WorldHandle {
         let server = ctx.require_server()?;
         let Some(context) = ctx
             .name
-            .and_then(|name| server.plugin_manager.active_plugin_context(name))
+            .and_then(|name| server.plugin_manager.plugin_lifetime(name))
         else {
             return Ok(Err("the plugin is unloading".to_string()));
         };

@@ -169,7 +169,7 @@ impl Server {
     fn execute_player_command(self: &Arc<Self>, player: &Arc<Player>, command: &str) {
         self.command_dispatcher
             .load()
-            .handle_command(&player.get_command_source(self), command);
+            .handle_command_input(&player.get_command_source(self), command);
         if self.advanced_config.commands.log_console {
             tracing::info!(
                 "Player ({}): executed command /{}",

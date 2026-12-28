@@ -1439,9 +1439,7 @@ impl Player {
         level: PermissionLevel,
     ) -> HostResult<()> {
         let server = ctx.require_server()?;
-        let command_dispatcher = server.command_dispatcher.load();
-        self.0
-            .set_permission_lvl(server, level.into(), &command_dispatcher);
+        self.0.set_permission_lvl(server, level.into());
         Ok(())
     }
 
@@ -1526,9 +1524,8 @@ impl Player {
         let command = command.strip_prefix('/').unwrap_or(command);
         let source = self.0.get_command_source(server);
         Ok(server
-            .command_dispatcher
-            .load()
-            .try_handle_command(&source, command)
+            .command_dispatcher()
+            .try_handle_command_input(&source, command)
             .map_err(Into::into))
     }
 
@@ -1536,8 +1533,7 @@ impl Player {
     #[api(since = "0.3.0", blocking)]
     pub fn refresh_commands(&self, ctx: &HostContext<'_>) -> HostResult<()> {
         let server = ctx.require_server()?;
-        self.0
-            .refresh_commands(server, &server.command_dispatcher.load());
+        pumpkin_core::command::client_suggestions::send_commands(&self.0, server);
         Ok(())
     }
 

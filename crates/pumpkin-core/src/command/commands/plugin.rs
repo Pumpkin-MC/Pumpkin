@@ -147,6 +147,13 @@ impl CommandExecutor for UnloadExecutor {
                         true,
                     );
                 }
+                Err(e) if e.is_library_in_use() => {
+                    source_clone.send_feedback(
+                        TextComponent::text(format!("Plugin {plugin_name_clone} unloaded. Some resources will be retained until restart."))
+                            .color_named(NamedColor::Yellow),
+                        true,
+                    );
+                }
                 Err(e) => {
                     source_clone.send_feedback(
                         TextComponent::text(format!(

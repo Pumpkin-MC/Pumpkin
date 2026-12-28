@@ -1,3 +1,4 @@
+use crate::argument_types::argument_type::JavaClientArgumentType;
 use crate::context::string_range::StringRange;
 use crate::errors::command_syntax_error::CommandSyntaxError;
 use crate::errors::error_types::LITERAL_INCORRECT;
@@ -9,17 +10,14 @@ use crate::node::{
 };
 use crate::source::{CommandSource, DummySource};
 use crate::string_reader::StringReader;
+use pumpkin_protocol::java::client::play::SuggestionProviders;
 use pumpkin_util::text::TextComponent;
 use rustc_hash::FxHashMap;
 use std::num::NonZero;
 
-/// Represents the unique integral number
-/// of any node, with respect to a tree.
+/// A one-based node index valid only in its tree snapshot.
 ///
-/// A [`NonZero<usize>`] is used internally in this
-/// struct. This means [`Option<NodeId>`] carries the
-/// same size as of [`NodeId`], but comes at the cost of
-/// ID `0` being unassignable.
+/// Removing commands can renumber surviving nodes. Use [`GlobalNodeId`] across snapshots.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Hash)]
 pub struct NodeId(pub NonZero<usize>);
 
@@ -86,13 +84,13 @@ impl<S: CommandSource> RootAttachedNode<S> {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            owned: OwnedNodeData {
-                global_id: GlobalNodeId::new(),
-                requirements: Requirements::new(),
-                modifier: RedirectModifier::KeepSource,
-                forks: false,
-                command: None,
-            },
+            owned: OwnedNodeData::new(
+                GlobalNodeId::new(),
+                Requirements::new(),
+                RedirectModifier::KeepSource,
+                false,
+                None,
+            ),
             children: FxHashMap::default(),
         }
     }
@@ -116,6 +114,7 @@ pub struct CommandAttachedNode<S: CommandSource = DummySource> {
     pub children: FxHashMap<String, NodeId>,
     pub redirect: Option<Redirection>,
     pub meta: CommandNodeMetadata,
+    pub(super) allow_slash_fallback: bool,
 }
 
 /// Represents a node that accepts a specific type of argument that has already been attached
@@ -126,6 +125,40 @@ pub struct ArgumentAttachedNode<S: CommandSource = DummySource> {
     pub children: FxHashMap<String, NodeId>,
     pub redirect: Option<Redirection>,
     pub meta: ArgumentNodeMetadata<S>,
+}
+
+impl<S: CommandSource> ArgumentAttachedNode<S> {
+    /// Returns the live parser declaration, or the original declaration after removal.
+    #[must_use]
+    pub fn client_parser(&self) -> JavaClientArgumentType {
+        if self.owned.is_active() {
+            self.meta.argument_type.client_side_parser()
+        } else {
+            self.meta.client_parser.clone()
+        }
+    }
+
+    /// Returns the allowed values for a Bedrock enum while the parser is active.
+    #[must_use]
+    pub fn client_choices(&self) -> Option<&[String]> {
+        if self.owned.is_active() {
+            self.meta.argument_type.choices()
+        } else {
+            None
+        }
+    }
+
+    /// Returns the client suggestion provider, or `None` after removal.
+    #[must_use]
+    pub fn client_suggestions(&self) -> Option<SuggestionProviders> {
+        if !self.owned.is_active() {
+            None
+        } else if self.meta.has_suggestion_provider() {
+            Some(SuggestionProviders::AskServer)
+        } else {
+            self.meta.argument_type.override_suggestion_providers()
+        }
+    }
 }
 
 /// Allows a way to store the kind of node
@@ -168,6 +201,7 @@ impl<S: CommandSource> AttachedNode<S> {
                 meta,
             }),
             NodeMetadata::Command(meta) => Self::Command(CommandAttachedNode {
+                allow_slash_fallback: true,
                 owned,
                 children,
                 redirect,
@@ -354,6 +388,9 @@ impl<S: CommandSource> AttachedNode<S> {
             }
             Self::Argument(node) => {
                 let mut reader = StringReader::new(input);
+                if !node.owned.is_active() {
+                    return false;
+                }
                 let parsed = node.meta.argument_type.parse(&mut reader);
                 parsed.is_ok() && matches!(reader.peek(), Some(' ') | None)
             }
@@ -398,10 +435,10 @@ impl<S: CommandSource> AttachedNode<S> {
     #[must_use]
     pub fn examples(&self) -> Vec<String> {
         match self {
-            Self::Root(_) => Vec::new(),
             Self::Literal(node) => vec![node.meta.literal.to_string()],
             Self::Command(node) => vec![node.meta.literal.to_string()],
-            Self::Argument(node) => node.meta.argument_type.examples(),
+            Self::Argument(node) if node.owned.is_active() => node.meta.argument_type.examples(),
+            Self::Root(_) | Self::Argument(_) => Vec::new(),
         }
     }
 }

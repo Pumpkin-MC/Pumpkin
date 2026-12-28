@@ -211,10 +211,9 @@ impl PluginLoader for NativeWitPluginLoader {
         !cfg!(target_os = "windows")
     }
 
-    // Command nodes retain a weak reference to the guest. An active call
-    // owns its runtime until it returns, even after the plugin is removed.
-    fn commands_require_library(&self) -> bool {
-        false
+    // Callbacks upgrade a weak reference to keep the native runtime alive during the call.
+    fn callbacks_own_code(&self) -> bool {
+        true
     }
 
     fn is_signed(&self, _path: &Path) -> bool {
@@ -284,10 +283,9 @@ impl PluginLoader for WasmPluginLoader {
         true
     }
 
-    // Command nodes retain a weak reference to the guest. An active call
-    // owns its runtime until it returns, even after the plugin is removed.
-    fn commands_require_library(&self) -> bool {
-        false
+    // The Wasm runtime owns the guest code. The loader data holds only the binding language.
+    fn callbacks_own_code(&self) -> bool {
+        true
     }
 
     fn is_signed(&self, path: &Path) -> bool {

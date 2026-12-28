@@ -113,9 +113,16 @@ impl Context {
     #[api(blocking)]
     pub fn register_command(&self, command: Command, permission: String) {
         let aliases = command.names.get(1..).unwrap_or_default();
-        self.0
-            .core
-            .register_command_with_aliases(command.builder.build(), aliases, permission);
+        let context = &self.0.core;
+        let plugin = &context.get_metadata().name;
+        match context.register_command_with_aliases(command.builder.build(), aliases, permission) {
+            Ok(skipped) => {
+                for alias in skipped {
+                    tracing::warn!(%plugin, %alias, "Skipping occupied command alias");
+                }
+            }
+            Err(error) => tracing::warn!(%plugin, %error, "Command registration rejected"),
+        }
     }
 
     /// Returns a conflict instead of replacing an existing command or alias.
@@ -131,7 +138,7 @@ impl Context {
     #[api(since = "0.3.0", blocking)]
     #[must_use]
     pub fn unregister_command(&self, name: &str) -> bool {
-        self.0.core.try_unregister_command(name)
+        self.0.core.unregister_command(name)
     }
 
     /// Resends the command tree to all currently connected players.

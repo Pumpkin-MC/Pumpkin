@@ -19,7 +19,9 @@ use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
 use crate::world::scoreboard::{Scoreboard, TrackedCriteria};
 use crate::{
-    command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
+    command::{CommandDispatcher, CommandSource, node::registry::CommandRegistry},
+    entity::player::Player,
+    world::World,
     world::map::MapManager,
 };
 use arc_swap::ArcSwap;
@@ -69,6 +71,7 @@ mod connection_cache;
 pub(crate) mod debug_profiler;
 pub mod enchantment;
 mod key_store;
+mod operators;
 pub mod perf_profiler;
 pub mod recipe;
 pub mod scheduler;
@@ -132,7 +135,7 @@ pub struct Server {
     /// Saves server branding information.
     branding: CachedBranding,
     /// Saves and dispatches commands to appropriate handlers.
-    pub command_dispatcher: ArcSwap<CommandDispatcher>,
+    pub(crate) command_dispatcher: CommandRegistry<CommandSource>,
     /// Block behaviour.
     pub block_registry: Arc<BlockRegistry>,
     /// Item behaviour.
@@ -249,7 +252,7 @@ impl Server {
     ) -> Result<Arc<Self>, WorldInfoError> {
         let permission_manager = Arc::new(PermissionManager::new());
         // First register the default commands. After that, plugins can put in their own.
-        let command_dispatcher = ArcSwap::from_pointee(default_dispatcher(
+        let command_dispatcher = CommandRegistry::new(default_dispatcher(
             &permission_manager,
             &advanced_config.commands,
         ));
@@ -2037,8 +2040,28 @@ impl Server {
                 self.tick_players_and_network();
             }
             self.flush_pending_block_updates();
+            self.flush_command_lists();
             Self::resume_player_flushes(&suspended);
         });
+    }
+
+    /// Returns a snapshot of the current command tree.
+    /// Unloading a plugin revokes its callbacks even in previously returned snapshots.
+    #[must_use]
+    pub fn command_dispatcher(&self) -> Arc<CommandDispatcher> {
+        self.command_dispatcher.load_full()
+    }
+
+    pub(crate) fn flush_command_lists(self: &Arc<Self>) {
+        if self.command_dispatcher.take_refresh() {
+            self.send_command_lists();
+        }
+    }
+
+    pub(crate) fn send_command_lists(self: &Arc<Self>) {
+        for player in self.player_list() {
+            crate::command::client_suggestions::send_commands(&player, self);
+        }
     }
 
     fn flush_pending_block_updates(&self) {

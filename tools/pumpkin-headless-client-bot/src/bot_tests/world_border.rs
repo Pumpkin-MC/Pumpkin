@@ -26,8 +26,7 @@ pub async fn run_world_border_test(
     let to = from - 1000.0;
     let source = CommandSender::Console.into_source(server);
     server
-        .command_dispatcher
-        .load()
+        .command_dispatcher()
         .handle_command(&source, &format!("worldborder set {to} 30s"));
 
     let lerp_id = CSetBorderLerpSize::to_id(CURRENT_MC_VERSION);

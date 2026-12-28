@@ -4,7 +4,6 @@ use crate::command::argument_types::core::string::StringArgumentType;
 use crate::command::argument_types::entity_selector::resolve_message;
 use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
-use crate::command::node::Redirection;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use pumpkin_data::translation;
@@ -94,16 +93,10 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
         PermissionDefault::Allow,
     ));
 
-    let teammsg = dispatcher.register(
+    dispatcher.register_with_aliases(
         command("teammsg", DESCRIPTION)
             .requires(PERMISSION)
             .then(argument(ARG_MESSAGE, MessageArgumentType).executes(TeamMsgCommandExecutor)),
-    );
-
-    // `tm` redirects to `teammsg`, as in vanilla's `TeamMsgCommand`.
-    dispatcher.register(
-        command("tm", DESCRIPTION)
-            .requires(PERMISSION)
-            .redirect(Redirection::Local(teammsg.into())),
+        &["tm"],
     );
 }

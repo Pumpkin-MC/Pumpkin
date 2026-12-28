@@ -23,6 +23,19 @@ const GENERATION_GRACE: Duration = Duration::from_secs(10);
 pub type TestWorld = Fixture<World>;
 pub type TestServer = Fixture<Server>;
 
+impl Server {
+    pub(crate) fn register_test_command(
+        &self,
+        command: impl Into<crate::command::node::detached::CommandDetachedNode>,
+    ) -> Arc<pumpkin_command::node::registration::CommandScope> {
+        let scope = Arc::default();
+        self.command_dispatcher
+            .register(&scope, &command.into(), &[], None)
+            .expect("unique test command");
+        scope
+    }
+}
+
 pub fn worker_count() -> usize {
     thread::available_parallelism().map_or(12, std::num::NonZero::get)
 }
@@ -283,6 +296,31 @@ impl TestServer {
             async move |_| server.await,
             Self::close,
         )
+    }
+
+    pub fn with_plugin_loaders(loaders: Vec<Arc<dyn crate::plugin::loader::PluginLoader>>) -> Self {
+        use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+
+        let directory = tempfile::tempdir().expect("test server directory");
+        let basic = BasicConfiguration {
+            default_level_name: directory.path().to_string_lossy().into_owned(),
+            allow_nether: false,
+            allow_end: false,
+            ..Default::default()
+        };
+        let mut advanced = AdvancedConfiguration::default();
+        advanced.networking.bedrock.online_mode = false;
+        Self::for_plugins(
+            directory,
+            Server::new(
+                basic,
+                advanced,
+                TelemetryConfig::default(),
+                crate::data::VanillaData::default(),
+                loaders,
+            ),
+        )
+        .expect("plugin test server")
     }
 
     pub fn for_plugins(
