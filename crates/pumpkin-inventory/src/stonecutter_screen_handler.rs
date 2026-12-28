@@ -1,6 +1,6 @@
 use std::any::Any;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, AtomicU16, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::crafting::recipe_provider::RecipeProvider;
 use crate::inventory::Inventory;
@@ -87,16 +87,18 @@ pub struct StonecutterState {
     pub output_inventory: Arc<SimpleInventory>,
     pub selected_recipe_index: AtomicI32,
     pub input_item: AtomicU16,
+    /// The choices for `input_item`, which a reload leaves as they are (vanilla `recipesForInput`).
+    pub recipes_for_input: Mutex<Arc<[StonecutterRecipeChoice]>>,
     pub last_sound_time: AtomicI64,
     pub recipe_provider: Option<Arc<dyn RecipeProvider>>,
 }
 
 impl StonecutterState {
-    fn recipes_for_input(&self) -> Vec<StonecutterRecipeChoice> {
-        get_stonecutter_recipes(
-            &self.input_inventory.get_stack(0),
-            self.recipe_provider.as_deref(),
-        )
+    fn recipes_for_input(&self) -> Arc<[StonecutterRecipeChoice]> {
+        self.recipes_for_input
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn is_valid_recipe_index(&self, index: i32) -> bool {
@@ -109,6 +111,11 @@ impl StonecutterState {
         if self.input_item.swap(input_item, Ordering::Relaxed) != input_item {
             self.selected_recipe_index.store(-1, Ordering::Relaxed);
             self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
+            let recipes = get_stonecutter_recipes(&input, self.recipe_provider.as_deref());
+            *self
+                .recipes_for_input
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = recipes.into();
         }
     }
 
@@ -173,6 +180,7 @@ impl StonecutterScreenHandler {
             output_inventory: output_inventory.clone(),
             selected_recipe_index: AtomicI32::new(-1),
             input_item: AtomicU16::new(0),
+            recipes_for_input: Mutex::default(),
             last_sound_time: AtomicI64::new(0),
             recipe_provider,
         });
@@ -207,24 +215,24 @@ impl StonecutterScreenHandler {
             .setup_result_slot(self.state.selected_recipe_index.load(Ordering::Relaxed));
     }
 
-    pub fn set_selected_recipe(&self, index: u8) {
+    /// Selects the choice at `index`, or none when there is no such choice.
+    pub fn set_selected_recipe(&self, index: Option<usize>) {
         self.state.slots_changed();
-        let index = if index == u8::MAX {
-            -1
-        } else {
-            i32::from(index)
-        };
-        if self.state.is_valid_recipe_index(index) {
-            self.state
-                .selected_recipe_index
-                .store(index, Ordering::Relaxed);
-            self.state.setup_result_slot(index);
-        } else {
-            self.state
-                .selected_recipe_index
-                .store(-1, Ordering::Relaxed);
-            self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
-        }
+        let index = index
+            .and_then(|index| i32::try_from(index).ok())
+            .filter(|&index| self.state.is_valid_recipe_index(index))
+            .unwrap_or(-1);
+        self.state
+            .selected_recipe_index
+            .store(index, Ordering::Relaxed);
+        self.state.setup_result_slot(index);
+    }
+
+    /// The choices a recipe index refers to.
+    #[must_use]
+    pub fn recipes_for_input(&self) -> Arc<[StonecutterRecipeChoice]> {
+        self.state.slots_changed();
+        self.state.recipes_for_input()
     }
 
     #[must_use]
@@ -255,6 +263,7 @@ impl ScreenHandler for StonecutterScreenHandler {
     }
 
     fn on_button_click(&mut self, _player: &dyn InventoryPlayer, button_id: i32) -> bool {
+        self.state.slots_changed();
         if self.state.selected_recipe_index.load(Ordering::Relaxed) == button_id {
             return false;
         }
@@ -347,10 +356,9 @@ impl ScreenHandler for StonecutterScreenHandler {
         clicked
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
         self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
-        self.drop_inventory(player, self.input_inventory.clone());
+        self.take_close_items(self.input_inventory.as_ref(), self.input_inventory.size())
     }
 }
 
@@ -435,5 +443,93 @@ impl Slot for StonecutterOutputSlot {
 
     fn mark_dirty(&self) {
         self.inventory.mark_dirty();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity_equipment::EntityEquipment;
+    use pumpkin_protocol::codec::recipe::{
+        OwnedRecipeIngredient, OwnedRecipeResult, OwnedStonecutterRecipe,
+    };
+
+    struct Recipes(Mutex<Vec<DynamicRecipe>>);
+
+    impl RecipeProvider for Recipes {
+        fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    #[test]
+    fn a_reload_keeps_the_choices_for_the_input() {
+        let recipe = |output: &str| {
+            DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
+                recipe_id: format!("test:{output}"),
+                group: None,
+                ingredient: OwnedRecipeIngredient::Simple("minecraft:dirt".into()),
+                result: OwnedRecipeResult {
+                    item_id: output.into(),
+                    count: 1,
+                },
+            })
+        };
+        let recipes = Arc::new(Recipes(Mutex::new(vec![
+            recipe("stone"),
+            recipe("bricks"),
+            recipe("glass"),
+        ])));
+        let state = StonecutterState {
+            input_inventory: Arc::new(SimpleInventory::new(1)),
+            output_inventory: Arc::new(SimpleInventory::new(1)),
+            selected_recipe_index: AtomicI32::new(-1),
+            input_item: AtomicU16::new(0),
+            recipes_for_input: Mutex::default(),
+            last_sound_time: AtomicI64::new(0),
+            recipe_provider: Some(recipes.clone()),
+        };
+        state
+            .input_inventory
+            .set_stack(0, ItemStack::new(2, &Item::DIRT));
+        state.slots_changed();
+
+        recipes.0.lock().unwrap().remove(0);
+        state.slots_changed();
+        state.setup_result_slot(1);
+
+        assert_eq!(state.output_inventory.get_stack(0).item.id, Item::BRICKS.id);
+    }
+
+    #[test]
+    fn any_of_many_choices_can_be_selected() {
+        let recipes = (0..300).map(|i| {
+            DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
+                recipe_id: format!("test:{i}"),
+                group: None,
+                ingredient: OwnedRecipeIngredient::Simple("minecraft:dirt".into()),
+                result: OwnedRecipeResult {
+                    item_id: if i < 255 { "stone" } else { "bricks" }.into(),
+                    count: 1,
+                },
+            })
+        });
+        let inventory = Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::default(),
+        ));
+        let provider = Arc::new(Recipes(Mutex::new(recipes.collect())));
+        let handler = StonecutterScreenHandler::new(1, &inventory, Some(provider));
+        handler
+            .input_inventory
+            .set_stack(0, ItemStack::new(1, &Item::DIRT));
+
+        for index in [255, 256, 299] {
+            handler.set_selected_recipe(Some(index));
+            let output = handler.output_inventory.get_stack(0);
+            assert_eq!(output.item.id, Item::BRICKS.id, "choice {index}");
+        }
+        handler.set_selected_recipe(None);
+        assert!(handler.output_inventory.get_stack(0).is_empty());
     }
 }

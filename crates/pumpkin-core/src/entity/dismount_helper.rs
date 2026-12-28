@@ -105,7 +105,7 @@ fn non_climbable_shape_max_y(world: &World, pos: &BlockPos) -> Option<f64> {
     if block.has_tag(&BlockTag::MINECRAFT_CLIMBABLE) {
         return None;
     }
-    if block.has_tag(&BlockTag::MINECRAFT_TRAPDOORS)
+    if block.has_built_in_tag(&BlockTag::MINECRAFT_TRAPDOORS)
         && TrapdoorProperties::from_state_id(state.id).open
     {
         return None;

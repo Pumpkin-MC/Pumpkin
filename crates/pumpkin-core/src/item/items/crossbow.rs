@@ -331,7 +331,7 @@ impl CrossbowItem {
         let Some((stack, updates)) = loaded else {
             return false;
         };
-        living.send_equipment_changes(&updates);
+        living.update_equipment(&updates, false);
         *out_stack = stack;
         true
     }
@@ -416,7 +416,7 @@ impl CrossbowItem {
             }
         };
         if cleared {
-            living.send_equipment_changes(&[(slot.clone(), weapon.clone())]);
+            living.sync_equipment_mutation(slot, weapon.clone());
         }
         cleared
     }
