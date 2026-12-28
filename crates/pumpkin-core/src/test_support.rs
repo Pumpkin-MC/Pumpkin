@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, resume_unwind};
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -30,17 +31,51 @@ pub fn worker_count() -> usize {
     thread::available_parallelism().map_or(12, std::num::NonZero::get)
 }
 
+/// Set for the process that [`runs_alone`] starts.
+const ALONE: &str = "PUMPKIN_TEST_ALONE";
+
+/// Whether no other test runs beside this one: nextest starts a process for each test, and
+/// `--test-threads=1` runs them one by one on the main thread.
+fn is_alone() -> bool {
+    std::env::var_os(ALONE).is_some()
+        || std::env::var_os("NEXTEST").is_some()
+        || thread::current().name() == Some("main")
+}
+
+/// For tests that change what the process shares. If other tests run in this one, it runs the
+/// calling test in a new process and returns false: the caller is then done.
+#[must_use]
+pub fn runs_alone() -> bool {
+    if is_alone() {
+        return true;
+    }
+    let thread = thread::current();
+    let test = thread.name().expect("the harness names the thread");
+    let output = Command::new(std::env::current_exe().expect("test binary"))
+        .args([test, "--exact", "--include-ignored", "--nocapture"])
+        .env(ALONE, "1")
+        .output()
+        .expect("start the test alone");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{test} failed alone:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 /// Loaded tags in which some built-in ones have other members. Drop loads the built-in tags again,
 /// also when a test fails.
 ///
-/// The tags are shared by the process. nextest runs each test in its own; elsewhere a server
-/// started by another test may put the built-in tags back early.
+/// The tags are shared by the process, so the test has to start with [`runs_alone`].
 #[must_use]
 pub struct ChangedTags;
 
 impl ChangedTags {
     /// `changed` are tags of `registry` with the ids that replace their members.
     pub fn load(registry: RegistryKey, changed: &[(&Tag, &[u16])]) -> Self {
+        assert!(is_alone(), "start the test with `runs_alone`");
         let tags = tag::get_latest_map(registry)
             .values()
             .map(|tag| {

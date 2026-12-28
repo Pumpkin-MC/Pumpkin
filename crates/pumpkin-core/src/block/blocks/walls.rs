@@ -244,11 +244,14 @@ impl From<WallShape> for WestWall {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::ChangedTags;
+    use crate::test_support::{ChangedTags, runs_alone};
     use pumpkin_data::tag::RegistryKey;
 
     #[test]
     fn walls_connect_to_gates_by_class() {
+        if !runs_alone() {
+            return;
+        }
         let (own, gate) = (&Block::COBBLESTONE_WALL, &Block::OAK_FENCE_GATE);
         // The default gate faces north, so it joins its neighbours to the east and west.
         let connects = |to: &Block| is_connected(own, HorizontalFacing::East, to, to.default_state);

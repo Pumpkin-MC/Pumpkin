@@ -467,10 +467,14 @@ mod tests {
     #[test]
     fn the_table_only_offers_enchantments_the_item_is_primary_for() {
         let axe = ItemStack::new(1, &Item::DIAMOND_AXE);
+        let mut offered = 0;
         for seed in 0..200 {
             let mut random = LegacyRand::from_seed(seed);
             let offers = EnchantingTableScreenHandler::get_enchantment_list(&mut random, &axe, 30);
+            assert!(offers.iter().all(|(e, _)| e.is_primary_item(axe.item)));
             assert!(offers.iter().all(|(e, _)| **e != Enchantment::SHARPNESS));
+            offered += offers.len();
         }
+        assert_ne!(offered, 0);
     }
 }

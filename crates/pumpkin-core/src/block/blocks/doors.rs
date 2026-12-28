@@ -480,12 +480,15 @@ fn has_support(world: &dyn BlockAccessor, block_pos: &BlockPos) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{ChangedTags, TestServer};
+    use crate::test_support::{ChangedTags, TestServer, runs_alone};
     use pumpkin_data::{dimension::Dimension, tag::RegistryKey};
     use pumpkin_world::chunk::ChunkData;
 
     #[tokio::test]
     async fn doors_are_told_apart_by_class() {
+        if !runs_alone() {
+            return;
+        }
         let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);

@@ -631,35 +631,12 @@ fn facing_front(state: BlockStateId, block: &Block, relative: Vector3<f64>) -> b
 mod tests {
     use super::*;
     use crate::entity::ai::test_support;
-    use crate::test_support::{ChangedTags, TestServer};
+    use crate::test_support::{ChangedTags, TestServer, runs_alone};
     use pumpkin_data::{
         data_component_impl::BlockEntityDataImpl, dimension::Dimension, item::Item,
         item_stack::ItemStack,
     };
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
-
-    /// Empties the block tags that list sign classes.
-    fn empty_sign_tags() -> ChangedTags {
-        ChangedTags::load(
-            tag::RegistryKey::Block,
-            &[
-                (&tag::Block::MINECRAFT_ALL_HANGING_SIGNS, &[]),
-                (&tag::Block::MINECRAFT_CEILING_HANGING_SIGNS, &[]),
-                (&tag::Block::MINECRAFT_STANDING_SIGNS, &[]),
-                (&tag::Block::MINECRAFT_WALL_SIGNS, &[]),
-            ],
-        )
-    }
-
-    /// Where a standing, a ceiling hanging and a wall sign hold on.
-    fn support_directions() -> [Option<BlockDirection>; 3] {
-        [
-            &Block::OAK_SIGN,
-            &Block::OAK_HANGING_SIGN,
-            &Block::OAK_WALL_SIGN,
-        ]
-        .map(|sign| support_direction(sign, sign.default_state.id))
-    }
 
     #[tokio::test]
     async fn hanging_sign_placement_and_support() -> Result<(), Box<dyn std::error::Error>> {
@@ -739,30 +716,59 @@ mod tests {
         player.get_entity().set_rotation(180.0, 0.0);
         let state = place(north, BlockDirection::South).ok_or("cardinal wall sign")?;
         assert_eq!(wall_facing(state), BlockDirection::East);
+        Ok(())
+    }
 
-        // Emptying the sign tags changes no sign's class: it still hangs from its support.
-        set(&north, &Block::AIR);
-        set(&pos, &Block::AIR);
+    #[tokio::test]
+    async fn signs_are_told_apart_by_class() -> Result<(), Box<dyn std::error::Error>> {
+        if !runs_alone() {
+            return Ok(());
+        }
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Builder")?;
+        let pos = BlockPos::new(38, 64, 38);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(2, 2));
+        let set = |location: &BlockPos, block: &Block| {
+            world.set_block_state(location, block.default_state.id, BlockFlags::NOTIFY_ALL)
+        };
+        let _tags = ChangedTags::load(
+            tag::RegistryKey::Block,
+            &[
+                (&tag::Block::MINECRAFT_ALL_HANGING_SIGNS, &[]),
+                (&tag::Block::MINECRAFT_CEILING_HANGING_SIGNS, &[]),
+                (&tag::Block::MINECRAFT_STANDING_SIGNS, &[]),
+                (&tag::Block::MINECRAFT_WALL_SIGNS, &[]),
+            ],
+        );
         set(&pos.up(), &Block::STONE);
-        let emptied_tags = empty_sign_tags();
-        let placed = place(pos.up(), BlockDirection::Down);
+        let context = BlockPlaceContext {
+            clicked_pos: pos.up(),
+            clicked_face: BlockDirection::Down,
+            cursor_pos: Vector3::new(0.5, 0.5, 0.5),
+        };
+        let sign = &Block::BAMBOO_HANGING_SIGN;
+        let placed = placement(world.as_ref(), &pos, sign, &player, &context, false)
+            .ok_or("no placement")?;
+        assert_eq!(placed.to_block(), sign);
+        world.set_block_state(&pos, placed, BlockFlags::NOTIFY_ALL);
         set(&pos.up(), &Block::AIR);
-        let left = world.get_block(&pos);
-        let supports = support_directions();
-        drop(emptied_tags);
-        assert_eq!(
-            placed.map(BlockStateId::to_block),
-            Some(&Block::BAMBOO_HANGING_SIGN)
-        );
-        assert_ne!(left, &Block::BAMBOO_HANGING_SIGN);
-        assert_eq!(
-            supports,
-            [
-                Some(BlockDirection::Down),
-                Some(BlockDirection::Up),
-                Some(BlockDirection::South),
-            ]
-        );
+        assert_ne!(world.get_block(&pos), sign);
+        for (sign, support) in [
+            (&Block::OAK_SIGN, BlockDirection::Down),
+            (&Block::OAK_HANGING_SIGN, BlockDirection::Up),
+            (&Block::OAK_WALL_SIGN, BlockDirection::South),
+        ] {
+            assert_eq!(
+                support_direction(sign, sign.default_state.id),
+                Some(support),
+                "{}",
+                sign.name
+            );
+        }
         Ok(())
     }
 

@@ -100,11 +100,14 @@ fn connects_to(from: &Block, to: &Block, to_state: &BlockState, direction: Block
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::ChangedTags;
+    use crate::test_support::{ChangedTags, runs_alone};
     use pumpkin_data::tag::RegistryKey;
 
     #[test]
     fn fences_connect_to_gates_by_class() {
+        if !runs_alone() {
+            return;
+        }
         let (own, gate) = (&Block::OAK_FENCE, &Block::OAK_FENCE_GATE);
         // The default gate faces north, so it joins its neighbours to the east and west.
         let connects = |to: &Block| connects_to(own, to, to.default_state, BlockDirection::East);
@@ -122,6 +125,9 @@ mod tests {
 
     #[test]
     fn fences_connect_to_what_the_fence_tags_list() {
+        if !runs_alone() {
+            return;
+        }
         let connects = |to: &Block| {
             connects_to(
                 &Block::OAK_FENCE,

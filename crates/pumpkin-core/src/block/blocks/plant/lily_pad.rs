@@ -61,7 +61,7 @@ impl PlantBlockBase for LilyPadBlock {
 mod tests {
     use super::*;
     use crate::entity::Entity;
-    use crate::test_support::{ChangedTags, TestServer};
+    use crate::test_support::{ChangedTags, TestServer, runs_alone};
     use pumpkin_data::{
         dimension::Dimension,
         entity::EntityType,
@@ -71,6 +71,9 @@ mod tests {
 
     #[tokio::test]
     async fn only_boats_break_a_lily_pad() {
+        if !runs_alone() {
+            return;
+        }
         let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);

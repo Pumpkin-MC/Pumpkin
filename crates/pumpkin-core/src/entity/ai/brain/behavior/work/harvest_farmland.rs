@@ -281,11 +281,14 @@ fn valid_pos(block_pos: BlockPos, world: &World) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::ChangedTags;
+    use crate::test_support::{ChangedTags, runs_alone};
     use pumpkin_data::tag::RegistryKey;
 
     #[test]
     fn crops_are_told_apart_by_class() {
+        if !runs_alone() {
+            return;
+        }
         let _tags = ChangedTags::load(
             RegistryKey::Block,
             &[(
