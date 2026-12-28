@@ -79,7 +79,7 @@ pub fn compute_wall_state(
         let shape = if connected {
             let raise = if above_is_full {
                 true
-            } else if block_above.has_tag(&tag::Block::MINECRAFT_WALLS) {
+            } else if block_above.has_built_in_tag(&tag::Block::MINECRAFT_WALLS) {
                 let other_props = WallProperties::from_state_id(block_above_state.id);
                 match direction {
                     HorizontalFacing::North => other_props.north != NorthWall::None,
@@ -87,9 +87,9 @@ pub fn compute_wall_state(
                     HorizontalFacing::East => other_props.east != EastWall::None,
                     HorizontalFacing::West => other_props.west != WestWall::None,
                 }
-            } else if block_above.has_tag(&tag::Block::C_GLASS_PANES)
-                || block_above.has_tag(&tag::Block::MINECRAFT_FENCES)
-                || block_above.has_tag(&tag::Block::MINECRAFT_BARS)
+            } else if block_above.has_built_in_tag(&tag::Block::C_GLASS_PANES)
+                || block_above.has_built_in_tag(&tag::Block::MINECRAFT_FENCES)
+                || block_above.has_built_in_tag(&tag::Block::MINECRAFT_BARS)
             {
                 let other_props = FenceLikeProperties::from_state_id(block_above_state.id);
                 match direction {
@@ -98,7 +98,7 @@ pub fn compute_wall_state(
                     HorizontalFacing::East => other_props.east,
                     HorizontalFacing::West => other_props.west,
                 }
-            } else if block_above.has_tag(&tag::Block::MINECRAFT_FENCE_GATES) {
+            } else if block_above.has_built_in_tag(&tag::Block::MINECRAFT_FENCE_GATES) {
                 let other_props = FenceGateProperties::from_state_id(block_above_state.id);
                 // gate is perp to connected direction
                 let perpendicular_gate = direction == other_props.facing.rotate_clockwise()
@@ -146,10 +146,10 @@ pub fn compute_wall_state(
         || (block_above.has_tag(&tag::Block::MINECRAFT_WALL_POST_OVERRIDE) && !has_high_wall)
     {
         true
-    } else if block_above.has_tag(&tag::Block::MINECRAFT_WALLS) {
+    } else if block_above.has_built_in_tag(&tag::Block::MINECRAFT_WALLS) {
         let other_props = WallProperties::from_state_id(block_above_state.id);
         other_props.up
-    } else if block_above.has_tag(&tag::Block::MINECRAFT_FENCE_GATES) {
+    } else if block_above.has_built_in_tag(&tag::Block::MINECRAFT_FENCE_GATES) {
         let other_props = FenceGateProperties::from_state_id(block_above_state.id);
         if other_props.open {
             false
@@ -179,11 +179,11 @@ fn is_connected(
                     direction.opposite(),
                 ))))
         || other_block.has_tag(&tag::Block::MINECRAFT_WALLS)
-        || other_block.has_tag(&tag::Block::MINECRAFT_BARS)
-        || other_block.has_tag(&tag::Block::C_GLASS_PANES);
+        || other_block.has_built_in_tag(&tag::Block::MINECRAFT_BARS)
+        || other_block.has_built_in_tag(&tag::Block::C_GLASS_PANES);
 
     // fence gates do not pass is_side_solid check
-    if !connected && other_block.has_tag(&tag::Block::MINECRAFT_FENCE_GATES) {
+    if !connected && other_block.has_built_in_tag(&tag::Block::MINECRAFT_FENCE_GATES) {
         let fence_props = FenceGateProperties::from_state_id(other_block_state.id);
         if fence_props.facing == direction.rotate_clockwise()
             || fence_props.facing == direction.rotate_counter_clockwise()
@@ -238,5 +238,32 @@ impl From<WallShape> for WestWall {
             WallShape::Low => Self::Low,
             WallShape::Tall => Self::Tall,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{ChangedTags, runs_alone};
+    use pumpkin_data::tag::RegistryKey;
+
+    #[test]
+    fn walls_connect_to_gates_by_class() {
+        if !runs_alone() {
+            return;
+        }
+        let (own, gate) = (&Block::COBBLESTONE_WALL, &Block::OAK_FENCE_GATE);
+        // The default gate faces north, so it joins its neighbours to the east and west.
+        let connects = |to: &Block| is_connected(own, HorizontalFacing::East, to, to.default_state);
+        assert!(connects(gate));
+        let _tags = ChangedTags::load(
+            RegistryKey::Block,
+            &[(
+                &tag::Block::MINECRAFT_FENCE_GATES,
+                &[Block::TORCH.id.as_u16()],
+            )],
+        );
+        assert!(connects(gate));
+        assert!(!connects(&Block::TORCH));
     }
 }

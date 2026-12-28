@@ -2909,7 +2909,7 @@ impl Entity {
             vertical_collision: AtomicBool::new(false),
             vertical_collision_below: AtomicBool::new(false),
             vehicle_movements: (entity_type.boat.is_some()
-                || entity_type.has_tag(&tag::EntityType::C_MINECARTS))
+                || entity_type.has_built_in_tag(&tag::EntityType::C_MINECARTS))
             .then(std::sync::Mutex::default),
             pos: AtomicCell::new(position),
             last_pos: AtomicCell::new(position),
@@ -3954,7 +3954,7 @@ impl Entity {
     }
 
     pub(crate) fn is_boat_or_minecart(&self) -> bool {
-        self.entity_type.boat.is_some() || self.entity_type.has_tag(&tag::EntityType::C_MINECARTS)
+        self.entity_type.boat.is_some() || self.entity_type.has_built_in_tag(&tag::EntityType::C_MINECARTS)
     }
 
     pub(crate) fn uses_vehicle_collisions(&self) -> bool {
@@ -3977,7 +3977,7 @@ impl Entity {
         if entity_type.boat.is_some() {
             return Some(CustomStatistic::BoatOneCm);
         }
-        if entity_type.has_tag(&tag::EntityType::C_MINECARTS) {
+        if entity_type.has_built_in_tag(&tag::EntityType::C_MINECARTS) {
             return Some(CustomStatistic::MinecartOneCm);
         }
         if self.uses_horse_jump()
@@ -4506,7 +4506,7 @@ impl Entity {
             let below = self.world.load().get_block(&supporting);
             if (offset <= 0.5 && below.has_tag(&tag::Block::MINECRAFT_FENCES))
                 || below.has_tag(&tag::Block::MINECRAFT_WALLS)
-                || below.has_tag(&tag::Block::MINECRAFT_FENCE_GATES)
+                || below.has_built_in_tag(&tag::Block::MINECRAFT_FENCE_GATES)
             {
                 return supporting;
             }

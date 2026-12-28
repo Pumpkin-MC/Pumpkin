@@ -7,6 +7,7 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::item::{Item, JavaToBedrockItemMapping};
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::loaded_tags::HolderSet;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::tag::{Enchantment as EnchantmentTag, Taggable};
 use pumpkin_data::tracked_data;
@@ -68,8 +69,8 @@ fn enchanted_book_offer_items(
     use rand::{RngExt, seq::IndexedRandom};
     use std::borrow::Cow;
 
-    let enchantment_id = *EnchantmentTag::MINECRAFT_TRADEABLE.1.choose(rng)? as u8;
-    let enchantment = Enchantment::from_id(enchantment_id)?;
+    let tradeable = Enchantment::members(HolderSet::Tag(&EnchantmentTag::MINECRAFT_TRADEABLE));
+    let enchantment = *tradeable.choose(rng)?;
     let level = rng.random_range(1..=enchantment.max_level);
     let mut emeralds = 2 + rng.random_range(0..5 + level * 10) + 3 * level;
     if enchantment.has_tag(&EnchantmentTag::MINECRAFT_DOUBLE_TRADE_PRICE) {
@@ -115,11 +116,10 @@ fn enchant_trade_item(
     let bonus = (rng.random::<f32>() + rng.random::<f32>() - 1.0) * 0.15;
     level = ((level as f32 + level as f32 * bonus).round() as i32).max(1);
 
-    let mut available = EnchantmentTag::MINECRAFT_ON_TRADED_EQUIPMENT
-        .1
-        .iter()
-        .filter_map(|id| Enchantment::from_id(*id as u8))
-        .filter(|enchantment| enchantment.can_enchant(item))
+    let traded = HolderSet::Tag(&EnchantmentTag::MINECRAFT_ON_TRADED_EQUIPMENT);
+    let mut available = Enchantment::members(traded)
+        .into_iter()
+        .filter(|enchantment| enchantment.is_primary_item(item))
         .filter_map(|enchantment| {
             (1..=enchantment.max_level)
                 .rev()
@@ -207,6 +207,17 @@ pub(crate) fn apply_stew_effect(
     let (effect, duration) = &effects[rng.random_range(0..effects.len())];
     if let Some(effect) = pumpkin_data::effect::StatusEffect::from_minecraft_name(effect) {
         crate::world::loot::add_stew_effect(stack, effect, *duration);
+    }
+}
+
+/// Vanilla `SetRandomPotionFunction`: without a potion to pick, the stack stays as it is.
+pub(crate) fn apply_random_potion(rng: &mut impl rand::Rng, stack: &mut ItemStack) {
+    let potions = pumpkin_data::tag::Potion::MINECRAFT_TRADEABLE.values();
+    if potions.is_empty() {
+        return;
+    }
+    if let Some(potion) = potions.get(rng.random_range(0..potions.len())) {
+        apply_potion(stack, potion);
     }
 }
 
@@ -595,7 +606,6 @@ impl VillagerEntity {
     pub fn add_trades(&self, profession: VillagerProfession, level: i32) {
         use crate::data::datapack::trade_loader::{DynamicTradeModifier, DynamicVillagerTradeSet};
         use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
-        use rand::seq::IndexedRandom;
         use rand::{RngExt, SeedableRng, rngs::StdRng};
         use std::borrow::Cow;
 
@@ -672,13 +682,7 @@ impl VillagerEntity {
                     }
                     DynamicTradeModifier::RandomDyes => apply_random_dye(&mut rng, &mut output),
                     DynamicTradeModifier::RandomPotion => {
-                        let Some(potion_name) = pumpkin_data::tag::Potion::MINECRAFT_TRADEABLE
-                            .0
-                            .choose(&mut rng)
-                        else {
-                            continue;
-                        };
-                        apply_potion(&mut output, potion_name);
+                        apply_random_potion(&mut rng, &mut output);
                     }
                     DynamicTradeModifier::SuspiciousStew(effects) => {
                         apply_stew_effect(&mut rng, &mut output, effects);

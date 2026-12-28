@@ -3283,7 +3283,7 @@ impl LivingEntity {
             return true;
         }
 
-        if block.has_tag(&tag::Block::MINECRAFT_TRAPDOORS) {
+        if block.has_built_in_tag(&tag::Block::MINECRAFT_TRAPDOORS) {
             let trapdoor = OakTrapdoorLikeProperties::from_state_id(state_id);
             if trapdoor.open {
                 let below = pos.down();

@@ -13,7 +13,7 @@ pub struct LogBlock;
 impl BlockMetadata for LogBlock {
     fn ids() -> Box<[BlockId]> {
         let mut ids: Vec<BlockId> = tag::Block::MINECRAFT_LOGS
-            .1
+            .built_in_ids()
             .iter()
             .copied()
             .map(BlockId::new_or_air)

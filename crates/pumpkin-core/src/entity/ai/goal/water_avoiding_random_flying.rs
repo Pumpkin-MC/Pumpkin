@@ -45,7 +45,7 @@ impl WaterAvoidingRandomFlyingGoal {
                             continue;
                         }
                         let below = world.get_block(&at.down());
-                        if (below.has_tag(&tag::Block::MINECRAFT_LEAVES)
+                        if (below.has_built_in_tag(&tag::Block::MINECRAFT_LEAVES)
                             || below.has_tag(&tag::Block::MINECRAFT_LOGS))
                             && world.get_block_state(&at).is_air()
                             && world.get_block_state(&at.up()).is_air()

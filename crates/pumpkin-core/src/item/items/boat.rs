@@ -25,7 +25,7 @@ pub struct BoatItem;
 
 impl ItemMetadata for BoatItem {
     fn ids() -> Box<[u16]> {
-        tag::Item::MINECRAFT_BOATS.1.into()
+        tag::Item::MINECRAFT_BOATS.built_in_ids().into()
     }
 }
 
@@ -52,7 +52,7 @@ impl BoatItem {
         let entity_type = stack
             .get_data_component::<EntityDataImpl>()?
             .get_entity_type()?;
-        (entity_type.has_tag(&tag::EntityType::MINECRAFT_BOAT) || is_chest_boat(entity_type))
+        (entity_type.has_built_in_tag(&tag::EntityType::MINECRAFT_BOAT) || is_chest_boat(entity_type))
             .then_some(entity_type)
     }
 
