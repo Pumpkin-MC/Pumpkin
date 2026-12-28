@@ -64,10 +64,44 @@ pub fn trim() {
     }
 }
 
+/// MiB the system's allocator has in use, free in its own hands, and mapped apart; for traces.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub(super) fn malloc_use() -> [usize; 3] {
+    #[repr(C)]
+    struct Use([usize; 10]);
+    unsafe extern "C" {
+        fn mallinfo2() -> Use;
+    }
+    // SAFETY: the system's `struct mallinfo2`, ten `size_t`.
+    let Use(info) = unsafe { mallinfo2() };
+    [info[7], info[8], info[4]].map(|bytes| bytes >> 20)
+}
+
 /// The smallest free space whose pages go back to the system: at a run's end, which comes
 /// often, and at a full collection.
 pub(super) const LARGE_OF_RUN: usize = 1 << 20;
 pub(super) const LARGE_OF_ALL: usize = 2 << 12;
+
+/// The holes that stay in use while a copy of the process looks for more: the largest, of a page
+/// at least, up to these bytes. The rest may join the free space found around them.
+pub(super) const KEPT_BIN: usize = 12;
+pub(super) const KEPT_BYTES: usize = 32 << 20;
+
+/// Gives `free` each free space without the parts that are in `kept`, in order as they are.
+pub(super) fn without(kept: &[[usize; 2]], mut free: impl FnMut(usize, usize)) -> impl FnMut(usize, usize) {
+    let mut kept = kept.iter().copied().peekable();
+    move |mut from, to| {
+        while let Some([first, last]) = kept.next_if(|&[first, _]| first < to) {
+            if first > from {
+                free(from, first);
+            }
+            from = last;
+        }
+        if to > from {
+            free(from, to);
+        }
+    }
+}
 
 /// Keeps the system from filling the arena's free pages again to make large ones of them.
 ///
@@ -353,6 +387,7 @@ pub(super) struct Live<'a> {
     /// Where this thread's stack is in use, for a collection inside a call: the module's code
     /// may hold there only an address inside an object, whose start `starts` tells.
     inside: Option<(usize, usize)>,
+    /// The objects' starts, once `find_starts` found them.
     starts: Vec<u64>,
     /// The words of the arena that start nothing known.
     pub strange: usize,
@@ -433,7 +468,7 @@ impl Shared {
 }
 
 /// How many threads share a collection: the module waits for it.
-fn helpers() -> usize {
+pub(super) fn helpers() -> usize {
     std::thread::available_parallelism().map_or(1, std::num::NonZero::get).clamp(2, 4)
 }
 
@@ -445,11 +480,16 @@ impl<'a> Live<'a> {
     }
 
     /// Takes the words of the stack from the address `from` up as ones into the middle of an
-    /// object too. Finds where each object starts: they follow each other from the arena's
-    /// start, with free space, which is zero, between.
+    /// object too.
     pub fn look_inside(&mut self, from: usize) {
         // No thread's stack is larger; what comes after it only keeps more.
         self.inside = Some((from, from + (256 << 20)));
+    }
+
+    /// Finds where each object starts: they follow each other from the arena's start, with free
+    /// space, which is zero, between. Then a word that leads elsewhere, an old one or a number,
+    /// keeps nothing: inside an object, two of its numbers may look like an array of millions.
+    pub fn find_starts(&mut self) {
         self.starts = vec![0; self.bits.len()];
         let mut at = self.arena.0;
         while at < self.arena.1 {
@@ -520,6 +560,8 @@ impl<'a> Live<'a> {
         }
         let header = self.read(at);
         match self.shapes.extent(header).filter(|_| self.shapes.names_a_class(header)) {
+            // With words that start nothing known, the starts found may not be all.
+            Some(_) if self.strange == 0 && self.starts.get(index / 64).is_some_and(|starts| starts & bit == 0) => Ok(()),
             Some((bytes, _)) if bytes <= self.arena.1 - at => {
                 // Another thread may have come first.
                 if bits.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
@@ -556,6 +598,27 @@ impl<'a> Live<'a> {
                 chosen.push((from, word));
             }
         }
+    }
+
+    /// Notes in `dead` where each object nothing reached starts, a bit for each word of the arena.
+    pub fn note_dead(&self, dead: &mut [i64]) {
+        for (dead, (starts, bits)) in dead.iter_mut().zip(self.starts.iter().zip(&self.bits)) {
+            *dead = (starts & !bits.load(Ordering::Relaxed)) as i64;
+        }
+    }
+
+    /// Reaches what the objects nothing led to hold: they still name it until they go, so it
+    /// goes with the next collection.
+    pub fn follow_unmet(&mut self) -> Result<(), (usize, usize)> {
+        let held = self.weak.held.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let words: Vec<i64> = held.values_mut().flat_map(std::mem::take).map(|word| !word).collect();
+        self.follow_from(&words)
+    }
+
+    /// Reaches these words and all they lead to.
+    pub fn follow_from(&mut self, words: &[i64]) -> Result<(), (usize, usize)> {
+        self.roots(&words.iter().map(|&word| (0, word)).collect::<Vec<_>>());
+        self.follow()
     }
 
     /// Reaches from words outside the arena.
@@ -687,13 +750,35 @@ impl<'a> Live<'a> {
     }
 }
 
+/// The words of the process outside the arena from `base` that lead to an object `dead` says
+/// nothing reached (`Live::note_dead`), each once: another thread moved it, without the module's
+/// lock, while the memory was looked at or copied, or it is an old one where the copy wrote.
+// shortcut: one moved both while the system copied and, a second later, while this looks is
+// missed; the module's threads would have to stop for it.
+#[cfg(target_os = "linux")]
+pub(super) fn words_to(dead: &[i64], (base, end): (usize, usize), dense: usize) -> std::io::Result<Vec<i64>> {
+    let (_, found) = process_words(1, &[(base, end)], dense, |found: &mut Vec<i64>, _, words| {
+        for &word in words {
+            let at = (word as usize).wrapping_sub(base);
+            if at % 8 == 0 && dead.get(at / 512).is_some_and(|dead| dead >> (at / 8 % 64) & 1 != 0) {
+                found.push(word);
+            }
+        }
+    })?;
+    let mut found = found.concat();
+    found.sort_unstable();
+    found.dedup();
+    Ok(found)
+}
+
 /// Gives `visit` the words, and where they start, of all the process's own writable memory outside `skip`: the
 /// module's statics, the server's heap and every thread's stack. Read through the system, as
 /// other threads may free some meanwhile. Around the address `dense`, one of the module's
 /// statics, a word may start at any byte, as Cranelift does not align them. The bytes read.
-/// A few threads share the work, each with what `visit` found: the module waits for it.
+/// So many threads share the work, each with what `visit` found.
 #[cfg(target_os = "linux")]
 pub(super) fn process_words<T: Default + Send>(
+    threads: usize,
     skip: &[(usize, usize)],
     dense: usize,
     visit: impl Fn(&mut T, usize, &[i64]) + Sync,
@@ -783,12 +868,159 @@ pub(super) fn process_words<T: Default + Send>(
         Ok((read, found))
     };
     let looked: std::io::Result<Vec<(usize, T)>> = std::thread::scope(|scope| {
-        let others: Vec<_> = (0..helpers()).map(|_| scope.spawn(look)).collect();
+        let others: Vec<_> = (0..threads).map(|_| scope.spawn(look)).collect();
         others.into_iter().map(|other| other.join().expect("a scan does not panic")).collect()
     });
     let looked = looked?;
     let read = looked.iter().map(|(read, _)| read).sum();
     Ok((read, std::iter::once(found).chain(looked.into_iter().map(|(_, found)| found)).collect()))
+}
+
+/// A copy of the process as it was, made by `fork`, that works on its own while this one goes on
+/// and leaves its answer in memory both share.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) struct Snapshot {
+    child: i32,
+    words: *mut i64,
+    count: usize,
+    since: std::time::Instant,
+}
+
+// SAFETY: the shared words are only read here, and only once the copy is done with them.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+unsafe impl Send for Snapshot {}
+// SAFETY: as above.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+unsafe impl Sync for Snapshot {}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+unsafe extern "C" {
+    fn mmap(at: *mut std::ffi::c_void, bytes: usize, protection: i32, flags: i32, file: i32, offset: i64) -> *mut std::ffi::c_void;
+    fn munmap(at: *mut std::ffi::c_void, bytes: usize) -> i32;
+    fn fork() -> i32;
+    fn _exit(code: i32) -> !;
+    fn waitpid(child: i32, status: *mut i32, options: i32) -> i32;
+    fn waitid(kind: i32, child: u32, about: *mut i32, options: i32) -> i32;
+    fn kill(child: i32, signal: i32) -> i32;
+    pub(super) fn nice(more: i32) -> i32;
+    fn close_range(first: u32, last: u32, flags: i32) -> i32;
+    fn alarm(seconds: u32) -> u32;
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const KILL: i32 = 9;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+impl Snapshot {
+    /// A collection takes a second or two; a copy that takes this long is stuck, as on a lock
+    /// another thread held when it was made.
+    const LONGEST: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// The first shared word: how the copy goes, 0 meanwhile.
+    const DONE: u64 = 1;
+    const FAILED: u64 = 2;
+    const ASKED: u64 = 3;
+    const TOLD: u64 = 4;
+
+    /// Runs `work` in a copy of the process, with `count` shared words, zeroed and only in memory
+    /// once written; whether it could answer. `None` when the system makes no copy. The copy has
+    /// only this thread, so `work` must take no lock another may hold. It calls what it is given to
+    /// wait, once, until the process reads its words so far and writes others (`asked`, `tell`).
+    pub fn take(count: usize, work: impl FnOnce(&mut [i64], &dyn Fn()) -> bool) -> Option<Self> {
+        const READ_WRITE: i32 = 3;
+        const SHARED_ANONYMOUS_NORESERVE: i32 = 0x1 | 0x20 | 0x4000;
+        // The first word tells how it went.
+        let bytes = (count + 1) * 8;
+        // SAFETY: a new mapping.
+        let at = unsafe { mmap(std::ptr::null_mut(), bytes, READ_WRITE, SHARED_ANONYMOUS_NORESERVE, -1, 0) };
+        if at as isize == -1 {
+            return None;
+        }
+        let words = at.cast::<i64>();
+        // What the copy prints needs the lock, which this thread then has in it too.
+        let printing = std::io::stderr().lock();
+        // SAFETY: the copy never returns from the block below.
+        let child = unsafe { fork() };
+        if child == 0 {
+            // SAFETY: the copy's own files, priority and memory; the players' connections are the
+            // other's to close.
+            unsafe {
+                alarm(Self::LONGEST.as_secs() as u32);
+                close_range(3, u32::MAX, 0);
+                nice(10);
+                let shared = std::slice::from_raw_parts_mut(words.add(1), count);
+                let state = AtomicU64::from_ptr(words.cast());
+                let ask = || {
+                    state.store(Self::ASKED, Ordering::Release);
+                    while state.load(Ordering::Acquire) == Self::ASKED {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                };
+                let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(shared, &ask))).unwrap_or(false);
+                state.store(if answered { Self::DONE } else { Self::FAILED }, Ordering::Release);
+                _exit(0)
+            }
+        }
+        drop(printing);
+        let taken = Self { child, words, count, since: std::time::Instant::now() };
+        // Dropping it gives the words back.
+        (child > 0).then_some(taken)
+    }
+
+    /// Whether the copy ended, as when the system killed it, without forgetting it (`waitid`).
+    fn ended(&self) -> bool {
+        const PID: i32 = 1;
+        const NOHANG_EXITED_NOWAIT: i32 = 0x1 | 0x4 | 0x0100_0000;
+        let mut about = [0_i32; 32];
+        // SAFETY: this process's child; the system writes at most 128 bytes.
+        unsafe { waitid(PID, self.child as u32, about.as_mut_ptr(), NOHANG_EXITED_NOWAIT) == 0 && about[0] != 0 }
+    }
+
+    fn state(&self) -> &AtomicU64 {
+        // SAFETY: the first shared word, which both sides only use as this.
+        unsafe { AtomicU64::from_ptr(self.words.cast()) }
+    }
+
+    /// Its words once it is done, `Err` when it failed, `None` meanwhile.
+    pub fn answer(&self) -> Option<Result<&[i64], ()>> {
+        match self.state().load(Ordering::Acquire) {
+            // SAFETY: the shared words, which the copy writes no more.
+            Self::DONE => Some(Ok(unsafe { std::slice::from_raw_parts(self.words.add(1), self.count) })),
+            Self::FAILED => Some(Err(())),
+            _ if self.since.elapsed() > Self::LONGEST || self.ended() => Some(Err(())),
+            _ => None,
+        }
+    }
+
+    /// Its words while it waits for `tell`.
+    pub fn asked(&self) -> Option<&[i64]> {
+        (self.state().load(Ordering::Acquire) == Self::ASKED)
+            // SAFETY: the shared words, which the copy does not write until told.
+            .then(|| unsafe { std::slice::from_raw_parts(self.words.add(1), self.count) })
+    }
+
+    /// Lets it go on, with these words from the shared one `at` on. Only while `asked`, whose
+    /// words nobody reads any more.
+    pub fn tell(&self, at: usize, words: &[i64]) {
+        assert!(at + words.len() <= self.count);
+        // SAFETY: inside the shared words, which the copy does not touch until the state changes.
+        unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), self.words.add(1 + at), words.len()) };
+        self.state().store(Self::TOLD, Ordering::Release);
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        // SAFETY: this process's child, not waited for yet, and the mapping `take` made.
+        unsafe {
+            if self.child > 0 {
+                kill(self.child, KILL);
+                waitpid(self.child, std::ptr::null_mut(), 0);
+            }
+            munmap(self.words.cast(), (self.count + 1) * 8);
+        }
+    }
 }
 
 /// Runs `calls` with this thread's registers in its stack, where a collection of another
@@ -866,6 +1098,96 @@ mod tests {
         // From a node a map dropped it is only old.
         memory[20..23].copy_from_slice(&[2, at(3), 0]);
         assert_eq!(collect(&[at(20)]), Ok((24, vec![(0, 20), (23, 32)])));
+    }
+
+    #[test]
+    fn what_is_kept_is_not_free_again() {
+        let mut free = Vec::new();
+        let mut give = without(&[[10, 18], [20, 28], [40, 58]], |from, to| free.push((from, to)));
+        for (from, to) in [(0, 5), (10, 30), (36, 60), (70, 80)] {
+            give(from, to);
+        }
+        drop(give);
+        assert_eq!(free, [(0, 5), (18, 20), (28, 30), (36, 40), (58, 60), (70, 80)]);
+    }
+
+    /// A word that another thread moved meanwhile is found again before what it leads to goes.
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn a_word_that_was_missed_is_found_after() {
+        let shapes = Shapes(vec![(0, Shape::Plain), (24, Shape::Plain)]);
+        let mut memory = vec![0_i64; 1024];
+        let base = memory.as_ptr() as usize;
+        let mut objects = vec![0; 1024];
+        (objects[0], objects[600]) = (1, 1);
+        memory.copy_from_slice(&objects);
+        let arena = (base, base + 8192);
+        // SAFETY: `memory`, which nothing writes meanwhile.
+        let mut live = unsafe { Live::new(&shapes, arena) };
+        live.find_starts();
+        look_at(&mut live, 8, &[base as i64]);
+        live.follow().unwrap();
+        let mut dead = vec![0; 1024 / 64 + 1];
+        live.note_dead(&mut dead);
+        assert_eq!(dead.iter().map(|dead| dead.count_ones()).sum::<u32>(), 1);
+        let dense = std::ptr::from_ref(&TEST_STATIC) as usize;
+        // It may be in this stack already: in the server it is the copy that finds the starts.
+        let moved = std::hint::black_box(Box::new(base as i64 + 4800));
+        assert_eq!(words_to(&dead, arena, dense).unwrap(), [base as i64 + 4800]);
+        std::hint::black_box(&moved);
+    }
+
+    static TEST_STATIC: AtomicU64 = AtomicU64::new(1);
+
+    /// A copy looks at the memory as it was, whatever is written since, and one that fails or is
+    /// killed says so.
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn a_snapshot_answers_about_the_memory_as_it_was() {
+        let shapes = Shapes(vec![(0, Shape::Plain), (16, Shape::Plain)]);
+        let mut memory = vec![0_i64; 8];
+        let base = memory.as_ptr() as i64;
+        // 0 leads to 2; nothing to 4.
+        memory[..6].copy_from_slice(&[1, base + 16, 1, 0, 1, 0]);
+        let answer = |snapshot: &Snapshot| loop {
+            match snapshot.answer() {
+                Some(answer) => break answer.map(<[i64]>::to_vec),
+                None => std::thread::sleep(std::time::Duration::from_millis(1)),
+            }
+        };
+        let snapshot = Snapshot::take(3, |answer, ask| {
+            // Later than what the other writes next.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            // SAFETY: `memory`, which nothing writes in the copy.
+            let mut live = unsafe { Live::new(&shapes, (base as usize, base as usize + 64)) };
+            look_at(&mut live, 8, &[base]);
+            live.follow().unwrap();
+            answer[0] = 7;
+            ask();
+            // What the other tells stays too.
+            live.follow_from(&answer[..1]).unwrap();
+            answer[0] = 0;
+            live.sweep(|from, to| {
+                answer[0] += 1;
+                answer[1..].copy_from_slice(&[from as i64 - base, to as i64 - base]);
+            });
+            true
+        })
+        .unwrap();
+        // SAFETY: the vector's own word; volatile, as nothing here reads it again.
+        unsafe { std::ptr::write_volatile(&raw mut memory[1], base + 32) };
+        while snapshot.asked().is_none() {
+            assert!(snapshot.answer().is_none());
+        }
+        assert_eq!(snapshot.asked().unwrap()[0], 7);
+        snapshot.tell(0, &[base + 32]);
+        assert_eq!(answer(&snapshot), Ok(vec![1, 48, 64]));
+        assert_eq!(answer(&Snapshot::take(1, |_, _| false).unwrap()), Err(()));
+        let stuck = Snapshot::take(1, |_, _| loop { std::thread::park() }).unwrap();
+        assert!(stuck.answer().is_none());
+        // SAFETY: the copy just made.
+        unsafe { kill(stuck.child, KILL) };
+        assert_eq!(answer(&stuck), Err(()));
     }
 
     /// Several threads find what one alone finds, server objects' words included.
@@ -960,6 +1282,7 @@ mod tests {
             // SAFETY: `memory`, which nothing writes meanwhile.
             let mut live = unsafe { Live::new(&shapes, (at(0) as usize, at(32) as usize)) };
             live.look_inside(4096);
+            live.find_starts();
             assert_eq!(live.strange, 0);
             // The same words elsewhere are no objects.
             look_at(&mut live, 8, stack);
@@ -973,6 +1296,28 @@ mod tests {
         assert_eq!(free(&[at(6) + 3]), [(0, 5), (8, 32)]);
         // The end of 12, and free space, which is in none.
         assert_eq!(free(&[at(15), at(4) + 1]), [(0, 12), (15, 32)]);
+    }
+
+    /// Two numbers of an object that look like an array keep nothing, though a word leads there.
+    #[test]
+    fn a_collection_keeps_nothing_for_a_word_into_an_object() {
+        let shapes = Shapes(vec![(0, Shape::Plain), (24, Shape::Plain)]);
+        let array = 12 | i64::from(super::super::general::reference_tag()) << 32;
+        let mut memory = vec![0_i64; 32];
+        let base = memory.as_ptr() as i64;
+        let at = |word: usize| base + word as i64 * 8;
+        // 0 has the numbers at 1; 4 and 8 are alone, inside that array.
+        for (from, words) in [(0, [1, array, 0]), (4, [1, 0, 0]), (8, [1, 0, 0])] {
+            memory[from..from + 3].copy_from_slice(&words);
+        }
+        // SAFETY: `memory`, which nothing writes meanwhile.
+        let mut live = unsafe { Live::new(&shapes, (at(0) as usize, at(32) as usize)) };
+        live.find_starts();
+        look_at(&mut live, 8, &[at(1), at(8)]);
+        live.follow().unwrap();
+        let mut free = Vec::new();
+        live.sweep(|from, to| free.push(((from as i64 - base) / 8, (to as i64 - base) / 8)));
+        assert_eq!(free, [(0, 8), (11, 32)]);
     }
 
     /// The heap, the statics and another thread's stack and registers are looked at, and what is
@@ -1007,7 +1352,7 @@ mod tests {
                 std::hint::black_box(word);
             });
             ready.wait();
-            let (_, parts) = super::process_words(&[(from, from + (4 << 20))], UNALIGNED.0.as_ptr() as usize, |found: &mut [i32; 6], _, words| {
+            let (_, parts) = super::process_words(helpers(), &[(from, from + (4 << 20))], UNALIGNED.0.as_ptr() as usize, |found: &mut [i32; 6], _, words| {
                 for &word in words {
                     if let Some(found) = found.get_mut((word.wrapping_sub(secret(0)) / 8) as usize) {
                         *found += i32::from(word % 8 == 0);

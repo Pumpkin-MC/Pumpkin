@@ -13,7 +13,7 @@ use crate::Result;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 
 /// Whether a module was loaded in this process, whose collector reads all the process's memory:
 /// from then on the server's allocator zeroes what it frees.
@@ -178,9 +178,11 @@ pub struct Droppable {
     pub hide: fn() -> Vec<(u64, Vec<i64>)>,
     /// Restores all of them but these, which go.
     pub restore: fn(&[u64]),
-    /// The module's words other threads may have moved during the scan, asked for after it: each
-    /// stays where it was until it is here.
-    pub leaving: fn() -> Vec<i64>,
+    /// Frees these later, unhidden since: nothing led to them, so nothing does.
+    pub vacate: fn(&[u64]),
+    /// Runs it while no other thread moves a word of the module's from one place to another
+    /// without the module's lock.
+    pub still: fn(&mut dyn FnMut()),
 }
 
 pub static DROPPABLE: OnceLock<Droppable> = OnceLock::new();
@@ -194,20 +196,29 @@ type Header = [i64; 4];
 /// The arena the frontend's barriers expect: `ARENA_BYTES` before its end.
 const ARENA_WORDS: usize = (super::general::ARENA_BYTES / 8) as usize;
 
+/// Whether the server started: from now on a pause costs more than the space.
+static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn started() {
+    STARTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The most words a copy of the process takes from it (`heap::words_to`).
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const MOST_FOUND: usize = 1 << 16;
+
 /// How many bytes of the permanent arena are taken and not given back before a full collection:
 /// fewer until `started`, as objects never move and what a mod loads for good would stay spread
 /// among all it made to load it.
-static COLLECT_AFTER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(64 << 20);
+fn collect_after() -> i64 {
+    if STARTED.load(std::sync::atomic::Ordering::Relaxed) { 96 << 20 } else { 64 << 20 }
+}
 
 /// The first bin of holes (by the power of two in their size) a small object's block comes from
 /// after a collection: all while loading, when what stays for good is made; then those that
 /// serve a few objects each, as a run asks for its blocks one by one.
-static FIRST_BIN: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(7);
-
-/// The server started: from now on a pause costs more than the space.
-pub fn started() {
-    COLLECT_AFTER.store(96 << 20, std::sync::atomic::Ordering::Relaxed);
-    FIRST_BIN.store(8, std::sync::atomic::Ordering::Relaxed);
+fn first_bin() -> i64 {
+    if STARTED.load(std::sync::atomic::Ordering::Relaxed) { 8 } else { 7 }
 }
 
 /// The first module with host slots the server loads; each later one (a Bukkit plugin module
@@ -271,6 +282,28 @@ pub struct GeneralModule {
     /// Its objects' sizes (`sizes.tsv`).
     shapes: heap::Shapes,
     runs: Mutex<Runs>,
+    /// Set while a snapshot looks for what is free, or that is being given back.
+    collecting: std::sync::atomic::AtomicBool,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pending: Mutex<Option<Pending>>,
+}
+
+/// A collection on a snapshot, and how far what it found was given back.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+struct Pending {
+    snapshot: std::sync::Arc<heap::Snapshot>,
+    /// The arena's part it looked at.
+    arena: (usize, usize),
+    /// Room for the handles of the server's objects that go, before the free space.
+    handles: usize,
+    /// Looks, once it asks, for what leads to what it did not reach.
+    check: Option<std::thread::JoinHandle<std::io::Result<Vec<i64>>>>,
+    /// How many of the ranges are left, once it answered.
+    left: Option<usize>,
+    /// When a part was last given back, or it was last asked, and how long the calls waited.
+    last: std::time::Instant,
+    paused: std::time::Duration,
+    longest: std::time::Duration,
 }
 
 fn tsv(path: &Path) -> Result<Vec<Vec<String>>> {
@@ -466,6 +499,9 @@ impl GeneralModule {
         Ok(Self {
             shapes,
             runs: Mutex::default(),
+            collecting: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            pending: Mutex::new(None),
             library,
             exports,
             layouts,
@@ -797,6 +833,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     /// Whether this thread's calls give way to the others' (`low_priority`).
     static LOW: Cell<bool> = const { Cell::new(false) };
+    /// Until when this thread keeps the module in its turn (`TURN`), since `EPOCH`.
+    static TURN_END: Cell<std::time::Duration> = const { Cell::new(std::time::Duration::ZERO) };
 }
 
 /// The threads of high priority waiting for `CALLS`, and the gate low-priority ones wait at
@@ -829,6 +867,16 @@ fn acquire() {
 /// next call to the server.
 const GRACE: std::time::Duration = std::time::Duration::from_millis(5);
 
+/// How long a low-priority thread waits before it has a turn of `TURN` anyway: a tick that makes
+/// calls all the time, as after a teleport, would otherwise keep the terrain from the player.
+const PATIENCE: std::time::Duration = std::time::Duration::from_millis(25);
+const TURN: std::time::Duration = std::time::Duration::from_millis(2);
+
+/// Whether a low-priority thread takes its turn, for which the high-priority ones wait at the
+/// gate; and when the last turn ended, since `EPOCH`, as all those threads share them.
+static TURN_DUE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TURN_LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// When a high-priority thread's last outer call ended, since `EPOCH`.
 static HIGH_LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
@@ -838,30 +886,50 @@ fn since_epoch() -> std::time::Duration {
 }
 
 fn acquire_lock() {
+    use std::sync::atomic::Ordering;
     if LOW.with(Cell::get) {
+        let asked = since_epoch();
+        let mut turn = false;
         let mut gate = GATE.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            if HIGH_WAITING.load(std::sync::atomic::Ordering::Acquire) > 0 {
-                gate = GATE_OPEN.wait(gate).unwrap_or_else(PoisonError::into_inner);
-                continue;
-            }
-            let last = std::time::Duration::from_micros(HIGH_LAST.load(std::sync::atomic::Ordering::Acquire));
-            let quiet = since_epoch().saturating_sub(last);
-            if quiet >= GRACE {
+            let now = since_epoch();
+            let last = std::time::Duration::from_micros(HIGH_LAST.load(Ordering::Acquire));
+            let quiet = now.saturating_sub(last);
+            let busy = HIGH_WAITING.load(Ordering::Acquire) > 0;
+            if !busy && quiet >= GRACE {
                 break;
             }
-            gate = GATE_OPEN
-                .wait_timeout(gate, GRACE - quiet)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            let since = asked.max(std::time::Duration::from_micros(TURN_LAST.load(Ordering::Acquire)));
+            let left = (since + PATIENCE).saturating_sub(now);
+            if left.is_zero() && !TURN_DUE.swap(true, Ordering::AcqRel) {
+                turn = true;
+                break;
+            }
+            // Another's turn when none is left; its end notifies nobody of this priority.
+            let left = if left.is_zero() { TURN } else { left };
+            let wait = if busy { left } else { left.min(GRACE - quiet) };
+            gate = GATE_OPEN.wait_timeout(gate, wait).unwrap_or_else(PoisonError::into_inner).0;
         }
         drop(gate);
         let guard = CALLS.lock().unwrap_or_else(PoisonError::into_inner);
         HELD.with(|held| *held.borrow_mut() = Some(guard));
+        TURN_END.with(|end| end.set(if turn { since_epoch() + TURN } else { std::time::Duration::ZERO }));
+        if turn {
+            TURN_LAST.store((since_epoch() + TURN).as_micros() as u64, Ordering::Release);
+            let _gate = GATE.lock().unwrap_or_else(PoisonError::into_inner);
+            TURN_DUE.store(false, Ordering::Release);
+            GATE_OPEN.notify_all();
+        }
     } else {
-        HIGH_WAITING.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        HIGH_WAITING.fetch_add(1, Ordering::AcqRel);
+        if TURN_DUE.load(Ordering::Acquire) {
+            let mut gate = GATE.lock().unwrap_or_else(PoisonError::into_inner);
+            while TURN_DUE.load(Ordering::Acquire) {
+                gate = GATE_OPEN.wait(gate).unwrap_or_else(PoisonError::into_inner);
+            }
+        }
         let guard = CALLS.lock().unwrap_or_else(PoisonError::into_inner);
-        if HIGH_WAITING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 {
+        if HIGH_WAITING.fetch_sub(1, Ordering::AcqRel) == 1 {
             let _gate = GATE.lock().unwrap_or_else(PoisonError::into_inner);
             GATE_OPEN.notify_all();
         }
@@ -894,7 +962,7 @@ thread_local! {
 pub fn collect_between_calls() {
     let (module, header) = COLLECTED.with(Cell::get);
     // SAFETY: `permanent_arena`, which set both, is still running on this thread.
-    if module.is_null() || unsafe { word(header, heap::TAKEN) } < COLLECT_AFTER.load(std::sync::atomic::Ordering::Relaxed) || HELD.with(|held| held.borrow().is_none()) {
+    if module.is_null() || unsafe { !(*module).to_collect(header) } || HELD.with(|held| held.borrow().is_none()) {
         return;
     }
     // SAFETY: as above.
@@ -912,6 +980,7 @@ pub fn yield_to_others() {
         || TRACKED.with(Cell::get).is_null()
         || HIGH_WAITING.load(std::sync::atomic::Ordering::Acquire) == 0
         || HELD.with(|held| held.borrow().is_none())
+        || since_epoch() < TURN_END.with(Cell::get)
     {
         return;
     }
@@ -1534,8 +1603,13 @@ impl GeneralModule {
                     if let (Some(kept), Some(reclaimed)) = (kept, self.3.take()) {
                         reclaimed(&kept);
                     }
-                    if last && self.4 && !std::thread::panicking() {
-                        self.0.collect(self.1, false);
+                    if self.4 && !std::thread::panicking() {
+                        if last {
+                            self.0.collect(self.1, false);
+                        } else if self.0.collecting.load(std::sync::atomic::Ordering::Relaxed) {
+                            // One under way goes on: what was dead when it began still is.
+                            self.0.give_back(self.1);
+                        }
                     }
                 }
             }
@@ -1734,38 +1808,61 @@ impl GeneralModule {
         }
     }
 
-    /// Frees all of the permanent arena that nothing reaches any more, once `COLLECT_AFTER` bytes
+    /// Whether `collect` has something to do.
+    fn to_collect(&self, header: *mut Header) -> bool {
+        // SAFETY: the permanent arena's header; this thread holds the module's lock.
+        self.collecting.load(std::sync::atomic::Ordering::Relaxed) || unsafe { word(header, heap::TAKEN) } >= collect_after()
+    }
+
+    /// Frees all of the permanent arena that nothing reaches any more, once `collect_after` bytes
     /// were taken: what a run kept for an older object that dropped it since, and the
     /// space between, in pieces too small to use. Between calls, or `inside` one at a call to the
     /// server, under the module's lock.
     ///
+    /// A copy of the process looks for it while this one goes on: what nothing leads to, nothing
+    /// can lead to later. What it finds is given back in parts.
+    ///
     /// The server's words are found by looking at all its memory, so whatever it holds stays,
     /// announced (`retain_word`) or not.
-    // shortcut: it stops the module for as long as it takes, and a word another thread moves
-    // from memory not yet looked at to some already seen, without the module's lock, is missed;
-    // stop the other threads meanwhile if that is ever seen.
+    ///
+    /// The other threads go on while the system copies, and one may move a word from memory not
+    /// yet copied to some that was, without the module's lock: an entity just made, from the stack
+    /// to its place. So the server's memory is looked at again, once the copy knows what it did
+    /// not reach, and what leads there is one more way in for the copy.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn collect(&self, header: *mut Header, inside: bool) {
+        if self.collecting.load(std::sync::atomic::Ordering::Relaxed) {
+            return self.give_back(header);
+        }
+        if !self.to_collect(header) {
+            return;
+        }
         // SAFETY: the permanent arena's header; this thread holds the module's lock.
         let read = |at| unsafe { word(header, at) } as usize;
         let (base, front) = (read(heap::FRONT_END) - super::general::PERMANENT_BYTES as usize, read(heap::FRONT));
-        // SAFETY: as above.
-        if unsafe { word(header, heap::TAKEN) } < COLLECT_AFTER.load(std::sync::atomic::Ordering::Relaxed) {
-            return;
-        }
-        // SAFETY: as above.
-        let taken = |bytes: i64| unsafe { header.cast::<i64>().add(heap::TAKEN).write_unaligned(bytes) };
         let started = std::time::Instant::now();
+        let traced = std::env::var("PUMPKIN_AOT_TRACE_PATHS").ok();
         heap::trim();
-        let trimmed = started.elapsed();
-        let skip = [(base, read(heap::FRONT_END))];
         // SAFETY: the whole arena.
-        unsafe { heap::keep_small_pages(skip[0].0, skip[0].1) };
+        unsafe { heap::keep_small_pages(base, read(heap::FRONT_END)) };
         // The holes too, which the sweep finds again: the end of one is where the next object
         // starts, which would keep it and all it reaches. Without a sweep, their space is lost.
+        // The large ones serve what is made while a copy looks, or the arena would grow with each.
+        let (mut kept, mut kept_bytes) = (Vec::<[usize; 2]>::new(), 0);
         // SAFETY: the header's bins, of as many words.
-        for bin in unsafe { std::slice::from_raw_parts_mut(read(heap::HOLES) as *mut [i64; 3], heap::BINS) } {
+        for (size, bin) in unsafe { std::slice::from_raw_parts_mut(read(heap::HOLES) as *mut [i64; 3], heap::BINS) }.iter_mut().enumerate().rev() {
             if bin[2] != 0 {
+                if size >= heap::KEPT_BIN && kept_bytes < heap::KEPT_BYTES {
+                    // SAFETY: the bin's holes, of two words each.
+                    let holes = unsafe { std::slice::from_raw_parts_mut(bin[0] as *mut [i64; 2], bin[1] as usize / 2) };
+                    for hole in holes {
+                        // Not up to the next object.
+                        hole[1] -= 8;
+                        kept.push(hole.map(|at| at as usize));
+                        kept_bytes += (hole[1] - hole[0]) as usize;
+                    }
+                    continue;
+                }
                 unsafe { std::ptr::write_bytes(bin[0] as *mut i64, 0, bin[2] as usize) };
                 bin[1] = 0;
             }
@@ -1781,30 +1878,234 @@ impl GeneralModule {
                 unsafe { std::ptr::write_bytes(words as *mut i64, 0, count) };
             }
         }
-        // SAFETY: the used part of the arena; the lock keeps other threads out.
-        let mut live = unsafe { heap::Live::new(&self.shapes, (base, front)) };
-        // The server's objects only the module may still use; restored however this ends.
-        let mut droppable = Hidden::new(self.runtime, &mut live.weak);
-        let traced = std::env::var("PUMPKIN_AOT_TRACE_PATHS").ok();
-        live.reached.parents = traced.as_ref().map(|_| std::collections::HashMap::new());
-        let looked = heap::with_registers_stored(|| {
-            if inside {
-                // From below this frame, which holds the registers.
-                live.look_inside((&raw const started as usize).saturating_sub(4096));
+        // What is made from here on comes after all that is looked at, until the holes are back.
+        // SAFETY: the header's words; no run goes on, so nothing is noted.
+        unsafe {
+            let words = header.cast::<i64>();
+            for at in [heap::NEXT, 1] {
+                words.add(at).write_unaligned(front as i64);
             }
-            heap::process_words(&skip, header as usize, |chosen: &mut Vec<_>, start, words| live.choose(chosen, start, words))
+            words.add(heap::TAKEN).write_unaligned(0);
+            words.add(heap::FIRST_BIN).write_unaligned(first_bin());
+        }
+        // The server's objects only the module may still use; restored however this ends.
+        let mut weak = heap::Weak::default();
+        let mut droppable = Hidden::new(self.runtime, &mut weak);
+        let mut weak = Some(weak);
+        // From below this frame, which holds the registers.
+        let stack = inside.then(|| (&raw const started as usize).saturating_sub(4096));
+        kept.sort_unstable();
+        let handles = droppable.all.len();
+        // A free range is of two words and an object comes after each but the last.
+        let bits = Self::dead_words((base, front));
+        let room = 3 + handles + bits.max(MOST_FOUND) + (front - base) / 8 + 2 + kept.len() * 2;
+        let mut snapshot = None;
+        heap::with_registers_stored(|| {
+            still(|| {
+                snapshot = heap::Snapshot::take(room, |answer, ask| {
+                    let Some(mut live) = self.find(header, (base, front), stack, weak.take().unwrap_or_default(), traced.as_deref()) else {
+                        return false;
+                    };
+                    if live.follow_unmet().is_err() {
+                        return false;
+                    }
+                    live.note_dead(&mut answer[3..][..bits]);
+                    ask();
+                    let found = answer[0] as usize;
+                    if live.follow_from(&answer[1..][..found]).is_err() {
+                        return false;
+                    }
+                    droppable.drop_unmet(&live.weak);
+                    for (word, handle) in answer[3..].iter_mut().zip(&droppable.gone) {
+                        *word = *handle as i64;
+                    }
+                    let mut count = 0;
+                    let bytes = live.sweep(heap::without(&kept, |from, to| {
+                        answer[3 + handles + count * 2..][..2].copy_from_slice(&[from as i64, to as i64]);
+                        count += 1;
+                    }));
+                    answer[..3].copy_from_slice(&[count as i64, droppable.gone.len() as i64, bytes as i64]);
+                    if std::env::var_os("PUMPKIN_AOT_TRACE_ARENA").is_some() {
+                        let own = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
+                        eprintln!("COPY {:?}", own.lines().filter(|line| line.starts_with("Private_Dirty") || line.starts_with("Pss:")).collect::<Vec<_>>());
+                    }
+                    true
+                });
+            });
         });
-        let looked = match looked {
+        let Some(snapshot) = snapshot else {
+            // The next is due once as much is taken again.
+            eprintln!("COLLECT: el sistema no copia el proceso; no se libera nada");
+            return;
+        };
+        let now = std::time::Instant::now();
+        let paused = started.elapsed();
+        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Pending { snapshot: snapshot.into(), arena: (base, front), handles, check: None, left: None, last: now, paused, longest: paused });
+        self.collecting.store(true, std::sync::atomic::Ordering::Relaxed);
+        // While the server starts, the space matters more than the pause.
+        while !STARTED.load(std::sync::atomic::Ordering::Relaxed) && self.collecting.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            self.give_back(header);
+        }
+    }
+
+    /// Makes a range nothing reaches a hole, without counting it as given back: it was taken
+    /// before the count began.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn free(&self, header: *mut Header, [from, to]: [i64; 2]) {
+        static POISON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("PUMPKIN_AOT_POISON").is_some());
+        if *POISON {
+            // SAFETY: nothing reaches it.
+            unsafe { std::ptr::write_bytes(from as *mut u8, 0x6b, (to - from) as usize) };
+            return;
+        }
+        // SAFETY: as above; the header's words and routine, under the module's lock.
+        unsafe {
+            heap::clear(from as usize, to as usize, heap::LARGE_OF_ALL);
+            let taken = word(header, heap::TAKEN);
+            hole_of(header)(header, from, to);
+            header.cast::<i64>().add(heap::TAKEN).write_unaligned(taken);
+        }
+    }
+
+    /// How many words tell the objects of the arena nothing reached (`Live::note_dead`).
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn dead_words(arena: (usize, usize)) -> usize {
+        (arena.1 - arena.0) / 512 + 1
+    }
+
+    /// Gives back a part of what the snapshot found, once it answered: each a short while, with
+    /// the module's calls between them.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn give_back(&self, header: *mut Header) {
+        const BETWEEN: std::time::Duration = std::time::Duration::from_millis(10);
+        // Nobody plays while the server starts.
+        let part = std::time::Duration::from_millis(if STARTED.load(std::sync::atomic::Ordering::Relaxed) { 2 } else { 1000 });
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(now) = pending.as_mut().filter(|now| now.last.elapsed() >= BETWEEN) else { return };
+        let started = std::time::Instant::now();
+        let mut bytes = None;
+        match now.snapshot.answer() {
+            None => {
+                match now.check.take_if(|check| check.is_finished()).map(std::thread::JoinHandle::join) {
+                    Some(Ok(Ok(found))) if found.len() <= MOST_FOUND => {
+                        if !found.is_empty() && std::env::var_os("PUMPKIN_AOT_TRACE_ARENA").is_some() {
+                            eprintln!("COLLECT: {} direcciones más, vistas después", found.len());
+                        }
+                        now.snapshot.tell(0, &[&[found.len() as i64], &found[..]].concat());
+                    }
+                    Some(found) => {
+                        let found = found.map(|found| found.map(|found| found.len()));
+                        eprintln!("COLLECT: no se pudo comprobar ({found:?}); no se libera nada");
+                        bytes = Some(0);
+                    }
+                    None if now.check.is_none() && now.snapshot.asked().is_some() => {
+                        let (snapshot, arena, dense) = (now.snapshot.clone(), now.arena, header as usize);
+                        now.check = std::thread::Builder::new()
+                            .name("module-collect".into())
+                            .spawn(move || {
+                                // SAFETY: only this thread's priority.
+                                unsafe { heap::nice(10) };
+                                let dead = snapshot.asked().and_then(|asked| asked.get(3..)?.get(..Self::dead_words(arena)));
+                                heap::words_to(dead.ok_or(std::io::ErrorKind::UnexpectedEof)?, arena, dense)
+                            })
+                            .ok();
+                        if now.check.is_none() {
+                            eprintln!("COLLECT: no hay hilo que lo compruebe; no se libera nada");
+                            bytes = Some(0);
+                        }
+                    }
+                    None => {}
+                }
+            }
+            Some(Ok(answer)) if now.left.is_some() || !SEVERAL.load(std::sync::atomic::Ordering::Relaxed) || now.handles == 0 => {
+                let mut left = now.left.unwrap_or_else(|| {
+                    // What they hold goes with the next collection.
+                    let gone: Vec<u64> = answer[3..][..answer[1] as usize].iter().map(|&handle| handle as u64).collect();
+                    if let Some(droppable) = DROPPABLE.get().filter(|_| !gone.is_empty()) {
+                        (droppable.vacate)(&gone);
+                    }
+                    answer[0] as usize
+                });
+                // The lowest ones on top, to be taken first: what stays gathers there, and the
+                // pages after it go back to the system.
+                while left > 0 && (left % 64 != 0 || started.elapsed() < part) {
+                    left -= 1;
+                    let at = 3 + now.handles + left * 2;
+                    self.free(header, [answer[at], answer[at + 1]]);
+                }
+                now.left = Some(left);
+                if left == 0 {
+                    bytes = Some(answer[2] as usize);
+                }
+            }
+            Some(_) => {
+                eprintln!("COLLECT: la copia no terminó; no se libera nada");
+                bytes = Some(0);
+            }
+        }
+        now.last = std::time::Instant::now();
+        now.paused += now.last - started;
+        now.longest = now.longest.max(now.last - started);
+        if let Some(bytes) = bytes {
+            let (paused, longest) = (now.paused, now.longest);
+            *pending = None;
+            self.collecting.store(false, std::sync::atomic::Ordering::Relaxed);
+            drop(pending);
+            self.trace_collected(header, bytes, paused, longest);
+        }
+    }
+
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    fn give_back(&self, _header: *mut Header) {}
+
+    /// With `PUMPKIN_AOT_TRACE_ARENA`: how long the calls waited for a collection and what is in
+    /// use after it.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn trace_collected(&self, header: *mut Header, bytes: usize, paused: std::time::Duration, longest: std::time::Duration) {
+        if std::env::var_os("PUMPKIN_AOT_TRACE_ARENA").is_none() {
+            return;
+        }
+        // SAFETY: the permanent arena's header; this thread holds the module's lock.
+        let read = |at| unsafe { word(header, at) } as usize;
+        let (base, front) = (read(heap::FRONT_END) - super::general::PERMANENT_BYTES as usize, read(heap::FRONT));
+        eprintln!(
+            "COLLECT {} ms ({} at most at once): {} MiB live of {}, {} holes",
+            paused.as_millis(),
+            longest.as_millis(),
+            bytes >> 20,
+            (front - base) >> 20,
+            self.free_holes().0,
+        );
+        #[cfg(target_env = "gnu")]
+        eprintln!("MALLOC {:?} MiB in use, free and mapped apart", heap::malloc_use());
+        eprintln!("ARENA {} MiB in memory of {}; {}", heap::resident(base, front) >> 20, (front - base) >> 20, self.holes_by_size());
+    }
+
+    /// What of the arena the process's memory leads to, or `None`, said why, when it cannot be
+    /// told. `stack` is where this thread's is in use, inside a call. Takes no lock.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn find(&self, header: *mut Header, (base, front): (usize, usize), stack: Option<usize>, weak: heap::Weak, traced: Option<&str>) -> Option<heap::Live<'_>> {
+        let started = std::time::Instant::now();
+        // SAFETY: as in `collect`.
+        let skip = [(base, unsafe { word(header, heap::FRONT_END) } as usize)];
+        // SAFETY: the used part of the arena; the lock keeps other threads out, or there is none.
+        let mut live = unsafe { heap::Live::new(&self.shapes, (base, front)) };
+        live.weak = weak;
+        live.reached.parents = traced.map(|_| std::collections::HashMap::new());
+        if let Some(stack) = stack {
+            live.look_inside(stack);
+        }
+        live.find_starts();
+        let looked = match heap::process_words(heap::helpers(), &skip, header as usize, |chosen: &mut Vec<_>, start, words| live.choose(chosen, start, words)) {
             Ok((looked, chosen)) => {
                 chosen.iter().for_each(|chosen| live.roots(chosen));
-                let leaving = DROPPABLE.get().map(|droppable| (droppable.leaving)()).unwrap_or_default();
-                live.roots(&leaving.into_iter().map(|word| (0, word)).collect::<Vec<_>>());
                 looked
             }
             Err(error) => {
                 eprintln!("COLLECT: no se pudo leer la memoria del proceso ({error})");
-                taken(0);
-                return;
+                return None;
             }
         };
         let rooted = started.elapsed();
@@ -1815,12 +2116,11 @@ impl GeneralModule {
                 format!("{header:#x} {}", self.classes.get(&header).map_or("?", String::as_str))
             };
             eprintln!("COLLECT: un objeto ({}) lleva a uno sin clase ({}); no se libera nada", named(from), named(to));
-            taken(0);
             if std::env::var_os("PUMPKIN_AOT_TRACE_ARENA").is_some() {
                 // Again, noting what led to each: the way from the process's memory to it.
                 let mut live = unsafe { heap::Live::new(&self.shapes, (base, front)) };
                 live.reached.parents = Some(std::collections::HashMap::new());
-                let chosen = heap::process_words(&skip, header as usize, |chosen: &mut Vec<_>, start, words| live.choose(chosen, start, words));
+                let chosen = heap::process_words(heap::helpers(), &skip, header as usize, |chosen: &mut Vec<_>, start, words| live.choose(chosen, start, words));
                 chosen.iter().flat_map(|(_, chosen)| chosen).for_each(|chosen| live.roots(chosen));
                 let _ = live.follow();
                 let parents = live.reached.parents.unwrap_or_default();
@@ -1845,69 +2145,21 @@ impl GeneralModule {
                     at = parent;
                 }
             }
-            return;
+            return None;
         }
-        droppable.drop_unmet(&live.weak);
-        let followed = started.elapsed();
-        if let Some((traced, parents)) = traced.as_deref().zip(live.reached.parents.take()) {
+        if let Some((traced, parents)) = traced.zip(live.reached.parents.take()) {
             self.trace_paths(traced, &parents);
         }
-        let poison = std::env::var_os("PUMPKIN_AOT_POISON").is_some();
-        // SAFETY: the header's routine.
-        let hole = unsafe { hole_of(header) };
-        let mut end = front;
-        let bytes = live.sweep(|from, to| {
-            if poison {
-                // SAFETY: nothing reaches it.
-                unsafe { std::ptr::write_bytes(from as *mut u8, 0x6b, to - from) };
-                return;
-            }
-            // SAFETY: as above.
-            unsafe { heap::clear(from, to, heap::LARGE_OF_ALL) };
-            if to == front {
-                end = from;
-            } else {
-                hole(header, from as i64, to as i64);
-            }
-        });
-        // SAFETY: the header's words; no run goes on, so nothing is noted.
-        unsafe {
-            let words = header.cast::<i64>();
-            for at in [heap::NEXT, 1, heap::FRONT] {
-                words.add(at).write_unaligned(end as i64);
-            }
-            words.add(heap::FIRST_BIN).write_unaligned(FIRST_BIN.load(std::sync::atomic::Ordering::Relaxed));
-        }
-        // The lowest ones on top, to be taken first: what stays gathers there, and the pages after
-        // it go back to the system.
-        // SAFETY: the header's bins, of as many pairs of words.
-        for [words, count, _] in unsafe { std::slice::from_raw_parts(read(heap::HOLES) as *const [i64; 3], heap::BINS) } {
-            if *count != 0 {
-                unsafe { std::slice::from_raw_parts_mut(*words as *mut [i64; 2], *count as usize / 2) }.reverse();
-            }
-        }
-        taken(0);
         if std::env::var_os("PUMPKIN_AOT_TRACE_ARENA").is_some() {
             eprintln!(
-                "COLLECT {} ms ({} the roots, {} what they reach): {} MiB live of {}, used to {}, {} holes; {} MiB of the process, {} objects and {} words looked at, inside {inside}, {} strange",
+                "FOUND in {} ms ({} the roots): {} MiB of the process, {} objects and {} words looked at, inside {}, {} strange",
                 started.elapsed().as_millis(),
                 rooted.as_millis(),
-                (followed - rooted).as_millis(),
-                bytes >> 20,
-                (front - base) >> 20,
-                (end - base) >> 20,
-                self.free_holes().0,
                 looked >> 20,
                 live.reached.looked.0,
                 live.reached.looked.1,
+                stack.is_some(),
                 live.strange
-            );
-            eprintln!(
-                "ARENA {} MiB in memory of {}, {} ms giving the process's free space back; {}",
-                heap::resident(base, end) >> 20,
-                (end - base) >> 20,
-                trimmed.as_millis(),
-                self.holes_by_size()
             );
             let mut kinds: Vec<_> = live.kinds().into_iter().collect();
             kinds.sort_unstable_by_key(|(_, (_, bytes))| std::cmp::Reverse(*bytes));
@@ -1917,6 +2169,7 @@ impl GeneralModule {
                 eprintln!("LIVE {} MiB, {objects} of {kind:#x} {}", bytes >> 20, class.map_or("?", String::as_str));
             }
         }
+        Some(live)
     }
 
     /// Prints how the objects of each class of `traced` (names split by `|`) are reached: the
@@ -2055,6 +2308,15 @@ pub fn keep_hash(handle: u64, hash: Option<i32>) {
         // SAFETY: a wrapper lives for the process and its third word is only this; the module
         // reads it as one aligned word, under its lock as this call.
         unsafe { ((word + i64::from(super::general::host::KEPT_HASH)) as *mut i64).write(hash.map_or(0, |hash| i64::from(hash as u32) | 1 << 32)) };
+    }
+}
+
+/// Runs it while no other thread moves the module's words (`Droppable::still`).
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn still(mut calls: impl FnMut()) {
+    match DROPPABLE.get() {
+        Some(droppable) => (droppable.still)(&mut calls),
+        None => calls(),
     }
 }
 
@@ -2296,6 +2558,43 @@ mod tests {
 
     /// What this thread makes outside the module's calls does not last because another one
     /// initializes a class meanwhile.
+    /// A tick that calls all the time leaves no quiet moment; the terrain has its turns anyway.
+    #[test]
+    fn a_low_priority_call_has_its_turn_among_many() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let done = AtomicBool::new(false);
+        // The lock alone: `one_thread` also writes in the module, here one of another test's that
+        // may be unloaded by now.
+        let call = |lasts: std::time::Duration| {
+            acquire_lock();
+            std::thread::sleep(lasts);
+            HELD.with(|held| drop(held.borrow_mut().take()));
+            if !LOW.with(Cell::get) {
+                HIGH_LAST.store(since_epoch().as_micros() as u64, Ordering::Release);
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        call(std::time::Duration::from_micros(500));
+                    }
+                });
+            }
+            let low = scope.spawn(|| {
+                low_priority(|| (0..10).for_each(|_| call(std::time::Duration::ZERO)));
+            });
+            let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !low.is_finished() && std::time::Instant::now() < limit {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let finished = low.is_finished();
+            // The others end first, so the test does too when it fails.
+            done.store(true, Ordering::Relaxed);
+            assert!(finished, "the low-priority calls never had the module");
+        });
+    }
+
     #[test]
     fn another_threads_initializer_is_not_this_ones() {
         let going_on = 1_i64;

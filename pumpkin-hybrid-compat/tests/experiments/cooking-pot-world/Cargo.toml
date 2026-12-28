@@ -57,6 +57,8 @@ opt-level = 2
 # rustc's memory lower than `--release` (whose `pumpkin_data` stalled a 15 GiB machine).
 [profile.perf]
 inherits = "release"
+# Without it, each change re-optimizes most units together, one at a time: minutes.
+lto = "off"
 incremental = true
 codegen-units = 256
 

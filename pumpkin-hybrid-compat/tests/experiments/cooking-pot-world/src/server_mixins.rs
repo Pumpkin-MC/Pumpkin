@@ -1501,7 +1501,7 @@ fn reclaimable<R>(module: &GeneralModule, calls: impl FnOnce() -> R) -> Result<R
     }
     let _ = pumpkin_hybrid_compat::aot::general_runtime::HOLDS.set(held_words);
     let _ = pumpkin_hybrid_compat::aot::general_runtime::DROPPABLE
-        .set(pumpkin_hybrid_compat::aot::general_runtime::Droppable { hide: hide_futures, restore: restore_futures, leaving: living::leaving });
+        .set(pumpkin_hybrid_compat::aot::general_runtime::Droppable { hide: hide_futures, restore: restore_futures, vacate: vacate_futures, still: living::still });
     let _end = End(RUN.get() == 0);
     if RUN.get() == 0 {
         RUN.set(RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
@@ -1567,6 +1567,22 @@ fn restore_futures(gone: &[u64]) {
             pumpkin_hybrid_compat::aot::general_runtime::keep_hash(handle, None);
         } else if let Object::ModFuture(future) = &constants.all[at].0 {
             future.borrow_mut().show();
+        }
+    }
+}
+
+/// Frees the places of these futures, which only the table has, once the module dropped them.
+fn vacate_futures(gone: &[u64]) {
+    let mut constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
+    for &handle in gone {
+        let at = (handle - CONSTANT) as usize;
+        if matches!(constants.all.get(at), Some(Constant(Object::ModFuture(future), 0)) if Rc::strong_count(future) == 1) {
+            // The memory it leaves must not name what it held.
+            if let Some(Constant(Object::ModFuture(future), _)) = constants.all.get(at) {
+                future.borrow_mut().show();
+            }
+            constants.vacate(at);
+            pumpkin_hybrid_compat::aot::general_runtime::keep_hash(handle, None);
         }
     }
 }

@@ -56,9 +56,10 @@ impl Drop for ModEntity {
     }
 }
 
-/// The objects of the entities the server dropped and the module does not know of yet.
-pub(super) fn leaving() -> Vec<i64> {
-    UNLOADED.lock().unwrap_or_else(PoisonError::into_inner).clone()
+/// Runs it while no entity the server drops leaves its object's word to `UNLOADED`.
+pub(super) fn still(calls: &mut dyn FnMut()) {
+    let _unloaded = UNLOADED.lock().unwrap_or_else(PoisonError::into_inner);
+    calls();
 }
 
 /// Tells the module of the entities the server dropped since the last tick.
@@ -71,7 +72,7 @@ pub(super) fn ticked() {
         eprintln!("ENTITIES {} of the module, {removed} of them removed", live.len());
     }
     // They stay in the list, where the collector looks, until the module was told.
-    let mut gone = leaving();
+    let mut gone = UNLOADED.lock().unwrap_or_else(PoisonError::into_inner).clone();
     for &word in &gone {
         if of_word(word).is_none() {
             passing(|| helper("unloaded", OBJECT_TO_VOID, &[word]));

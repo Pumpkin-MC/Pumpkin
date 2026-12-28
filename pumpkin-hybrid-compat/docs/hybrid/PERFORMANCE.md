@@ -525,7 +525,31 @@ Lo que cambió:
 El objetivo es menos de 1 GB. Lo que falta:
 
 - El área acaba con unos 418 MiB en memoria y unos 199 vivos: los huecos de 128 bytes no se reutilizan durante el juego.
-- La pausa: la mitad es leer la memoria del proceso y la otra mitad seguir los objetos.
 - La primera compilación de Cobblemon necesita unos 4 GB. Va en un proceso aparte, que termina antes de abrir el mundo.
+
+### Recoger sin parar el servidor
+
+El servidor ya no espera a que se busque lo que sobra. Se copia con `fork`, la copia busca y el servidor sigue:
+
+1. **Copia.** Es la única parada larga: el sistema duplica las tablas de páginas.
+2. **Segunda mirada.** Otro hilo pudo mover una palabra mientras se copiaba. La copia publica lo que cree muerto, un hilo del servidor vuelve a leer su memoria y lo que aún lleve ahí se conserva, con todo lo que alcanza.
+3. **Devolver.** Los huecos vuelven en partes de unos 2 ms, separadas al menos 10 ms, también mientras otros hilos generan terreno.
+
+Una palabra solo cuenta como referencia si apunta al comienzo exacto de un objeto. Mientras el servidor arranca, se espera a la copia: ahí importa más el espacio.
+
+Los hilos de generación ceden el módulo al tick. Si este no deja un hueco, reciben un turno de 2 ms cuando llevan 25 ms esperando. Sin ese turno, colocar una gema llegó a tardar 76 s tras un teletransporte, y la recogida pendiente no podía avanzar.
+
+Partida de 40 minutos con un jugador que viaja (perfil `perf`, una partida por columna):
+
+| | Sin turnos | Con turnos |
+|---|---|---|
+| Memoria, media de los últimos 12 minutos | 1459 MiB | 1305 MiB |
+| Área del módulo, al final | 2034 MiB reservados | 457 MiB reservados, 422 en memoria |
+| Objetos vivos, al final | 187 MiB | 173 MiB |
+| Colocar una gema, lo más lento | 75,9 s | 7,3 s |
+
+Con turnos hubo 101 recogidas. Cada una hizo esperar 224 ms repartidos, 38 ms de media en la parada más larga y 62 ms como máximo; antes se paraba 0,42 s de una vez. La copia necesita memoria propia durante un segundo o dos, unos 200–480 MiB.
+
+Desde esta fecha los perfiles `iter` y `perf` no usan ThinLTO entre unidades (compilar tras un cambio baja de 645 a 67 s). Sus tiempos de CPU no se comparan con los anteriores; los perfiles de publicación no cambian.
 
 La recolección solo existe en Linux x86-64.

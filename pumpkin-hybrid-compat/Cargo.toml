@@ -20,6 +20,8 @@ opt-level = 3
 # Final proofs use `--release`.
 [profile.iter]
 inherits = "release"
+# Without it, each change re-optimizes most units together, one at a time: minutes.
+lto = "off"
 incremental = true
 codegen-units = 256
 
