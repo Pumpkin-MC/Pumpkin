@@ -27,12 +27,14 @@ use crate::plugin::api::events::{
     entity::{
         EntityBreedEvent, EntityChangeBlockEvent, EntityMountEvent, EntityPoseChangeEvent,
         EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent, PigZombieAngerEvent,
-        StriderTemperatureChangeEvent,
+        StriderTemperatureChangeEvent, entity_teleport::EntityTeleportEvent,
     },
     vehicle::{vehicle_enter::VehicleEnterEvent, vehicle_update::VehicleUpdateEvent},
     world::GenericGameEvent,
 };
-use crate::plugin::{PluginManager, server::packet::PacketSentEvent};
+use crate::plugin::{
+    PluginManager, player::player_teleport::PlayerTeleportEvent, server::packet::PacketSentEvent,
+};
 use crate::world::World;
 
 /// Reach of same-tick neighbour updates: a full wire line, the powered block and one component.
@@ -153,6 +155,9 @@ pub(in crate::world) fn plugins_observe_entity_ticks(plugins: &PluginManager) ->
         || plugins.has_handlers::<VehicleUpdateEvent>()
         || plugins.has_handlers::<EntityMountEvent>()
         || plugins.has_handlers::<VehicleEnterEvent>()
+        // Trampling farmland pushes entities up, which fires a teleport event.
+        || plugins.has_handlers::<EntityTeleportEvent>()
+        || plugins.has_handlers::<PlayerTeleportEvent>()
 }
 
 pub(in crate::world) fn plugins_observe_passive_block_writes(plugins: &PluginManager) -> bool {
