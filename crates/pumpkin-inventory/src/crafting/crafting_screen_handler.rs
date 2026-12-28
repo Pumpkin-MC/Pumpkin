@@ -46,7 +46,7 @@ use pumpkin_data::screen::WindowType;
 use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_data::tag;
 use pumpkin_data::tag::Taggable;
-use pumpkin_protocol::codec::recipe::{DynamicRecipe, OwnedCraftingRecipe};
+use pumpkin_protocol::codec::recipe::{DynamicRecipe, OwnedCraftingRecipe, OwnedCraftingRemainder};
 
 /// The result slot in a crafting screen.
 pub struct ResultSlot {
@@ -61,12 +61,15 @@ pub struct ResultSlot {
 }
 
 pub struct RecipeResult {
+    pub recipe_id: Option<String>,
+    pub is_repair: bool,
     pub item_id: String,
     pub count: u8,
     pub pot_decorations: Option<[ItemStack; 4]>,
     pub components: &'static [(DataComponent, &'static dyn DataComponentImpl)],
     pub assembled_stack: Option<ItemStack>,
     pub remaining_items: Option<Vec<Option<ItemStack>>>,
+    pub custom_remainders: Option<Vec<Option<OwnedCraftingRemainder>>>,
 }
 
 impl RecipeResult {
@@ -77,24 +80,30 @@ impl RecipeResult {
         components: &'static [(DataComponent, &'static dyn DataComponentImpl)],
     ) -> Self {
         Self {
+            recipe_id: None,
+            is_repair: false,
             item_id,
             count,
             pot_decorations: None,
             components,
             assembled_stack: None,
             remaining_items: None,
+            custom_remainders: None,
         }
     }
 
     #[must_use]
     pub fn from_stack(stack: ItemStack, remaining_items: Option<Vec<Option<ItemStack>>>) -> Self {
         Self {
+            recipe_id: None,
+            is_repair: false,
             item_id: format!("minecraft:{}", stack.item.registry_key),
             count: stack.item_count,
             pot_decorations: None,
             components: &[],
             assembled_stack: Some(stack),
             remaining_items,
+            custom_remainders: None,
         }
     }
 
@@ -129,6 +138,28 @@ impl RecipeResult {
         slot: usize,
         ingredient: &ItemStack,
     ) -> Option<ItemStack> {
+        if let Some(Some(custom)) = self.custom_remainders.as_ref().and_then(|r| r.get(slot)) {
+            return match custom {
+                OwnedCraftingRemainder::Item(stack) => (!stack.is_empty()).then(|| stack.clone()),
+                OwnedCraftingRemainder::Damage(amount) => {
+                    let max_damage = ingredient.get_max_damage().unwrap_or(0);
+                    if max_damage <= 0 {
+                        return None;
+                    }
+                    let current = ingredient.get_damage().max(0) as u32;
+                    let next = current.saturating_add(*amount);
+                    if next >= max_damage as u32 {
+                        None
+                    } else {
+                        let mut damaged = ingredient.clone();
+                        damaged.item_count = 1;
+                        damaged.set_damage(i32::try_from(next).unwrap_or(i32::MAX));
+                        Some(damaged)
+                    }
+                }
+                OwnedCraftingRemainder::Consume => None,
+            };
+        }
         ingredient.crafting_remainder().or_else(|| {
             self.remaining_items
                 .as_ref()
@@ -683,20 +714,23 @@ fn match_special_recipe(
                     enchantment: std::borrow::Cow::Owned(curses),
                 });
             }
-            Some(RecipeResult::from_stack(out, None))
+            let mut res = RecipeResult::from_stack(out, None);
+            res.is_repair = true;
+            Some(res)
         }
     }
 }
 
 /// Checks if a recipe pattern is symmetrical horizontally.
 fn is_symmetrical_horizontally(pattern: &[&str]) -> bool {
-    let width = pattern.first().map_or(0, |s| s.len());
+    let width = pattern.first().map_or(0, |s| s.chars().count());
     for row in pattern {
-        if row.len() != width {
+        let chars: Vec<char> = row.chars().collect();
+        if chars.len() != width {
             return false;
         }
         for j in 0..width / 2 {
-            if row.chars().nth(j) != row.chars().nth(width - j - 1) {
+            if chars[j] != chars[width - j - 1] {
                 return false;
             }
         }
@@ -722,9 +756,8 @@ fn recipe_matches(
             result,
             ..
         }) => {
-            #[allow(clippy::redundant_closure_for_method_calls)]
             if pattern.len() != input_height
-                || pattern.first().map_or(0, |f| f.len()) != input_width
+                || pattern.first().map_or(0, |f| f.chars().count()) != input_width
             {
                 return None;
             }
@@ -771,12 +804,8 @@ fn recipe_matches(
 
             if !matched && !is_symmetrical_horizontally(pattern) {
                 matched = true;
-                'outer: for y in 0..pattern.len() {
-                    for x in 0..pattern[y].len() {
-                        let Some(current_key) = pattern[y].chars().nth(x) else {
-                            matched = false;
-                            break 'outer;
-                        };
+                'outer: for (y, row_str) in pattern.iter().enumerate() {
+                    for (x, current_key) in row_str.chars().enumerate() {
                         let slot = inventory.get_stack(
                             (y + y_offset) * inventory.get_height()
                                 + (x_offset + input_width - 1 - x),
@@ -908,26 +937,30 @@ fn recipe_matches(
                 sherds[idx] = slot;
             }
             Some(RecipeResult {
+                recipe_id: None,
+                is_repair: false,
                 item_id: "minecraft:decorated_pot".to_string(),
                 count: 1,
                 pot_decorations: Some(sherds),
                 components: &[],
                 assembled_stack: None,
                 remaining_items: None,
+                custom_remainders: None,
             })
         }
         GenericRecipe::Vanilla(CraftingRecipeTypes::CraftingSpecial(special)) => {
             match_special_recipe(special, count, inventory)
         }
         GenericRecipe::Dynamic(OwnedCraftingRecipe::Shaped {
+            recipe_id,
             pattern,
             key,
             result,
+            remainders,
             ..
         }) => {
-            #[allow(clippy::redundant_closure_for_method_calls)]
             if pattern.len() != input_height
-                || pattern.first().map_or(0, |f| f.len()) != input_width
+                || pattern.first().map_or(0, |f| f.chars().count()) != input_width
             {
                 return None;
             }
@@ -942,6 +975,7 @@ fn recipe_matches(
             let x_offset = top_x;
             let y_offset = top_y;
             let mut matched = true;
+            let mut flipped = false;
             'outer: for (y, row_str) in pattern.iter().enumerate() {
                 for (x, current_key) in row_str.chars().enumerate() {
                     let slot = inventory
@@ -959,39 +993,119 @@ fn recipe_matches(
                         matched = false;
                         break 'outer;
                     };
-                    if !ingredient.match_item(slot.item) {
+                    if !ingredient.match_stack(&slot) {
                         matched = false;
                         break 'outer;
                     }
                 }
             }
-            matched.then(|| RecipeResult::from_stack(result.to_item_stack(), None))
+
+            if !matched {
+                let pattern_refs: Vec<&str> = pattern.iter().map(String::as_str).collect();
+                if !is_symmetrical_horizontally(&pattern_refs) {
+                    matched = true;
+                    flipped = true;
+                    'outer: for (y, row_str) in pattern.iter().enumerate() {
+                        for (x, current_key) in row_str.chars().enumerate() {
+                            let slot = inventory.get_stack(
+                                (y + y_offset) * inventory.get_width()
+                                    + (x_offset + input_width - 1 - x),
+                            );
+                            if current_key == ' ' {
+                                if !slot.is_empty() {
+                                    matched = false;
+                                    break 'outer;
+                                }
+                                continue;
+                            }
+                            let Some(ingredient) =
+                                key.iter().find(|(k, _)| *k == current_key).map(|(_, v)| v)
+                            else {
+                                matched = false;
+                                break 'outer;
+                            };
+                            if !ingredient.match_stack(&slot) {
+                                matched = false;
+                                break 'outer;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !matched {
+                return None;
+            }
+
+            let mut out = RecipeResult::from_stack(result.to_item_stack(), None);
+            out.recipe_id.clone_from(recipe_id);
+            if !remainders.is_empty() {
+                let mut slot_remainders = vec![None; inventory.size()];
+                for (y, row_str) in pattern.iter().enumerate() {
+                    for (x, current_key) in row_str.chars().enumerate() {
+                        if current_key == ' ' {
+                            continue;
+                        }
+                        if let Some((_, rem)) = remainders.iter().find(|(k, _)| *k == current_key) {
+                            let grid_x = if flipped {
+                                x_offset + input_width - 1 - x
+                            } else {
+                                x + x_offset
+                            };
+                            let slot_idx = (y + y_offset) * inventory.get_width() + grid_x;
+                            if let Some(entry) = slot_remainders.get_mut(slot_idx) {
+                                *entry = Some(rem.clone());
+                            }
+                        }
+                    }
+                }
+                out.custom_remainders = Some(slot_remainders);
+            }
+            Some(out)
         }
         GenericRecipe::Dynamic(OwnedCraftingRecipe::Shapeless {
+            recipe_id,
             ingredients,
             result,
+            remainders,
             ..
         }) => {
             if count != ingredients.len() {
                 return None;
             }
             let mut ingredient_used = vec![false; ingredients.len()];
-            'next_slot: for i in 0..inventory.size() {
-                let slot = inventory.get_stack(i);
+            let mut matched_ingredient_for_slot: Vec<Option<usize>> = vec![None; inventory.size()];
+            'next_slot: for (slot_idx, matched_slot) in
+                matched_ingredient_for_slot.iter_mut().enumerate()
+            {
+                let slot = inventory.get_stack(slot_idx);
                 if slot.is_empty() {
                     continue 'next_slot;
                 }
-                for i in 0..ingredients.len() {
-                    if !ingredient_used[i] && ingredients[i].match_item(slot.item) {
-                        ingredient_used[i] = true;
+                for ing_idx in 0..ingredients.len() {
+                    if !ingredient_used[ing_idx] && ingredients[ing_idx].match_stack(&slot) {
+                        ingredient_used[ing_idx] = true;
+                        *matched_slot = Some(ing_idx);
                         continue 'next_slot;
                     }
                 }
                 return None;
             }
-            Some(RecipeResult::from_stack(result.to_item_stack(), None))
+            let mut out = RecipeResult::from_stack(result.to_item_stack(), None);
+            out.recipe_id.clone_from(recipe_id);
+            if remainders.iter().any(Option::is_some) {
+                let slot_remainders = matched_ingredient_for_slot
+                    .into_iter()
+                    .map(|ing_idx| {
+                        ing_idx.and_then(|idx| remainders.get(idx).and_then(Clone::clone))
+                    })
+                    .collect();
+                out.custom_remainders = Some(slot_remainders);
+            }
+            Some(out)
         }
         GenericRecipe::Dynamic(OwnedCraftingRecipe::Transmute {
+            recipe_id,
             input,
             material,
             result,
@@ -1000,25 +1114,29 @@ fn recipe_matches(
             if count != 2 {
                 return None;
             }
-            let mut found_input: Option<ItemStack> = None;
-            let mut found_material = false;
+            let mut slots = [None, None];
+            let mut idx = 0usize;
             for i in 0..inventory.size() {
                 let slot = inventory.get_stack(i);
                 if slot.is_empty() {
                     continue;
                 }
-                if found_input.is_none() && input.match_item(slot.item) {
-                    found_input = Some(slot);
-                } else if !found_material && material.match_item(slot.item) {
-                    found_material = true;
-                } else {
+                if idx >= 2 {
                     return None;
                 }
+                slots[idx] = Some(slot);
+                idx += 1;
             }
-            let found_input = found_input?;
-            if !found_material {
+            let [Some(first), Some(second)] = slots else {
                 return None;
-            }
+            };
+            let found_input = if input.match_stack(&first) && material.match_stack(&second) {
+                first
+            } else if input.match_stack(&second) && material.match_stack(&first) {
+                second
+            } else {
+                return None;
+            };
             let template = result.to_item_stack();
             if template.is_empty() {
                 return None;
@@ -1037,7 +1155,9 @@ fn recipe_matches(
             {
                 return None;
             }
-            Some(RecipeResult::from_stack(out, None))
+            let mut res = RecipeResult::from_stack(out, None);
+            res.recipe_id.clone_from(recipe_id);
+            Some(res)
         }
     }
 }
@@ -1071,6 +1191,29 @@ pub fn match_crafting_recipe(
     let input_width = bottom_x + 1 - top_x;
     let input_height = bottom_y + 1 - top_y;
 
+    let dynamic = provider.map(RecipeProvider::get_dynamic_recipes);
+    // Check component-aware dynamic recipes first so Exact/CustomData overrides can specialize
+    // over a plain vanilla item match.
+    if let (Some(provider), Some(dynamic)) = (provider, dynamic.as_ref()) {
+        for recipe in dynamic.iter() {
+            if let DynamicRecipe::Crafting(crafting) = recipe
+                && crafting.has_component_ingredient()
+                && provider.can_use_recipe(crafting.permission())
+                && let Some(result) = recipe_matches(
+                    GenericRecipe::Dynamic(crafting),
+                    input_height,
+                    input_width,
+                    top_x,
+                    top_y,
+                    count,
+                    inventory,
+                )
+            {
+                return Some(result);
+            }
+        }
+    }
+
     for recipe in RECIPES_CRAFTING {
         if let Some(result) = recipe_matches(
             GenericRecipe::Vanilla(recipe),
@@ -1085,10 +1228,11 @@ pub fn match_crafting_recipe(
         }
     }
 
-    if let Some(provider) = provider {
-        let dynamic = provider.get_dynamic_recipes();
+    if let (Some(provider), Some(dynamic)) = (provider, dynamic.as_ref()) {
         for recipe in dynamic.iter() {
             if let DynamicRecipe::Crafting(crafting) = recipe
+                && !crafting.has_component_ingredient()
+                && provider.can_use_recipe(crafting.permission())
                 && let Some(result) = recipe_matches(
                     GenericRecipe::Dynamic(crafting),
                     input_height,
@@ -1120,11 +1264,20 @@ impl ResultSlot {
         }
     }
 
-    fn match_recipe(&self) -> Option<RecipeResult> {
+    #[must_use]
+    pub fn match_recipe(&self) -> Option<RecipeResult> {
         match_crafting_recipe(&*self.inventory, self.recipe_provider.as_deref())
     }
 
-    fn refill_output(&self) -> ItemStack {
+    /// Overrides the cached preview output stack (used by `PrepareItemCraftEvent`).
+    pub fn set_preview_result(&self, stack: ItemStack) {
+        *self
+            .result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
+    }
+
+    pub fn refill_output(&self) -> ItemStack {
         let result = self.match_recipe().map_or_else(
             || ItemStack::EMPTY.clone(),
             |matched| matched.to_item_stack(),
@@ -1163,10 +1316,10 @@ impl Slot for ResultSlot {
             if ingredient.is_empty() {
                 continue;
             }
-            let remainder = matched_recipe
-                .as_ref()
-                .and_then(|m| m.remaining_item_for_slot(i, &ingredient))
-                .or_else(|| ingredient.crafting_remainder());
+            let remainder = matched_recipe.as_ref().map_or_else(
+                || ingredient.crafting_remainder(),
+                |m| m.remaining_item_for_slot(i, &ingredient),
+            );
             self.inventory.remove_stack_specific(i, 1);
             let Some(remainder) = remainder else {
                 continue;
@@ -1177,8 +1330,20 @@ impl Slot for ResultSlot {
                 self.inventory.set_stack(i, remainder);
             } else if remaining.are_items_and_components_equal(&remainder) {
                 let mut merged = remaining;
-                merged.increment(remainder.item_count);
-                self.inventory.set_stack(i, merged);
+                let max_stack = merged.get_max_stack_size();
+                let room = max_stack.saturating_sub(merged.item_count);
+                let added = room.min(remainder.item_count);
+                if added > 0 {
+                    merged.increment(added);
+                    self.inventory.set_stack(i, merged);
+                }
+                let overflow = remainder.item_count.saturating_sub(added);
+                if overflow > 0 {
+                    let mut leftover = remainder.copy_with_count(overflow);
+                    if !player.get_inventory().insert_stack_anywhere(&mut leftover) {
+                        player.drop_item(leftover, false);
+                    }
+                }
             } else {
                 let mut leftover = remainder;
                 if !player.get_inventory().insert_stack_anywhere(&mut leftover) {
@@ -1244,7 +1409,7 @@ impl Slot for ResultSlot {
 
 impl ScreenHandlerListener for ResultSlot {
     fn on_slot_update(&self, screen_handler: &ScreenHandlerBehaviour, slot: u8, _stack: ItemStack) {
-        if (0..=(self.inventory.get_width() * self.inventory.get_height()))
+        if (1..=(self.inventory.get_width() * self.inventory.get_height()))
             .contains(&(slot as usize))
         {
             let result = self.refill_output();
@@ -1263,7 +1428,7 @@ pub trait CraftingScreenHandler<I: RecipeInputInventory>:
         &mut self,
         crafing_inventory: Arc<dyn RecipeInputInventory>,
         provider: Option<Arc<dyn RecipeProvider>>,
-    ) {
+    ) -> Arc<ResultSlot> {
         let result_slot = Arc::new(ResultSlot::new(crafing_inventory.clone(), provider));
         self.add_slot(result_slot.clone());
         let width = crafing_inventory.get_width();
@@ -1274,13 +1439,15 @@ pub trait CraftingScreenHandler<I: RecipeInputInventory>:
                 self.add_slot(Arc::new(input_slot));
             }
         }
-        self.add_listener(result_slot);
+        self.add_listener(result_slot.clone());
+        result_slot
     }
 }
 
 pub struct CraftingTableScreenHandler {
     behaviour: ScreenHandlerBehaviour,
     crafting_inventory: Arc<dyn RecipeInputInventory>,
+    pub result_slot: Arc<ResultSlot>,
 }
 
 impl CraftingTableScreenHandler {
@@ -1291,11 +1458,14 @@ impl CraftingTableScreenHandler {
     ) -> Self {
         let crafting_inventory: Arc<dyn RecipeInputInventory> =
             Arc::new(CraftingInventory::new(3, 3));
+        let placeholder_result = Arc::new(ResultSlot::new(crafting_inventory.clone(), None));
         let mut crafting_table_handler = Self {
             behaviour: ScreenHandlerBehaviour::new(sync_id, Some(WindowType::Crafting)),
             crafting_inventory: crafting_inventory.clone(),
+            result_slot: placeholder_result,
         };
-        crafting_table_handler.add_recipe_slots(crafting_inventory, provider);
+        crafting_table_handler.result_slot =
+            crafting_table_handler.add_recipe_slots(crafting_inventory, provider);
         let player_inventory: Arc<dyn Inventory> = player_inventory.clone();
         crafting_table_handler.add_player_slots(&player_inventory);
         crafting_table_handler
@@ -1945,6 +2115,8 @@ mod tests {
                     ],
                     pattern: vec!["D".to_string(), "S".to_string()],
                     result: OwnedRecipeResult::from_stack(expected.clone()),
+                    remainders: Vec::new(),
+                    permission: None,
                 },
             )]));
 
@@ -1983,6 +2155,7 @@ mod tests {
                         "minecraft:diamond_sword".to_string(),
                         1,
                     ),
+                    permission: None,
                 },
             )]));
 
@@ -2007,6 +2180,146 @@ mod tests {
                 .get_data_component::<CustomNameImpl>()
                 .map(|c| c.name.clone()),
             Some(custom_name.name)
+        );
+    }
+
+    #[test]
+    fn dynamic_recipe_permission_gates_crafting_and_automation() {
+        use pumpkin_protocol::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
+
+        struct PermProvider {
+            recipes: Vec<DynamicRecipe>,
+            allowed: bool,
+        }
+        impl RecipeProvider for PermProvider {
+            fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
+                Arc::from(self.recipes.as_slice())
+            }
+            fn has_permission(&self, permission: &str) -> bool {
+                self.allowed && permission == "vip.craft"
+            }
+        }
+
+        let recipes = vec![DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
+            recipe_id: Some("test:vip_diamond".to_string()),
+            category: pumpkin_data::recipes::RecipeCategoryTypes::Misc,
+            group: None,
+            show_notification: true,
+            ingredients: vec![OwnedRecipeIngredient::Simple("minecraft:dirt".to_string())],
+            result: OwnedRecipeResult::from_id_count("minecraft:diamond".to_string(), 1),
+            remainders: Vec::new(),
+            permission: Some("vip.craft".to_string()),
+        })];
+
+        let (_, player_inventory, _) = test_handler();
+
+        // Unauthorized viewer (and default RecipeProvider / Crafter) cannot craft it.
+        let denied: Arc<dyn RecipeProvider> = Arc::new(PermProvider {
+            recipes: recipes.clone(),
+            allowed: false,
+        });
+        let handler_denied = CraftingTableScreenHandler::new(1, &player_inventory, Some(denied));
+        set_slot(&handler_denied, 1, ItemStack::new(1, &Item::DIRT));
+        refresh_result(&handler_denied);
+        assert!(grid_stack(&handler_denied, 0).is_empty());
+
+        // Authorized viewer can craft it.
+        let allowed: Arc<dyn RecipeProvider> = Arc::new(PermProvider {
+            recipes,
+            allowed: true,
+        });
+        let handler_allowed = CraftingTableScreenHandler::new(1, &player_inventory, Some(allowed));
+        set_slot(&handler_allowed, 1, ItemStack::new(1, &Item::DIRT));
+        refresh_result(&handler_allowed);
+        assert_eq!(grid_stack(&handler_allowed, 0).item.id, Item::DIAMOND.id);
+    }
+
+    #[test]
+    fn dynamic_crafting_remainder_and_tool_damage_consumption() {
+        use pumpkin_protocol::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
+
+        struct StaticProvider(Vec<DynamicRecipe>);
+        impl RecipeProvider for StaticProvider {
+            fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
+                Arc::from(self.0.as_slice())
+            }
+        }
+
+        let provider: Arc<dyn RecipeProvider> =
+            Arc::new(StaticProvider(vec![DynamicRecipe::Crafting(
+                OwnedCraftingRecipe::Shaped {
+                    recipe_id: Some("test:hammer_crush".to_string()),
+                    category: pumpkin_data::recipes::RecipeCategoryTypes::Misc,
+                    group: None,
+                    show_notification: true,
+                    key: vec![
+                        (
+                            'H',
+                            OwnedRecipeIngredient::Simple("minecraft:iron_axe".to_string()),
+                        ),
+                        (
+                            'C',
+                            OwnedRecipeIngredient::Simple("minecraft:cobblestone".to_string()),
+                        ),
+                    ],
+                    pattern: vec!["HC".to_string()],
+                    result: OwnedRecipeResult::from_id_count("minecraft:gravel".to_string(), 1),
+                    remainders: vec![
+                        ('H', OwnedCraftingRemainder::Damage(1)),
+                        (
+                            'C',
+                            OwnedCraftingRemainder::Item(ItemStack::new(1, &Item::FLINT)),
+                        ),
+                    ],
+                    permission: None,
+                },
+            )]));
+
+        let (_, player_inventory, player) = test_handler();
+        let handler = CraftingTableScreenHandler::new(1, &player_inventory, Some(provider));
+
+        let mut axe = ItemStack::new(1, &Item::IRON_AXE);
+        let max_damage = axe.get_max_damage().expect("iron axe has max damage");
+        axe.set_damage(max_damage - 2);
+        set_slot(&handler, 1, axe);
+        set_slot(&handler, 2, ItemStack::new(1, &Item::COBBLESTONE));
+        refresh_result(&handler);
+        assert_eq!(grid_stack(&handler, 0).item.id, Item::GRAVEL.id);
+
+        // First craft: axe takes +1 damage (max_damage - 1) and stays in slot 1;
+        // cobblestone leaves flint remainder in slot 2.
+        let taken = grid_stack(&handler, 0);
+        handler.get_behaviour().slots[0].on_take_item(&player, &taken);
+        let remaining_axe = grid_stack(&handler, 1);
+        assert_eq!(remaining_axe.item.id, Item::IRON_AXE.id);
+        assert_eq!(remaining_axe.get_damage(), max_damage - 1);
+        assert_eq!(grid_stack(&handler, 2).item.id, Item::FLINT.id);
+
+        // Put another cobblestone in slot 2 and craft again: axe reaches max_damage and breaks.
+        set_slot(&handler, 2, ItemStack::new(1, &Item::COBBLESTONE));
+        refresh_result(&handler);
+        assert_eq!(grid_stack(&handler, 0).item.id, Item::GRAVEL.id);
+        let taken2 = grid_stack(&handler, 0);
+        handler.get_behaviour().slots[0].on_take_item(&player, &taken2);
+        assert!(grid_stack(&handler, 1).is_empty());
+        assert_eq!(grid_stack(&handler, 2).item.id, Item::FLINT.id);
+        assert!(grid_stack(&handler, 0).is_empty());
+    }
+
+    #[test]
+    fn preview_result_override_survives_send_content_updates() {
+        let (mut handler, _, _) = test_handler();
+        set_slot(&handler, 1, ItemStack::new(1, &Item::OAK_LOG));
+        handler.send_content_updates();
+        assert_eq!(grid_stack(&handler, 0).item.id, Item::OAK_PLANKS.id);
+
+        handler
+            .result_slot
+            .set_preview_result(ItemStack::EMPTY.clone());
+        handler.send_content_updates();
+        assert!(
+            grid_stack(&handler, 0).is_empty(),
+            "updating slot 0 during send_content_updates must not refill over a PrepareItemCraftEvent override"
         );
     }
 }

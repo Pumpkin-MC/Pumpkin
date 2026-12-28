@@ -34,6 +34,87 @@ pub enum SmithingInputSlotKind {
 }
 
 #[must_use]
+pub fn is_smithing_template_stack(
+    stack: &ItemStack,
+    provider: Option<&dyn RecipeProvider>,
+) -> bool {
+    if stack.is_empty() {
+        return false;
+    }
+    let item = stack.item;
+    RECIPES_SMITHING_TRANSFORM
+        .iter()
+        .any(|r| r.template.match_item(item))
+        || RECIPES_SMITHING_TRIM
+            .iter()
+            .any(|r| r.template.match_item(item))
+        || provider.is_some_and(|p| {
+            p.get_dynamic_recipes().iter().any(|d| match d {
+                DynamicRecipe::SmithingTransform(r) => {
+                    p.can_use_recipe(r.permission.as_deref()) && r.template.match_stack(stack)
+                }
+                DynamicRecipe::SmithingTrim(r) => {
+                    p.can_use_recipe(r.permission.as_deref()) && r.template.match_stack(stack)
+                }
+                _ => false,
+            })
+        })
+}
+
+#[must_use]
+pub fn is_smithing_base_stack(stack: &ItemStack, provider: Option<&dyn RecipeProvider>) -> bool {
+    if stack.is_empty() {
+        return false;
+    }
+    let item = stack.item;
+    RECIPES_SMITHING_TRANSFORM
+        .iter()
+        .any(|r| r.base.match_item(item))
+        || RECIPES_SMITHING_TRIM
+            .iter()
+            .any(|r| r.base.match_item(item))
+        || provider.is_some_and(|p| {
+            p.get_dynamic_recipes().iter().any(|d| match d {
+                DynamicRecipe::SmithingTransform(r) => {
+                    p.can_use_recipe(r.permission.as_deref()) && r.base.match_stack(stack)
+                }
+                DynamicRecipe::SmithingTrim(r) => {
+                    p.can_use_recipe(r.permission.as_deref()) && r.base.match_stack(stack)
+                }
+                _ => false,
+            })
+        })
+}
+
+#[must_use]
+pub fn is_smithing_addition_stack(
+    stack: &ItemStack,
+    provider: Option<&dyn RecipeProvider>,
+) -> bool {
+    if stack.is_empty() {
+        return false;
+    }
+    let item = stack.item;
+    RECIPES_SMITHING_TRANSFORM
+        .iter()
+        .any(|r| r.addition.match_item(item))
+        || RECIPES_SMITHING_TRIM
+            .iter()
+            .any(|r| r.addition.match_item(item))
+        || provider.is_some_and(|p| {
+            p.get_dynamic_recipes().iter().any(|d| match d {
+                DynamicRecipe::SmithingTransform(r) => {
+                    p.can_use_recipe(r.permission.as_deref()) && r.addition.match_stack(stack)
+                }
+                DynamicRecipe::SmithingTrim(r) => {
+                    p.can_use_recipe(r.permission.as_deref()) && r.addition.match_stack(stack)
+                }
+                _ => false,
+            })
+        })
+}
+
+#[must_use]
 pub fn is_smithing_template_item(item: &Item, provider: Option<&dyn RecipeProvider>) -> bool {
     RECIPES_SMITHING_TRANSFORM
         .iter()
@@ -43,8 +124,12 @@ pub fn is_smithing_template_item(item: &Item, provider: Option<&dyn RecipeProvid
             .any(|r| r.template.match_item(item))
         || provider.is_some_and(|p| {
             p.get_dynamic_recipes().iter().any(|d| match d {
-                DynamicRecipe::SmithingTransform(r) => r.template.match_item(item),
-                DynamicRecipe::SmithingTrim(r) => r.template.match_item(item),
+                DynamicRecipe::SmithingTransform(r) => {
+                    p.can_use_recipe(r.permission.as_deref()) && r.template.match_item(item)
+                }
+                DynamicRecipe::SmithingTrim(r) => {
+                    p.can_use_recipe(r.permission.as_deref()) && r.template.match_item(item)
+                }
                 _ => false,
             })
         })
@@ -60,8 +145,12 @@ pub fn is_smithing_base_item(item: &Item, provider: Option<&dyn RecipeProvider>)
             .any(|r| r.base.match_item(item))
         || provider.is_some_and(|p| {
             p.get_dynamic_recipes().iter().any(|d| match d {
-                DynamicRecipe::SmithingTransform(r) => r.base.match_item(item),
-                DynamicRecipe::SmithingTrim(r) => r.base.match_item(item),
+                DynamicRecipe::SmithingTransform(r) => {
+                    p.can_use_recipe(r.permission.as_deref()) && r.base.match_item(item)
+                }
+                DynamicRecipe::SmithingTrim(r) => {
+                    p.can_use_recipe(r.permission.as_deref()) && r.base.match_item(item)
+                }
                 _ => false,
             })
         })
@@ -77,8 +166,12 @@ pub fn is_smithing_addition_item(item: &Item, provider: Option<&dyn RecipeProvid
             .any(|r| r.addition.match_item(item))
         || provider.is_some_and(|p| {
             p.get_dynamic_recipes().iter().any(|d| match d {
-                DynamicRecipe::SmithingTransform(r) => r.addition.match_item(item),
-                DynamicRecipe::SmithingTrim(r) => r.addition.match_item(item),
+                DynamicRecipe::SmithingTransform(r) => {
+                    p.can_use_recipe(r.permission.as_deref()) && r.addition.match_item(item)
+                }
+                DynamicRecipe::SmithingTrim(r) => {
+                    p.can_use_recipe(r.permission.as_deref()) && r.addition.match_item(item)
+                }
                 _ => false,
             })
         })
@@ -147,9 +240,9 @@ impl Slot for SmithingInputSlot {
     fn can_insert(&self, stack: &ItemStack) -> bool {
         let provider = self.recipe_provider.as_deref();
         match self.kind {
-            SmithingInputSlotKind::Template => is_smithing_template_item(stack.item, provider),
-            SmithingInputSlotKind::Base => is_smithing_base_item(stack.item, provider),
-            SmithingInputSlotKind::Addition => is_smithing_addition_item(stack.item, provider),
+            SmithingInputSlotKind::Template => is_smithing_template_stack(stack, provider),
+            SmithingInputSlotKind::Base => is_smithing_base_stack(stack, provider),
+            SmithingInputSlotKind::Addition => is_smithing_addition_stack(stack, provider),
         }
     }
 
@@ -225,33 +318,18 @@ impl SmithingTableScreenHandler {
         base: &ItemStack,
         addition: &ItemStack,
     ) -> Option<ItemStack> {
-        if let Some(recipe) = get_smithing_transform_recipe(template.item, base.item, addition.item)
-        {
-            let res_key = recipe
-                .result
-                .id
-                .strip_prefix("minecraft:")
-                .unwrap_or(recipe.result.id);
-            if let Some(target_item) = Item::from_registry_key(res_key) {
-                let mut result = base.transmute_copy(target_item, recipe.result.count);
-                for (component, value) in recipe.result.components {
-                    let boxed = Some(value.clone_dyn());
-                    if let Some((_, c)) = result.patch.iter_mut().find(|(id, _)| id == component) {
-                        *c = boxed;
-                    } else {
-                        result.patch.push((*component, boxed));
-                    }
-                }
-                return Some(result);
-            }
-        }
-
-        if let Some(provider) = &self.recipe_provider {
+        let match_dynamic = |component_only: bool| -> Option<ItemStack> {
+            let provider = self.recipe_provider.as_ref()?;
             for dynamic in provider.get_dynamic_recipes().iter() {
                 if let DynamicRecipe::SmithingTransform(recipe) = dynamic
-                    && recipe.template.match_item(template.item)
-                    && recipe.base.match_item(base.item)
-                    && recipe.addition.match_item(addition.item)
+                    && (recipe.template.is_component_aware()
+                        || recipe.base.is_component_aware()
+                        || recipe.addition.is_component_aware())
+                        == component_only
+                    && provider.can_use_recipe(recipe.permission.as_deref())
+                    && recipe.template.match_stack(template)
+                    && recipe.base.match_stack(base)
+                    && recipe.addition.match_stack(addition)
                 {
                     let res_key = recipe
                         .result
@@ -275,8 +353,35 @@ impl SmithingTableScreenHandler {
                     }
                 }
             }
+            None
+        };
+
+        if let Some(result) = match_dynamic(true) {
+            return Some(result);
         }
-        None
+
+        if let Some(recipe) = get_smithing_transform_recipe(template.item, base.item, addition.item)
+        {
+            let res_key = recipe
+                .result
+                .id
+                .strip_prefix("minecraft:")
+                .unwrap_or(recipe.result.id);
+            if let Some(target_item) = Item::from_registry_key(res_key) {
+                let mut result = base.transmute_copy(target_item, recipe.result.count);
+                for (component, value) in recipe.result.components {
+                    let boxed = Some(value.clone_dyn());
+                    if let Some((_, c)) = result.patch.iter_mut().find(|(id, _)| id == component) {
+                        *c = boxed;
+                    } else {
+                        result.patch.push((*component, boxed));
+                    }
+                }
+                return Some(result);
+            }
+        }
+
+        match_dynamic(false)
     }
 
     fn find_trim_pattern(
@@ -285,35 +390,52 @@ impl SmithingTableScreenHandler {
         base: &ItemStack,
         addition: &ItemStack,
     ) -> Option<String> {
+        let match_dynamic = |component_only: bool| -> Option<String> {
+            let provider = self.recipe_provider.as_ref()?;
+            provider.get_dynamic_recipes().iter().find_map(|d| {
+                if let DynamicRecipe::SmithingTrim(recipe) = d
+                    && (recipe.template.is_component_aware()
+                        || recipe.base.is_component_aware()
+                        || recipe.addition.is_component_aware())
+                        == component_only
+                    && provider.can_use_recipe(recipe.permission.as_deref())
+                    && recipe.template.match_stack(template)
+                    && recipe.base.match_stack(base)
+                    && recipe.addition.match_stack(addition)
+                {
+                    let pattern = if recipe.pattern.is_empty() {
+                        template
+                            .item
+                            .registry_key
+                            .strip_suffix("_armor_trim_smithing_template")
+                            .unwrap_or(template.item.registry_key)
+                            .to_string()
+                    } else {
+                        recipe.pattern.clone()
+                    };
+                    Some(pattern)
+                } else {
+                    None
+                }
+            })
+        };
+
+        if let Some(pattern) = match_dynamic(true) {
+            return Some(pattern);
+        }
         if let Some(recipe) = get_smithing_trim_recipe(template.item, base.item, addition.item) {
             return Some(recipe.pattern.to_string());
         }
-        let provider = self.recipe_provider.as_ref()?;
-        provider.get_dynamic_recipes().iter().find_map(|d| {
-            if let DynamicRecipe::SmithingTrim(recipe) = d
-                && recipe.template.match_item(template.item)
-                && recipe.base.match_item(base.item)
-                && recipe.addition.match_item(addition.item)
-            {
-                let pattern = template
-                    .item
-                    .registry_key
-                    .strip_suffix("_armor_trim_smithing_template")
-                    .unwrap_or(template.item.registry_key);
-                Some(pattern.to_string())
-            } else {
-                None
-            }
-        })
+        match_dynamic(false)
     }
 
     fn can_move_into_input_slots(&self, stack: &ItemStack) -> bool {
         let provider = self.recipe_provider.as_deref();
-        (is_smithing_template_item(stack.item, provider)
+        (is_smithing_template_stack(stack, provider)
             && self.input_inventory.get_stack(0).is_empty())
-            || (is_smithing_base_item(stack.item, provider)
+            || (is_smithing_base_stack(stack, provider)
                 && self.input_inventory.get_stack(1).is_empty())
-            || (is_smithing_addition_item(stack.item, provider)
+            || (is_smithing_addition_stack(stack, provider)
                 && self.input_inventory.get_stack(2).is_empty())
     }
 

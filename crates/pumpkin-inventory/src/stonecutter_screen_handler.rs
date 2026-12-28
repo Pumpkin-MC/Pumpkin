@@ -74,7 +74,8 @@ pub fn get_stonecutter_recipes(
     if let Some(provider) = provider {
         for dynamic in provider.get_dynamic_recipes().iter() {
             if let DynamicRecipe::Stonecutting(r) = dynamic
-                && r.ingredient.match_item(item)
+                && provider.can_use_recipe(r.permission.as_deref())
+                && r.ingredient.match_stack(input)
             {
                 let assembled_stack = Some(r.result.to_item_stack());
                 results.push(StonecutterRecipeChoice {
@@ -482,6 +483,7 @@ mod tests {
                     count: 1,
                     stack: None,
                 },
+                permission: None,
             })
         };
         let recipes = Arc::new(Recipes(Mutex::new(vec![
@@ -522,6 +524,7 @@ mod tests {
                     count: 1,
                     stack: None,
                 },
+                permission: None,
             })
         });
         let inventory = Arc::new(PlayerInventory::new(
@@ -555,6 +558,7 @@ mod tests {
                 group: None,
                 ingredient: OwnedRecipeIngredient::Simple("minecraft:stick".to_string()),
                 result: OwnedRecipeResult::from_stack(custom_output.clone()),
+                permission: None,
             },
         )]));
 

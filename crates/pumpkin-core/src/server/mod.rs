@@ -1115,6 +1115,9 @@ impl Server {
 
     /// Broadcasts the current dynamic recipe book and workstation recipes to all connected Java players.
     pub fn sync_dynamic_recipes_to_players(&self) {
+        if !self.advanced_config.recipe.send_recipes {
+            return;
+        }
         if self.recipe_manager.defer_sync_if_batched() {
             return;
         }
@@ -1123,17 +1126,20 @@ impl Server {
             return;
         }
         let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
-        let add_packet =
-            pumpkin_protocol::java::client::play::CRecipeBookAdd::new(true, &dynamic_recipes);
         for player in players {
             if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
                 let version = java_client.version.load();
                 if version < pumpkin_util::version::JavaMinecraftVersion::V_1_21_2 {
                     continue;
                 }
+                let visible = crate::server::recipe::filter_dynamic_recipes_for_player(
+                    &dynamic_recipes,
+                    self,
+                    &player,
+                );
                 if let Ok(payload) =
                     pumpkin_protocol::java::client::play::CUpdateRecipes::encode_payload(
-                        &dynamic_recipes,
+                        visible.as_ref(),
                         version,
                     )
                 {
@@ -1143,7 +1149,30 @@ impl Server {
                         java_client.try_enqueue_packet(data);
                     }
                 }
-                if let Ok(data) = java_client.serialize_packet(&add_packet) {
+                let visibility = crate::server::recipe::dynamic_recipe_visibility_for_player(
+                    &dynamic_recipes,
+                    self,
+                    &player,
+                );
+                let serialized = visibility.as_ref().map_or_else(
+                    || {
+                        let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
+                            true,
+                            &dynamic_recipes,
+                        );
+                        java_client.serialize_packet(&add_packet)
+                    },
+                    |mask| {
+                        let add_packet =
+                            pumpkin_protocol::java::client::play::CRecipeBookAddFiltered::new(
+                                true,
+                                &dynamic_recipes,
+                                mask,
+                            );
+                        java_client.serialize_packet(&add_packet)
+                    },
+                );
+                if let Ok(data) = serialized {
                     java_client.try_enqueue_packet(data);
                 }
             }

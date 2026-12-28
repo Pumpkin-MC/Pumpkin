@@ -13,15 +13,24 @@ pub struct CrafterCraftEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,
     pub result: ItemStack,
+    /// Optional recipe identifier for the crafted recipe.
+    #[event(read_only_extension = "crafter-craft-details")]
+    pub recipe_id: Option<String>,
+    /// Writable crafted output item stack. Setting to `None` prevents dispensing.
+    #[event(extension = "crafter-craft-details")]
+    pub output: Option<ItemStack>,
 }
 
 impl CrafterCraftEvent {
     #[must_use]
-    pub const fn new(block_pos: BlockPos, world: Arc<World>, result: ItemStack) -> Self {
+    pub fn new(block_pos: BlockPos, world: Arc<World>, result: ItemStack) -> Self {
+        let output = (!result.is_empty()).then(|| result.clone());
         Self {
             block_pos,
             world,
             result,
+            recipe_id: None,
+            output,
             cancelled: false,
         }
     }

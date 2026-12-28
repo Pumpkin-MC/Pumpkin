@@ -102,6 +102,7 @@ mod tests {
                 cooking_time: 60,
                 experience: 1.5,
                 result: OwnedRecipeResult::from_stack(custom_output),
+                permission: None,
             })),
         );
         manager.add_plugin_fuel(

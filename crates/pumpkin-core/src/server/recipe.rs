@@ -1,7 +1,5 @@
-use std::sync::{
-    Arc, RwLock,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-};
+use std::borrow::Cow;
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use pumpkin_data::{
     item::Item,
@@ -10,8 +8,205 @@ use pumpkin_data::{
 };
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 pub use pumpkin_protocol::codec::recipe::{
-    DynamicFuel, DynamicRecipe, OwnedCookingRecipe, OwnedCookingRecipeType,
+    DynamicFuel, DynamicRecipe, OwnedCookingRecipe, OwnedCookingRecipeType, OwnedCraftingRecipe,
 };
+use pumpkin_util::PermissionLvl;
+
+/// Category/kind of a dynamic recipe for inspection queries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DynamicRecipeKind {
+    Shaped,
+    Shapeless,
+    CookingSmelting,
+    CookingBlasting,
+    CookingSmoking,
+    CookingCampfire,
+    Stonecutting,
+    SmithingTransform,
+    SmithingTrim,
+    Brewing,
+    Transmute,
+}
+
+/// Summary metadata for a registered dynamic recipe.
+#[derive(Clone)]
+pub struct DynamicRecipeInfo {
+    pub id: String,
+    pub kind: DynamicRecipeKind,
+    pub owner: Option<String>,
+    pub group: Option<String>,
+    pub permission: Option<String>,
+    pub output: Option<ItemStack>,
+}
+
+impl DynamicRecipeInfo {
+    fn from_dynamic(owner: Option<String>, recipe: &DynamicRecipe) -> Option<Self> {
+        let id = recipe.recipe_id()?.to_string();
+        let kind = match recipe {
+            DynamicRecipe::Crafting(OwnedCraftingRecipe::Shaped { .. }) => {
+                DynamicRecipeKind::Shaped
+            }
+            DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless { .. }) => {
+                DynamicRecipeKind::Shapeless
+            }
+            DynamicRecipe::Crafting(OwnedCraftingRecipe::Transmute { .. }) => {
+                DynamicRecipeKind::Transmute
+            }
+            DynamicRecipe::Cooking(OwnedCookingRecipeType::Smelting(_)) => {
+                DynamicRecipeKind::CookingSmelting
+            }
+            DynamicRecipe::Cooking(OwnedCookingRecipeType::Blasting(_)) => {
+                DynamicRecipeKind::CookingBlasting
+            }
+            DynamicRecipe::Cooking(OwnedCookingRecipeType::Smoking(_)) => {
+                DynamicRecipeKind::CookingSmoking
+            }
+            DynamicRecipe::Cooking(OwnedCookingRecipeType::CampfireCooking(_)) => {
+                DynamicRecipeKind::CookingCampfire
+            }
+            DynamicRecipe::Stonecutting(_) => DynamicRecipeKind::Stonecutting,
+            DynamicRecipe::SmithingTransform(_) => DynamicRecipeKind::SmithingTransform,
+            DynamicRecipe::SmithingTrim(_) => DynamicRecipeKind::SmithingTrim,
+            DynamicRecipe::Brewing(_) => DynamicRecipeKind::Brewing,
+            DynamicRecipe::SpecialCrafting(_) => return None,
+        };
+        Some(Self {
+            id,
+            kind,
+            owner,
+            group: recipe.group().map(str::to_owned),
+            permission: recipe.permission().map(str::to_owned),
+            output: recipe.output_stack(),
+        })
+    }
+}
+
+/// Player-scoped [`RecipeProvider`] that checks dynamic recipe permissions against
+/// `Server::permission_manager` without invoking plugin callbacks while inventory locks are held.
+pub struct PlayerRecipeProvider {
+    recipe_manager: Arc<RecipeManager>,
+    server: Weak<crate::server::Server>,
+    player_uuid: uuid::Uuid,
+    player: Option<Weak<crate::entity::player::Player>>,
+}
+
+impl PlayerRecipeProvider {
+    #[must_use]
+    pub fn for_player(
+        server: &crate::server::Server,
+        player: &Arc<crate::entity::player::Player>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            recipe_manager: server.recipe_manager.clone(),
+            server: player.world().server.clone(),
+            player_uuid: player.gameprofile.id,
+            player: Some(Arc::downgrade(player)),
+        })
+    }
+
+    #[must_use]
+    pub fn for_uuid(server: &Arc<crate::server::Server>, player_uuid: uuid::Uuid) -> Arc<Self> {
+        Arc::new(Self {
+            recipe_manager: server.recipe_manager.clone(),
+            server: Arc::downgrade(server),
+            player_uuid,
+            player: None,
+        })
+    }
+}
+
+impl RecipeProvider for PlayerRecipeProvider {
+    fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
+        self.recipe_manager.get_dynamic_recipes_internal()
+    }
+
+    fn get_dynamic_fuels(&self) -> Arc<[DynamicFuel]> {
+        self.recipe_manager.get_dynamic_fuels_internal()
+    }
+
+    fn has_permission(&self, permission: &str) -> bool {
+        let Some(server) = self.server.upgrade() else {
+            return false;
+        };
+        let level = self
+            .player
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .or_else(|| server.get_player_by_uuid(self.player_uuid))
+            .map_or(PermissionLvl::Zero, |p| p.permission_lvl.load());
+        server
+            .permission_manager
+            .has_permission(&self.player_uuid, permission, level)
+    }
+}
+
+/// Returns whether `player` has permission to use `recipe`.
+#[must_use]
+pub fn can_player_use_dynamic_recipe(
+    recipe: &DynamicRecipe,
+    server: &crate::server::Server,
+    player: &crate::entity::player::Player,
+) -> bool {
+    recipe.permission().is_none_or(|perm| {
+        server.permission_manager.has_permission(
+            &player.gameprofile.id,
+            perm,
+            player.permission_lvl.load(),
+        )
+    })
+}
+
+/// Returns a per-index visibility mask for `dynamic_recipes` when any recipe requires a permission,
+/// or `None` when every recipe is unconditionally visible.
+#[must_use]
+pub fn dynamic_recipe_visibility_for_player(
+    dynamic_recipes: &[DynamicRecipe],
+    server: &crate::server::Server,
+    player: &crate::entity::player::Player,
+) -> Option<Vec<bool>> {
+    if !dynamic_recipes.iter().any(|r| r.permission().is_some()) {
+        return None;
+    }
+    let level = player.permission_lvl.load();
+    Some(
+        dynamic_recipes
+            .iter()
+            .map(|r| {
+                r.permission().is_none_or(|perm| {
+                    server
+                        .permission_manager
+                        .has_permission(&player.gameprofile.id, perm, level)
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Returns the subset of `dynamic_recipes` visible to `player`, borrowing the input slice
+/// directly when no recipe requires a permission check.
+#[must_use]
+pub fn filter_dynamic_recipes_for_player<'a>(
+    dynamic_recipes: &'a [DynamicRecipe],
+    server: &crate::server::Server,
+    player: &crate::entity::player::Player,
+) -> Cow<'a, [DynamicRecipe]> {
+    if !dynamic_recipes.iter().any(|r| r.permission().is_some()) {
+        return Cow::Borrowed(dynamic_recipes);
+    }
+    let level = player.permission_lvl.load();
+    let filtered: Vec<DynamicRecipe> = dynamic_recipes
+        .iter()
+        .filter(|r| {
+            r.permission().is_none_or(|perm| {
+                server
+                    .permission_manager
+                    .has_permission(&player.gameprofile.id, perm, level)
+            })
+        })
+        .cloned()
+        .collect();
+    Cow::Owned(filtered)
+}
 
 /// Unified resolved cooking recipe from either static vanilla data or a dynamic recipe.
 #[derive(Clone)]
@@ -111,8 +306,7 @@ impl RecipeStore {
 
 pub struct RecipeManager {
     store: RwLock<RecipeStore>,
-    sync_batch_depth: AtomicUsize,
-    sync_pending: AtomicBool,
+    sync_batch: Mutex<(usize, bool)>,
 }
 
 impl Default for RecipeManager {
@@ -126,33 +320,44 @@ impl RecipeManager {
     pub fn new() -> Self {
         Self {
             store: RwLock::new(RecipeStore::default()),
-            sync_batch_depth: AtomicUsize::new(0),
-            sync_pending: AtomicBool::new(false),
+            sync_batch: Mutex::new((0, false)),
         }
     }
 
     pub(crate) fn enter_sync_batch(&self) {
-        self.sync_batch_depth.fetch_add(1, Ordering::AcqRel);
+        let mut state = self
+            .sync_batch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.0 += 1;
     }
 
     /// Leaves a sync batch scope and returns `true` if a deferred sync should now be flushed.
     pub(crate) fn leave_sync_batch(&self) -> bool {
-        let prev = self.sync_batch_depth.fetch_sub(1, Ordering::AcqRel);
-        prev == 1 && self.sync_pending.swap(false, Ordering::AcqRel)
-    }
-
-    /// Marks a sync as pending and returns `true` if currently inside a sync batch.
-    pub(crate) fn defer_sync_if_batched(&self) -> bool {
-        if self.sync_batch_depth.load(Ordering::Acquire) > 0 {
-            self.sync_pending.store(true, Ordering::Release);
-            true
+        let mut state = self
+            .sync_batch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.0 = state.0.saturating_sub(1);
+        if state.0 == 0 {
+            std::mem::take(&mut state.1)
         } else {
             false
         }
     }
 
-    pub(crate) fn clear_pending_sync(&self) {
-        self.sync_pending.store(false, Ordering::Release);
+    /// Marks a sync as pending and returns `true` if currently inside a sync batch.
+    pub(crate) fn defer_sync_if_batched(&self) -> bool {
+        let mut state = self
+            .sync_batch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.0 > 0 {
+            state.1 = true;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn add_recipe(&self, recipe: DynamicRecipe) {
@@ -331,6 +536,80 @@ impl RecipeManager {
         )
     }
 
+    /// Looks up a single registered dynamic recipe by its ID.
+    #[must_use]
+    pub fn get_recipe_info(&self, id: &str) -> Option<DynamicRecipeInfo> {
+        let store = self
+            .store
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for entry in &store.plugin_recipes {
+            if entry.recipe.recipe_id() == Some(id) {
+                return DynamicRecipeInfo::from_dynamic(entry.owner.clone(), &entry.recipe);
+            }
+        }
+        for recipe in &store.datapack_recipes {
+            if recipe.recipe_id() == Some(id) {
+                return DynamicRecipeInfo::from_dynamic(None, recipe);
+            }
+        }
+        None
+    }
+
+    /// Lists all registered dynamic recipes whose output matches `item`.
+    #[must_use]
+    pub fn get_recipes_for(&self, item: &Item) -> Vec<DynamicRecipeInfo> {
+        let store = self
+            .store
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut results = Vec::new();
+        for recipe in &store.datapack_recipes {
+            if let Some(info) = DynamicRecipeInfo::from_dynamic(None, recipe)
+                && info
+                    .output
+                    .as_ref()
+                    .is_some_and(|out| !out.is_empty() && out.item.id == item.id)
+            {
+                results.push(info);
+            }
+        }
+        for entry in &store.plugin_recipes {
+            if let Some(info) = DynamicRecipeInfo::from_dynamic(entry.owner.clone(), &entry.recipe)
+                && info
+                    .output
+                    .as_ref()
+                    .is_some_and(|out| !out.is_empty() && out.item.id == item.id)
+            {
+                results.push(info);
+            }
+        }
+        results
+    }
+
+    /// Lists all registered dynamic recipes (datapack + plugin).
+    #[must_use]
+    pub fn list_recipes(&self) -> Vec<DynamicRecipeInfo> {
+        let store = self
+            .store
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut results =
+            Vec::with_capacity(store.datapack_recipes.len() + store.plugin_recipes.len());
+        for recipe in &store.datapack_recipes {
+            if let Some(info) = DynamicRecipeInfo::from_dynamic(None, recipe) {
+                results.push(info);
+            }
+        }
+        for entry in &store.plugin_recipes {
+            if let Some(info) = DynamicRecipeInfo::from_dynamic(entry.owner.clone(), &entry.recipe)
+            {
+                results.push(info);
+            }
+        }
+        results
+    }
+
     /// Looks up a cooking recipe for `item` and `kind` across static vanilla data and dynamic recipes.
     #[must_use]
     pub fn find_cooking_recipe(
@@ -338,34 +617,44 @@ impl RecipeManager {
         item: &Item,
         kind: &CookingRecipeKind,
     ) -> Option<ResolvedCookingRecipe> {
-        if let Some(vanilla) = get_cooking_recipe_with_ingredient(item, kind.clone())
+        let static_item = Item::from_id(item.id)?;
+        self.find_cooking_recipe_for_stack(&ItemStack::new(1, static_item), kind)
+    }
+
+    /// Looks up a cooking recipe for `stack` and `kind`, supporting component-aware dynamic ingredients.
+    #[must_use]
+    pub fn find_cooking_recipe_for_stack(
+        &self,
+        stack: &ItemStack,
+        kind: &CookingRecipeKind,
+    ) -> Option<ResolvedCookingRecipe> {
+        if stack.is_empty() {
+            return None;
+        }
+
+        // Check component-aware dynamic recipes first so Exact/CustomData overrides can specialize
+        // over a plain vanilla item match, then fall back to vanilla and item-based dynamic recipes.
+        let dynamic = self.get_dynamic_recipes_internal();
+        for recipe in dynamic.iter() {
+            if let Some(cooking) = match_dynamic_cooking(recipe, kind)
+                && cooking.ingredient.is_component_aware()
+                && cooking.ingredient.match_stack(stack)
+                && let Some(resolved) = ResolvedCookingRecipe::from_dynamic(cooking)
+            {
+                return Some(resolved);
+            }
+        }
+
+        if let Some(vanilla) = get_cooking_recipe_with_ingredient(stack.item, kind.clone())
             && let Some(resolved) = ResolvedCookingRecipe::from_vanilla(vanilla)
         {
             return Some(resolved);
         }
 
-        let dynamic = self.get_dynamic_recipes_internal();
         for recipe in dynamic.iter() {
-            let ((
-                DynamicRecipe::Cooking(OwnedCookingRecipeType::Smelting(cooking)),
-                CookingRecipeKind::Smelting,
-            )
-            | (
-                DynamicRecipe::Cooking(OwnedCookingRecipeType::Blasting(cooking)),
-                CookingRecipeKind::Blasting,
-            )
-            | (
-                DynamicRecipe::Cooking(OwnedCookingRecipeType::Smoking(cooking)),
-                CookingRecipeKind::Smoking,
-            )
-            | (
-                DynamicRecipe::Cooking(OwnedCookingRecipeType::CampfireCooking(cooking)),
-                CookingRecipeKind::CampfireCooking,
-            )) = (recipe, kind)
-            else {
-                continue;
-            };
-            if cooking.ingredient.match_item(item)
+            if let Some(cooking) = match_dynamic_cooking(recipe, kind)
+                && !cooking.ingredient.is_component_aware()
+                && cooking.ingredient.match_stack(stack)
                 && let Some(resolved) = ResolvedCookingRecipe::from_dynamic(cooking)
             {
                 return Some(resolved);
@@ -382,6 +671,32 @@ impl RecipeManager {
             .find(|fuel| fuel.ingredient.match_item(item))
             .map(|fuel| fuel.burn_ticks)
     }
+
+    /// Looks up the burn ticks of a component-aware custom fuel (`Exact`, `ExactOneOf`, or
+    /// `CustomData`) for `stack`, allowing component-specific overrides to take precedence over
+    /// plain vanilla `CookingFuelImpl`.
+    #[must_use]
+    pub fn get_component_fuel_burn_ticks_for_stack(&self, stack: &ItemStack) -> Option<u32> {
+        if stack.is_empty() {
+            return None;
+        }
+        self.get_dynamic_fuels_internal()
+            .iter()
+            .find(|fuel| fuel.ingredient.is_component_aware() && fuel.ingredient.match_stack(stack))
+            .map(|fuel| fuel.burn_ticks)
+    }
+
+    /// Looks up the burn ticks of a custom registered fuel for `stack` (component-aware).
+    #[must_use]
+    pub fn get_fuel_burn_ticks_for_stack(&self, stack: &ItemStack) -> Option<u32> {
+        if stack.is_empty() {
+            return None;
+        }
+        self.get_dynamic_fuels_internal()
+            .iter()
+            .find(|fuel| fuel.ingredient.match_stack(stack))
+            .map(|fuel| fuel.burn_ticks)
+    }
 }
 
 impl RecipeProvider for RecipeManager {
@@ -391,6 +706,31 @@ impl RecipeProvider for RecipeManager {
 
     fn get_dynamic_fuels(&self) -> Arc<[DynamicFuel]> {
         self.get_dynamic_fuels_internal()
+    }
+}
+
+const fn match_dynamic_cooking<'a>(
+    recipe: &'a DynamicRecipe,
+    kind: &CookingRecipeKind,
+) -> Option<&'a OwnedCookingRecipe> {
+    match (recipe, kind) {
+        (
+            DynamicRecipe::Cooking(OwnedCookingRecipeType::Smelting(cooking)),
+            CookingRecipeKind::Smelting,
+        )
+        | (
+            DynamicRecipe::Cooking(OwnedCookingRecipeType::Blasting(cooking)),
+            CookingRecipeKind::Blasting,
+        )
+        | (
+            DynamicRecipe::Cooking(OwnedCookingRecipeType::Smoking(cooking)),
+            CookingRecipeKind::Smoking,
+        )
+        | (
+            DynamicRecipe::Cooking(OwnedCookingRecipeType::CampfireCooking(cooking)),
+            CookingRecipeKind::CampfireCooking,
+        ) => Some(cooking),
+        _ => None,
     }
 }
 
@@ -411,6 +751,8 @@ mod tests {
             show_notification: true,
             ingredients: vec![OwnedRecipeIngredient::Simple("minecraft:stick".to_string())],
             result: OwnedRecipeResult::from_id_count("minecraft:diamond".to_string(), 1),
+            remainders: Vec::new(),
+            permission: None,
         })
     }
 
@@ -502,6 +844,7 @@ mod tests {
                 cooking_time: 80,
                 experience: 1.5,
                 result: OwnedRecipeResult::from_stack(output),
+                permission: None,
             })),
         );
 
@@ -525,5 +868,52 @@ mod tests {
                 .find_cooking_recipe(&Item::DIRT, &CookingRecipeKind::Blasting)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn recipe_query_and_inspection_api() {
+        let manager = RecipeManager::new();
+        manager.add_plugin_recipe(
+            Some("my_plugin".to_string()),
+            DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
+                recipe_id: Some("my_plugin:ruby_gem".to_string()),
+                category: RecipeCategoryTypes::Misc,
+                group: Some("gems".to_string()),
+                show_notification: true,
+                ingredients: vec![OwnedRecipeIngredient::Simple("minecraft:stick".to_string())],
+                result: OwnedRecipeResult::from_id_count("minecraft:diamond".to_string(), 1),
+                remainders: Vec::new(),
+                permission: Some("my_plugin.craft".to_string()),
+            }),
+        );
+        manager.add_plugin_recipe(
+            Some("other".to_string()),
+            DynamicRecipe::Stonecutting(pumpkin_protocol::codec::recipe::OwnedStonecutterRecipe {
+                recipe_id: "other:cut_emerald".to_string(),
+                group: None,
+                ingredient: OwnedRecipeIngredient::Simple("minecraft:stone".to_string()),
+                result: OwnedRecipeResult::from_id_count("minecraft:emerald".to_string(), 1),
+                permission: None,
+            }),
+        );
+
+        let info = manager
+            .get_recipe_info("my_plugin:ruby_gem")
+            .expect("recipe should exist");
+        assert_eq!(info.kind, DynamicRecipeKind::Shapeless);
+        assert_eq!(info.owner.as_deref(), Some("my_plugin"));
+        assert_eq!(info.group.as_deref(), Some("gems"));
+        assert_eq!(info.permission.as_deref(), Some("my_plugin.craft"));
+        assert_eq!(
+            info.output.as_ref().map(|s| s.item.id),
+            Some(Item::DIAMOND.id)
+        );
+        assert!(manager.get_recipe_info("missing:id").is_none());
+
+        let for_diamond = manager.get_recipes_for(&Item::DIAMOND);
+        assert_eq!(for_diamond.len(), 1);
+        assert_eq!(for_diamond[0].id, "my_plugin:ruby_gem");
+
+        assert_eq!(manager.list_recipes().len(), 2);
     }
 }

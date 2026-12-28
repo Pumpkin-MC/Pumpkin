@@ -93,7 +93,7 @@ impl Slot for FurnaceLikeSlot {
                     || self
                         .recipe_provider
                         .as_ref()
-                        .is_some_and(|p| p.get_fuel_burn_ticks(stack.item).is_some())
+                        .is_some_and(|p| p.get_fuel_burn_ticks_for_stack(stack).is_some())
             }
         }
     }

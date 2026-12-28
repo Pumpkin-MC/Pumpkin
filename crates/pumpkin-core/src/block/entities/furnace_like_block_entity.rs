@@ -396,7 +396,7 @@ macro_rules! impl_inventory_for_cooking {
                         || self
                             .recipe_manager
                             .get()
-                            .is_some_and(|rm| rm.get_fuel_burn_ticks(stack.item).is_some())
+                            .is_some_and(|rm| rm.get_fuel_burn_ticks_for_stack(stack).is_some())
                         || (stack.item.id == pumpkin_data::item::Item::BUCKET.id
                             && self.get_stack(1).item.id != pumpkin_data::item::Item::BUCKET.id),
                     _ => slot < Self::INVENTORY_SIZE,
@@ -444,14 +444,14 @@ macro_rules! impl_inventory_for_cooking {
             fn on_stack_set(&self, slot: usize, is_same_item: bool, stack: &ItemStack) {
                 if slot == 0 && !is_same_item {
                     let cooking_time = if let Some(rm) = self.recipe_manager.get() {
-                        rm.find_cooking_recipe(stack.item, &$recipe_kind)
-                            .map(|r| r.cooking_time as u16)
+                        rm.find_cooking_recipe_for_stack(stack, &$recipe_kind)
+                            .map(|r| u16::try_from(r.cooking_time.max(0)).unwrap_or(u16::MAX))
                     } else {
                         pumpkin_data::recipes::get_cooking_recipe_with_ingredient(
                             stack.item,
                             $recipe_kind,
                         )
-                        .map(|r| r.cookingtime as u16)
+                        .map(|r| u16::try_from(r.cookingtime.max(0)).unwrap_or(u16::MAX))
                     };
                     self.set_cooking_total_time(cooking_time.unwrap_or(0));
                     self.set_cooking_time_spent(0);
@@ -485,6 +485,14 @@ macro_rules! impl_block_entity_for_cooking {
         }
 
         impl $crate::block::entities::BlockEntity for $struct_name {
+            fn set_world(&self, world: std::sync::Weak<$crate::world::World>) {
+                if let Some(world) = world.upgrade()
+                    && let Some(server) = world.server.upgrade()
+                {
+                    let _ = self.recipe_manager.set(server.recipe_manager.clone());
+                }
+            }
+
             fn has_unsaved_changes(&self, saved: &pumpkin_nbt::compound::NbtCompound) -> bool {
                 self.is_dirty() || self.cooking_timers_changed(saved)
             }
@@ -520,7 +528,7 @@ macro_rules! impl_block_entity_for_cooking {
                 let furnace_recipe = if let Some(server) = &server {
                     server
                         .recipe_manager
-                        .find_cooking_recipe(top_item.item, &$recipe_kind)
+                        .find_cooking_recipe_for_stack(&top_item, &$recipe_kind)
                 } else {
                     pumpkin_data::recipes::get_cooking_recipe_with_ingredient(
                         top_item.item,
@@ -541,18 +549,31 @@ macro_rules! impl_block_entity_for_cooking {
                             $recipe_kind,
                             CookingRecipeKind::Blasting | CookingRecipeKind::Smoking
                         );
-                        let fuel_component = bottom_item
-                            .get_data_component::<pumpkin_data::data_component_impl::CookingFuelImpl>();
-                        let adjusted_fuel_ticks = fuel_component
-                            .map(|fuel| fuel.get_burn_ticks(is_fast))
+                        let factor = if is_fast { 2 } else { 1 };
+                        let scale_dynamic_fuel = |ticks: u32| -> u16 {
+                            if ticks == 0 {
+                                0
+                            } else {
+                                (ticks / factor).max(1).min(u32::from(u16::MAX)) as u16
+                            }
+                        };
+                        let adjusted_fuel_ticks = server
+                            .as_ref()
+                            .and_then(|s| {
+                                s.recipe_manager
+                                    .get_component_fuel_burn_ticks_for_stack(&bottom_item)
+                                    .map(scale_dynamic_fuel)
+                            })
+                            .or_else(|| {
+                                bottom_item
+                                    .get_data_component::<pumpkin_data::data_component_impl::CookingFuelImpl>()
+                                    .map(|fuel| fuel.get_burn_ticks(is_fast))
+                            })
                             .or_else(|| {
                                 server.as_ref().and_then(|s| {
                                     s.recipe_manager
-                                        .get_fuel_burn_ticks(bottom_item.item)
-                                        .map(|ticks| {
-                                            let factor = if is_fast { 2 } else { 1 };
-                                            (ticks / factor).min(u32::from(u16::MAX)) as u16
-                                        })
+                                        .get_fuel_burn_ticks_for_stack(&bottom_item)
+                                        .map(scale_dynamic_fuel)
                                 })
                             })
                             .unwrap_or(0);
@@ -569,7 +590,7 @@ macro_rules! impl_block_entity_for_cooking {
                             if burn_event.cancelled {
                                 burn_cancelled = true;
                             } else {
-                                burn_ticks = burn_event.burn_time as u16;
+                                burn_ticks = u16::try_from(burn_event.burn_time).unwrap_or(u16::MAX);
                             }
                         }
                         if !burn_cancelled {
@@ -614,7 +635,10 @@ macro_rules! impl_block_entity_for_cooking {
                             if self.get_cooking_total_time() == 0
                                 && let Some(ref cooking_recipe) = furnace_recipe
                             {
-                                self.set_cooking_total_time(cooking_recipe.cooking_time as u16);
+                                self.set_cooking_total_time(
+                                    u16::try_from(cooking_recipe.cooking_time.max(0))
+                                        .unwrap_or(u16::MAX),
+                                );
                             }
                             if let Some(server) = &server {
                                 let mut start_event = $crate::plugin::api::events::inventory::furnace_start_smelt::FurnaceStartSmeltEvent::new(
@@ -626,7 +650,9 @@ macro_rules! impl_block_entity_for_cooking {
                                 if start_event.cancelled {
                                     start_cancelled = true;
                                 } else {
-                                    self.set_cooking_total_time(start_event.cooking_time as u16);
+                                    self.set_cooking_total_time(
+                                        u16::try_from(start_event.cooking_time).unwrap_or(u16::MAX),
+                                    );
                                 }
                             }
                         }
@@ -636,8 +662,10 @@ macro_rules! impl_block_entity_for_cooking {
                             if self.get_cooking_time_spent() == self.get_cooking_total_time() {
                                 self.set_cooking_time_spent(0);
                                 if let Some(ref cooking_recipe) = furnace_recipe {
-                                    let cooking_total_time = cooking_recipe.cooking_time;
-                                    self.set_cooking_total_time(cooking_total_time as u16);
+                                    let cooking_total_time =
+                                        u16::try_from(cooking_recipe.cooking_time.max(0))
+                                            .unwrap_or(u16::MAX);
+                                    self.set_cooking_total_time(cooking_total_time);
 
                                     let mut smelt_cancelled = false;
                                     if let Some(server) = &server {

@@ -8,7 +8,7 @@ use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::codec::recipe::DynamicRecipe;
-use pumpkin_protocol::java::client::play::CRecipeBookAdd;
+use pumpkin_protocol::java::client::play::CRecipeBookAddFiltered;
 use pumpkin_util::Hand;
 
 pub struct KnowledgeBookItem;
@@ -85,24 +85,26 @@ impl ItemBehaviour for KnowledgeBookItem {
             return;
         };
         let all_recipes = server.recipe_manager.get_dynamic_recipes_internal();
-        let mut matching_recipes = Vec::with_capacity(recipe_ids.len());
+        let mut visibility = vec![false; all_recipes.len()];
 
         for recipe_id in &recipe_ids {
             let stripped_target = recipe_id.strip_prefix("minecraft:").unwrap_or(recipe_id);
-            if let Some(found) = all_recipes.iter().find(|r| {
+            if let Some(idx) = all_recipes.iter().position(|r| {
                 let id = dynamic_recipe_id(r);
                 id == recipe_id || id.strip_prefix("minecraft:").unwrap_or(id) == stripped_target
             }) {
-                matching_recipes.push(found.clone());
+                visibility[idx] = crate::server::recipe::can_player_use_dynamic_recipe(
+                    &all_recipes[idx],
+                    &server,
+                    player,
+                );
             } else {
                 tracing::error!("Invalid recipe: {recipe_id}");
                 return;
             }
         }
 
-        // TODO: this numbers the matching recipes anew, so their display ids collide with those of
-        // the recipes sent on join.
-        let packet = CRecipeBookAdd::new(false, &matching_recipes);
+        let packet = CRecipeBookAddFiltered::new(false, &all_recipes, &visibility);
         player.try_send_client_packet(&packet);
         player.increment_stat(
             StatisticCategory::Used,

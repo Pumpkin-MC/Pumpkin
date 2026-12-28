@@ -13,7 +13,7 @@ interface recipe {
         blocks,
     }
 
-    /// Represents an ingredient in a recipe.
+    /// Represents an ingredient in a recipe (v0.2 frozen shape).
     variant ingredient {
         /// A specific item (e.g. "minecraft:diamond").
         item(string),
@@ -23,7 +23,56 @@ interface recipe {
         one-of(list<string>),
     }
 
-    /// Represents a shaped crafting recipe.
+    /// Matches an item by registry key plus a required `custom_data` NBT entry, ignoring
+    /// enchantments, custom names, and durability.
+    @since(version = 0.3.0)
+    record custom-data-ingredient {
+        /// Required item registry key (e.g., `"minecraft:diamond"`).
+        item: string,
+        /// Required key in `minecraft:custom_data` (supports `"namespace:key"` or flat key).
+        key: string,
+        /// Optional required stringified value; if `None`, only key presence is required.
+        value: option<string>,
+    }
+
+    /// Component-aware recipe ingredient matcher for v0.3 recipes and fuels.
+    @since(version = 0.3.0)
+    variant recipe-ingredient {
+        /// A specific item registry key (e.g. `"minecraft:diamond"`).
+        item(string),
+        /// A tag group of items (e.g. `"minecraft:logs"`).
+        tag(string),
+        /// One of multiple specific item registry keys.
+        one-of(list<string>),
+        /// Exact item and data-component match (Paper `ExactChoice` parity).
+        exact(item-stack),
+        /// Matches any of the provided stacks by exact item and data components.
+        exact-one-of(list<item-stack>),
+        /// Matches item ID plus a required `custom_data` key/value, ignoring unrelated components.
+        custom-data(custom-data-ingredient),
+    }
+
+    /// Optional per-ingredient remainder or durability behavior when crafting.
+    @since(version = 0.3.0)
+    variant crafting-remainder {
+        /// Leave this item stack in the crafting slot after consuming 1 input.
+        item(item-stack),
+        /// Increase the input item's damage by N (breaking it when `damage >= max_damage`).
+        damage(u32),
+        /// Consume the input without leaving any remainder (suppressing vanilla remainders).
+        consume,
+    }
+
+    /// Crafting ingredient paired with optional custom remainder or durability consumption.
+    @since(version = 0.3.0)
+    record crafting-ingredient {
+        /// Ingredient matcher for this slot.
+        ingredient: recipe-ingredient,
+        /// Optional custom crafting remainder or durability damage behavior.
+        remainder: option<crafting-remainder>,
+    }
+
+    /// Represents a shaped crafting recipe (v0.2 frozen shape).
     record shaped-recipe {
         /// The pattern of the recipe (e.g., `["# #", " s ", "# #"]`).
         pattern: list<string>,
@@ -39,7 +88,26 @@ interface recipe {
         show-notification: option<bool>,
     }
 
-    /// Represents a shapeless crafting recipe.
+    /// Represents a shaped crafting recipe with v0.3 smart ingredients, remainders, and permission.
+    @since(version = 0.3.0)
+    record shaped-crafting-recipe {
+        /// The pattern of the recipe (e.g., `["# #", " s ", "# #"]`).
+        pattern: list<string>,
+        /// Mapping of characters in the pattern to crafting ingredients.
+        key: list<tuple<string, crafting-ingredient>>,
+        /// The resulting item stack.
+        output: item-stack,
+        /// The recipe group (optional).
+        group: option<string>,
+        /// The recipe category in the recipe book.
+        category: option<recipe-category>,
+        /// Whether to show a toast notification when the recipe is unlocked.
+        show-notification: option<bool>,
+        /// Optional permission node required to see and craft this recipe.
+        permission: option<string>,
+    }
+
+    /// Represents a shapeless crafting recipe (v0.2 frozen shape).
     record shapeless-recipe {
         /// The list of ingredients required.
         ingredients: list<ingredient>,
@@ -51,11 +119,11 @@ interface recipe {
         category: option<recipe-category>,
     }
 
-    /// Represents a shapeless crafting recipe with v0.3 options (`show-notification`).
+    /// Represents a shapeless crafting recipe with v0.3 smart ingredients, remainders, and permission.
     @since(version = 0.3.0)
     record shapeless-crafting-recipe {
-        /// The list of ingredients required.
-        ingredients: list<ingredient>,
+        /// The list of crafting ingredients required.
+        ingredients: list<crafting-ingredient>,
         /// The resulting item stack.
         output: item-stack,
         /// The recipe group (optional).
@@ -64,9 +132,11 @@ interface recipe {
         category: option<recipe-category>,
         /// Whether to show a toast notification when the recipe is unlocked.
         show-notification: option<bool>,
+        /// Optional permission node required to see and craft this recipe.
+        permission: option<string>,
     }
 
-    /// Represents a cooking recipe (Smelting, Blasting, Smoking, Campfire).
+    /// Represents a cooking recipe (v0.2 frozen shape).
     record cooking-recipe {
         /// The ingredient to cook.
         ingredient: ingredient,
@@ -82,50 +152,68 @@ interface recipe {
         category: option<recipe-category>,
     }
 
-    /// Cooking recipe paired with its station type for the unified `recipe` variant.
+    /// Cooking recipe paired with its station type for the unified v0.3 `recipe` variant.
     @since(version = 0.3.0)
     record cooking-recipe-entry {
         /// The cooking station type.
         station: cooking-type,
-        /// The cooking recipe definition.
-        recipe: cooking-recipe,
+        /// The component-aware ingredient to cook.
+        ingredient: recipe-ingredient,
+        /// The resulting item stack.
+        output: item-stack,
+        /// Experience points awarded.
+        experience: f32,
+        /// Cooking time in ticks.
+        cooking-time: u32,
+        /// The recipe group (optional).
+        group: option<string>,
+        /// The recipe category in the recipe book.
+        category: option<recipe-category>,
+        /// Optional permission node required to view this recipe in the recipe book.
+        permission: option<string>,
     }
 
     /// Represents a stonecutting recipe.
     @since(version = 0.3.0)
     record stonecutting-recipe {
         /// The input ingredient placed in the stonecutter.
-        ingredient: ingredient,
+        ingredient: recipe-ingredient,
         /// The resulting item stack (preserving full data components).
         output: item-stack,
         /// The recipe group (optional).
         group: option<string>,
+        /// Optional permission node required to see and use this recipe.
+        permission: option<string>,
     }
 
     /// Represents a smithing transform recipe (e.g. upgrading diamond gear to netherite).
     @since(version = 0.3.0)
     record smithing-transform-recipe {
         /// The smithing template ingredient.
-        template: ingredient,
+        template: recipe-ingredient,
         /// The base item ingredient whose components are preserved onto the output.
-        base: ingredient,
+        base: recipe-ingredient,
         /// The addition material ingredient.
-        addition: ingredient,
+        addition: recipe-ingredient,
         /// The resulting item stack.
         output: item-stack,
+        /// Optional permission node required to use this recipe.
+        permission: option<string>,
     }
 
     /// Represents a smithing armor trim recipe.
     @since(version = 0.3.0)
     record smithing-trim-recipe {
         /// The trim template ingredient.
-        template: ingredient,
+        template: recipe-ingredient,
         /// The trimmable base item ingredient.
-        base: ingredient,
+        base: recipe-ingredient,
         /// The trim material ingredient.
-        addition: ingredient,
+        addition: recipe-ingredient,
         /// The trim pattern resource key (e.g., `"minecraft:coast"`).
         pattern: string,
+        /// Optional permission node required to use this recipe.
+        permission: option<string>,
     }
 
     /// Represents a brewing stand recipe.
@@ -135,12 +223,14 @@ interface recipe {
         input-item: string,
         /// Optional required input potion type (e.g., `"minecraft:awkward"`).
         input-potion: option<string>,
-        /// Reagent item registry key (e.g., `"minecraft:sugar"`).
-        reagent: string,
+        /// Component-aware reagent ingredient placed in the top brewing slot.
+        reagent: recipe-ingredient,
         /// Output item registry key (e.g., `"minecraft:potion"`).
         output-item: string,
         /// Optional output potion type (e.g., `"minecraft:swiftness"`).
         output-potion: option<string>,
+        /// Optional permission metadata stored in `RecipeInfo` (not enforced by automated brewing stands).
+        permission: option<string>,
     }
 
     /// Represents a crafting transmute recipe that preserves the input stack's data components
@@ -148,22 +238,24 @@ interface recipe {
     @since(version = 0.3.0)
     record transmute-recipe {
         /// The primary input item whose data components are preserved.
-        input: ingredient,
+        input: recipe-ingredient,
         /// The catalyst/material ingredient.
-        material: ingredient,
+        material: recipe-ingredient,
         /// The resulting item stack (item type, count, and optional extra component patches).
         output: item-stack,
         /// The recipe group (optional).
         group: option<string>,
         /// The recipe category in the recipe book.
         category: option<recipe-category>,
+        /// Optional permission node required to see and craft this recipe.
+        permission: option<string>,
     }
 
     /// Unified recipe variant for v0.3 registration.
     @since(version = 0.3.0)
     variant recipe {
         /// Shaped crafting table recipe.
-        shaped(shaped-recipe),
+        shaped(shaped-crafting-recipe),
         /// Shapeless crafting table recipe.
         shapeless(shapeless-crafting-recipe),
         /// Furnace, blast furnace, smoker, or campfire cooking recipe.
@@ -178,6 +270,39 @@ interface recipe {
         brewing(brewing-recipe),
         /// Crafting table transmute recipe.
         transmute(transmute-recipe),
+    }
+
+    /// Recipe kind returned by inspection queries.
+    @since(version = 0.3.0)
+    enum recipe-kind {
+        shaped,
+        shapeless,
+        cooking-smelting,
+        cooking-blasting,
+        cooking-smoking,
+        cooking-campfire,
+        stonecutting,
+        smithing-transform,
+        smithing-trim,
+        brewing,
+        transmute,
+    }
+
+    /// Metadata summary for a registered dynamic recipe.
+    @since(version = 0.3.0)
+    record recipe-info {
+        /// Recipe identifier (e.g., `"my_plugin:ruby_sword"`).
+        id: string,
+        /// Recipe type/station kind.
+        kind: recipe-kind,
+        /// Owning plugin name, or `None` for datapack/server recipes.
+        owner: option<string>,
+        /// Optional recipe book group.
+        group: option<string>,
+        /// Optional required permission node.
+        permission: option<string>,
+        /// Output item stack snapshot, if the recipe produces a fixed output stack.
+        output: option<item-stack>,
     }
 
     /// Validation errors returned when registering a recipe or custom fuel.
@@ -215,17 +340,23 @@ interface recipe {
         register-shapeless: async func(id: string, recipe: shapeless-recipe);
         /// Registers a cooking recipe.
         register-cooking: async func(id: string, station-type: cooking-type, recipe: cooking-recipe);
-        /// Registers a stonecutting recipe.
-        @since(version = 0.3.0)
-        register-stonecutting: async func(id: string, recipe: stonecutting-recipe);
         /// Removes a dynamic recipe registered by this plugin.
         @since(version = 0.3.0)
         remove-recipe: func(id: string) -> bool;
         /// Registers a custom furnace fuel owned by this plugin.
         @since(version = 0.3.0)
-        register-fuel: func(id: string, ingredient: ingredient, burn-ticks: u32) -> result<_, recipe-error>;
+        register-fuel: async func(id: string, ingredient: recipe-ingredient, burn-ticks: u32) -> result<_, recipe-error>;
         /// Removes a custom furnace fuel registered by this plugin.
         @since(version = 0.3.0)
         remove-fuel: func(id: string) -> bool;
+        /// Looks up metadata for a registered dynamic recipe by its ID.
+        @since(version = 0.3.0)
+        get-recipe: func(id: string) -> option<recipe-info>;
+        /// Returns all registered dynamic recipes whose output item matches `item`.
+        @since(version = 0.3.0)
+        get-recipes-for: async func(item: borrow<item-stack>) -> list<recipe-info>;
+        /// Lists all registered dynamic recipes (datapack and plugin).
+        @since(version = 0.3.0)
+        list-recipes: func() -> list<recipe-info>;
     }
 }

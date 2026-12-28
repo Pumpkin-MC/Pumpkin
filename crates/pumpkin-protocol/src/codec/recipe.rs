@@ -2,19 +2,52 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::recipes::RecipeCategoryTypes;
 use pumpkin_data::tag::Taggable;
+use pumpkin_nbt::tag::NbtTag;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum OwnedRecipeIngredient {
     Simple(String),
     Tagged(String),
     OneOf(Vec<String>),
+    Exact(ItemStack),
+    ExactOneOf(Vec<ItemStack>),
+    CustomData {
+        item: String,
+        key: String,
+        value: Option<String>,
+    },
+}
+
+impl std::fmt::Debug for OwnedRecipeIngredient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Simple(id) => f.debug_tuple("Simple").field(id).finish(),
+            Self::Tagged(tag) => f.debug_tuple("Tagged").field(tag).finish(),
+            Self::OneOf(ids) => f.debug_tuple("OneOf").field(ids).finish(),
+            Self::Exact(stack) => f
+                .debug_struct("Exact")
+                .field("item", &stack.item.registry_key)
+                .field("has_components", &!stack.patch.is_empty())
+                .finish(),
+            Self::ExactOneOf(stacks) => f
+                .debug_struct("ExactOneOf")
+                .field("count", &stacks.len())
+                .finish(),
+            Self::CustomData { item, key, value } => f
+                .debug_struct("CustomData")
+                .field("item", item)
+                .field("key", key)
+                .field("value", value)
+                .finish(),
+        }
+    }
 }
 
 impl OwnedRecipeIngredient {
     #[must_use]
     pub fn match_item(&self, item: &Item) -> bool {
         match self {
-            Self::Simple(id) => {
+            Self::Simple(id) | Self::CustomData { item: id, .. } => {
                 let name = format!("minecraft:{}", item.registry_key);
                 name == *id
             }
@@ -23,6 +56,88 @@ impl OwnedRecipeIngredient {
                 let name = format!("minecraft:{}", item.registry_key);
                 ids.contains(&name)
             }
+            Self::Exact(stack) => !stack.is_empty() && stack.item.id == item.id,
+            Self::ExactOneOf(stacks) => stacks
+                .iter()
+                .any(|stack| !stack.is_empty() && stack.item.id == item.id),
+        }
+    }
+
+    #[must_use]
+    pub fn match_stack(&self, stack: &ItemStack) -> bool {
+        if stack.is_empty() {
+            return false;
+        }
+        match self {
+            Self::Simple(_) | Self::Tagged(_) | Self::OneOf(_) => self.match_item(stack.item),
+            Self::Exact(expected) => {
+                !expected.is_empty() && stack.are_items_and_components_equal(expected)
+            }
+            Self::ExactOneOf(expected_list) => expected_list.iter().any(|expected| {
+                !expected.is_empty() && stack.are_items_and_components_equal(expected)
+            }),
+            Self::CustomData { item, key, value } => {
+                let name = format!("minecraft:{}", stack.item.registry_key);
+                if name != *item {
+                    return false;
+                }
+                let Some(compound) = stack.custom_data_compound() else {
+                    return false;
+                };
+                // Support both top-level keys (set_raw_custom_data) and namespaced keys
+                // stored via ItemStack::set_custom_data(namespace, subkey, value).
+                let tag = compound.get(key).cloned().or_else(|| {
+                    key.split_once(':')
+                        .and_then(|(ns, subkey)| stack.get_custom_data(ns, subkey))
+                });
+                let Some(tag) = tag else {
+                    return false;
+                };
+                let Some(expected) = value else {
+                    return true;
+                };
+                match tag {
+                    NbtTag::String(s) => s.as_ref() == expected.as_str(),
+                    NbtTag::Byte(v) => v.to_string() == *expected,
+                    NbtTag::Short(v) => v.to_string() == *expected,
+                    NbtTag::Int(v) => v.to_string() == *expected,
+                    NbtTag::Long(v) => v.to_string() == *expected,
+                    _ => false,
+                }
+            }
+        }
+    }
+
+    #[must_use]
+    pub const fn is_component_aware(&self) -> bool {
+        matches!(
+            self,
+            Self::Exact(_) | Self::ExactOneOf(_) | Self::CustomData { .. }
+        )
+    }
+}
+
+/// Optional per-ingredient crafting remainder or tool durability behavior.
+#[derive(Clone)]
+pub enum OwnedCraftingRemainder {
+    /// Leave this item stack in the crafting slot after consuming 1 input.
+    Item(ItemStack),
+    /// Increase the input item's damage by this amount (breaking it if `damage >= max_damage`).
+    Damage(u32),
+    /// Consume the input without leaving any remainder (suppressing vanilla remainders).
+    Consume,
+}
+
+impl std::fmt::Debug for OwnedCraftingRemainder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Item(stack) => f
+                .debug_struct("Item")
+                .field("item", &stack.item.registry_key)
+                .field("count", &stack.item_count)
+                .finish(),
+            Self::Damage(amount) => f.debug_tuple("Damage").field(amount).finish(),
+            Self::Consume => write!(f, "Consume"),
         }
     }
 }
@@ -100,6 +215,8 @@ pub enum OwnedCraftingRecipe {
         key: Vec<(char, OwnedRecipeIngredient)>,
         pattern: Vec<String>,
         result: OwnedRecipeResult,
+        remainders: Vec<(char, OwnedCraftingRemainder)>,
+        permission: Option<String>,
     },
     Shapeless {
         recipe_id: Option<String>,
@@ -108,6 +225,8 @@ pub enum OwnedCraftingRecipe {
         show_notification: bool,
         ingredients: Vec<OwnedRecipeIngredient>,
         result: OwnedRecipeResult,
+        remainders: Vec<Option<OwnedCraftingRemainder>>,
+        permission: Option<String>,
     },
     Transmute {
         recipe_id: Option<String>,
@@ -116,7 +235,32 @@ pub enum OwnedCraftingRecipe {
         input: OwnedRecipeIngredient,
         material: OwnedRecipeIngredient,
         result: OwnedRecipeResult,
+        permission: Option<String>,
     },
+}
+
+impl OwnedCraftingRecipe {
+    #[must_use]
+    pub fn permission(&self) -> Option<&str> {
+        match self {
+            Self::Shaped { permission, .. }
+            | Self::Shapeless { permission, .. }
+            | Self::Transmute { permission, .. } => permission.as_deref(),
+        }
+    }
+
+    #[must_use]
+    pub fn has_component_ingredient(&self) -> bool {
+        match self {
+            Self::Shaped { key, .. } => key.iter().any(|(_, ing)| ing.is_component_aware()),
+            Self::Shapeless { ingredients, .. } => ingredients
+                .iter()
+                .any(OwnedRecipeIngredient::is_component_aware),
+            Self::Transmute {
+                input, material, ..
+            } => input.is_component_aware() || material.is_component_aware(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -128,6 +272,7 @@ pub struct OwnedCookingRecipe {
     pub cooking_time: i32,
     pub experience: f32,
     pub result: OwnedRecipeResult,
+    pub permission: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -143,9 +288,10 @@ pub struct OwnedBrewingRecipe {
     pub recipe_id: String,
     pub input_item: String,
     pub input_potion: Option<String>,
-    pub reagent: String,
+    pub reagent: OwnedRecipeIngredient,
     pub output_item: String,
     pub output_potion: Option<String>,
+    pub permission: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -154,6 +300,7 @@ pub struct OwnedStonecutterRecipe {
     pub group: Option<String>,
     pub ingredient: OwnedRecipeIngredient,
     pub result: OwnedRecipeResult,
+    pub permission: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -163,6 +310,7 @@ pub struct OwnedSmithingTransformRecipe {
     pub base: OwnedRecipeIngredient,
     pub addition: OwnedRecipeIngredient,
     pub result: OwnedRecipeResult,
+    pub permission: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -172,6 +320,7 @@ pub struct OwnedSmithingTrimRecipe {
     pub base: OwnedRecipeIngredient,
     pub addition: OwnedRecipeIngredient,
     pub pattern: String,
+    pub permission: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -212,5 +361,121 @@ impl DynamicRecipe {
             Self::SmithingTrim(r) => Some(&r.recipe_id),
             Self::SpecialCrafting(r) => Some(&r.recipe_id),
         }
+    }
+
+    #[must_use]
+    pub fn permission(&self) -> Option<&str> {
+        match self {
+            Self::Crafting(r) => r.permission(),
+            Self::Cooking(
+                OwnedCookingRecipeType::Blasting(r)
+                | OwnedCookingRecipeType::Smelting(r)
+                | OwnedCookingRecipeType::Smoking(r)
+                | OwnedCookingRecipeType::CampfireCooking(r),
+            ) => r.permission.as_deref(),
+            Self::Brewing(r) => r.permission.as_deref(),
+            Self::Stonecutting(r) => r.permission.as_deref(),
+            Self::SmithingTransform(r) => r.permission.as_deref(),
+            Self::SmithingTrim(r) => r.permission.as_deref(),
+            Self::SpecialCrafting(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn group(&self) -> Option<&str> {
+        match self {
+            Self::Crafting(
+                OwnedCraftingRecipe::Shaped { group, .. }
+                | OwnedCraftingRecipe::Shapeless { group, .. }
+                | OwnedCraftingRecipe::Transmute { group, .. },
+            ) => group.as_deref(),
+            Self::Cooking(
+                OwnedCookingRecipeType::Blasting(r)
+                | OwnedCookingRecipeType::Smelting(r)
+                | OwnedCookingRecipeType::Smoking(r)
+                | OwnedCookingRecipeType::CampfireCooking(r),
+            ) => r.group.as_deref(),
+            Self::Stonecutting(r) => r.group.as_deref(),
+            Self::Brewing(_)
+            | Self::SmithingTransform(_)
+            | Self::SmithingTrim(_)
+            | Self::SpecialCrafting(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn output_stack(&self) -> Option<ItemStack> {
+        match self {
+            Self::Crafting(
+                OwnedCraftingRecipe::Shaped { result, .. }
+                | OwnedCraftingRecipe::Shapeless { result, .. }
+                | OwnedCraftingRecipe::Transmute { result, .. },
+            ) => Some(result.to_item_stack()),
+            Self::Cooking(
+                OwnedCookingRecipeType::Blasting(r)
+                | OwnedCookingRecipeType::Smelting(r)
+                | OwnedCookingRecipeType::Smoking(r)
+                | OwnedCookingRecipeType::CampfireCooking(r),
+            ) => Some(r.result.to_item_stack()),
+            Self::Stonecutting(r) => Some(r.result.to_item_stack()),
+            Self::SmithingTransform(r) => Some(r.result.to_item_stack()),
+            Self::Brewing(r) => {
+                let key = r
+                    .output_item
+                    .strip_prefix("minecraft:")
+                    .unwrap_or(&r.output_item);
+                Item::from_registry_key(key).map(|item| ItemStack::new(1, item))
+            }
+            Self::SmithingTrim(_) | Self::SpecialCrafting(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::data_component_impl::{CustomNameImpl, DamageImpl};
+
+    #[test]
+    fn exact_vs_custom_data_ingredient_matching() {
+        let mut ruby = ItemStack::new(1, &Item::DIAMOND);
+        ruby.set_custom_data("my_plugin", "item_id", NbtTag::String("ruby".into()));
+
+        let mut renamed_damaged_ruby = ruby.clone();
+        renamed_damaged_ruby.set_data_component(CustomNameImpl {
+            name: pumpkin_util::text::TextComponent::text("Shiny Ruby"),
+        });
+        renamed_damaged_ruby.set_data_component(DamageImpl { damage: 5 });
+
+        let plain_diamond = ItemStack::new(1, &Item::DIAMOND);
+
+        let exact = OwnedRecipeIngredient::Exact(ruby.clone());
+        assert!(exact.match_stack(&ruby));
+        assert!(!exact.match_stack(&renamed_damaged_ruby));
+        assert!(!exact.match_stack(&plain_diamond));
+
+        let custom_data_val = OwnedRecipeIngredient::CustomData {
+            item: "minecraft:diamond".to_string(),
+            key: "my_plugin:item_id".to_string(),
+            value: Some("ruby".to_string()),
+        };
+        assert!(custom_data_val.match_stack(&ruby));
+        assert!(custom_data_val.match_stack(&renamed_damaged_ruby));
+        assert!(!custom_data_val.match_stack(&plain_diamond));
+
+        let custom_data_presence = OwnedRecipeIngredient::CustomData {
+            item: "minecraft:diamond".to_string(),
+            key: "my_plugin:item_id".to_string(),
+            value: None,
+        };
+        assert!(custom_data_presence.match_stack(&renamed_damaged_ruby));
+        assert!(!custom_data_presence.match_stack(&plain_diamond));
+
+        let wrong_value = OwnedRecipeIngredient::CustomData {
+            item: "minecraft:diamond".to_string(),
+            key: "my_plugin:item_id".to_string(),
+            value: Some("sapphire".to_string()),
+        };
+        assert!(!wrong_value.match_stack(&ruby));
     }
 }

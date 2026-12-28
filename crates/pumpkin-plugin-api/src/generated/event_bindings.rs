@@ -302,5 +302,9 @@ event_kinds! {
         InventoryDragEvent => inventory_drag_details, set_inventory_drag_details, InventoryDragDetails;
         InventoryInteractEvent => inventory_interact_details, set_inventory_interact_details, InventoryInteractDetails;
         InventoryMoveItemEvent => inventory_move_item_details, set_inventory_move_item_details, InventoryMoveItemDetails;
+        PrepareAnvilEvent => prepare_anvil_details, set_prepare_anvil_details, PrepareAnvilDetails;
+        PrepareItemCraftEvent => prepare_item_craft_details, set_prepare_item_craft_details, PrepareItemCraftDetails;
+        PrepareSmithingEvent => prepare_smithing_details, set_prepare_smithing_details, PrepareSmithingDetails;
+        CrafterCraftEvent => crafter_craft_details, set_crafter_craft_details, CrafterCraftDetails;
     }
 }

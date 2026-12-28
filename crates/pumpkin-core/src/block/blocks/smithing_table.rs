@@ -40,12 +40,13 @@ impl BlockBehaviour for SmithingTableBlock {
         &self,
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
-        let recipe_manager = args.server.recipe_manager.clone();
-        Some(Box::new(SmithingTableScreenFactory(recipe_manager)))
+        let provider =
+            crate::server::recipe::PlayerRecipeProvider::for_player(args.server, args.player);
+        Some(Box::new(SmithingTableScreenFactory(provider)))
     }
 }
 
-struct SmithingTableScreenFactory(Arc<crate::server::recipe::RecipeManager>);
+struct SmithingTableScreenFactory(Arc<crate::server::recipe::PlayerRecipeProvider>);
 
 impl ScreenHandlerFactory for SmithingTableScreenFactory {
     fn create_screen_handler(

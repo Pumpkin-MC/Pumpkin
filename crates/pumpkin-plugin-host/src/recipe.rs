@@ -1,14 +1,16 @@
 use crate::HostContext;
+use pumpkin_core::server::recipe::{DynamicRecipeInfo, DynamicRecipeKind};
 use pumpkin_data::item::Item;
 use pumpkin_data::recipes::RecipeCategoryTypes;
 use pumpkin_macros::api;
 use pumpkin_protocol::codec::recipe::{
     DynamicFuel, DynamicRecipe, OwnedBrewingRecipe, OwnedCookingRecipe, OwnedCookingRecipeType,
-    OwnedCraftingRecipe, OwnedRecipeIngredient, OwnedRecipeResult, OwnedSmithingTransformRecipe,
-    OwnedSmithingTrimRecipe, OwnedStonecutterRecipe,
+    OwnedCraftingRecipe, OwnedCraftingRemainder, OwnedRecipeIngredient, OwnedRecipeResult,
+    OwnedSmithingTransformRecipe, OwnedSmithingTrimRecipe, OwnedStonecutterRecipe,
 };
 use std::collections::HashSet;
 use std::sync::Arc;
+use tokio::sync::Mutex;
 
 pub const API_SINCE: &str = "0.1.0";
 
@@ -27,7 +29,7 @@ pub enum RecipeCategory {
     Blocks,
 }
 
-/// Represents an ingredient in a recipe.
+/// Represents an ingredient in a recipe (v0.2 frozen shape).
 #[api]
 pub enum Ingredient {
     /// A specific item (e.g. "minecraft:diamond").
@@ -38,7 +40,56 @@ pub enum Ingredient {
     OneOf(Vec<String>),
 }
 
-/// Represents a shaped crafting recipe.
+/// Matches an item by registry key plus a required `custom_data` NBT entry, ignoring
+/// enchantments, custom names, and durability.
+#[api(since = "0.3.0")]
+pub struct CustomDataIngredient {
+    /// Required item registry key (e.g., `"minecraft:diamond"`).
+    pub item: String,
+    /// Required key in `minecraft:custom_data` (supports `"namespace:key"` or flat key).
+    pub key: String,
+    /// Optional required stringified value; if `None`, only key presence is required.
+    pub value: Option<String>,
+}
+
+/// Component-aware recipe ingredient matcher for v0.3 recipes and fuels.
+#[api(since = "0.3.0")]
+pub enum RecipeIngredient {
+    /// A specific item registry key (e.g. `"minecraft:diamond"`).
+    Item(String),
+    /// A tag group of items (e.g. `"minecraft:logs"`).
+    Tag(String),
+    /// One of multiple specific item registry keys.
+    OneOf(Vec<String>),
+    /// Exact item and data-component match (Paper `ExactChoice` parity).
+    Exact(ItemStack),
+    /// Matches any of the provided stacks by exact item and data components.
+    ExactOneOf(Vec<ItemStack>),
+    /// Matches item ID plus a required `custom_data` key/value, ignoring unrelated components.
+    CustomData(CustomDataIngredient),
+}
+
+/// Optional per-ingredient remainder or durability behavior when crafting.
+#[api(since = "0.3.0")]
+pub enum CraftingRemainder {
+    /// Leave this item stack in the crafting slot after consuming 1 input.
+    Item(ItemStack),
+    /// Increase the input item's damage by N (breaking it when `damage >= max_damage`).
+    Damage(u32),
+    /// Consume the input without leaving any remainder (suppressing vanilla remainders).
+    Consume,
+}
+
+/// Crafting ingredient paired with optional custom remainder or durability consumption.
+#[api(since = "0.3.0")]
+pub struct CraftingIngredient {
+    /// Ingredient matcher for this slot.
+    pub ingredient: RecipeIngredient,
+    /// Optional custom crafting remainder or durability damage behavior.
+    pub remainder: Option<CraftingRemainder>,
+}
+
+/// Represents a shaped crafting recipe (v0.2 frozen shape).
 #[api]
 pub struct ShapedRecipe {
     /// The pattern of the recipe (e.g., `["# #", " s ", "# #"]`).
@@ -55,7 +106,26 @@ pub struct ShapedRecipe {
     pub show_notification: Option<bool>,
 }
 
-/// Represents a shapeless crafting recipe.
+/// Represents a shaped crafting recipe with v0.3 smart ingredients, remainders, and permission.
+#[api(since = "0.3.0")]
+pub struct ShapedCraftingRecipe {
+    /// The pattern of the recipe (e.g., `["# #", " s ", "# #"]`).
+    pub pattern: Vec<String>,
+    /// Mapping of characters in the pattern to crafting ingredients.
+    pub key: Vec<(String, CraftingIngredient)>,
+    /// The resulting item stack.
+    pub output: ItemStack,
+    /// The recipe group (optional).
+    pub group: Option<String>,
+    /// The recipe category in the recipe book.
+    pub category: Option<RecipeCategory>,
+    /// Whether to show a toast notification when the recipe is unlocked.
+    pub show_notification: Option<bool>,
+    /// Optional permission node required to see and craft this recipe.
+    pub permission: Option<String>,
+}
+
+/// Represents a shapeless crafting recipe (v0.2 frozen shape).
 #[api]
 pub struct ShapelessRecipe {
     /// The list of ingredients required.
@@ -68,11 +138,11 @@ pub struct ShapelessRecipe {
     pub category: Option<RecipeCategory>,
 }
 
-/// Represents a shapeless crafting recipe with v0.3 options (`show-notification`).
+/// Represents a shapeless crafting recipe with v0.3 smart ingredients, remainders, and permission.
 #[api(since = "0.3.0")]
 pub struct ShapelessCraftingRecipe {
-    /// The list of ingredients required.
-    pub ingredients: Vec<Ingredient>,
+    /// The list of crafting ingredients required.
+    pub ingredients: Vec<CraftingIngredient>,
     /// The resulting item stack.
     pub output: ItemStack,
     /// The recipe group (optional).
@@ -81,9 +151,11 @@ pub struct ShapelessCraftingRecipe {
     pub category: Option<RecipeCategory>,
     /// Whether to show a toast notification when the recipe is unlocked.
     pub show_notification: Option<bool>,
+    /// Optional permission node required to see and craft this recipe.
+    pub permission: Option<String>,
 }
 
-/// Represents a cooking recipe (Smelting, Blasting, Smoking, Campfire).
+/// Represents a cooking recipe (v0.2 frozen shape).
 #[api]
 pub struct CookingRecipe {
     /// The ingredient to cook.
@@ -100,50 +172,68 @@ pub struct CookingRecipe {
     pub category: Option<RecipeCategory>,
 }
 
-/// Cooking recipe paired with its station type for the unified `recipe` variant.
+/// Cooking recipe paired with its station type for the unified v0.3 `recipe` variant.
 #[api(since = "0.3.0")]
 pub struct CookingRecipeEntry {
     /// The cooking station type.
     pub station: CookingType,
-    /// The cooking recipe definition.
-    pub recipe: CookingRecipe,
+    /// The component-aware ingredient to cook.
+    pub ingredient: RecipeIngredient,
+    /// The resulting item stack.
+    pub output: ItemStack,
+    /// Experience points awarded.
+    pub experience: f32,
+    /// Cooking time in ticks.
+    pub cooking_time: u32,
+    /// The recipe group (optional).
+    pub group: Option<String>,
+    /// The recipe category in the recipe book.
+    pub category: Option<RecipeCategory>,
+    /// Optional permission node required to view this recipe in the recipe book.
+    pub permission: Option<String>,
 }
 
 /// Represents a stonecutting recipe.
 #[api(since = "0.3.0")]
 pub struct StonecuttingRecipe {
     /// The input ingredient placed in the stonecutter.
-    pub ingredient: Ingredient,
+    pub ingredient: RecipeIngredient,
     /// The resulting item stack (preserving full data components).
     pub output: ItemStack,
     /// The recipe group (optional).
     pub group: Option<String>,
+    /// Optional permission node required to see and use this recipe.
+    pub permission: Option<String>,
 }
 
 /// Represents a smithing transform recipe (e.g. upgrading diamond gear to netherite).
 #[api(since = "0.3.0")]
 pub struct SmithingTransformRecipe {
     /// The smithing template ingredient.
-    pub template: Ingredient,
+    pub template: RecipeIngredient,
     /// The base item ingredient whose components are preserved onto the output.
-    pub base: Ingredient,
+    pub base: RecipeIngredient,
     /// The addition material ingredient.
-    pub addition: Ingredient,
+    pub addition: RecipeIngredient,
     /// The resulting item stack.
     pub output: ItemStack,
+    /// Optional permission node required to use this recipe.
+    pub permission: Option<String>,
 }
 
 /// Represents a smithing armor trim recipe.
 #[api(since = "0.3.0")]
 pub struct SmithingTrimRecipe {
     /// The trim template ingredient.
-    pub template: Ingredient,
+    pub template: RecipeIngredient,
     /// The trimmable base item ingredient.
-    pub base: Ingredient,
+    pub base: RecipeIngredient,
     /// The trim material ingredient.
-    pub addition: Ingredient,
+    pub addition: RecipeIngredient,
     /// The trim pattern resource key (e.g., `"minecraft:coast"`).
     pub pattern: String,
+    /// Optional permission node required to use this recipe.
+    pub permission: Option<String>,
 }
 
 /// Represents a brewing stand recipe.
@@ -153,12 +243,14 @@ pub struct BrewingRecipe {
     pub input_item: String,
     /// Optional required input potion type (e.g., `"minecraft:awkward"`).
     pub input_potion: Option<String>,
-    /// Reagent item registry key (e.g., `"minecraft:sugar"`).
-    pub reagent: String,
+    /// Component-aware reagent ingredient placed in the top brewing slot.
+    pub reagent: RecipeIngredient,
     /// Output item registry key (e.g., `"minecraft:potion"`).
     pub output_item: String,
     /// Optional output potion type (e.g., `"minecraft:swiftness"`).
     pub output_potion: Option<String>,
+    /// Optional permission metadata stored in `RecipeInfo` (not enforced by automated brewing stands).
+    pub permission: Option<String>,
 }
 
 /// Represents a crafting transmute recipe that preserves the input stack's data components
@@ -166,22 +258,24 @@ pub struct BrewingRecipe {
 #[api(since = "0.3.0")]
 pub struct TransmuteRecipe {
     /// The primary input item whose data components are preserved.
-    pub input: Ingredient,
+    pub input: RecipeIngredient,
     /// The catalyst/material ingredient.
-    pub material: Ingredient,
+    pub material: RecipeIngredient,
     /// The resulting item stack (item type, count, and optional extra component patches).
     pub output: ItemStack,
     /// The recipe group (optional).
     pub group: Option<String>,
     /// The recipe category in the recipe book.
     pub category: Option<RecipeCategory>,
+    /// Optional permission node required to see and craft this recipe.
+    pub permission: Option<String>,
 }
 
 /// Unified recipe variant for v0.3 registration.
 #[api(since = "0.3.0")]
 pub enum Recipe {
     /// Shaped crafting table recipe.
-    Shaped(ShapedRecipe),
+    Shaped(ShapedCraftingRecipe),
     /// Shapeless crafting table recipe.
     Shapeless(ShapelessCraftingRecipe),
     /// Furnace, blast furnace, smoker, or campfire cooking recipe.
@@ -196,6 +290,40 @@ pub enum Recipe {
     Brewing(BrewingRecipe),
     /// Crafting table transmute recipe.
     Transmute(TransmuteRecipe),
+}
+
+/// Recipe kind returned by inspection queries.
+#[api(since = "0.3.0")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecipeKind {
+    Shaped,
+    Shapeless,
+    CookingSmelting,
+    CookingBlasting,
+    CookingSmoking,
+    CookingCampfire,
+    Stonecutting,
+    SmithingTransform,
+    SmithingTrim,
+    Brewing,
+    Transmute,
+}
+
+/// Metadata summary for a registered dynamic recipe.
+#[api(since = "0.3.0")]
+pub struct RecipeInfo {
+    /// Recipe identifier (e.g., `"my_plugin:ruby_sword"`).
+    pub id: String,
+    /// Recipe type/station kind.
+    pub kind: RecipeKind,
+    /// Owning plugin name, or `None` for datapack/server recipes.
+    pub owner: Option<String>,
+    /// Optional recipe book group.
+    pub group: Option<String>,
+    /// Optional required permission node.
+    pub permission: Option<String>,
+    /// Output item stack snapshot, if the recipe produces a fixed output stack.
+    pub output: Option<ItemStack>,
 }
 
 /// Validation errors returned when registering a recipe or custom fuel.
@@ -251,17 +379,15 @@ impl RecipeManager {
         let dynamic_recipe = match recipe {
             Recipe::Shaped(shaped) => build_validated_shaped(id, shaped).await?,
             Recipe::Shapeless(shapeless) => build_validated_shapeless(id, shapeless).await?,
-            Recipe::Cooking(entry) => {
-                build_validated_cooking(id, entry.station, entry.recipe).await?
-            }
+            Recipe::Cooking(entry) => build_validated_cooking(id, entry).await?,
             Recipe::Stonecutting(stonecutting) => {
                 build_validated_stonecutting(id, stonecutting).await?
             }
             Recipe::SmithingTransform(transform) => {
                 build_validated_smithing_transform(id, transform).await?
             }
-            Recipe::SmithingTrim(trim) => build_validated_smithing_trim(id, trim)?,
-            Recipe::Brewing(brewing) => build_validated_brewing(id, brewing)?,
+            Recipe::SmithingTrim(trim) => build_validated_smithing_trim(id, trim).await?,
+            Recipe::Brewing(brewing) => build_validated_brewing(id, brewing).await?,
             Recipe::Transmute(transmute) => build_validated_transmute(id, transmute).await?,
         };
 
@@ -298,6 +424,8 @@ impl RecipeManager {
                 .collect(),
             pattern: recipe.pattern,
             result,
+            remainders: Vec::new(),
+            permission: None,
         };
 
         self.0.add_plugin_recipe(
@@ -333,6 +461,8 @@ impl RecipeManager {
                 .map(OwnedRecipeIngredient::from)
                 .collect(),
             result,
+            remainders: Vec::new(),
+            permission: None,
         };
 
         self.0.add_plugin_recipe(
@@ -366,6 +496,7 @@ impl RecipeManager {
             cooking_time: recipe.cooking_time as i32,
             experience: recipe.experience,
             result,
+            permission: None,
         };
 
         let dynamic_recipe = match station_type {
@@ -390,30 +521,6 @@ impl RecipeManager {
         }
     }
 
-    /// Registers a stonecutting recipe.
-    #[api(since = "0.3.0")]
-    pub async fn register_stonecutting(
-        &self,
-        ctx: &HostContext<'_>,
-        id: String,
-        recipe: StonecuttingRecipe,
-    ) {
-        let result = recipe_output(&recipe.output).await;
-        let owned_recipe = OwnedStonecutterRecipe {
-            recipe_id: id,
-            group: recipe.group,
-            ingredient: OwnedRecipeIngredient::from(recipe.ingredient),
-            result,
-        };
-        self.0.add_plugin_recipe(
-            ctx.name.map(str::to_owned),
-            DynamicRecipe::Stonecutting(owned_recipe),
-        );
-        if let Some(server) = ctx.server {
-            server.sync_dynamic_recipes_to_players();
-        }
-    }
-
     /// Removes a dynamic recipe registered by this plugin.
     #[api(since = "0.3.0")]
     #[must_use]
@@ -427,15 +534,15 @@ impl RecipeManager {
 
     /// Registers a custom furnace fuel owned by this plugin.
     #[api(since = "0.3.0")]
-    pub fn register_fuel(
+    pub async fn register_fuel(
         &self,
         ctx: &HostContext<'_>,
         id: String,
-        ingredient: Ingredient,
+        ingredient: RecipeIngredient,
         burn_ticks: u32,
     ) -> Result<(), RecipeError> {
         validate_resource_id(&id)?;
-        validate_ingredient(&ingredient)?;
+        let ingredient = resolve_recipe_ingredient(ingredient).await?;
         if burn_ticks == 0 || burn_ticks > u32::from(u16::MAX) {
             return Err(RecipeError::InvalidParameter(format!(
                 "burn_ticks must be in 1..={}, got {burn_ticks}",
@@ -446,7 +553,7 @@ impl RecipeManager {
             ctx.name.map(str::to_owned),
             DynamicFuel {
                 id,
-                ingredient: OwnedRecipeIngredient::from(ingredient),
+                ingredient,
                 burn_ticks,
             },
         );
@@ -459,6 +566,48 @@ impl RecipeManager {
     pub fn remove_fuel(&self, ctx: &HostContext<'_>, id: &str) -> bool {
         self.0.remove_plugin_fuel(ctx.name, id)
     }
+
+    /// Looks up metadata for a registered dynamic recipe by its ID.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn get_recipe(&self, id: &str) -> Option<RecipeInfo> {
+        self.0.get_recipe_info(id).map(RecipeInfo::from)
+    }
+
+    /// Returns all registered dynamic recipes whose output item matches `item`.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub async fn get_recipes_for(&self, item: &ItemStack) -> Vec<RecipeInfo> {
+        let stack = item.lock().await;
+        if stack.is_empty() {
+            return Vec::new();
+        }
+        let target_item = stack.item;
+        drop(stack);
+        self.0
+            .get_recipes_for(target_item)
+            .into_iter()
+            .map(RecipeInfo::from)
+            .collect()
+    }
+
+    /// Lists all registered dynamic recipes (datapack and plugin).
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn list_recipes(&self) -> Vec<RecipeInfo> {
+        self.0
+            .list_recipes()
+            .into_iter()
+            .map(RecipeInfo::from)
+            .collect()
+    }
+}
+
+fn normalize_permission(permission: Option<String>) -> Option<String> {
+    permission.and_then(|p| {
+        let trimmed = p.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    })
 }
 
 async fn recipe_output(stack: &ItemStack) -> OwnedRecipeResult {
@@ -513,7 +662,9 @@ fn validate_resource_id(id: &str) -> Result<(), RecipeError> {
     Ok(())
 }
 
-fn validate_item_key(key: &str) -> Result<(), RecipeError> {
+const MAX_ONE_OF_INGREDIENTS: usize = 64;
+
+fn validate_item_key(key: &str) -> Result<String, RecipeError> {
     if key.is_empty() {
         return Err(RecipeError::InvalidIngredient(
             "item key cannot be empty".to_string(),
@@ -525,28 +676,106 @@ fn validate_item_key(key: &str) -> Result<(), RecipeError> {
             "unknown item key '{key}'"
         )));
     }
-    Ok(())
+    Ok(format!("minecraft:{stripped}"))
 }
 
-fn validate_ingredient(ing: &Ingredient) -> Result<(), RecipeError> {
+async fn resolve_recipe_ingredient(
+    ing: RecipeIngredient,
+) -> Result<OwnedRecipeIngredient, RecipeError> {
     match ing {
-        Ingredient::Item(id) => validate_item_key(id),
-        Ingredient::Tag(tag) => {
-            let trimmed = tag.strip_prefix('#').unwrap_or(tag);
-            validate_resource_id(trimmed)
-                .map_err(|_| RecipeError::InvalidIngredient(format!("invalid tag key '{tag}'")))
+        RecipeIngredient::Item(id) => {
+            let normalized = validate_item_key(&id)?;
+            Ok(OwnedRecipeIngredient::Simple(normalized))
         }
-        Ingredient::OneOf(items) => {
-            if items.is_empty() {
+        RecipeIngredient::Tag(tag) => {
+            let trimmed = tag.strip_prefix('#').unwrap_or(&tag);
+            validate_resource_id(trimmed)
+                .map_err(|_| RecipeError::InvalidIngredient(format!("invalid tag key '{tag}'")))?;
+            Ok(OwnedRecipeIngredient::Tagged(tag))
+        }
+        RecipeIngredient::OneOf(items) => {
+            if items.is_empty() || items.len() > MAX_ONE_OF_INGREDIENTS {
+                return Err(RecipeError::InvalidIngredient(format!(
+                    "one-of ingredient must contain 1..={MAX_ONE_OF_INGREDIENTS} items, got {}",
+                    items.len()
+                )));
+            }
+            let mut normalized = Vec::with_capacity(items.len());
+            for id in &items {
+                normalized.push(validate_item_key(id)?);
+            }
+            Ok(OwnedRecipeIngredient::OneOf(normalized))
+        }
+        RecipeIngredient::Exact(stack) => {
+            let cloned = stack.lock().await.clone();
+            if cloned.is_empty() {
                 return Err(RecipeError::InvalidIngredient(
-                    "one-of ingredient must contain at least one item".to_string(),
+                    "exact ingredient item stack cannot be empty".to_string(),
                 ));
             }
-            for id in items {
-                validate_item_key(id)?;
-            }
-            Ok(())
+            Ok(OwnedRecipeIngredient::Exact(cloned))
         }
+        RecipeIngredient::ExactOneOf(stacks) => {
+            if stacks.is_empty() || stacks.len() > MAX_ONE_OF_INGREDIENTS {
+                return Err(RecipeError::InvalidIngredient(format!(
+                    "exact-one-of ingredient must contain 1..={MAX_ONE_OF_INGREDIENTS} item stacks, got {}",
+                    stacks.len()
+                )));
+            }
+            let mut resolved = Vec::with_capacity(stacks.len());
+            for stack in stacks {
+                let cloned = stack.lock().await.clone();
+                if cloned.is_empty() {
+                    return Err(RecipeError::InvalidIngredient(
+                        "exact-one-of ingredient cannot contain an empty item stack".to_string(),
+                    ));
+                }
+                resolved.push(cloned);
+            }
+            Ok(OwnedRecipeIngredient::ExactOneOf(resolved))
+        }
+        RecipeIngredient::CustomData(cd) => {
+            let item = validate_item_key(&cd.item)?;
+            if cd.key.trim().is_empty() {
+                return Err(RecipeError::InvalidIngredient(
+                    "custom-data ingredient key cannot be empty".to_string(),
+                ));
+            }
+            Ok(OwnedRecipeIngredient::CustomData {
+                item,
+                key: cd.key,
+                value: cd.value,
+            })
+        }
+    }
+}
+
+async fn resolve_crafting_remainder(
+    remainder: Option<CraftingRemainder>,
+) -> Result<Option<OwnedCraftingRemainder>, RecipeError> {
+    let Some(remainder) = remainder else {
+        return Ok(None);
+    };
+    match remainder {
+        CraftingRemainder::Item(stack) => {
+            let cloned = stack.lock().await.clone();
+            if cloned.is_empty() {
+                return Err(RecipeError::InvalidParameter(
+                    "crafting remainder item stack cannot be empty; use consume instead"
+                        .to_string(),
+                ));
+            }
+            Ok(Some(OwnedCraftingRemainder::Item(cloned)))
+        }
+        CraftingRemainder::Damage(amount) => {
+            if amount == 0 {
+                return Err(RecipeError::InvalidParameter(
+                    "damage-on-craft amount must be at least 1".to_string(),
+                ));
+            }
+            Ok(Some(OwnedCraftingRemainder::Damage(amount)))
+        }
+        CraftingRemainder::Consume => Ok(Some(OwnedCraftingRemainder::Consume)),
     }
 }
 
@@ -586,7 +815,7 @@ fn validate_cooking_category(
 
 async fn build_validated_shaped(
     id: String,
-    recipe: ShapedRecipe,
+    recipe: ShapedCraftingRecipe,
 ) -> Result<DynamicRecipe, RecipeError> {
     if recipe.pattern.is_empty() || recipe.pattern.len() > 3 {
         return Err(RecipeError::InvalidPattern(format!(
@@ -620,21 +849,29 @@ async fn build_validated_shaped(
 
     let mut key_chars = HashSet::new();
     let mut owned_keys = Vec::with_capacity(recipe.key.len());
-    for (k, ing) in recipe.key {
+    let mut remainders = Vec::new();
+    for (k, entry) in recipe.key {
         let mut chars = k.chars();
         let Some(ch) = chars.next() else {
             return Err(RecipeError::InvalidPattern(
                 "shaped key symbol cannot be empty".to_string(),
             ));
         };
-        if chars.next().is_some() || ch == ' ' {
+        if chars.next().is_some() || !ch.is_ascii() || ch.is_ascii_whitespace() {
             return Err(RecipeError::InvalidPattern(format!(
-                "shaped key symbol '{k}' must be a single non-space character"
+                "shaped key symbol '{k}' must be a single non-whitespace ASCII character"
             )));
         }
-        validate_ingredient(&ing)?;
-        key_chars.insert(ch);
-        owned_keys.push((ch, OwnedRecipeIngredient::from(ing)));
+        if !key_chars.insert(ch) {
+            return Err(RecipeError::InvalidPattern(format!(
+                "duplicate shaped key symbol '{ch}'"
+            )));
+        }
+        let owned_ing = resolve_recipe_ingredient(entry.ingredient).await?;
+        if let Some(rem) = resolve_crafting_remainder(entry.remainder).await? {
+            remainders.push((ch, rem));
+        }
+        owned_keys.push((ch, owned_ing));
     }
 
     for row in &recipe.pattern {
@@ -658,6 +895,8 @@ async fn build_validated_shaped(
         key: owned_keys,
         pattern: recipe.pattern,
         result,
+        remainders,
+        permission: normalize_permission(recipe.permission),
     }))
 }
 
@@ -671,8 +910,17 @@ async fn build_validated_shapeless(
             recipe.ingredients.len()
         )));
     }
-    for ing in &recipe.ingredients {
-        validate_ingredient(ing)?;
+    let mut owned_ingredients = Vec::with_capacity(recipe.ingredients.len());
+    let mut remainders = Vec::with_capacity(recipe.ingredients.len());
+    let mut has_any_remainder = false;
+    for entry in recipe.ingredients {
+        owned_ingredients.push(resolve_recipe_ingredient(entry.ingredient).await?);
+        let rem = resolve_crafting_remainder(entry.remainder).await?;
+        has_any_remainder |= rem.is_some();
+        remainders.push(rem);
+    }
+    if !has_any_remainder {
+        remainders.clear();
     }
     let category = validate_crafting_category(recipe.category)?;
     let result = validated_recipe_output(&recipe.output).await?;
@@ -682,47 +930,45 @@ async fn build_validated_shapeless(
         category,
         group: recipe.group,
         show_notification: recipe.show_notification.unwrap_or(true),
-        ingredients: recipe
-            .ingredients
-            .into_iter()
-            .map(OwnedRecipeIngredient::from)
-            .collect(),
+        ingredients: owned_ingredients,
         result,
+        remainders,
+        permission: normalize_permission(recipe.permission),
     }))
 }
 
 async fn build_validated_cooking(
     id: String,
-    station: CookingType,
-    recipe: CookingRecipe,
+    entry: CookingRecipeEntry,
 ) -> Result<DynamicRecipe, RecipeError> {
-    validate_ingredient(&recipe.ingredient)?;
-    if recipe.cooking_time == 0 || recipe.cooking_time > u32::from(u16::MAX) {
+    let ingredient = resolve_recipe_ingredient(entry.ingredient).await?;
+    if entry.cooking_time == 0 || entry.cooking_time > u32::from(u16::MAX) {
         return Err(RecipeError::InvalidParameter(format!(
             "cooking_time must be in 1..={}, got {}",
             u16::MAX,
-            recipe.cooking_time
+            entry.cooking_time
         )));
     }
-    if !recipe.experience.is_finite() || recipe.experience < 0.0 {
+    if !entry.experience.is_finite() || entry.experience < 0.0 {
         return Err(RecipeError::InvalidParameter(format!(
             "experience must be finite and non-negative, got {}",
-            recipe.experience
+            entry.experience
         )));
     }
-    let category = validate_cooking_category(recipe.category)?;
-    let result = validated_recipe_output(&recipe.output).await?;
+    let category = validate_cooking_category(entry.category)?;
+    let result = validated_recipe_output(&entry.output).await?;
 
     let owned = OwnedCookingRecipe {
         recipe_id: id,
         category,
-        group: recipe.group,
-        ingredient: OwnedRecipeIngredient::from(recipe.ingredient),
-        cooking_time: recipe.cooking_time as i32,
-        experience: recipe.experience,
+        group: entry.group,
+        ingredient,
+        cooking_time: entry.cooking_time as i32,
+        experience: entry.experience,
         result,
+        permission: normalize_permission(entry.permission),
     };
-    Ok(DynamicRecipe::Cooking(match station {
+    Ok(DynamicRecipe::Cooking(match entry.station {
         CookingType::Smelting => OwnedCookingRecipeType::Smelting(owned),
         CookingType::Blasting => OwnedCookingRecipeType::Blasting(owned),
         CookingType::Smoking => OwnedCookingRecipeType::Smoking(owned),
@@ -734,13 +980,14 @@ async fn build_validated_stonecutting(
     id: String,
     recipe: StonecuttingRecipe,
 ) -> Result<DynamicRecipe, RecipeError> {
-    validate_ingredient(&recipe.ingredient)?;
+    let ingredient = resolve_recipe_ingredient(recipe.ingredient).await?;
     let result = validated_recipe_output(&recipe.output).await?;
     Ok(DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
         recipe_id: id,
         group: recipe.group,
-        ingredient: OwnedRecipeIngredient::from(recipe.ingredient),
+        ingredient,
         result,
+        permission: normalize_permission(recipe.permission),
     }))
 }
 
@@ -748,65 +995,85 @@ async fn build_validated_smithing_transform(
     id: String,
     recipe: SmithingTransformRecipe,
 ) -> Result<DynamicRecipe, RecipeError> {
-    validate_ingredient(&recipe.template)?;
-    validate_ingredient(&recipe.base)?;
-    validate_ingredient(&recipe.addition)?;
+    let template = resolve_recipe_ingredient(recipe.template).await?;
+    let base = resolve_recipe_ingredient(recipe.base).await?;
+    let addition = resolve_recipe_ingredient(recipe.addition).await?;
     let result = validated_recipe_output(&recipe.output).await?;
     Ok(DynamicRecipe::SmithingTransform(
         OwnedSmithingTransformRecipe {
             recipe_id: id,
-            template: OwnedRecipeIngredient::from(recipe.template),
-            base: OwnedRecipeIngredient::from(recipe.base),
-            addition: OwnedRecipeIngredient::from(recipe.addition),
+            template,
+            base,
+            addition,
             result,
+            permission: normalize_permission(recipe.permission),
         },
     ))
 }
 
-fn build_validated_smithing_trim(
+async fn build_validated_smithing_trim(
     id: String,
     recipe: SmithingTrimRecipe,
 ) -> Result<DynamicRecipe, RecipeError> {
-    validate_ingredient(&recipe.template)?;
-    validate_ingredient(&recipe.base)?;
-    validate_ingredient(&recipe.addition)?;
+    let template = resolve_recipe_ingredient(recipe.template).await?;
+    let base = resolve_recipe_ingredient(recipe.base).await?;
+    let addition = resolve_recipe_ingredient(recipe.addition).await?;
     validate_resource_id(&recipe.pattern).map_err(|_| {
         RecipeError::InvalidParameter(format!("invalid trim pattern '{}'", recipe.pattern))
     })?;
     Ok(DynamicRecipe::SmithingTrim(OwnedSmithingTrimRecipe {
         recipe_id: id,
-        template: OwnedRecipeIngredient::from(recipe.template),
-        base: OwnedRecipeIngredient::from(recipe.base),
-        addition: OwnedRecipeIngredient::from(recipe.addition),
+        template,
+        base,
+        addition,
         pattern: recipe.pattern,
+        permission: normalize_permission(recipe.permission),
     }))
 }
 
-fn build_validated_brewing(
+async fn build_validated_brewing(
     id: String,
     recipe: BrewingRecipe,
 ) -> Result<DynamicRecipe, RecipeError> {
-    validate_item_key(&recipe.input_item)?;
-    validate_item_key(&recipe.reagent)?;
-    validate_item_key(&recipe.output_item).map_err(|_| {
+    let input_item = validate_item_key(&recipe.input_item)?;
+    let reagent = resolve_recipe_ingredient(recipe.reagent).await?;
+    let output_item = validate_item_key(&recipe.output_item).map_err(|_| {
         RecipeError::InvalidOutput(format!("unknown output item '{}'", recipe.output_item))
     })?;
-    if let Some(potion) = &recipe.input_potion {
-        validate_resource_id(potion).map_err(|_| {
-            RecipeError::InvalidIngredient(format!("invalid input potion '{potion}'"))
-        })?;
-    }
-    if let Some(potion) = &recipe.output_potion {
-        validate_resource_id(potion)
-            .map_err(|_| RecipeError::InvalidOutput(format!("invalid output potion '{potion}'")))?;
-    }
+    let input_potion = recipe
+        .input_potion
+        .map(|potion| {
+            validate_resource_id(&potion).map_err(|_| {
+                RecipeError::InvalidIngredient(format!("invalid input potion '{potion}'"))
+            })?;
+            Ok(if potion.contains(':') {
+                potion
+            } else {
+                format!("minecraft:{potion}")
+            })
+        })
+        .transpose()?;
+    let output_potion = recipe
+        .output_potion
+        .map(|potion| {
+            validate_resource_id(&potion).map_err(|_| {
+                RecipeError::InvalidOutput(format!("invalid output potion '{potion}'"))
+            })?;
+            Ok(if potion.contains(':') {
+                potion
+            } else {
+                format!("minecraft:{potion}")
+            })
+        })
+        .transpose()?;
     Ok(DynamicRecipe::Brewing(OwnedBrewingRecipe {
         recipe_id: id,
-        input_item: recipe.input_item,
-        input_potion: recipe.input_potion,
-        reagent: recipe.reagent,
-        output_item: recipe.output_item,
-        output_potion: recipe.output_potion,
+        input_item,
+        input_potion,
+        reagent,
+        output_item,
+        output_potion,
+        permission: normalize_permission(recipe.permission),
     }))
 }
 
@@ -814,17 +1081,18 @@ async fn build_validated_transmute(
     id: String,
     recipe: TransmuteRecipe,
 ) -> Result<DynamicRecipe, RecipeError> {
-    validate_ingredient(&recipe.input)?;
-    validate_ingredient(&recipe.material)?;
+    let input = resolve_recipe_ingredient(recipe.input).await?;
+    let material = resolve_recipe_ingredient(recipe.material).await?;
     let category = validate_crafting_category(recipe.category)?;
     let result = validated_recipe_output(&recipe.output).await?;
     Ok(DynamicRecipe::Crafting(OwnedCraftingRecipe::Transmute {
         recipe_id: Some(id),
         category,
         group: recipe.group,
-        input: OwnedRecipeIngredient::from(recipe.input),
-        material: OwnedRecipeIngredient::from(recipe.material),
+        input,
+        material,
         result,
+        permission: normalize_permission(recipe.permission),
     }))
 }
 
@@ -851,16 +1119,48 @@ impl From<Ingredient> for OwnedRecipeIngredient {
     }
 }
 
+impl From<DynamicRecipeKind> for RecipeKind {
+    fn from(kind: DynamicRecipeKind) -> Self {
+        match kind {
+            DynamicRecipeKind::Shaped => Self::Shaped,
+            DynamicRecipeKind::Shapeless => Self::Shapeless,
+            DynamicRecipeKind::CookingSmelting => Self::CookingSmelting,
+            DynamicRecipeKind::CookingBlasting => Self::CookingBlasting,
+            DynamicRecipeKind::CookingSmoking => Self::CookingSmoking,
+            DynamicRecipeKind::CookingCampfire => Self::CookingCampfire,
+            DynamicRecipeKind::Stonecutting => Self::Stonecutting,
+            DynamicRecipeKind::SmithingTransform => Self::SmithingTransform,
+            DynamicRecipeKind::SmithingTrim => Self::SmithingTrim,
+            DynamicRecipeKind::Brewing => Self::Brewing,
+            DynamicRecipeKind::Transmute => Self::Transmute,
+        }
+    }
+}
+
+impl From<DynamicRecipeInfo> for RecipeInfo {
+    fn from(info: DynamicRecipeInfo) -> Self {
+        Self {
+            id: info.id,
+            kind: info.kind.into(),
+            owner: info.owner,
+            group: info.group,
+            permission: info.permission,
+            output: info.output.map(|stack| Arc::new(Mutex::new(stack))),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pumpkin_data::item_stack::ItemStack as CoreItemStack;
 
     fn shared_stack(stack: CoreItemStack) -> ItemStack {
-        Arc::new(tokio::sync::Mutex::new(stack))
+        Arc::new(Mutex::new(stack))
     }
 
     #[tokio::test]
+    #[expect(clippy::too_many_lines)]
     async fn unified_register_validates_id_pattern_output_category_and_fuel() {
         let manager = RecipeManager(Arc::new(pumpkin_core::server::RecipeManager::new()));
         let ctx = HostContext {
@@ -882,9 +1182,10 @@ mod tests {
                     &ctx,
                     "Bad ID!".to_string(),
                     Recipe::Stonecutting(StonecuttingRecipe {
-                        ingredient: Ingredient::Item("minecraft:stone".to_string()),
+                        ingredient: RecipeIngredient::Item("minecraft:stone".to_string()),
                         output: shared_stack(CoreItemStack::new(1, &Item::DIAMOND)),
                         group: None,
+                        permission: None,
                     }),
                 )
                 .await,
@@ -898,9 +1199,10 @@ mod tests {
                     &ctx,
                     "test:empty_out".to_string(),
                     Recipe::Stonecutting(StonecuttingRecipe {
-                        ingredient: Ingredient::Item("minecraft:stone".to_string()),
+                        ingredient: RecipeIngredient::Item("minecraft:stone".to_string()),
                         output: shared_stack(CoreItemStack::EMPTY.clone()),
                         group: None,
+                        permission: None,
                     }),
                 )
                 .await,
@@ -913,16 +1215,20 @@ mod tests {
                 .register(
                     &ctx,
                     "test:bad_pattern".to_string(),
-                    Recipe::Shaped(ShapedRecipe {
+                    Recipe::Shaped(ShapedCraftingRecipe {
                         pattern: vec!["XY".to_string()],
                         key: vec![(
                             "X".to_string(),
-                            Ingredient::Item("minecraft:stick".to_string()),
+                            CraftingIngredient {
+                                ingredient: RecipeIngredient::Item("minecraft:stick".to_string()),
+                                remainder: None,
+                            },
                         )],
                         output: shared_stack(CoreItemStack::new(1, &Item::DIAMOND)),
                         group: None,
                         category: None,
                         show_notification: None,
+                        permission: None,
                     }),
                 )
                 .await,
@@ -936,11 +1242,15 @@ mod tests {
                     &ctx,
                     "test:bad_category".to_string(),
                     Recipe::Shapeless(ShapelessCraftingRecipe {
-                        ingredients: vec![Ingredient::Item("minecraft:stick".to_string())],
+                        ingredients: vec![CraftingIngredient {
+                            ingredient: RecipeIngredient::Item("minecraft:stick".to_string()),
+                            remainder: None,
+                        }],
                         output: shared_stack(CoreItemStack::new(1, &Item::DIAMOND)),
                         group: None,
                         category: Some(RecipeCategory::Food),
                         show_notification: Some(false),
+                        permission: None,
                     }),
                 )
                 .await,
@@ -949,12 +1259,14 @@ mod tests {
 
         // Invalid fuel burn ticks (0)
         assert!(matches!(
-            manager.register_fuel(
-                &ctx,
-                "test:zero_fuel".to_string(),
-                Ingredient::Item("minecraft:emerald".to_string()),
-                0,
-            ),
+            manager
+                .register_fuel(
+                    &ctx,
+                    "test:zero_fuel".to_string(),
+                    RecipeIngredient::Item("minecraft:emerald".to_string()),
+                    0,
+                )
+                .await,
             Err(RecipeError::InvalidParameter(_))
         ));
 
@@ -964,13 +1276,65 @@ mod tests {
                 .register_fuel(
                     &ctx,
                     "test:emerald_fuel".to_string(),
-                    Ingredient::Item("minecraft:emerald".to_string()),
+                    RecipeIngredient::Item("minecraft:emerald".to_string()),
                     1600,
                 )
+                .await
                 .is_ok()
         );
         assert_eq!(manager.0.get_fuel_burn_ticks(&Item::EMERALD), Some(1600));
         assert!(manager.remove_fuel(&ctx, "test:emerald_fuel"));
         assert_eq!(manager.0.get_fuel_burn_ticks(&Item::EMERALD), None);
+    }
+
+    #[tokio::test]
+    async fn recipe_query_and_inspection_host_api() {
+        let manager = RecipeManager(Arc::new(pumpkin_core::server::RecipeManager::new()));
+        let ctx = HostContext {
+            server: None,
+            name: Some("test_plugin"),
+            plugin_context: None,
+            commands: None,
+            task_owner: None,
+            goal_callbacks: None,
+            generators: None,
+            cache_dir: None,
+            permissions: &[],
+        };
+
+        assert!(
+            manager
+                .register(
+                    &ctx,
+                    "test:custom_gem".to_string(),
+                    Recipe::Stonecutting(StonecuttingRecipe {
+                        ingredient: RecipeIngredient::CustomData(CustomDataIngredient {
+                            item: "minecraft:stone".to_string(),
+                            key: "test:ore".to_string(),
+                            value: Some("gem".to_string()),
+                        }),
+                        output: shared_stack(CoreItemStack::new(1, &Item::EMERALD)),
+                        group: Some("gems".to_string()),
+                        permission: Some("test.cut_gem".to_string()),
+                    }),
+                )
+                .await
+                .is_ok()
+        );
+        let info = manager.get_recipe("test:custom_gem");
+        assert!(info.is_some());
+        if let Some(info) = info {
+            assert_eq!(info.kind, RecipeKind::Stonecutting);
+            assert_eq!(info.owner.as_deref(), Some("test_plugin"));
+            assert_eq!(info.permission.as_deref(), Some("test.cut_gem"));
+        }
+        assert_eq!(
+            manager
+                .get_recipes_for(&shared_stack(CoreItemStack::new(1, &Item::EMERALD)))
+                .await
+                .len(),
+            1
+        );
+        assert_eq!(manager.list_recipes().len(), 1);
     }
 }

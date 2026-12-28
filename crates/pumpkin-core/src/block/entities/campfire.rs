@@ -114,7 +114,7 @@ impl BlockEntity for CampfireBlockEntity {
                 continue;
             }
 
-            let Some(recipe) = Self::resolve_recipe(server.as_ref(), stack.item) else {
+            let Some(recipe) = Self::resolve_recipe(server.as_ref(), &stack) else {
                 continue;
             };
 
@@ -264,17 +264,17 @@ impl CampfireBlockEntity {
 
     fn resolve_recipe(
         server: Option<&Arc<crate::server::Server>>,
-        item: &pumpkin_data::item::Item,
+        stack: &ItemStack,
     ) -> Option<ResolvedCookingRecipe> {
         server.map_or_else(
             || {
-                get_cooking_recipe_with_ingredient(item, CookingRecipeKind::CampfireCooking)
+                get_cooking_recipe_with_ingredient(stack.item, CookingRecipeKind::CampfireCooking)
                     .and_then(ResolvedCookingRecipe::from_vanilla)
             },
             |server| {
                 server
                     .recipe_manager
-                    .find_cooking_recipe(item, &CookingRecipeKind::CampfireCooking)
+                    .find_cooking_recipe_for_stack(stack, &CookingRecipeKind::CampfireCooking)
             },
         )
     }

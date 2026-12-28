@@ -154,7 +154,7 @@ impl FurnaceLikeScreenHandler {
                 | (
                     DynamicRecipe::Cooking(OwnedCookingRecipeType::Smoking(r)),
                     CookingRecipeKind::Smoking,
-                ) => r.ingredient.match_item(item_stack.item),
+                ) => r.ingredient.match_stack(item_stack),
                 _ => false,
             })
     }
@@ -165,7 +165,7 @@ impl FurnaceLikeScreenHandler {
             || self
                 .recipe_provider
                 .as_ref()
-                .is_some_and(|p| p.get_fuel_burn_ticks(item_stack.item).is_some())
+                .is_some_and(|p| p.get_fuel_burn_ticks_for_stack(item_stack).is_some())
     }
 
     #[must_use]

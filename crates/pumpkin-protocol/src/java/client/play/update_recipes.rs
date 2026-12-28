@@ -183,7 +183,7 @@ fn collect_dynamic_ingredient(
     out: &mut BTreeSet<u16>,
 ) {
     match ingredient {
-        OwnedRecipeIngredient::Simple(id) => {
+        OwnedRecipeIngredient::Simple(id) | OwnedRecipeIngredient::CustomData { item: id, .. } => {
             let key = id.strip_prefix("minecraft:").unwrap_or(id);
             if let Some(item) = Item::from_registry_key(key) {
                 out.insert(item.id);
@@ -201,6 +201,18 @@ fn collect_dynamic_ingredient(
                 let key = id.strip_prefix("minecraft:").unwrap_or(id);
                 if let Some(item) = Item::from_registry_key(key) {
                     out.insert(item.id);
+                }
+            }
+        }
+        OwnedRecipeIngredient::Exact(stack) => {
+            if !stack.is_empty() {
+                out.insert(stack.item.id);
+            }
+        }
+        OwnedRecipeIngredient::ExactOneOf(stacks) => {
+            for stack in stacks {
+                if !stack.is_empty() {
+                    out.insert(stack.item.id);
                 }
             }
         }
@@ -241,6 +253,7 @@ mod tests {
                 group: None,
                 ingredient: OwnedRecipeIngredient::Simple("minecraft:dirt".to_string()),
                 result: OwnedRecipeResult::from_id_count("minecraft:diamond".to_string(), 2),
+                permission: None,
             }),
             DynamicRecipe::SmithingTransform(OwnedSmithingTransformRecipe {
                 recipe_id: "test:stick_upgrade".to_string(),
@@ -248,6 +261,7 @@ mod tests {
                 base: OwnedRecipeIngredient::Simple("minecraft:stick".to_string()),
                 addition: OwnedRecipeIngredient::Simple("minecraft:emerald".to_string()),
                 result: OwnedRecipeResult::from_id_count("minecraft:blaze_rod".to_string(), 1),
+                permission: None,
             }),
         ];
 

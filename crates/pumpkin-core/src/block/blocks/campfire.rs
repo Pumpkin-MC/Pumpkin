@@ -72,7 +72,7 @@ impl BlockBehaviour for CampfireBlock {
             && let Some(recipe) = args
                 .server
                 .recipe_manager
-                .find_cooking_recipe(args.item_stack.item, &CookingRecipeKind::CampfireCooking)
+                .find_cooking_recipe_for_stack(args.item_stack, &CookingRecipeKind::CampfireCooking)
         {
             for slot in 0..CampfireBlockEntity::SLOT_COUNT {
                 let mut stored = campfire.items[slot]

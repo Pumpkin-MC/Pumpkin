@@ -73,12 +73,11 @@ impl BrewingStandBlockEntity {
         let Some(server) = world.server.upgrade() else {
             return false;
         };
-        let key = format!("minecraft:{}", stack.get_item().registry_key);
         server
             .recipe_manager
             .get_dynamic_recipes_internal()
             .iter()
-            .any(|recipe| matches!(recipe, DynamicRecipe::Brewing(r) if r.reagent == key))
+            .any(|recipe| matches!(recipe, DynamicRecipe::Brewing(r) if r.reagent.match_stack(stack)))
     }
 
     fn is_dynamic_potion_input(&self, stack: &ItemStack) -> bool {
@@ -146,11 +145,10 @@ impl BrewingStandBlockEntity {
             if let Some(server) = world.server.upgrade() {
                 let dynamic_recipes = server.recipe_manager.get_dynamic_recipes_internal();
                 let slot_key = format!("minecraft:{}", slot.get_item().registry_key);
-                let ing_key = format!("minecraft:{}", ingredient.get_item().registry_key);
                 for dyn_recipe in dynamic_recipes.iter() {
                     if let DynamicRecipe::Brewing(r) = dyn_recipe
                         && r.input_item == slot_key
-                        && r.reagent == ing_key
+                        && r.reagent.match_stack(ingredient)
                     {
                         if let Some(req_pot) = &r.input_potion {
                             let current_pot = potion_id
@@ -208,46 +206,21 @@ impl BrewingStandBlockEntity {
                 let potion_id = slot
                     .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
                     .and_then(|pc| pc.potion_id);
+                let dynamic_recipes = world
+                    .server
+                    .upgrade()
+                    .map(|server| server.recipe_manager.get_dynamic_recipes_internal());
+                let slot_key = format!("minecraft:{}", slot.get_item().registry_key);
 
-                // 1. Try data-driven BREWING_RECIPES
-                let mut item_brewed = false;
-                for recipe in &BREWING_RECIPES {
-                    if slot_item_id == recipe.from_item().id
-                        && recipe.ingredient().id == ingredient_id
-                        && potion_id == Some(recipe.from_potion().id as i32)
-                    {
-                        let mut new_slot = ItemStack::new(1, recipe.to_item());
-                        let mut pc = slot
-                            .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
-                            .cloned()
-                            .unwrap_or_else(|| pumpkin_data::data_component_impl::PotionContentsImpl {
-                                potion_id: None,
-                                custom_color: None,
-                                custom_effects: Vec::new(),
-                                custom_name: None,
-                            });
-                        pc.potion_id = Some(recipe.to_potion().id as i32);
-                        new_slot.set_data_component(pc);
-                        *slot = new_slot;
-                        item_brewed = true;
-                        ingredient_used = true;
-                        break;
-                    }
-                }
-
-                if item_brewed {
-                    continue;
-                }
-
-                // 2. Try dynamic brewing recipes from loaded datapacks
-                if let Some(server) = world.server.upgrade() {
-                    let dynamic_recipes = server.recipe_manager.get_dynamic_recipes_internal();
-                    let slot_key = format!("minecraft:{}", slot.get_item().registry_key);
-                    let ing_key = format!("minecraft:{}", ingredient.get_item().registry_key);
+                let try_dynamic_brew = |slot: &mut ItemStack, component_only: bool| -> bool {
+                    let Some(dynamic_recipes) = dynamic_recipes.as_ref() else {
+                        return false;
+                    };
                     for dyn_recipe in dynamic_recipes.iter() {
                         if let DynamicRecipe::Brewing(r) = dyn_recipe
+                            && r.reagent.is_component_aware() == component_only
                             && r.input_item == slot_key
-                            && r.reagent == ing_key
+                            && r.reagent.match_stack(ingredient)
                         {
                             if let Some(req_pot) = &r.input_potion {
                                 let current_pot = potion_id
@@ -283,11 +256,52 @@ impl BrewingStandBlockEntity {
                                 }
                                 new_slot.set_data_component(pc);
                                 *slot = new_slot;
-                                ingredient_used = true;
-                                break;
+                                return true;
                             }
                         }
                     }
+                    false
+                };
+
+                // 1. Try component-aware dynamic brewing recipes first
+                if try_dynamic_brew(slot, true) {
+                    ingredient_used = true;
+                    continue;
+                }
+
+                // 2. Try data-driven BREWING_RECIPES
+                let mut item_brewed = false;
+                for recipe in &BREWING_RECIPES {
+                    if slot_item_id == recipe.from_item().id
+                        && recipe.ingredient().id == ingredient_id
+                        && potion_id == Some(recipe.from_potion().id as i32)
+                    {
+                        let mut new_slot = ItemStack::new(1, recipe.to_item());
+                        let mut pc = slot
+                            .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
+                            .cloned()
+                            .unwrap_or_else(|| pumpkin_data::data_component_impl::PotionContentsImpl {
+                                potion_id: None,
+                                custom_color: None,
+                                custom_effects: Vec::new(),
+                                custom_name: None,
+                            });
+                        pc.potion_id = Some(recipe.to_potion().id as i32);
+                        new_slot.set_data_component(pc);
+                        *slot = new_slot;
+                        item_brewed = true;
+                        ingredient_used = true;
+                        break;
+                    }
+                }
+
+                if item_brewed {
+                    continue;
+                }
+
+                // 3. Try plain item/tag dynamic brewing recipes
+                if try_dynamic_brew(slot, false) {
+                    ingredient_used = true;
                 }
             }
 

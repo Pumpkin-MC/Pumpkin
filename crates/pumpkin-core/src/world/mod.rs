@@ -3462,10 +3462,15 @@ impl World {
             && java_client.version.load() >= JavaMinecraftVersion::V_1_21_2
         {
             let version = java_client.version.load();
-            let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
+            let all_dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
+            let dynamic_recipes = crate::server::recipe::filter_dynamic_recipes_for_player(
+                &all_dynamic_recipes,
+                server,
+                player,
+            );
             if let Ok(payload) =
                 pumpkin_protocol::java::client::play::CUpdateRecipes::encode_payload(
-                    &dynamic_recipes,
+                    dynamic_recipes.as_ref(),
                     version,
                 )
             {
@@ -3479,8 +3484,27 @@ impl World {
             if let Ok(data) = java_client.serialize_packet(&settings_packet) {
                 java_client.send_packet_now(data).await;
             }
-            let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes);
-            if let Ok(data) = java_client.serialize_packet(&add_packet) {
+            let visibility = crate::server::recipe::dynamic_recipe_visibility_for_player(
+                &all_dynamic_recipes,
+                server,
+                player,
+            );
+            let serialized = visibility.as_ref().map_or_else(
+                || {
+                    let add_packet = CRecipeBookAdd::new(true, &all_dynamic_recipes);
+                    java_client.serialize_packet(&add_packet)
+                },
+                |mask| {
+                    let add_packet =
+                        pumpkin_protocol::java::client::play::CRecipeBookAddFiltered::new(
+                            true,
+                            &all_dynamic_recipes,
+                            mask,
+                        );
+                    java_client.serialize_packet(&add_packet)
+                },
+            );
+            if let Ok(data) = serialized {
                 java_client.send_packet_now(data).await;
             }
         }

@@ -18,6 +18,14 @@ impl GenericIngredient<'_> {
             Self::Dynamic(d) => d.match_item(item),
         }
     }
+
+    #[must_use]
+    pub fn match_stack(&self, stack: &ItemStack) -> bool {
+        match self {
+            Self::Vanilla(v) => !stack.is_empty() && v.match_item(stack.item),
+            Self::Dynamic(d) => d.match_stack(stack),
+        }
+    }
 }
 
 pub fn take_n_ingredient(
@@ -33,7 +41,7 @@ pub fn take_n_ingredient(
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for stack in main_inventory.iter_mut() {
-        if !stack.is_empty() && ingredient.match_item(stack.item) {
+        if !stack.is_empty() && ingredient.match_stack(stack) {
             if let Some(existing) = &result
                 && !existing.are_items_and_components_equal(stack)
             {
@@ -67,7 +75,7 @@ pub fn compute_biggest_craftable(
     ingredients: &[GenericIngredient<'_>],
     inventory: &PlayerInventory,
 ) -> u8 {
-    let mut available: Vec<(&'static Item, u8, u32)> = Vec::new();
+    let mut available: Vec<(ItemStack, u8, u32)> = Vec::new();
     let main_inventory = inventory
         .main_inventory
         .read()
@@ -77,11 +85,11 @@ pub fn compute_biggest_craftable(
             let max_stack = stack.get_max_stack_size();
             if let Some(e) = available
                 .iter_mut()
-                .find(|(i, ms, _)| i.id == stack.item.id && *ms == max_stack)
+                .find(|(s, ms, _)| s.are_items_and_components_equal(stack) && *ms == max_stack)
             {
                 e.2 += u32::from(stack.item_count);
             } else {
-                available.push((stack.item, max_stack, u32::from(stack.item_count)));
+                available.push((stack.clone(), max_stack, u32::from(stack.item_count)));
             }
         }
     }
@@ -89,8 +97,8 @@ pub fn compute_biggest_craftable(
     'outer: for amount in (1u32..=64).rev() {
         let mut budget = available.clone();
         for ing in ingredients {
-            let Some(idx) = budget.iter().position(|(item, max_stack, count)| {
-                *count >= amount && u32::from(*max_stack) >= amount && ing.match_item(item)
+            let Some(idx) = budget.iter().position(|(stack, max_stack, count)| {
+                *count >= amount && u32::from(*max_stack) >= amount && ing.match_stack(stack)
             }) else {
                 continue 'outer;
             };

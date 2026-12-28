@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_protocol::codec::recipe::{DynamicFuel, DynamicRecipe};
 
 pub trait RecipeProvider: Send + Sync {
@@ -14,6 +15,24 @@ pub trait RecipeProvider: Send + Sync {
             .iter()
             .find(|fuel| fuel.ingredient.match_item(item))
             .map(|fuel| fuel.burn_ticks)
+    }
+
+    fn get_fuel_burn_ticks_for_stack(&self, stack: &ItemStack) -> Option<u32> {
+        self.get_dynamic_fuels()
+            .iter()
+            .find(|fuel| fuel.ingredient.match_stack(stack))
+            .map(|fuel| fuel.burn_ticks)
+    }
+
+    /// Returns whether the current viewer has `permission`.
+    /// Non-player contexts (such as Crafter blocks) default to `false` so permission-gated
+    /// recipes cannot be bypassed via automation.
+    fn has_permission(&self, _permission: &str) -> bool {
+        false
+    }
+
+    fn can_use_recipe(&self, permission: Option<&str>) -> bool {
+        permission.is_none_or(|perm| self.has_permission(perm))
     }
 }
 
@@ -35,6 +54,14 @@ impl IngredientRef<'_> {
         match self {
             Self::Vanilla(v) => v.match_item(item),
             Self::Dynamic(d) => d.match_item(item),
+        }
+    }
+
+    #[must_use]
+    pub fn match_stack(&self, stack: &ItemStack) -> bool {
+        match self {
+            Self::Vanilla(v) => !stack.is_empty() && v.match_item(stack.item),
+            Self::Dynamic(d) => d.match_stack(stack),
         }
     }
 }

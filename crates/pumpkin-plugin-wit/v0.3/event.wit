@@ -1693,6 +1693,11 @@ interface event {
         repair-cost: u32
     }
 
+    record prepare-anvil-details {
+        /// The resulting item stack prepared in the output slot. Plugins may modify or clear (`None`) it.
+        %result: option<item-stack>
+    }
+
     /// An event that occurs when items are placed into a grindstone.
     record prepare-grindstone-event {
         /// The player using the grindstone.
@@ -1718,12 +1723,26 @@ interface event {
         cancelled: bool
     }
 
+    record prepare-item-craft-details {
+        /// The preview result stack in slot 0. Plugins may replace or clear (`None`) it.
+        %result: option<item-stack>,
+        /// Snapshot of the crafting matrix slots (4 slots for 2x2, 9 slots for 3x3).
+        matrix: list<option<item-stack>>,
+        /// Whether this crafting operation is an item-repair recipe.
+        is-repair: bool
+    }
+
     /// An event that occurs when items are placed into a smithing table.
     record prepare-smithing-event {
         /// The player using the smithing table.
         player: player,
         /// The resulting item ID prepared in the output slot.
         result-item: option<string>
+    }
+
+    record prepare-smithing-details {
+        /// The resulting item stack prepared in the output slot. Plugins may modify or clear (`None`) it.
+        %result: option<item-stack>
     }
 
     /// An event that occurs when an item is crafted/upgraded in a smithing table.
@@ -2053,6 +2072,13 @@ interface event {
         target-world: %world,
         %result: item-stack,
         cancelled: bool
+    }
+
+    record crafter-craft-details {
+        /// Optional recipe identifier for the crafted recipe.
+        recipe-id: option<string>,
+        /// Writable crafted output item stack. Setting to `None` prevents dispensing.
+        output: option<item-stack>
     }
 
     /// An event that occurs when a block forms as a result of an entity's actions (e.g. frost walker, snow golem).
@@ -3999,6 +4025,9 @@ interface event {
 
         get-prepare-anvil: func() -> result<prepare-anvil-event>;
         set-prepare-anvil: func(data: prepare-anvil-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        prepare-anvil-details: func() -> result<prepare-anvil-details>;
+        set-prepare-anvil-details: func(data: prepare-anvil-details) -> result;
 
         get-prepare-grindstone: func() -> result<prepare-grindstone-event>;
         set-prepare-grindstone: func(data: prepare-grindstone-event) -> result;
@@ -4008,9 +4037,15 @@ interface event {
 
         get-prepare-item-craft: func() -> result<prepare-item-craft-event>;
         set-prepare-item-craft: func(data: prepare-item-craft-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        prepare-item-craft-details: func() -> result<prepare-item-craft-details>;
+        set-prepare-item-craft-details: func(data: prepare-item-craft-details) -> result;
 
         get-prepare-smithing: func() -> result<prepare-smithing-event>;
         set-prepare-smithing: func(data: prepare-smithing-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        prepare-smithing-details: func() -> result<prepare-smithing-details>;
+        set-prepare-smithing-details: func(data: prepare-smithing-details) -> result;
 
         get-smith-item: func() -> result<smith-item-event>;
         set-smith-item: func(data: smith-item-event) -> result;
@@ -4119,6 +4154,9 @@ interface event {
 
         get-crafter-craft: func() -> result<crafter-craft-event>;
         set-crafter-craft: func(data: crafter-craft-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        crafter-craft-details: func() -> result<crafter-craft-details>;
+        set-crafter-craft-details: func(data: crafter-craft-details) -> result;
 
         get-entity-block-form: func() -> result<entity-block-form-event>;
         set-entity-block-form: func(data: entity-block-form-event) -> result;

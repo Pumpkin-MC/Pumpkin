@@ -524,6 +524,7 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
         let record = format_ident!("{}", extension.name.to_upper_camel_case());
         let mut ext_allocations = Vec::new();
         let mut ext_handles = Vec::new();
+        let mut ext_takes = Vec::new();
         let mut ext_cleanups = Vec::new();
         let mut encode = Vec::new();
         let mut names = Vec::new();
@@ -541,7 +542,7 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
                         values.push(incoming);
                     }
                 }
-                Value::Resource if !field.writable => {
+                Value::Resource => {
                     let Some((allocate, _)) = resource(&field.conversion, value, input) else {
                         return Err(format!(
                             "{}: unsupported extension resource for {}: {:?}",
@@ -564,7 +565,31 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
                     };
                     ext_allocations.push(quote!(let #handle = #add;));
                     ext_handles.push(handle.clone());
-                    ext_cleanups.push(quote!(data.#wire.cleanup_event(state);));
+                    if field.writable {
+                        let take_expr = match &field.conversion {
+                            Conversion::SharedItemStack => {
+                                quote!(enchantment::take_item(state, data.#wire))
+                            }
+                            Conversion::Option(inner) if **inner == Conversion::SharedItemStack => {
+                                quote!(
+                                    data.#wire
+                                        .map(|handle| enchantment::take_item(state, handle))
+                                        .transpose()
+                                )
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "{}: writable extension resource unsupported for {}: {:?}",
+                                    extension.name, field.name, field.conversion
+                                ));
+                            }
+                        };
+                        ext_takes.push(quote!(let #handle = #take_expr;));
+                        names.push(core);
+                        values.push(quote!(#handle?));
+                    } else {
+                        ext_cleanups.push(quote!(data.#wire.cleanup_event(state);));
+                    }
                     encode.push(quote!(#wire: #handle));
                 }
                 _ => {
@@ -581,7 +606,7 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
         } else {
             quote!(state)
         };
-        let data = if names.is_empty() && ext_cleanups.is_empty() {
+        let data = if names.is_empty() && ext_cleanups.is_empty() && ext_takes.is_empty() {
             quote!(_data)
         } else {
             quote!(data)
@@ -594,6 +619,7 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
                     Ok(pumpkin::plugin::event::#record { #(#encode),* })
                 }
                 fn apply_wasm_extension(&mut self, #data: pumpkin::plugin::event::#record, #ext_state: &mut PluginHostState) -> wasmtime::Result<()> {
+                    #(#ext_takes)*
                     #(#ext_cleanups)*
                     (#(self.#names,)*) = (#(#values,)*);
                     Ok(())

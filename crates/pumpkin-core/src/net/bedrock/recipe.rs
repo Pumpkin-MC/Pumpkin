@@ -208,9 +208,10 @@ fn ingredient_variants(options: &[Vec<ItemDescriptorCount>]) -> Vec<Vec<ItemDesc
 
 fn owned_ingredient_options(ingredient: &OwnedRecipeIngredient) -> Vec<ItemDescriptorCount> {
     match ingredient {
-        OwnedRecipeIngredient::Simple(identifier) => {
-            item_descriptor(identifier).into_iter().collect()
-        }
+        OwnedRecipeIngredient::Simple(identifier)
+        | OwnedRecipeIngredient::CustomData {
+            item: identifier, ..
+        } => item_descriptor(identifier).into_iter().collect(),
         OwnedRecipeIngredient::Tagged(tag) => {
             let tag = tag.strip_prefix('#').unwrap_or(tag);
             // Bedrock's own tags do not follow a data pack.
@@ -230,6 +231,16 @@ fn owned_ingredient_options(ingredient: &OwnedRecipeIngredient) -> Vec<ItemDescr
         OwnedRecipeIngredient::OneOf(identifiers) => identifiers
             .iter()
             .filter_map(|identifier| item_descriptor(identifier))
+            .fold(Vec::new(), push_unique),
+        OwnedRecipeIngredient::Exact(stack) => (!stack.is_empty())
+            .then(|| item_descriptor(stack.item.registry_key))
+            .flatten()
+            .into_iter()
+            .collect(),
+        OwnedRecipeIngredient::ExactOneOf(stacks) => stacks
+            .iter()
+            .filter(|stack| !stack.is_empty())
+            .filter_map(|stack| item_descriptor(stack.item.registry_key))
             .fold(Vec::new(), push_unique),
     }
 }

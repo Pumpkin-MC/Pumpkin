@@ -2064,6 +2064,7 @@ impl Player {
 
     /// Opens a functional vanilla workstation screen without placing a world block.
     #[api(blocking, since = "0.3.0")]
+    #[expect(clippy::too_many_lines)]
     pub fn open_workstation(
         &self,
         station: Workstation,
@@ -2092,12 +2093,14 @@ impl Player {
         self.0.increment_screen_handler_sync_id();
         let sync_id = self.0.screen_handler_sync_id.load(Ordering::Relaxed);
 
+        let recipe_provider =
+            pumpkin_core::server::recipe::PlayerRecipeProvider::for_player(&server, &self.0);
         let (handler, default_title): (SharedScreenHandler, TextComponent) = match station {
             Workstation::Crafting => (
                 Arc::new(Mutex::new(CraftingTableScreenHandler::new(
                     sync_id,
                     &self.0.inventory,
-                    Some(server.recipe_manager.clone()),
+                    Some(recipe_provider),
                 ))),
                 pumpkin_macros::translate_cross!(
                     translation::java::CONTAINER_CRAFTING,
@@ -2108,7 +2111,7 @@ impl Player {
                 Arc::new(Mutex::new(StonecutterScreenHandler::new(
                     sync_id,
                     &self.0.inventory,
-                    Some(server.recipe_manager.clone()),
+                    Some(recipe_provider),
                 ))),
                 pumpkin_macros::translate_cross!(
                     translation::java::CONTAINER_STONECUTTER,
@@ -2130,7 +2133,7 @@ impl Player {
                 Arc::new(Mutex::new(SmithingTableScreenHandler::new(
                     sync_id,
                     &self.0.inventory,
-                    Some(server.recipe_manager.clone()),
+                    Some(recipe_provider),
                 ))),
                 pumpkin_macros::translate_cross!(
                     translation::java::CONTAINER_UPGRADE,
@@ -2175,6 +2178,7 @@ impl Player {
     }
 
     /// Opens a virtual merchant trade screen with custom offers and no backing villager entity.
+    #[expect(clippy::too_many_lines)]
     #[api(blocking, since = "0.3.0")]
     pub fn open_merchant(
         &self,
@@ -2193,12 +2197,21 @@ impl Player {
             CMerchantOffers, MerchantOffer as ProtocolMerchantOffer,
         };
 
+        const MAX_MERCHANT_OFFERS: usize = 64;
+
         if self.0.client.closed() {
             return Err(ViewError::Closed);
         }
 
+        if offers.len() > MAX_MERCHANT_OFFERS {
+            return Err(ViewError::Unsupported);
+        }
+
         let mut protocol_offers = Vec::with_capacity(offers.len());
         for offer in offers {
+            if !offer.price_multiplier.is_finite() {
+                return Err(ViewError::Unsupported);
+            }
             let cost_a = offer.cost_a.blocking_lock().clone();
             let output = offer.output.blocking_lock().clone();
             if cost_a.is_empty() || output.is_empty() {
@@ -2273,7 +2286,10 @@ impl Player {
         let shared: SharedScreenHandler = Arc::new(Mutex::new(handler));
         let view = InventoryView::open_checked(&self.0, &shared, title)?;
 
-        if let ClientPlatform::Java(java_client) = self.0.client.as_ref() {
+        if self.0.active_view_id() == view_id
+            && !self.0.client.closed()
+            && let ClientPlatform::Java(java_client) = self.0.client.as_ref()
+        {
             let initial_packet = CMerchantOffers::new(
                 VarInt(i32::from(sync_id)),
                 protocol_offers,

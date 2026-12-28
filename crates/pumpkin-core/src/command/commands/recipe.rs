@@ -12,7 +12,7 @@ use pumpkin_data::recipes::{CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTI
 use pumpkin_data::translation;
 use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::java::client::play::{CRecipeBookAdd, CRecipeBookRemove};
+use pumpkin_protocol::java::client::play::{CRecipeBookAddFiltered, CRecipeBookRemove};
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -77,27 +77,34 @@ impl CommandExecutor for RecipeGiveExecutor {
         let all_recipes = server.recipe_manager.get_dynamic_recipes_internal();
 
         let is_all = recipe_str == "*";
-        let matching_recipes = if is_all {
-            all_recipes.to_vec()
-        } else {
-            all_recipes
-                .iter()
-                .filter(|r| {
+        let base_mask: Vec<bool> = all_recipes
+            .iter()
+            .map(|r| {
+                if is_all {
+                    true
+                } else {
                     let id = get_recipe_id(r);
                     id == recipe_str || id.strip_prefix("minecraft:").unwrap_or(&id) == recipe_str
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        };
+                }
+            })
+            .collect();
 
-        if !is_all && matching_recipes.is_empty() {
+        let recipe_count = base_mask.iter().filter(|&&matched| matched).count();
+        if !is_all && recipe_count == 0 {
             return Err(ERROR_RECIPE_NOT_FOUND
                 .create_without_context(TextComponent::text(recipe_str.clone())));
         }
 
-        let recipe_count = matching_recipes.len();
-        let packet = CRecipeBookAdd::new(false, &matching_recipes);
         for player in &targets {
+            let player_mask: Vec<bool> = all_recipes
+                .iter()
+                .zip(&base_mask)
+                .map(|(r, &matched)| {
+                    matched
+                        && crate::server::recipe::can_player_use_dynamic_recipe(r, server, player)
+                })
+                .collect();
+            let packet = CRecipeBookAddFiltered::new(false, &all_recipes, &player_mask);
             player.try_send_client_packet(&packet);
         }
 

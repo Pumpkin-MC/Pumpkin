@@ -55,8 +55,9 @@ impl BlockBehaviour for StonecutterBlock {
         &self,
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
-        let recipe_manager = args.server.recipe_manager.clone();
-        Some(Box::new(StonecutterScreenFactory(recipe_manager)))
+        let provider =
+            crate::server::recipe::PlayerRecipeProvider::for_player(args.server, args.player);
+        Some(Box::new(StonecutterScreenFactory(provider)))
     }
 
     fn is_pathfindable(&self, _state: &BlockState, _computation_type: PathComputationType) -> bool {
@@ -64,7 +65,7 @@ impl BlockBehaviour for StonecutterBlock {
     }
 }
 
-struct StonecutterScreenFactory(Arc<crate::server::recipe::RecipeManager>);
+struct StonecutterScreenFactory(Arc<crate::server::recipe::PlayerRecipeProvider>);
 
 impl ScreenHandlerFactory for StonecutterScreenFactory {
     fn create_screen_handler(

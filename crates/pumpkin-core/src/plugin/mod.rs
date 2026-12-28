@@ -1142,12 +1142,9 @@ impl PluginManager {
                 )
                 .await
                 .unwrap_or_else(|_| Err("on_load panicked".to_string()));
-            if result.is_err() {
-                context.server.recipe_manager.clear_pending_sync();
-            }
-            drop(recipe_batch);
             match result {
                 Ok(()) => {
+                    drop(recipe_batch);
                     // Update plugin state to loaded
                     let still_reserved = {
                         let mut plugins = self_ref_clone
@@ -1242,6 +1239,7 @@ impl PluginManager {
                     context.unregister_commands();
                     context.unregister_permissions();
                     context.unregister_worldgen_overlays();
+                    context.unregister_recipes();
                     // Unloading too: an owner unload its on_unload waits on gives up right away
                     let mut unloading =
                         UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
@@ -1260,6 +1258,8 @@ impl PluginManager {
                     context.unregister_commands();
                     context.unregister_permissions();
                     context.unregister_worldgen_overlays();
+                    context.unregister_recipes();
+                    drop(recipe_batch);
                     self_ref_clone.pin_owner(&context, owner.as_deref());
                     // The instance's code lives in the library, so drop it before unloading
                     drop(instance);

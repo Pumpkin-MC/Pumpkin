@@ -88,7 +88,7 @@ impl JavaClient {
             })
             .count();
         let cooking_display_count = RECIPES_COOKING.len();
-        let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
+        let all_dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
 
         let is_cooking_window = matches!(
             window_type,
@@ -116,12 +116,18 @@ impl JavaClient {
                 ingredient_slots[0] = Some(GenericIngredient::Vanilla(ingredient));
             } else {
                 let dynamic_offset = target_id - crafting_display_count - cooking_display_count;
-                let Some(DynamicRecipe::Cooking(cooking)) =
+                let Some(recipe) =
                     pumpkin_protocol::java::client::play::resolve_dynamic_recipe_by_display_offset(
-                        &dynamic_recipes,
+                        &all_dynamic_recipes,
                         dynamic_offset,
                     )
                 else {
+                    return;
+                };
+                if !crate::server::recipe::can_player_use_dynamic_recipe(recipe, server, player) {
+                    return;
+                }
+                let DynamicRecipe::Cooking(cooking) = recipe else {
                     return;
                 };
                 let ingredient = match (window_type, cooking) {
@@ -199,12 +205,18 @@ impl JavaClient {
                 return;
             }
             let dynamic_offset = target_id - crafting_display_count - cooking_display_count;
-            let Some(DynamicRecipe::Crafting(crafting)) =
+            let Some(recipe) =
                 pumpkin_protocol::java::client::play::resolve_dynamic_recipe_by_display_offset(
-                    &dynamic_recipes,
+                    &all_dynamic_recipes,
                     dynamic_offset,
                 )
             else {
+                return;
+            };
+            if !crate::server::recipe::can_player_use_dynamic_recipe(recipe, server, player) {
+                return;
+            }
+            let DynamicRecipe::Crafting(crafting) = recipe else {
                 return;
             };
 
@@ -278,7 +290,7 @@ impl JavaClient {
                         }
                     }
                     Some(ingredient) => {
-                        if stack.is_empty() || !ingredient.match_item(stack.item) {
+                        if stack.is_empty() || !ingredient.match_stack(&stack) {
                             ok = false;
                             break;
                         }
@@ -335,15 +347,83 @@ impl JavaClient {
                 }
             }
         }
-        screen_handler_arc
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .send_content_updates();
+        let prep_craft = {
+            let mut handler = screen_handler_arc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let result = if is_cooking_window {
+                None
+            } else {
+                let current_view_id = handler.get_behaviour().view_id;
+                let result_slot = handler
+                    .as_any()
+                    .downcast_ref::<pumpkin_inventory::crafting::crafting_screen_handler::CraftingTableScreenHandler>()
+                    .map(|h| &h.result_slot)
+                    .or_else(|| {
+                        handler
+                            .as_any()
+                            .downcast_ref::<pumpkin_inventory::player::player_screen_handler::PlayerScreenHandler>()
+                            .map(|h| &h.result_slot)
+                    });
+                result_slot.and_then(|rs| {
+                    rs.refill_output();
+                    let next = handler.get_behaviour().slots[0].get_cloned_stack();
+                    if next.is_empty() {
+                        return None;
+                    }
+                    let matched = rs.match_recipe();
+                    let recipe_id = matched
+                        .as_ref()
+                        .and_then(|m| m.recipe_id.clone())
+                        .unwrap_or_else(|| next.item.registry_key.to_string());
+                    let is_repair = matched.as_ref().is_some_and(|m| m.is_repair);
+                    let matrix = (0..rs.inventory.size())
+                        .map(|idx| {
+                            let s = rs.inventory.get_stack(idx);
+                            (!s.is_empty()).then_some(s)
+                        })
+                        .collect();
+                    Some((current_view_id, recipe_id, next, matrix, is_repair))
+                })
+            };
+            handler.send_content_updates();
+            result
+        };
+
         drop(gates);
         drop(transition);
+
         // Dropping can fire a statistic listener that disconnects the player.
         for stack in overflow {
             player.drop_item(stack);
+        }
+
+        if let Some((view_id, recipe_id, computed_result, matrix, is_repair)) = prep_craft {
+            let prep_event =
+                crate::plugin::api::events::inventory::prepare_item_craft::PrepareItemCraftEvent::new(
+                    player.clone(),
+                    recipe_id,
+                )
+                .with_details(Some(computed_result.clone()), matrix, is_repair);
+            let prep = server.plugin_manager.fire_blocking(server, prep_event);
+            let final_result = if prep.cancelled { None } else { prep.result };
+            let changed = final_result
+                .as_ref()
+                .is_none_or(|stack| !stack.is_same_stack(&computed_result));
+            let post_event_stack = final_result.unwrap_or_else(|| ItemStack::EMPTY.clone());
+            if changed && player.active_view_id() == view_id {
+                let mut handler = screen_handler_arc
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if handler.get_behaviour().view_id == view_id {
+                    if let Some(table) = handler.as_any().downcast_ref::<pumpkin_inventory::crafting::crafting_screen_handler::CraftingTableScreenHandler>() {
+                        table.result_slot.set_preview_result(post_event_stack);
+                    } else if let Some(player_handler) = handler.as_any().downcast_ref::<pumpkin_inventory::player::player_screen_handler::PlayerScreenHandler>() {
+                        player_handler.result_slot.set_preview_result(post_event_stack);
+                    }
+                    handler.send_content_updates();
+                }
+            }
         }
     }
 }
