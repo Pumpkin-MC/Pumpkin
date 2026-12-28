@@ -1964,13 +1964,14 @@ interface java-packets {
     /// WARNING: Could not fully translate type `& 'a [DynamicRecipe]` to WIT
     dynamic-recipes: list<inexpressible-host-type>,
   }
-  /// Variant of [`CRecipeBookAdd`] that skips dynamic recipes where `visibility[i]` is `false`
+  /// Variant of [`CRecipeBookAdd`] that skips recipes where their visibility flag is `false`
   /// while preserving each recipe's stable global display ID.
   record c-recipe-book-add-filtered {
     replace: bool,
     /// WARNING: Could not fully translate type `& 'a [DynamicRecipe]` to WIT
     dynamic-recipes: list<inexpressible-host-type>,
     visibility: list<bool>,
+    vanilla-visibility: option<list<bool>>,
   }
   record c-recipe-book-remove {
     recipes: list<s32>,

@@ -358,5 +358,24 @@ interface recipe {
         /// Lists all registered dynamic recipes (datapack and plugin).
         @since(version = 0.3.0)
         list-recipes: func() -> list<recipe-info>;
+        /// Disables a static vanilla recipe by ID (normalized to `"minecraft:<path>"`).
+        ///
+        /// Returns `true` if the recipe is a known vanilla recipe and was newly disabled.
+        @since(version = 0.3.0)
+        disable-vanilla-recipe: func(id: string) -> bool;
+        /// Re-enables a previously disabled static vanilla recipe by ID.
+        ///
+        /// Returns `true` if the recipe's disabled state changed.
+        @since(version = 0.3.0)
+        enable-vanilla-recipe: func(id: string) -> bool;
+        /// Returns whether the static vanilla recipe identified by `id` is currently disabled.
+        @since(version = 0.3.0)
+        is-vanilla-recipe-disabled: func(id: string) -> bool;
+        /// Disables all vanilla recipes and clears all dynamic recipes and custom fuels.
+        @since(version = 0.3.0)
+        clear-recipes: func();
+        /// Re-enables all vanilla recipes and reloads datapack recipes.
+        @since(version = 0.3.0)
+        reset-recipes: async func();
     }
 }

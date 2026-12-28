@@ -601,6 +601,58 @@ impl RecipeManager {
             .map(RecipeInfo::from)
             .collect()
     }
+
+    /// Disables a static vanilla recipe by ID (normalized to `"minecraft:<path>"`).
+    ///
+    /// Returns `true` if the recipe is a known vanilla recipe and was newly disabled.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn disable_vanilla_recipe(&self, ctx: &HostContext<'_>, id: &str) -> bool {
+        let disabled = self.0.disable_vanilla_recipe(id);
+        if disabled && let Some(server) = ctx.server {
+            server.notify_vanilla_recipe_disabled(id);
+        }
+        disabled
+    }
+
+    /// Re-enables a previously disabled static vanilla recipe by ID.
+    ///
+    /// Returns `true` if the recipe's disabled state changed.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn enable_vanilla_recipe(&self, ctx: &HostContext<'_>, id: &str) -> bool {
+        let enabled = self.0.enable_vanilla_recipe(id);
+        if enabled && let Some(server) = ctx.server {
+            server.sync_dynamic_recipes_to_players();
+        }
+        enabled
+    }
+
+    /// Returns whether the static vanilla recipe identified by `id` is currently disabled.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn is_vanilla_recipe_disabled(&self, id: &str) -> bool {
+        self.0.is_vanilla_recipe_disabled(id)
+    }
+
+    /// Disables all vanilla recipes and clears all dynamic recipes and custom fuels.
+    #[api(since = "0.3.0")]
+    pub fn clear_recipes(&self, ctx: &HostContext<'_>) {
+        self.0.clear_all_recipes();
+        if let Some(server) = ctx.server {
+            server.sync_dynamic_recipes_to_players();
+        }
+    }
+
+    /// Re-enables all vanilla recipes and reloads datapack recipes.
+    #[api(blocking, since = "0.3.0")]
+    pub fn reset_recipes(&self, ctx: &HostContext<'_>) {
+        if let Some(server) = ctx.server {
+            server.reset_recipes(server);
+        } else {
+            self.0.reset_vanilla_recipes();
+        }
+    }
 }
 
 fn normalize_permission(permission: Option<String>) -> Option<String> {

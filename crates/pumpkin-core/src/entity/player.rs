@@ -778,6 +778,10 @@ pub struct Player {
     pub abilities: std::sync::Mutex<Abilities>,
     /// Player statistics
     pub stats: std::sync::Mutex<statistics::Statistics>,
+    /// Normalized (`"minecraft:<path>"` or `"<ns>:<path>"`) recipe IDs unlocked in this player's recipe book.
+    pub discovered_recipes: std::sync::Mutex<rustc_hash::FxHashSet<String>>,
+    /// Preserved non-`recipes` keys from the player's `recipeBook` NBT compound (`isGuiOpen`, etc.).
+    recipe_book_extra_nbt: std::sync::Mutex<Option<NbtCompound>>,
     scoreboard_values: AtomicCell<Option<ScoreboardPlayerValues>>,
     /// The current stage of block destruction of the block the player is breaking.
     pub current_block_destroy_stage: AtomicI32,
@@ -1027,6 +1031,248 @@ impl Player {
         Some(skin)
     }
 
+    /// Unlocks a single recipe in this player's recipe book, firing `PlayerRecipeDiscoverEvent`
+    /// and syncing `CRecipeBookAddFiltered` to Java clients when `send_recipes` is enabled.
+    pub fn discover_recipe(self: &Arc<Self>, server: &Arc<Server>, id: &str) -> bool {
+        let normalized = crate::server::recipe::normalize_recipe_id(id);
+        if !server.recipe_manager.recipe_exists(&normalized) {
+            return false;
+        }
+        let already_discovered = self
+            .discovered_recipes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&normalized);
+        if already_discovered {
+            return false;
+        }
+
+        let event = crate::plugin::api::events::player::player_recipe_discover::PlayerRecipeDiscoverEvent::new(
+            Arc::clone(self),
+            normalized.clone(),
+        );
+        let event = server.plugin_manager.fire_blocking(server, event);
+        if event.cancelled {
+            return false;
+        }
+
+        let final_id = crate::server::recipe::normalize_recipe_id(&event.recipe_id);
+        if final_id != normalized && !server.recipe_manager.recipe_exists(&final_id) {
+            return false;
+        }
+
+        let inserted = self
+            .discovered_recipes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(final_id.clone());
+        if !inserted {
+            return false;
+        }
+
+        if server.advanced_config.recipe.send_recipes {
+            self.send_recipe_book_discover_batch(server, &[final_id]);
+        }
+        true
+    }
+
+    /// Unlocks multiple recipes in this player's recipe book, firing `PlayerRecipeDiscoverEvent`
+    /// per newly-discoverable recipe and sending one batched `CRecipeBookAddFiltered` packet.
+    pub fn discover_recipes(self: &Arc<Self>, server: &Arc<Server>, ids: &[String]) -> u32 {
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut accepted = Vec::new();
+
+        for raw_id in ids {
+            let normalized = crate::server::recipe::normalize_recipe_id(raw_id);
+            if !seen.insert(normalized.clone()) {
+                continue;
+            }
+            if !server.recipe_manager.recipe_exists(&normalized) {
+                continue;
+            }
+            let already_discovered = self
+                .discovered_recipes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&normalized);
+            if already_discovered {
+                continue;
+            }
+
+            let event = crate::plugin::api::events::player::player_recipe_discover::PlayerRecipeDiscoverEvent::new(
+                Arc::clone(self),
+                normalized.clone(),
+            );
+            let event = server.plugin_manager.fire_blocking(server, event);
+            if event.cancelled {
+                continue;
+            }
+
+            let final_id = crate::server::recipe::normalize_recipe_id(&event.recipe_id);
+            if final_id != normalized && !server.recipe_manager.recipe_exists(&final_id) {
+                continue;
+            }
+            accepted.push(final_id);
+        }
+
+        if accepted.is_empty() {
+            return 0;
+        }
+
+        let mut newly_inserted = Vec::with_capacity(accepted.len());
+        {
+            let mut discovered = self
+                .discovered_recipes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for id in accepted {
+                if discovered.insert(id.clone()) {
+                    newly_inserted.push(id);
+                }
+            }
+        }
+
+        if newly_inserted.is_empty() {
+            return 0;
+        }
+
+        if server.advanced_config.recipe.send_recipes {
+            self.send_recipe_book_discover_batch(server, &newly_inserted);
+        }
+        u32::try_from(newly_inserted.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Removes a recipe from this player's discovered recipe book and sends `CRecipeBookRemove`.
+    pub fn undiscover_recipe(&self, server: &Arc<Server>, id: &str) -> bool {
+        let normalized = crate::server::recipe::normalize_recipe_id(id);
+        let removed = self
+            .discovered_recipes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&normalized);
+        if !removed {
+            return false;
+        }
+
+        if server.advanced_config.recipe.send_recipes {
+            let all_dynamic = server.recipe_manager.get_dynamic_recipes_internal();
+            if let Some(display_id) =
+                pumpkin_protocol::java::client::play::resolve_recipe_book_display_id(
+                    &normalized,
+                    &all_dynamic,
+                )
+            {
+                let ids = [pumpkin_protocol::codec::var_int::VarInt(display_id)];
+                let packet = pumpkin_protocol::java::client::play::CRecipeBookRemove::new(&ids);
+                self.try_send_client_packet(&packet);
+            }
+        }
+        true
+    }
+
+    /// Removes multiple recipes from this player's discovered recipe book and sends one batched
+    /// `CRecipeBookRemove` packet.
+    pub fn undiscover_recipes(&self, server: &Arc<Server>, ids: &[String]) -> u32 {
+        let mut removed = Vec::new();
+        {
+            let mut discovered = self
+                .discovered_recipes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for raw_id in ids {
+                let normalized = crate::server::recipe::normalize_recipe_id(raw_id);
+                if discovered.remove(&normalized) {
+                    removed.push(normalized);
+                }
+            }
+        }
+
+        if removed.is_empty() {
+            return 0;
+        }
+
+        if server.advanced_config.recipe.send_recipes {
+            let all_dynamic = server.recipe_manager.get_dynamic_recipes_internal();
+            let display_ids: Vec<pumpkin_protocol::codec::var_int::VarInt> = removed
+                .iter()
+                .filter_map(|id| {
+                    pumpkin_protocol::java::client::play::resolve_recipe_book_display_id(
+                        id,
+                        &all_dynamic,
+                    )
+                    .map(pumpkin_protocol::codec::var_int::VarInt)
+                })
+                .collect();
+            if !display_ids.is_empty() {
+                let packet =
+                    pumpkin_protocol::java::client::play::CRecipeBookRemove::new(&display_ids);
+                self.try_send_client_packet(&packet);
+            }
+        }
+        u32::try_from(removed.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Returns whether this player has discovered the recipe `id`.
+    #[must_use]
+    pub fn has_discovered_recipe(&self, id: &str) -> bool {
+        let normalized = crate::server::recipe::normalize_recipe_id(id);
+        self.discovered_recipes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&normalized)
+    }
+
+    /// Returns all discovered recipe IDs for this player in sorted order.
+    #[must_use]
+    pub fn get_discovered_recipes(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .discovered_recipes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    fn send_recipe_book_discover_batch(&self, server: &Server, newly_discovered: &[String]) {
+        if newly_discovered.is_empty() {
+            return;
+        }
+        let target_set: rustc_hash::FxHashSet<&str> =
+            newly_discovered.iter().map(String::as_str).collect();
+        let all_dynamic = server.recipe_manager.get_dynamic_recipes_internal();
+        let disabled_vanilla = server.recipe_manager.get_disabled_vanilla_recipes();
+
+        let vanilla_mask =
+            pumpkin_protocol::java::client::play::build_vanilla_visibility_mask(|id| {
+                !disabled_vanilla.is_disabled(id) && target_set.contains(id)
+            });
+        let dynamic_mask: Vec<bool> = all_dynamic
+            .iter()
+            .map(|r| {
+                r.recipe_id().is_some_and(|id| {
+                    let normalized = crate::server::recipe::normalize_recipe_id(id);
+                    target_set.contains(normalized.as_str())
+                        && crate::server::recipe::can_player_use_dynamic_recipe(r, server, self)
+                })
+            })
+            .collect();
+
+        if !vanilla_mask.iter().any(|&v| v) && !dynamic_mask.iter().any(|&v| v) {
+            return;
+        }
+
+        let packet = pumpkin_protocol::java::client::play::CRecipeBookAddFiltered::new(
+            false,
+            &all_dynamic,
+            &dynamic_mask,
+        )
+        .with_vanilla_visibility(&vanilla_mask);
+        self.try_send_client_packet(&packet);
+    }
+
     #[expect(clippy::too_many_lines, clippy::items_after_statements)]
     pub fn new(
         client: Arc<ClientPlatform>,
@@ -1167,6 +1413,8 @@ impl Player {
             delayed_tick_start: AtomicI32::new(0),
             abilities: std::sync::Mutex::new(abilities),
             stats: std::sync::Mutex::new(statistics::Statistics::default()),
+            discovered_recipes: std::sync::Mutex::new(rustc_hash::FxHashSet::default()),
+            recipe_book_extra_nbt: std::sync::Mutex::new(None),
             scoreboard_values: AtomicCell::new(None),
             gamemode: AtomicCell::new(gamemode),
             previous_gamemode: AtomicCell::new(None),
@@ -11021,6 +11269,31 @@ impl EntityBase for Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .write_nbt(nbt);
+
+        let mut recipe_book = self
+            .recipe_book_extra_nbt
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_default();
+        let mut sorted_recipes: Vec<String> = self
+            .discovered_recipes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect();
+        sorted_recipes.sort();
+        recipe_book.put(
+            "recipes",
+            NbtTag::List(
+                sorted_recipes
+                    .into_iter()
+                    .map(|s| NbtTag::String(s.into_boxed_str()))
+                    .collect(),
+            ),
+        );
+        nbt.put_compound("recipeBook", recipe_book);
     }
 
     #[expect(clippy::too_many_lines)]
@@ -11218,6 +11491,31 @@ impl EntityBase for Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .read_nbt(nbt);
+
+        let mut loaded_recipes = rustc_hash::FxHashSet::default();
+        let mut extra_recipe_book = None;
+        if let Some(recipe_book) = nbt.get_compound("recipeBook") {
+            if let Some(recipes_list) = recipe_book.get_list("recipes") {
+                for tag in recipes_list {
+                    if let NbtTag::String(s) = tag {
+                        loaded_recipes.insert(crate::server::recipe::normalize_recipe_id(s));
+                    }
+                }
+            }
+            let mut extra = recipe_book.clone();
+            extra.child_tags.retain(|k, _| k.as_ref() != "recipes");
+            if !extra.child_tags.is_empty() {
+                extra_recipe_book = Some(extra);
+            }
+        }
+        *self
+            .discovered_recipes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = loaded_recipes;
+        *self
+            .recipe_book_extra_nbt
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = extra_recipe_book;
     }
 
     fn get_experience_reward(&self, _killer: Option<&dyn EntityBase>) -> u32 {
@@ -13000,5 +13298,119 @@ mod tests {
         write_last_death_location(&mut nbt, &"Not A Valid Dimension!".to_string(), &pos);
 
         assert_eq!(read_last_death_location(&nbt), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn player_recipe_book_discovery_event_and_nbt_round_trip()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            entity::{EntityBase, ai::test_support},
+            plugin::{
+                BoxFuture, EventPriority, EventRwHandler,
+                player::player_recipe_discover::PlayerRecipeDiscoverEvent,
+            },
+        };
+        use pumpkin_data::dimension::Dimension;
+
+        struct CancelTorch;
+        impl EventRwHandler<PlayerRecipeDiscoverEvent> for CancelTorch {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerRecipeDiscoverEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.recipe_id == "minecraft:torch" {
+                        event.cancelled = true;
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Crafter")?;
+
+        server
+            .plugin_manager
+            .register_blocking(Arc::new(CancelTorch), EventPriority::Normal, None);
+
+        // Normalizes unqualified ID, rejects duplicates and unknown IDs, honors event cancellation.
+        assert!(player.discover_recipe(&server, "stick"));
+        assert!(player.has_discovered_recipe("minecraft:stick"));
+        assert!(player.has_discovered_recipe("stick"));
+        assert!(!player.discover_recipe(&server, "minecraft:stick"));
+        assert!(!player.discover_recipe(&server, "minecraft:does_not_exist_xyz"));
+        assert!(!player.discover_recipe(&server, "torch"));
+        assert!(!player.has_discovered_recipe("minecraft:torch"));
+
+        // Batched discover skips already-discovered and cancelled entries.
+        let added = player.discover_recipes(
+            &server,
+            &[
+                "stick".to_string(),
+                "torch".to_string(),
+                "oak_planks".to_string(),
+                "crafting_table".to_string(),
+            ],
+        );
+        assert_eq!(added, 2);
+        assert_eq!(
+            player.get_discovered_recipes(),
+            vec![
+                "minecraft:crafting_table".to_string(),
+                "minecraft:oak_planks".to_string(),
+                "minecraft:stick".to_string(),
+            ]
+        );
+
+        // NBT round-trip preserves recipes and unrelated recipeBook flags.
+        let mut nbt = NbtCompound::new();
+        let mut incoming_book = NbtCompound::new();
+        incoming_book.put_bool("isGuiOpen", true);
+        incoming_book.put_bool("isFilteringCraftable", true);
+        incoming_book.put(
+            "recipes",
+            NbtTag::List(vec![NbtTag::String("stick".into())]),
+        );
+        nbt.put_compound("recipeBook", incoming_book);
+        player.read_custom_nbt(&nbt);
+        assert_eq!(
+            player.get_discovered_recipes(),
+            vec!["minecraft:stick".to_string()]
+        );
+
+        assert!(player.discover_recipe(&server, "oak_planks"));
+        let mut saved = NbtCompound::new();
+        player.write_custom_nbt(&mut saved);
+        let saved_book = saved
+            .get_compound("recipeBook")
+            .ok_or("missing recipeBook compound")?;
+        assert_eq!(saved_book.get_bool("isGuiOpen"), Some(true));
+        assert_eq!(saved_book.get_bool("isFilteringCraftable"), Some(true));
+
+        // Undiscover removes state, and reading an empty compound resets state.
+        assert!(player.undiscover_recipe(&server, "stick"));
+        assert!(!player.has_discovered_recipe("minecraft:stick"));
+        assert_eq!(
+            player.undiscover_recipes(&server, &["oak_planks".to_string(), "stick".to_string()]),
+            1
+        );
+        assert!(player.get_discovered_recipes().is_empty());
+
+        player.read_custom_nbt(&saved);
+        assert_eq!(
+            player.get_discovered_recipes(),
+            vec![
+                "minecraft:oak_planks".to_string(),
+                "minecraft:stick".to_string(),
+            ]
+        );
+        player.read_custom_nbt(&NbtCompound::new());
+        assert!(player.get_discovered_recipes().is_empty());
+
+        server.shutdown().await;
+        Ok(())
     }
 }

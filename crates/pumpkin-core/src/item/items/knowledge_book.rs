@@ -85,27 +85,51 @@ impl ItemBehaviour for KnowledgeBookItem {
             return;
         };
         let all_recipes = server.recipe_manager.get_dynamic_recipes_internal();
-        let mut visibility = vec![false; all_recipes.len()];
+        let mut valid_ids = Vec::with_capacity(recipe_ids.len());
 
         for recipe_id in &recipe_ids {
-            let stripped_target = recipe_id.strip_prefix("minecraft:").unwrap_or(recipe_id);
-            if let Some(idx) = all_recipes.iter().position(|r| {
-                let id = dynamic_recipe_id(r);
-                id == recipe_id || id.strip_prefix("minecraft:").unwrap_or(id) == stripped_target
-            }) {
-                visibility[idx] = crate::server::recipe::can_player_use_dynamic_recipe(
-                    &all_recipes[idx],
-                    &server,
-                    player,
-                );
-            } else {
+            let normalized = crate::server::recipe::normalize_recipe_id(recipe_id);
+            if !server.recipe_manager.recipe_exists(&normalized) {
                 tracing::error!("Invalid recipe: {recipe_id}");
                 return;
             }
+            let allowed = all_recipes
+                .iter()
+                .find(|r| {
+                    let id = dynamic_recipe_id(r);
+                    !id.is_empty() && crate::server::recipe::normalize_recipe_id(id) == normalized
+                })
+                .is_none_or(|r| {
+                    crate::server::recipe::can_player_use_dynamic_recipe(r, &server, player)
+                });
+            if allowed {
+                valid_ids.push(normalized);
+            }
         }
 
-        let packet = CRecipeBookAddFiltered::new(false, &all_recipes, &visibility);
-        player.try_send_client_packet(&packet);
+        if let Some(player_arc) = player.world().get_player_by_uuid(player.gameprofile.id) {
+            player_arc.discover_recipes(&server, &valid_ids);
+        } else {
+            let mut visibility = vec![false; all_recipes.len()];
+            for normalized in &valid_ids {
+                if let Some(idx) = all_recipes.iter().position(|r| {
+                    let id = dynamic_recipe_id(r);
+                    !id.is_empty() && crate::server::recipe::normalize_recipe_id(id) == *normalized
+                }) {
+                    visibility[idx] = true;
+                }
+            }
+            let target_set: rustc_hash::FxHashSet<&str> =
+                valid_ids.iter().map(String::as_str).collect();
+            let disabled_vanilla = server.recipe_manager.get_disabled_vanilla_recipes();
+            let vanilla_mask =
+                pumpkin_protocol::java::client::play::build_vanilla_visibility_mask(|id| {
+                    !disabled_vanilla.is_disabled(id) && target_set.contains(id)
+                });
+            let packet = CRecipeBookAddFiltered::new(false, &all_recipes, &visibility)
+                .with_vanilla_visibility(&vanilla_mask);
+            player.try_send_client_packet(&packet);
+        }
         player.increment_stat(
             StatisticCategory::Used,
             i32::from(Item::KNOWLEDGE_BOOK.id),

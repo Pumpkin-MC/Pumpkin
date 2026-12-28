@@ -34,6 +34,12 @@ pub trait RecipeProvider: Send + Sync {
     fn can_use_recipe(&self, permission: Option<&str>) -> bool {
         permission.is_none_or(|perm| self.has_permission(perm))
     }
+
+    /// Returns whether the vanilla recipe identified by `recipe_id` (normalized as
+    /// `"minecraft:<path>"`) has been disabled.
+    fn is_vanilla_recipe_disabled(&self, _recipe_id: &str) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Copy)]

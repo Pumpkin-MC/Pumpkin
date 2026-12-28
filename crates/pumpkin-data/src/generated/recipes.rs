@@ -58,6 +58,7 @@ pub enum SpecialCraftingRecipe {
 #[derive(Clone, Debug, Serialize)]
 pub enum CraftingRecipeTypes {
     CraftingShaped {
+        recipe_id: &'static str,
         category: RecipeCategoryTypes,
         group: Option<&'static str>,
         show_notification: bool,
@@ -66,12 +67,14 @@ pub enum CraftingRecipeTypes {
         result: RecipeResultStruct,
     },
     CraftingShapeless {
+        recipe_id: &'static str,
         category: RecipeCategoryTypes,
         group: Option<&'static str>,
         ingredients: &'static [RecipeIngredientTypes],
         result: RecipeResultStruct,
     },
     CraftingTransmute {
+        recipe_id: &'static str,
         category: RecipeCategoryTypes,
         group: Option<&'static str>,
         input: RecipeIngredientTypes,
@@ -81,9 +84,32 @@ pub enum CraftingRecipeTypes {
         result: RecipeResultStruct,
     },
     CraftingDecoratedPot {
+        recipe_id: &'static str,
         category: RecipeCategoryTypes,
     },
-    CraftingSpecial(SpecialCraftingRecipe),
+    CraftingSpecial {
+        recipe_id: &'static str,
+        recipe: SpecialCraftingRecipe,
+    },
+}
+impl CraftingRecipeTypes {
+    #[must_use]
+    pub const fn recipe_id(&self) -> &'static str {
+        match self {
+            Self::CraftingShaped { recipe_id, .. }
+            | Self::CraftingShapeless { recipe_id, .. }
+            | Self::CraftingTransmute { recipe_id, .. }
+            | Self::CraftingDecoratedPot { recipe_id, .. }
+            | Self::CraftingSpecial { recipe_id, .. } => recipe_id,
+        }
+    }
+    #[must_use]
+    pub const fn is_recipe_book_displayable(&self) -> bool {
+        !matches!(
+            self,
+            Self::CraftingSpecial { .. } | Self::CraftingDecoratedPot { .. }
+        )
+    }
 }
 #[allow(dead_code)]
 #[derive(Clone, Debug, Serialize)]
@@ -103,6 +129,16 @@ pub enum CookingRecipeType {
     Smelting(CookingRecipe),
     Smoking(CookingRecipe),
     CampfireCooking(CookingRecipe),
+}
+impl CookingRecipeType {
+    #[must_use]
+    pub const fn recipe_id(&self) -> &'static str {
+        match self {
+            Self::Blasting(r) | Self::Smelting(r) | Self::Smoking(r) | Self::CampfireCooking(r) => {
+                r.recipe_id
+            }
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize)]
 pub enum CookingRecipeKind {
@@ -144,6 +180,7 @@ impl CookingRecipeKind {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct StonecutterRecipe {
+    pub recipe_id: &'static str,
     pub group: Option<&'static str>,
     pub ingredient: RecipeIngredientTypes,
     pub result: RecipeResultStruct,
@@ -199,6 +236,7 @@ pub enum RecipeCategoryTypes {
 }
 pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:acacia_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("boat"),
         show_notification: true,
@@ -214,6 +252,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:acacia_button",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_button"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:acacia_planks")],
@@ -224,6 +263,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:acacia_chest_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("chest_boat"),
         ingredients: &[
@@ -237,6 +277,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:acacia_door",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_door"),
         show_notification: true,
@@ -252,6 +293,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:acacia_fence",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_fence"),
         show_notification: true,
@@ -270,6 +312,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:acacia_fence_gate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_fence_gate"),
         show_notification: true,
@@ -288,6 +331,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:acacia_hanging_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_hanging_sign"),
         show_notification: true,
@@ -306,6 +350,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:acacia_planks",
         category: RecipeCategoryTypes::Building,
         group: Some("planks"),
         ingredients: &[RecipeIngredientTypes::Tagged("#minecraft:acacia_logs")],
@@ -316,6 +361,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:acacia_pressure_plate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_pressure_plate"),
         show_notification: true,
@@ -331,6 +377,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:acacia_shelf",
         category: RecipeCategoryTypes::Misc,
         group: Some("shelf"),
         show_notification: true,
@@ -346,6 +393,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:acacia_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_sign"),
         show_notification: true,
@@ -364,6 +412,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:acacia_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_slab"),
         show_notification: true,
@@ -379,6 +428,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:acacia_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_stairs"),
         show_notification: true,
@@ -394,6 +444,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:acacia_trapdoor",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_trapdoor"),
         show_notification: true,
@@ -409,6 +460,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:acacia_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -421,6 +473,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:activator_rail",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -440,6 +493,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:amethyst_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -455,6 +509,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:andesite",
         category: RecipeCategoryTypes::Building,
         group: None,
         ingredients: &[
@@ -468,6 +523,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:andesite_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -480,6 +536,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:andesite_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -492,6 +549,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:andesite_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -504,6 +562,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:anvil",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -519,6 +578,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:armor_stand",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -537,6 +597,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:arrow",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -553,6 +614,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:bamboo_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         ingredients: &[
@@ -573,6 +635,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:bamboo_button",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_button"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:bamboo_planks")],
@@ -583,6 +646,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:bamboo_chest_raft",
         category: RecipeCategoryTypes::Misc,
         group: Some("chest_boat"),
         ingredients: &[
@@ -596,6 +660,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bamboo_door",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_door"),
         show_notification: true,
@@ -611,6 +676,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bamboo_fence",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_fence"),
         show_notification: true,
@@ -629,6 +695,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bamboo_fence_gate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_fence_gate"),
         show_notification: true,
@@ -647,6 +714,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bamboo_hanging_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_hanging_sign"),
         show_notification: true,
@@ -665,6 +733,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bamboo_mosaic",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -677,6 +746,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bamboo_mosaic_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -692,6 +762,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bamboo_mosaic_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -707,6 +778,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:bamboo_planks",
         category: RecipeCategoryTypes::Building,
         group: Some("planks"),
         ingredients: &[RecipeIngredientTypes::Tagged("#minecraft:bamboo_blocks")],
@@ -717,6 +789,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bamboo_pressure_plate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_pressure_plate"),
         show_notification: true,
@@ -732,6 +805,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bamboo_raft",
         category: RecipeCategoryTypes::Misc,
         group: Some("boat"),
         show_notification: true,
@@ -747,6 +821,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bamboo_shelf",
         category: RecipeCategoryTypes::Misc,
         group: Some("shelf"),
         show_notification: true,
@@ -762,6 +837,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bamboo_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_sign"),
         show_notification: true,
@@ -780,6 +856,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bamboo_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_slab"),
         show_notification: true,
@@ -795,6 +872,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bamboo_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_stairs"),
         show_notification: true,
@@ -810,6 +888,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bamboo_trapdoor",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_trapdoor"),
         show_notification: true,
@@ -825,6 +904,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:barrel",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -843,6 +923,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:beacon",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -859,6 +940,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:beehive",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -874,6 +956,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:beetroot_soup",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -892,6 +975,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:birch_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("boat"),
         show_notification: true,
@@ -904,6 +988,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:birch_button",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_button"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:birch_planks")],
@@ -914,6 +999,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:birch_chest_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("chest_boat"),
         ingredients: &[
@@ -927,6 +1013,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:birch_door",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_door"),
         show_notification: true,
@@ -939,6 +1026,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:birch_fence",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_fence"),
         show_notification: true,
@@ -954,6 +1042,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:birch_fence_gate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_fence_gate"),
         show_notification: true,
@@ -969,6 +1058,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:birch_hanging_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_hanging_sign"),
         show_notification: true,
@@ -987,6 +1077,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:birch_planks",
         category: RecipeCategoryTypes::Building,
         group: Some("planks"),
         ingredients: &[RecipeIngredientTypes::Tagged("#minecraft:birch_logs")],
@@ -997,6 +1088,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:birch_pressure_plate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_pressure_plate"),
         show_notification: true,
@@ -1009,6 +1101,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:birch_shelf",
         category: RecipeCategoryTypes::Misc,
         group: Some("shelf"),
         show_notification: true,
@@ -1024,6 +1117,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:birch_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_sign"),
         show_notification: true,
@@ -1039,6 +1133,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:birch_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_slab"),
         show_notification: true,
@@ -1051,6 +1146,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:birch_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_stairs"),
         show_notification: true,
@@ -1063,6 +1159,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:birch_trapdoor",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_trapdoor"),
         show_notification: true,
@@ -1075,6 +1172,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:birch_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -1087,6 +1185,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:black_banner",
         category: RecipeCategoryTypes::Misc,
         group: Some("banner"),
         show_notification: true,
@@ -1101,15 +1200,19 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
-        banner: RecipeIngredientTypes::Simple("minecraft:black_banner"),
-        result: RecipeResultStruct {
-            id: "minecraft:black_banner",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:black_banner_duplicate",
+        recipe: SpecialCraftingRecipe::BannerDuplicate {
+            banner: RecipeIngredientTypes::Simple("minecraft:black_banner"),
+            result: RecipeResultStruct {
+                id: "minecraft:black_banner",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:black_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed"),
         show_notification: true,
@@ -1125,6 +1228,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:black_bundle",
         category: RecipeCategoryTypes::Equipment,
         group: Some("bundle_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:bundles"),
@@ -1138,6 +1242,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:black_candle",
         category: RecipeCategoryTypes::Misc,
         group: Some("dyed_candle"),
         ingredients: &[
@@ -1151,6 +1256,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:black_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("woolen_carpet"),
         show_notification: true,
@@ -1163,6 +1269,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:black_concrete_powder",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_powder"),
         ingredients: &[
@@ -1183,6 +1290,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:black_concrete_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_slab"),
         show_notification: true,
@@ -1198,6 +1306,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:black_concrete_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_stairs"),
         show_notification: true,
@@ -1213,6 +1322,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:black_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion"),
         show_notification: true,
@@ -1228,6 +1338,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:black_dye",
         category: RecipeCategoryTypes::Misc,
         group: Some("black_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:ink_sac")],
@@ -1238,6 +1349,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:black_dye_from_wither_rose",
         category: RecipeCategoryTypes::Misc,
         group: Some("black_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:wither_rose")],
@@ -1248,6 +1360,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:black_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness"),
         show_notification: true,
@@ -1264,6 +1377,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:black_shulker_box",
         category: RecipeCategoryTypes::Misc,
         group: Some("shulker_box_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:shulker_boxes"),
@@ -1277,6 +1391,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:black_stained_glass",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_glass"),
         show_notification: true,
@@ -1292,6 +1407,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:black_stained_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -1307,6 +1423,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:black_stained_glass_pane_from_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -1322,6 +1439,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:black_terracotta",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_terracotta"),
         show_notification: true,
@@ -1337,6 +1455,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:black_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_slab"),
         show_notification: true,
@@ -1349,6 +1468,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:black_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_stairs"),
         show_notification: true,
@@ -1361,6 +1481,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:blackstone_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -1373,6 +1494,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:blackstone_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -1385,6 +1507,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:blackstone_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -1397,6 +1520,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:blast_furnace",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -1413,6 +1537,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:blaze_powder",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:blaze_rod")],
@@ -1423,6 +1548,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:blue_banner",
         category: RecipeCategoryTypes::Misc,
         group: Some("banner"),
         show_notification: true,
@@ -1437,15 +1563,19 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
-        banner: RecipeIngredientTypes::Simple("minecraft:blue_banner"),
-        result: RecipeResultStruct {
-            id: "minecraft:blue_banner",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:blue_banner_duplicate",
+        recipe: SpecialCraftingRecipe::BannerDuplicate {
+            banner: RecipeIngredientTypes::Simple("minecraft:blue_banner"),
+            result: RecipeResultStruct {
+                id: "minecraft:blue_banner",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:blue_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed"),
         show_notification: true,
@@ -1461,6 +1591,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:blue_bundle",
         category: RecipeCategoryTypes::Equipment,
         group: Some("bundle_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:bundles"),
@@ -1474,6 +1605,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:blue_candle",
         category: RecipeCategoryTypes::Misc,
         group: Some("dyed_candle"),
         ingredients: &[
@@ -1487,6 +1619,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:blue_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("woolen_carpet"),
         show_notification: true,
@@ -1499,6 +1632,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:blue_concrete_powder",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_powder"),
         ingredients: &[
@@ -1519,6 +1653,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:blue_concrete_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_slab"),
         show_notification: true,
@@ -1534,6 +1669,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:blue_concrete_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_stairs"),
         show_notification: true,
@@ -1549,6 +1685,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:blue_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion"),
         show_notification: true,
@@ -1564,6 +1701,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:blue_dye",
         category: RecipeCategoryTypes::Misc,
         group: Some("blue_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:lapis_lazuli")],
@@ -1574,6 +1712,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:blue_dye_from_cornflower",
         category: RecipeCategoryTypes::Misc,
         group: Some("blue_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:cornflower")],
@@ -1584,6 +1723,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:blue_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness"),
         show_notification: true,
@@ -1600,6 +1740,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:blue_ice",
         category: RecipeCategoryTypes::Building,
         group: None,
         ingredients: &[
@@ -1620,6 +1761,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:blue_shulker_box",
         category: RecipeCategoryTypes::Misc,
         group: Some("shulker_box_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:shulker_boxes"),
@@ -1633,6 +1775,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:blue_stained_glass",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_glass"),
         show_notification: true,
@@ -1648,6 +1791,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:blue_stained_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -1663,6 +1807,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:blue_stained_glass_pane_from_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -1678,6 +1823,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:blue_terracotta",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_terracotta"),
         show_notification: true,
@@ -1693,6 +1839,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:blue_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_slab"),
         show_notification: true,
@@ -1705,6 +1852,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:blue_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_stairs"),
         show_notification: true,
@@ -1717,6 +1865,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bolt_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -1742,6 +1891,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bone_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -1754,6 +1904,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:bone_meal",
         category: RecipeCategoryTypes::Misc,
         group: Some("bonemeal"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:bone")],
@@ -1764,6 +1915,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:bone_meal_from_bone_block",
         category: RecipeCategoryTypes::Misc,
         group: Some("bonemeal"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:bone_block")],
@@ -1774,6 +1926,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:book",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -1788,17 +1941,21 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BookCloning {
-        source: RecipeIngredientTypes::Simple("minecraft:written_book"),
-        material: RecipeIngredientTypes::Tagged("#minecraft:book_cloning_target"),
-        allowed_generations: (0i32, 1i32),
-        result: RecipeResultStruct {
-            id: "minecraft:written_book",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:book_cloning",
+        recipe: SpecialCraftingRecipe::BookCloning {
+            source: RecipeIngredientTypes::Simple("minecraft:written_book"),
+            material: RecipeIngredientTypes::Tagged("#minecraft:book_cloning_target"),
+            allowed_generations: (0i32, 1i32),
+            result: RecipeResultStruct {
+                id: "minecraft:written_book",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bookshelf",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -1814,6 +1971,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:bordure_indented_banner_pattern",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -1827,6 +1985,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bow",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -1842,6 +2001,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bowl",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -1854,6 +2014,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bread",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -1866,6 +2027,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brewing_stand",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -1884,6 +2046,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brick_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -1896,6 +2059,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brick_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -1908,6 +2072,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brick_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -1920,6 +2085,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -1932,6 +2098,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brown_banner",
         category: RecipeCategoryTypes::Misc,
         group: Some("banner"),
         show_notification: true,
@@ -1946,15 +2113,19 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
-        banner: RecipeIngredientTypes::Simple("minecraft:brown_banner"),
-        result: RecipeResultStruct {
-            id: "minecraft:brown_banner",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:brown_banner_duplicate",
+        recipe: SpecialCraftingRecipe::BannerDuplicate {
+            banner: RecipeIngredientTypes::Simple("minecraft:brown_banner"),
+            result: RecipeResultStruct {
+                id: "minecraft:brown_banner",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brown_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed"),
         show_notification: true,
@@ -1970,6 +2141,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:brown_bundle",
         category: RecipeCategoryTypes::Equipment,
         group: Some("bundle_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:bundles"),
@@ -1983,6 +2155,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:brown_candle",
         category: RecipeCategoryTypes::Misc,
         group: Some("dyed_candle"),
         ingredients: &[
@@ -1996,6 +2169,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brown_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("woolen_carpet"),
         show_notification: true,
@@ -2008,6 +2182,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:brown_concrete_powder",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_powder"),
         ingredients: &[
@@ -2028,6 +2203,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brown_concrete_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_slab"),
         show_notification: true,
@@ -2043,6 +2219,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brown_concrete_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_stairs"),
         show_notification: true,
@@ -2058,6 +2235,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brown_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion"),
         show_notification: true,
@@ -2073,6 +2251,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:brown_dye",
         category: RecipeCategoryTypes::Misc,
         group: Some("brown_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:cocoa_beans")],
@@ -2083,6 +2262,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brown_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness"),
         show_notification: true,
@@ -2099,6 +2279,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:brown_shulker_box",
         category: RecipeCategoryTypes::Misc,
         group: Some("shulker_box_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:shulker_boxes"),
@@ -2112,6 +2293,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brown_stained_glass",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_glass"),
         show_notification: true,
@@ -2127,6 +2309,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brown_stained_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -2142,6 +2325,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brown_stained_glass_pane_from_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -2157,6 +2341,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brown_terracotta",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_terracotta"),
         show_notification: true,
@@ -2172,6 +2357,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brown_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_slab"),
         show_notification: true,
@@ -2184,6 +2370,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brown_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_stairs"),
         show_notification: true,
@@ -2196,6 +2383,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:brush",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -2212,6 +2400,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bucket",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -2224,6 +2413,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:bundle",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -2239,6 +2429,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cake",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -2256,6 +2447,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:calcite_pillar",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2268,6 +2460,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:calcite_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2280,6 +2473,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:calcite_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2292,6 +2486,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:calcite_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -2304,6 +2499,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:calibrated_sculk_sensor",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -2322,6 +2518,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:campfire",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -2338,6 +2535,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:candle",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -2353,6 +2551,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:carrot_on_a_stick",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -2368,6 +2567,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cartography_table",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -2383,6 +2583,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cauldron",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -2395,6 +2596,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cherry_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("boat"),
         show_notification: true,
@@ -2410,6 +2612,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:cherry_button",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_button"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:cherry_planks")],
@@ -2420,6 +2623,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:cherry_chest_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("chest_boat"),
         ingredients: &[
@@ -2433,6 +2637,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cherry_door",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_door"),
         show_notification: true,
@@ -2448,6 +2653,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cherry_fence",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_fence"),
         show_notification: true,
@@ -2466,6 +2672,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cherry_fence_gate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_fence_gate"),
         show_notification: true,
@@ -2484,6 +2691,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cherry_hanging_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_hanging_sign"),
         show_notification: true,
@@ -2502,6 +2710,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:cherry_planks",
         category: RecipeCategoryTypes::Building,
         group: Some("planks"),
         ingredients: &[RecipeIngredientTypes::Tagged("#minecraft:cherry_logs")],
@@ -2512,6 +2721,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cherry_pressure_plate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_pressure_plate"),
         show_notification: true,
@@ -2527,6 +2737,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cherry_shelf",
         category: RecipeCategoryTypes::Misc,
         group: Some("shelf"),
         show_notification: true,
@@ -2542,6 +2753,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cherry_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_sign"),
         show_notification: true,
@@ -2560,6 +2772,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cherry_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_slab"),
         show_notification: true,
@@ -2575,6 +2788,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cherry_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_stairs"),
         show_notification: true,
@@ -2590,6 +2804,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cherry_trapdoor",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_trapdoor"),
         show_notification: true,
@@ -2605,6 +2820,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cherry_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -2617,6 +2833,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:chest",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -2629,6 +2846,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:chest_minecart",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -2642,6 +2860,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:chiseled_bookshelf",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2660,6 +2879,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:chiseled_cinnabar",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2675,6 +2895,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:chiseled_copper",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2690,6 +2911,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:chiseled_deepslate",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2705,6 +2927,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:chiseled_nether_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2720,6 +2943,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:chiseled_packed_ice",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2735,6 +2959,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:chiseled_polished_blackstone",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2750,6 +2975,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:chiseled_quartz_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2762,6 +2988,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:chiseled_red_sandstone",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2777,6 +3004,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:chiseled_resin_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2792,6 +3020,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:chiseled_sandstone",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2807,6 +3036,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:chiseled_stone_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2822,6 +3052,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:chiseled_sulfur",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2834,6 +3065,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:chiseled_tuff",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2846,6 +3078,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:chiseled_tuff_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2861,6 +3094,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cinnabar_brick_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2876,6 +3110,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cinnabar_brick_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2891,6 +3126,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cinnabar_brick_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -2906,6 +3142,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cinnabar_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2921,6 +3158,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cinnabar_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2933,6 +3171,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cinnabar_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2945,6 +3184,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cinnabar_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -2957,6 +3197,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:clay",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -2969,6 +3210,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:clock",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -2984,6 +3226,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:coal",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:coal_block")],
@@ -2994,6 +3237,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:coal_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -3006,6 +3250,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:coarse_dirt",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -3021,6 +3266,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:coast_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -3040,6 +3286,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cobbled_deepslate_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -3055,6 +3302,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cobbled_deepslate_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -3070,6 +3318,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cobbled_deepslate_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -3085,6 +3334,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cobblestone_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -3097,6 +3347,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cobblestone_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -3109,6 +3360,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cobblestone_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -3121,6 +3373,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:comparator",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -3140,6 +3393,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:compass",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -3155,6 +3409,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:composter",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -3170,6 +3425,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:conduit",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -3191,6 +3447,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cookie",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -3206,6 +3463,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_axe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -3224,6 +3482,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_bars",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -3236,6 +3495,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -3248,6 +3508,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_boots",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -3260,6 +3521,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_bulb",
         category: RecipeCategoryTypes::Restone,
         group: Some("copper_bulb"),
         show_notification: true,
@@ -3276,6 +3538,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_chain",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -3294,6 +3557,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_chest",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -3309,6 +3573,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_chestplate",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -3321,6 +3586,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_door",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -3333,6 +3599,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_grate",
         category: RecipeCategoryTypes::Building,
         group: Some("copper_grate"),
         show_notification: true,
@@ -3345,6 +3612,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_helmet",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -3357,6 +3625,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_hoe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -3375,6 +3644,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:copper_ingot",
         category: RecipeCategoryTypes::Misc,
         group: Some("copper_ingot"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:copper_block")],
@@ -3385,6 +3655,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_ingot_from_nuggets",
         category: RecipeCategoryTypes::Misc,
         group: Some("copper_ingot"),
         show_notification: true,
@@ -3400,6 +3671,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:copper_ingot_from_waxed_copper_block",
         category: RecipeCategoryTypes::Misc,
         group: Some("copper_ingot"),
         ingredients: &[RecipeIngredientTypes::Simple(
@@ -3412,6 +3684,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_lantern",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -3430,6 +3703,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_leggings",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -3442,6 +3716,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:copper_nugget",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:copper_ingot")],
@@ -3452,6 +3727,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_pickaxe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -3470,6 +3746,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_shovel",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -3488,6 +3765,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_spear",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -3506,6 +3784,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_sword",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -3524,6 +3803,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_torch",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -3546,6 +3826,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:copper_trapdoor",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -3558,6 +3839,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:crafter",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -3578,6 +3860,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:crafting_table",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: false,
@@ -3590,6 +3873,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:creaking_heart",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -3605,6 +3889,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:creeper_banner_pattern",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -3618,6 +3903,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:crimson_button",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_button"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:crimson_planks")],
@@ -3628,6 +3914,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:crimson_door",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_door"),
         show_notification: true,
@@ -3643,6 +3930,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:crimson_fence",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_fence"),
         show_notification: true,
@@ -3661,6 +3949,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:crimson_fence_gate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_fence_gate"),
         show_notification: true,
@@ -3679,6 +3968,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:crimson_hanging_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_hanging_sign"),
         show_notification: true,
@@ -3697,6 +3987,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:crimson_hyphae",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -3709,6 +4000,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:crimson_planks",
         category: RecipeCategoryTypes::Building,
         group: Some("planks"),
         ingredients: &[RecipeIngredientTypes::Tagged("#minecraft:crimson_stems")],
@@ -3719,6 +4011,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:crimson_pressure_plate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_pressure_plate"),
         show_notification: true,
@@ -3734,6 +4027,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:crimson_shelf",
         category: RecipeCategoryTypes::Misc,
         group: Some("shelf"),
         show_notification: true,
@@ -3749,6 +4043,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:crimson_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_sign"),
         show_notification: true,
@@ -3767,6 +4062,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:crimson_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_slab"),
         show_notification: true,
@@ -3782,6 +4078,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:crimson_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_stairs"),
         show_notification: true,
@@ -3797,6 +4094,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:crimson_trapdoor",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_trapdoor"),
         show_notification: true,
@@ -3812,6 +4110,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:crossbow",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -3832,6 +4131,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cut_copper",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -3844,6 +4144,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cut_copper_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -3856,6 +4157,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cut_copper_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -3868,6 +4170,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cut_red_sandstone",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -3883,6 +4186,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cut_red_sandstone_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -3898,6 +4202,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cut_sandstone",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -3910,6 +4215,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cut_sandstone_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -3925,6 +4231,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cyan_banner",
         category: RecipeCategoryTypes::Misc,
         group: Some("banner"),
         show_notification: true,
@@ -3939,15 +4246,19 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
-        banner: RecipeIngredientTypes::Simple("minecraft:cyan_banner"),
-        result: RecipeResultStruct {
-            id: "minecraft:cyan_banner",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:cyan_banner_duplicate",
+        recipe: SpecialCraftingRecipe::BannerDuplicate {
+            banner: RecipeIngredientTypes::Simple("minecraft:cyan_banner"),
+            result: RecipeResultStruct {
+                id: "minecraft:cyan_banner",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cyan_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed"),
         show_notification: true,
@@ -3963,6 +4274,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:cyan_bundle",
         category: RecipeCategoryTypes::Equipment,
         group: Some("bundle_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:bundles"),
@@ -3976,6 +4288,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:cyan_candle",
         category: RecipeCategoryTypes::Misc,
         group: Some("dyed_candle"),
         ingredients: &[
@@ -3989,6 +4302,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cyan_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("woolen_carpet"),
         show_notification: true,
@@ -4001,6 +4315,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:cyan_concrete_powder",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_powder"),
         ingredients: &[
@@ -4021,6 +4336,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cyan_concrete_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_slab"),
         show_notification: true,
@@ -4036,6 +4352,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cyan_concrete_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_stairs"),
         show_notification: true,
@@ -4051,6 +4368,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cyan_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion"),
         show_notification: true,
@@ -4066,6 +4384,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:cyan_dye",
         category: RecipeCategoryTypes::Misc,
         group: Some("cyan_dye"),
         ingredients: &[
@@ -4079,6 +4398,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:cyan_dye_from_pitcher_plant",
         category: RecipeCategoryTypes::Misc,
         group: Some("cyan_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:pitcher_plant")],
@@ -4089,6 +4409,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cyan_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness"),
         show_notification: true,
@@ -4105,6 +4426,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:cyan_shulker_box",
         category: RecipeCategoryTypes::Misc,
         group: Some("shulker_box_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:shulker_boxes"),
@@ -4118,6 +4440,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cyan_stained_glass",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_glass"),
         show_notification: true,
@@ -4133,6 +4456,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cyan_stained_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -4148,6 +4472,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cyan_stained_glass_pane_from_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -4163,6 +4488,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cyan_terracotta",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_terracotta"),
         show_notification: true,
@@ -4178,6 +4504,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cyan_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_slab"),
         show_notification: true,
@@ -4190,6 +4517,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:cyan_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_stairs"),
         show_notification: true,
@@ -4202,6 +4530,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dark_oak_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("boat"),
         show_notification: true,
@@ -4217,6 +4546,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dark_oak_button",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_button"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:dark_oak_planks")],
@@ -4227,6 +4557,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dark_oak_chest_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("chest_boat"),
         ingredients: &[
@@ -4240,6 +4571,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dark_oak_door",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_door"),
         show_notification: true,
@@ -4255,6 +4587,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dark_oak_fence",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_fence"),
         show_notification: true,
@@ -4273,6 +4606,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dark_oak_fence_gate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_fence_gate"),
         show_notification: true,
@@ -4291,6 +4625,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dark_oak_hanging_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_hanging_sign"),
         show_notification: true,
@@ -4309,6 +4644,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dark_oak_planks",
         category: RecipeCategoryTypes::Building,
         group: Some("planks"),
         ingredients: &[RecipeIngredientTypes::Tagged("#minecraft:dark_oak_logs")],
@@ -4319,6 +4655,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dark_oak_pressure_plate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_pressure_plate"),
         show_notification: true,
@@ -4334,6 +4671,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dark_oak_shelf",
         category: RecipeCategoryTypes::Misc,
         group: Some("shelf"),
         show_notification: true,
@@ -4349,6 +4687,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dark_oak_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_sign"),
         show_notification: true,
@@ -4367,6 +4706,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dark_oak_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_slab"),
         show_notification: true,
@@ -4382,6 +4722,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dark_oak_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_stairs"),
         show_notification: true,
@@ -4397,6 +4738,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dark_oak_trapdoor",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_trapdoor"),
         show_notification: true,
@@ -4412,6 +4754,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dark_oak_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -4424,6 +4767,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dark_prismarine",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -4442,6 +4786,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dark_prismarine_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -4457,6 +4802,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dark_prismarine_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -4472,6 +4818,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:daylight_detector",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -4491,9 +4838,11 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingDecoratedPot {
+        recipe_id: "minecraft:decorated_pot",
         category: RecipeCategoryTypes::Misc,
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:decorated_pot_simple",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -4506,6 +4855,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:deepslate_brick_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -4521,6 +4871,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:deepslate_brick_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -4536,6 +4887,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:deepslate_brick_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -4551,6 +4903,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:deepslate_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -4566,6 +4919,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:deepslate_tile_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -4581,6 +4935,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:deepslate_tile_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -4596,6 +4951,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:deepslate_tile_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -4611,6 +4967,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:deepslate_tiles",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -4626,6 +4983,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:detector_rail",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -4645,6 +5003,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:diamond",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:diamond_block")],
@@ -4655,6 +5014,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:diamond_axe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -4673,6 +5033,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:diamond_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -4685,6 +5046,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:diamond_boots",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -4697,6 +5059,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:diamond_chestplate",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -4709,6 +5072,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:diamond_helmet",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -4721,6 +5085,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:diamond_hoe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -4739,6 +5104,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:diamond_leggings",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -4751,6 +5117,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:diamond_pickaxe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -4769,6 +5136,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:diamond_shovel",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -4787,6 +5155,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:diamond_spear",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -4805,6 +5174,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:diamond_sword",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -4823,6 +5193,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:diorite",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -4838,6 +5209,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:diorite_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -4850,6 +5222,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:diorite_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -4862,6 +5235,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:diorite_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -4874,6 +5248,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dispenser",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -4890,6 +5265,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dried_ghast",
         category: RecipeCategoryTypes::Building,
         group: Some("dry_ghast"),
         show_notification: true,
@@ -4905,6 +5281,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dried_kelp",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:dried_kelp_block")],
@@ -4915,6 +5292,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dried_kelp_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -4927,6 +5305,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dripstone_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -4942,6 +5321,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dropper",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -4957,6 +5337,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:dune_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -4976,6 +5357,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_black_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed_dye"),
         ingredients: &[
@@ -5005,6 +5387,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_black_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet_dye"),
         ingredients: &[
@@ -5034,6 +5417,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_black_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion_dye"),
         ingredients: &[
@@ -5063,6 +5447,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_black_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness_dye"),
         ingredients: &[
@@ -5092,6 +5477,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_black_wool",
         category: RecipeCategoryTypes::Building,
         group: Some("wool"),
         ingredients: &[
@@ -5121,6 +5507,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_black_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_slabs"),
         ingredients: &[
@@ -5150,6 +5537,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_black_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_stairs"),
         ingredients: &[
@@ -5179,6 +5567,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_blue_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed_dye"),
         ingredients: &[
@@ -5208,6 +5597,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_blue_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet_dye"),
         ingredients: &[
@@ -5237,6 +5627,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_blue_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion_dye"),
         ingredients: &[
@@ -5266,6 +5657,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_blue_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness_dye"),
         ingredients: &[
@@ -5295,6 +5687,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_blue_wool",
         category: RecipeCategoryTypes::Building,
         group: Some("wool"),
         ingredients: &[
@@ -5324,6 +5717,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_blue_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_slabs"),
         ingredients: &[
@@ -5353,6 +5747,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_blue_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_stairs"),
         ingredients: &[
@@ -5382,6 +5777,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_brown_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed_dye"),
         ingredients: &[
@@ -5411,6 +5807,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_brown_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet_dye"),
         ingredients: &[
@@ -5440,6 +5837,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_brown_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion_dye"),
         ingredients: &[
@@ -5469,6 +5867,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_brown_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness_dye"),
         ingredients: &[
@@ -5498,6 +5897,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_brown_wool",
         category: RecipeCategoryTypes::Building,
         group: Some("wool"),
         ingredients: &[
@@ -5527,6 +5927,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_brown_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_slabs"),
         ingredients: &[
@@ -5556,6 +5957,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_brown_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_stairs"),
         ingredients: &[
@@ -5585,6 +5987,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_cyan_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed_dye"),
         ingredients: &[
@@ -5614,6 +6017,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_cyan_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet_dye"),
         ingredients: &[
@@ -5643,6 +6047,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_cyan_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion_dye"),
         ingredients: &[
@@ -5672,6 +6077,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_cyan_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness_dye"),
         ingredients: &[
@@ -5701,6 +6107,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_cyan_wool",
         category: RecipeCategoryTypes::Building,
         group: Some("wool"),
         ingredients: &[
@@ -5730,6 +6137,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_cyan_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_slabs"),
         ingredients: &[
@@ -5759,6 +6167,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_cyan_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_stairs"),
         ingredients: &[
@@ -5788,6 +6197,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_gray_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed_dye"),
         ingredients: &[
@@ -5817,6 +6227,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_gray_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet_dye"),
         ingredients: &[
@@ -5846,6 +6257,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_gray_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion_dye"),
         ingredients: &[
@@ -5875,6 +6287,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_gray_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness_dye"),
         ingredients: &[
@@ -5904,6 +6317,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_gray_wool",
         category: RecipeCategoryTypes::Building,
         group: Some("wool"),
         ingredients: &[
@@ -5933,6 +6347,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_gray_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_slabs"),
         ingredients: &[
@@ -5962,6 +6377,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_gray_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_stairs"),
         ingredients: &[
@@ -5991,6 +6407,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_green_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed_dye"),
         ingredients: &[
@@ -6020,6 +6437,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_green_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet_dye"),
         ingredients: &[
@@ -6049,6 +6467,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_green_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion_dye"),
         ingredients: &[
@@ -6078,6 +6497,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_green_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness_dye"),
         ingredients: &[
@@ -6107,6 +6527,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_green_wool",
         category: RecipeCategoryTypes::Building,
         group: Some("wool"),
         ingredients: &[
@@ -6136,6 +6557,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_green_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_slabs"),
         ingredients: &[
@@ -6165,6 +6587,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_green_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_stairs"),
         ingredients: &[
@@ -6194,6 +6617,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_light_blue_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed_dye"),
         ingredients: &[
@@ -6223,6 +6647,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_light_blue_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet_dye"),
         ingredients: &[
@@ -6252,6 +6677,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_light_blue_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion_dye"),
         ingredients: &[
@@ -6281,6 +6707,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_light_blue_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness_dye"),
         ingredients: &[
@@ -6310,6 +6737,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_light_blue_wool",
         category: RecipeCategoryTypes::Building,
         group: Some("wool"),
         ingredients: &[
@@ -6339,6 +6767,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_light_blue_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_slabs"),
         ingredients: &[
@@ -6368,6 +6797,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_light_blue_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_stairs"),
         ingredients: &[
@@ -6397,6 +6827,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_light_gray_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed_dye"),
         ingredients: &[
@@ -6426,6 +6857,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_light_gray_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet_dye"),
         ingredients: &[
@@ -6455,6 +6887,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_light_gray_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion_dye"),
         ingredients: &[
@@ -6484,6 +6917,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_light_gray_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness_dye"),
         ingredients: &[
@@ -6513,6 +6947,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_light_gray_wool",
         category: RecipeCategoryTypes::Building,
         group: Some("wool"),
         ingredients: &[
@@ -6542,6 +6977,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_light_gray_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_slabs"),
         ingredients: &[
@@ -6571,6 +7007,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_light_gray_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_stairs"),
         ingredients: &[
@@ -6600,6 +7037,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_lime_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed_dye"),
         ingredients: &[
@@ -6629,6 +7067,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_lime_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet_dye"),
         ingredients: &[
@@ -6658,6 +7097,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_lime_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion_dye"),
         ingredients: &[
@@ -6687,6 +7127,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_lime_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness_dye"),
         ingredients: &[
@@ -6716,6 +7157,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_lime_wool",
         category: RecipeCategoryTypes::Building,
         group: Some("wool"),
         ingredients: &[
@@ -6745,6 +7187,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_lime_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_slabs"),
         ingredients: &[
@@ -6774,6 +7217,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_lime_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_stairs"),
         ingredients: &[
@@ -6803,6 +7247,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_magenta_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed_dye"),
         ingredients: &[
@@ -6832,6 +7277,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_magenta_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet_dye"),
         ingredients: &[
@@ -6861,6 +7307,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_magenta_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion_dye"),
         ingredients: &[
@@ -6890,6 +7337,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_magenta_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness_dye"),
         ingredients: &[
@@ -6919,6 +7367,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_magenta_wool",
         category: RecipeCategoryTypes::Building,
         group: Some("wool"),
         ingredients: &[
@@ -6948,6 +7397,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_magenta_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_slabs"),
         ingredients: &[
@@ -6977,6 +7427,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_magenta_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_stairs"),
         ingredients: &[
@@ -7006,6 +7457,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_orange_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed_dye"),
         ingredients: &[
@@ -7035,6 +7487,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_orange_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet_dye"),
         ingredients: &[
@@ -7064,6 +7517,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_orange_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion_dye"),
         ingredients: &[
@@ -7093,6 +7547,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_orange_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness_dye"),
         ingredients: &[
@@ -7122,6 +7577,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_orange_wool",
         category: RecipeCategoryTypes::Building,
         group: Some("wool"),
         ingredients: &[
@@ -7151,6 +7607,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_orange_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_slabs"),
         ingredients: &[
@@ -7180,6 +7637,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_orange_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_stairs"),
         ingredients: &[
@@ -7209,6 +7667,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_pink_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed_dye"),
         ingredients: &[
@@ -7238,6 +7697,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_pink_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet_dye"),
         ingredients: &[
@@ -7267,6 +7727,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_pink_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion_dye"),
         ingredients: &[
@@ -7296,6 +7757,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_pink_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness_dye"),
         ingredients: &[
@@ -7325,6 +7787,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_pink_wool",
         category: RecipeCategoryTypes::Building,
         group: Some("wool"),
         ingredients: &[
@@ -7354,6 +7817,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_pink_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_slabs"),
         ingredients: &[
@@ -7383,6 +7847,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_pink_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_stairs"),
         ingredients: &[
@@ -7412,6 +7877,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_purple_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed_dye"),
         ingredients: &[
@@ -7441,6 +7907,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_purple_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet_dye"),
         ingredients: &[
@@ -7470,6 +7937,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_purple_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion_dye"),
         ingredients: &[
@@ -7499,6 +7967,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_purple_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness_dye"),
         ingredients: &[
@@ -7528,6 +7997,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_purple_wool",
         category: RecipeCategoryTypes::Building,
         group: Some("wool"),
         ingredients: &[
@@ -7557,6 +8027,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_purple_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_slabs"),
         ingredients: &[
@@ -7586,6 +8057,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_purple_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_stairs"),
         ingredients: &[
@@ -7615,6 +8087,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_red_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed_dye"),
         ingredients: &[
@@ -7644,6 +8117,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_red_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet_dye"),
         ingredients: &[
@@ -7673,6 +8147,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_red_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion_dye"),
         ingredients: &[
@@ -7702,6 +8177,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_red_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness_dye"),
         ingredients: &[
@@ -7731,6 +8207,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_red_wool",
         category: RecipeCategoryTypes::Building,
         group: Some("wool"),
         ingredients: &[
@@ -7760,6 +8237,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_red_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_slabs"),
         ingredients: &[
@@ -7789,6 +8267,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_red_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_stairs"),
         ingredients: &[
@@ -7818,6 +8297,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_white_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed_dye"),
         ingredients: &[
@@ -7847,6 +8327,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_white_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet_dye"),
         ingredients: &[
@@ -7876,6 +8357,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_white_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion_dye"),
         ingredients: &[
@@ -7905,6 +8387,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_white_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness_dye"),
         ingredients: &[
@@ -7934,6 +8417,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_white_wool",
         category: RecipeCategoryTypes::Building,
         group: Some("wool"),
         ingredients: &[
@@ -7963,6 +8447,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_white_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_slabs"),
         ingredients: &[
@@ -7992,6 +8477,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_white_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_stairs"),
         ingredients: &[
@@ -8021,6 +8507,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_yellow_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed_dye"),
         ingredients: &[
@@ -8050,6 +8537,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_yellow_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet_dye"),
         ingredients: &[
@@ -8079,6 +8567,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_yellow_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion_dye"),
         ingredients: &[
@@ -8108,6 +8597,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_yellow_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness_dye"),
         ingredients: &[
@@ -8137,6 +8627,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_yellow_wool",
         category: RecipeCategoryTypes::Building,
         group: Some("wool"),
         ingredients: &[
@@ -8166,6 +8657,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_yellow_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_slabs"),
         ingredients: &[
@@ -8195,6 +8687,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:dye_yellow_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wool_stairs"),
         ingredients: &[
@@ -8224,6 +8717,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:emerald",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:emerald_block")],
@@ -8234,6 +8728,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:emerald_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -8246,6 +8741,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:enchanting_table",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -8262,6 +8758,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:end_crystal",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -8278,6 +8775,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:end_rod",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -8296,6 +8794,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:end_stone_brick_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -8311,6 +8810,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:end_stone_brick_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -8326,6 +8826,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:end_stone_brick_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -8341,6 +8842,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:end_stone_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -8353,6 +8855,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:ender_chest",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -8368,6 +8871,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:ender_eye",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -8381,6 +8885,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:exposed_chiseled_copper",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -8396,6 +8901,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:exposed_copper_bulb",
         category: RecipeCategoryTypes::Restone,
         group: Some("exposed_copper_bulb"),
         show_notification: true,
@@ -8415,6 +8921,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:exposed_copper_grate",
         category: RecipeCategoryTypes::Building,
         group: Some("exposed_copper_grate"),
         show_notification: true,
@@ -8430,6 +8937,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:exposed_cut_copper",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -8445,6 +8953,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:exposed_cut_copper_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -8460,6 +8969,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:exposed_cut_copper_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -8475,6 +8985,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:eye_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -8494,6 +9005,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:fermented_spider_eye",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -8508,6 +9020,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:field_masoned_banner_pattern",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -8521,6 +9034,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:fire_charge",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -8534,17 +9048,21 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::FireworkRocket {
-        shell: RecipeIngredientTypes::Simple("minecraft:paper"),
-        fuel: RecipeIngredientTypes::Simple("minecraft:gunpowder"),
-        star: RecipeIngredientTypes::Simple("minecraft:firework_star"),
-        result: RecipeResultStruct {
-            id: "minecraft:firework_rocket",
-            count: 3u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:firework_rocket",
+        recipe: SpecialCraftingRecipe::FireworkRocket {
+            shell: RecipeIngredientTypes::Simple("minecraft:paper"),
+            fuel: RecipeIngredientTypes::Simple("minecraft:gunpowder"),
+            star: RecipeIngredientTypes::Simple("minecraft:firework_star"),
+            result: RecipeResultStruct {
+                id: "minecraft:firework_rocket",
+                count: 3u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:firework_rocket_simple",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -8557,42 +9075,49 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::FireworkStar {
-        shapes: &[
-            ("burst", RecipeIngredientTypes::Simple("minecraft:feather")),
-            (
-                "creeper",
-                RecipeIngredientTypes::Tagged("#minecraft:skulls"),
-            ),
-            (
-                "large_ball",
-                RecipeIngredientTypes::Simple("minecraft:fire_charge"),
-            ),
-            (
-                "star",
-                RecipeIngredientTypes::Simple("minecraft:gold_nugget"),
-            ),
-        ],
-        trail: RecipeIngredientTypes::Simple("minecraft:diamond"),
-        twinkle: RecipeIngredientTypes::Simple("minecraft:glowstone_dust"),
-        fuel: RecipeIngredientTypes::Simple("minecraft:gunpowder"),
-        dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
-        result: RecipeResultStruct {
-            id: "minecraft:firework_star",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:firework_star",
+        recipe: SpecialCraftingRecipe::FireworkStar {
+            shapes: &[
+                ("burst", RecipeIngredientTypes::Simple("minecraft:feather")),
+                (
+                    "creeper",
+                    RecipeIngredientTypes::Tagged("#minecraft:skulls"),
+                ),
+                (
+                    "large_ball",
+                    RecipeIngredientTypes::Simple("minecraft:fire_charge"),
+                ),
+                (
+                    "star",
+                    RecipeIngredientTypes::Simple("minecraft:gold_nugget"),
+                ),
+            ],
+            trail: RecipeIngredientTypes::Simple("minecraft:diamond"),
+            twinkle: RecipeIngredientTypes::Simple("minecraft:glowstone_dust"),
+            fuel: RecipeIngredientTypes::Simple("minecraft:gunpowder"),
+            dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
+            result: RecipeResultStruct {
+                id: "minecraft:firework_star",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::FireworkStarFade {
-        target: RecipeIngredientTypes::Simple("minecraft:firework_star"),
-        dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
-        result: RecipeResultStruct {
-            id: "minecraft:firework_star",
-            count: 1u8,
-            components: &[],
+    },
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:firework_star_fade",
+        recipe: SpecialCraftingRecipe::FireworkStarFade {
+            target: RecipeIngredientTypes::Simple("minecraft:firework_star"),
+            dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
+            result: RecipeResultStruct {
+                id: "minecraft:firework_star",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:fishing_rod",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -8608,6 +9133,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:fletching_table",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -8623,6 +9149,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:flint_and_steel",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         ingredients: &[
@@ -8636,6 +9163,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:flow_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -8655,6 +9183,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:flower_banner_pattern",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -8668,6 +9197,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:flower_pot",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -8680,6 +9210,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:furnace",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -8695,6 +9226,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:furnace_minecart",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -8708,6 +9240,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:glass_bottle",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -8720,6 +9253,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -8732,6 +9266,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:glistering_melon_slice",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -8747,6 +9282,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:glow_item_frame",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -8760,6 +9296,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:glowstone",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -8775,6 +9312,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:gold_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -8787,6 +9325,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:gold_ingot_from_gold_block",
         category: RecipeCategoryTypes::Misc,
         group: Some("gold_ingot"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:gold_block")],
@@ -8797,6 +9336,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:gold_ingot_from_nuggets",
         category: RecipeCategoryTypes::Misc,
         group: Some("gold_ingot"),
         show_notification: true,
@@ -8809,6 +9349,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:gold_nugget",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:gold_ingot")],
@@ -8819,6 +9360,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:golden_apple",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -8834,6 +9376,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:golden_axe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -8852,6 +9395,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:golden_boots",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -8864,6 +9408,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:golden_carrot",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -8879,6 +9424,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:golden_chestplate",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -8891,6 +9437,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:golden_dandelion",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -8906,6 +9453,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:golden_helmet",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -8918,6 +9466,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:golden_hoe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -8936,6 +9485,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:golden_leggings",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -8948,6 +9498,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:golden_pickaxe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -8966,6 +9517,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:golden_shovel",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -8984,6 +9536,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:golden_spear",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -9002,6 +9555,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:golden_sword",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -9020,6 +9574,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:granite",
         category: RecipeCategoryTypes::Building,
         group: None,
         ingredients: &[
@@ -9033,6 +9588,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:granite_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -9045,6 +9601,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:granite_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -9057,6 +9614,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:granite_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -9069,6 +9627,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:gray_banner",
         category: RecipeCategoryTypes::Misc,
         group: Some("banner"),
         show_notification: true,
@@ -9083,15 +9642,19 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
-        banner: RecipeIngredientTypes::Simple("minecraft:gray_banner"),
-        result: RecipeResultStruct {
-            id: "minecraft:gray_banner",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:gray_banner_duplicate",
+        recipe: SpecialCraftingRecipe::BannerDuplicate {
+            banner: RecipeIngredientTypes::Simple("minecraft:gray_banner"),
+            result: RecipeResultStruct {
+                id: "minecraft:gray_banner",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:gray_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed"),
         show_notification: true,
@@ -9107,6 +9670,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:gray_bundle",
         category: RecipeCategoryTypes::Equipment,
         group: Some("bundle_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:bundles"),
@@ -9120,6 +9684,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:gray_candle",
         category: RecipeCategoryTypes::Misc,
         group: Some("dyed_candle"),
         ingredients: &[
@@ -9133,6 +9698,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:gray_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("woolen_carpet"),
         show_notification: true,
@@ -9145,6 +9711,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:gray_concrete_powder",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_powder"),
         ingredients: &[
@@ -9165,6 +9732,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:gray_concrete_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_slab"),
         show_notification: true,
@@ -9180,6 +9748,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:gray_concrete_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_stairs"),
         show_notification: true,
@@ -9195,6 +9764,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:gray_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion"),
         show_notification: true,
@@ -9210,6 +9780,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:gray_dye",
         category: RecipeCategoryTypes::Misc,
         group: Some("gray_dye"),
         ingredients: &[
@@ -9223,6 +9794,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:gray_dye_from_closed_eyeblossom",
         category: RecipeCategoryTypes::Misc,
         group: Some("gray_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:closed_eyeblossom")],
@@ -9233,6 +9805,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:gray_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness"),
         show_notification: true,
@@ -9249,6 +9822,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:gray_shulker_box",
         category: RecipeCategoryTypes::Misc,
         group: Some("shulker_box_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:shulker_boxes"),
@@ -9262,6 +9836,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:gray_stained_glass",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_glass"),
         show_notification: true,
@@ -9277,6 +9852,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:gray_stained_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -9292,6 +9868,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:gray_stained_glass_pane_from_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -9307,6 +9884,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:gray_terracotta",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_terracotta"),
         show_notification: true,
@@ -9322,6 +9900,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:gray_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_slab"),
         show_notification: true,
@@ -9334,6 +9913,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:gray_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_stairs"),
         show_notification: true,
@@ -9346,6 +9926,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:green_banner",
         category: RecipeCategoryTypes::Misc,
         group: Some("banner"),
         show_notification: true,
@@ -9360,15 +9941,19 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
-        banner: RecipeIngredientTypes::Simple("minecraft:green_banner"),
-        result: RecipeResultStruct {
-            id: "minecraft:green_banner",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:green_banner_duplicate",
+        recipe: SpecialCraftingRecipe::BannerDuplicate {
+            banner: RecipeIngredientTypes::Simple("minecraft:green_banner"),
+            result: RecipeResultStruct {
+                id: "minecraft:green_banner",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:green_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed"),
         show_notification: true,
@@ -9384,6 +9969,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:green_bundle",
         category: RecipeCategoryTypes::Equipment,
         group: Some("bundle_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:bundles"),
@@ -9397,6 +9983,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:green_candle",
         category: RecipeCategoryTypes::Misc,
         group: Some("dyed_candle"),
         ingredients: &[
@@ -9410,6 +9997,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:green_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("woolen_carpet"),
         show_notification: true,
@@ -9422,6 +10010,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:green_concrete_powder",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_powder"),
         ingredients: &[
@@ -9442,6 +10031,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:green_concrete_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_slab"),
         show_notification: true,
@@ -9457,6 +10047,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:green_concrete_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_stairs"),
         show_notification: true,
@@ -9472,6 +10063,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:green_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion"),
         show_notification: true,
@@ -9487,6 +10079,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:green_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness"),
         show_notification: true,
@@ -9503,6 +10096,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:green_shulker_box",
         category: RecipeCategoryTypes::Misc,
         group: Some("shulker_box_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:shulker_boxes"),
@@ -9516,6 +10110,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:green_stained_glass",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_glass"),
         show_notification: true,
@@ -9531,6 +10126,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:green_stained_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -9546,6 +10142,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:green_stained_glass_pane_from_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -9561,6 +10158,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:green_terracotta",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_terracotta"),
         show_notification: true,
@@ -9576,6 +10174,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:green_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_slab"),
         show_notification: true,
@@ -9588,6 +10187,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:green_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_stairs"),
         show_notification: true,
@@ -9600,6 +10200,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:grindstone",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -9616,6 +10217,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:hay_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         ingredients: &[
@@ -9636,6 +10238,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:heavy_weighted_pressure_plate",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -9648,6 +10251,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:honey_block",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -9660,6 +10264,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:honey_bottle",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -9676,6 +10281,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:honeycomb_block",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -9688,6 +10294,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:hopper",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -9703,6 +10310,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:hopper_minecart",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -9716,6 +10324,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:host_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -9735,6 +10344,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:iron_axe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -9753,6 +10363,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:iron_bars",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -9765,6 +10376,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:iron_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -9777,6 +10389,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:iron_boots",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -9789,6 +10402,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:iron_chain",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -9804,6 +10418,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:iron_chestplate",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -9816,6 +10431,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:iron_door",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -9828,6 +10444,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:iron_helmet",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -9840,6 +10457,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:iron_hoe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -9858,6 +10476,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:iron_ingot_from_iron_block",
         category: RecipeCategoryTypes::Misc,
         group: Some("iron_ingot"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:iron_block")],
@@ -9868,6 +10487,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:iron_ingot_from_nuggets",
         category: RecipeCategoryTypes::Misc,
         group: Some("iron_ingot"),
         show_notification: true,
@@ -9880,6 +10500,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:iron_leggings",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -9892,6 +10513,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:iron_nugget",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:iron_ingot")],
@@ -9902,6 +10524,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:iron_pickaxe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -9920,6 +10543,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:iron_shovel",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -9938,6 +10562,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:iron_spear",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -9956,6 +10581,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:iron_sword",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -9974,6 +10600,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:iron_trapdoor",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -9986,6 +10613,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:item_frame",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -10001,6 +10629,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:jack_o_lantern",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -10019,6 +10648,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:jukebox",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -10034,6 +10664,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:jungle_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("boat"),
         show_notification: true,
@@ -10049,6 +10680,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:jungle_button",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_button"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:jungle_planks")],
@@ -10059,6 +10691,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:jungle_chest_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("chest_boat"),
         ingredients: &[
@@ -10072,6 +10705,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:jungle_door",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_door"),
         show_notification: true,
@@ -10087,6 +10721,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:jungle_fence",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_fence"),
         show_notification: true,
@@ -10105,6 +10740,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:jungle_fence_gate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_fence_gate"),
         show_notification: true,
@@ -10123,6 +10759,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:jungle_hanging_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_hanging_sign"),
         show_notification: true,
@@ -10141,6 +10778,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:jungle_planks",
         category: RecipeCategoryTypes::Building,
         group: Some("planks"),
         ingredients: &[RecipeIngredientTypes::Tagged("#minecraft:jungle_logs")],
@@ -10151,6 +10789,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:jungle_pressure_plate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_pressure_plate"),
         show_notification: true,
@@ -10166,6 +10805,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:jungle_shelf",
         category: RecipeCategoryTypes::Misc,
         group: Some("shelf"),
         show_notification: true,
@@ -10181,6 +10821,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:jungle_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_sign"),
         show_notification: true,
@@ -10199,6 +10840,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:jungle_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_slab"),
         show_notification: true,
@@ -10214,6 +10856,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:jungle_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_stairs"),
         show_notification: true,
@@ -10229,6 +10872,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:jungle_trapdoor",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_trapdoor"),
         show_notification: true,
@@ -10244,6 +10888,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:jungle_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -10256,6 +10901,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:ladder",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -10268,6 +10914,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lantern",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -10283,6 +10930,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lapis_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -10295,6 +10943,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:lapis_lazuli",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:lapis_block")],
@@ -10305,6 +10954,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lead",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -10317,6 +10967,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:leather",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -10329,6 +10980,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:leather_boots",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -10340,16 +10992,20 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::Dye {
-        target: RecipeIngredientTypes::Simple("minecraft:leather_boots"),
-        dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
-        result: RecipeResultStruct {
-            id: "minecraft:leather_boots",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:leather_boots_dyed",
+        recipe: SpecialCraftingRecipe::Dye {
+            target: RecipeIngredientTypes::Simple("minecraft:leather_boots"),
+            dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
+            result: RecipeResultStruct {
+                id: "minecraft:leather_boots",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:leather_chestplate",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -10361,16 +11017,20 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::Dye {
-        target: RecipeIngredientTypes::Simple("minecraft:leather_chestplate"),
-        dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
-        result: RecipeResultStruct {
-            id: "minecraft:leather_chestplate",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:leather_chestplate_dyed",
+        recipe: SpecialCraftingRecipe::Dye {
+            target: RecipeIngredientTypes::Simple("minecraft:leather_chestplate"),
+            dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
+            result: RecipeResultStruct {
+                id: "minecraft:leather_chestplate",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:leather_helmet",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -10382,16 +11042,20 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::Dye {
-        target: RecipeIngredientTypes::Simple("minecraft:leather_helmet"),
-        dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
-        result: RecipeResultStruct {
-            id: "minecraft:leather_helmet",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:leather_helmet_dyed",
+        recipe: SpecialCraftingRecipe::Dye {
+            target: RecipeIngredientTypes::Simple("minecraft:leather_helmet"),
+            dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
+            result: RecipeResultStruct {
+                id: "minecraft:leather_helmet",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:leather_horse_armor",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -10403,16 +11067,20 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::Dye {
-        target: RecipeIngredientTypes::Simple("minecraft:leather_horse_armor"),
-        dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
-        result: RecipeResultStruct {
-            id: "minecraft:leather_horse_armor",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:leather_horse_armor_dyed",
+        recipe: SpecialCraftingRecipe::Dye {
+            target: RecipeIngredientTypes::Simple("minecraft:leather_horse_armor"),
+            dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
+            result: RecipeResultStruct {
+                id: "minecraft:leather_horse_armor",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:leather_leggings",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -10424,16 +11092,20 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::Dye {
-        target: RecipeIngredientTypes::Simple("minecraft:leather_leggings"),
-        dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
-        result: RecipeResultStruct {
-            id: "minecraft:leather_leggings",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:leather_leggings_dyed",
+        recipe: SpecialCraftingRecipe::Dye {
+            target: RecipeIngredientTypes::Simple("minecraft:leather_leggings"),
+            dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
+            result: RecipeResultStruct {
+                id: "minecraft:leather_leggings",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lectern",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -10452,6 +11124,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lever",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -10467,6 +11140,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_blue_banner",
         category: RecipeCategoryTypes::Misc,
         group: Some("banner"),
         show_notification: true,
@@ -10484,15 +11158,19 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
-        banner: RecipeIngredientTypes::Simple("minecraft:light_blue_banner"),
-        result: RecipeResultStruct {
-            id: "minecraft:light_blue_banner",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:light_blue_banner_duplicate",
+        recipe: SpecialCraftingRecipe::BannerDuplicate {
+            banner: RecipeIngredientTypes::Simple("minecraft:light_blue_banner"),
+            result: RecipeResultStruct {
+                id: "minecraft:light_blue_banner",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_blue_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed"),
         show_notification: true,
@@ -10511,6 +11189,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:light_blue_bundle",
         category: RecipeCategoryTypes::Equipment,
         group: Some("bundle_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:bundles"),
@@ -10524,6 +11203,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:light_blue_candle",
         category: RecipeCategoryTypes::Misc,
         group: Some("dyed_candle"),
         ingredients: &[
@@ -10537,6 +11217,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_blue_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("woolen_carpet"),
         show_notification: true,
@@ -10552,6 +11233,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:light_blue_concrete_powder",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_powder"),
         ingredients: &[
@@ -10572,6 +11254,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_blue_concrete_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_slab"),
         show_notification: true,
@@ -10587,6 +11270,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_blue_concrete_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_stairs"),
         show_notification: true,
@@ -10602,6 +11286,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_blue_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion"),
         show_notification: true,
@@ -10617,6 +11302,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:light_blue_dye_from_blue_orchid",
         category: RecipeCategoryTypes::Misc,
         group: Some("light_blue_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:blue_orchid")],
@@ -10627,6 +11313,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:light_blue_dye_from_blue_white_dye",
         category: RecipeCategoryTypes::Misc,
         group: Some("light_blue_dye"),
         ingredients: &[
@@ -10640,6 +11327,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_blue_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness"),
         show_notification: true,
@@ -10659,6 +11347,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:light_blue_shulker_box",
         category: RecipeCategoryTypes::Misc,
         group: Some("shulker_box_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:shulker_boxes"),
@@ -10672,6 +11361,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_blue_stained_glass",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_glass"),
         show_notification: true,
@@ -10690,6 +11380,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_blue_stained_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -10705,6 +11396,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_blue_stained_glass_pane_from_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -10723,6 +11415,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_blue_terracotta",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_terracotta"),
         show_notification: true,
@@ -10741,6 +11434,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_blue_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_slab"),
         show_notification: true,
@@ -10756,6 +11450,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_blue_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_stairs"),
         show_notification: true,
@@ -10771,6 +11466,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_gray_banner",
         category: RecipeCategoryTypes::Misc,
         group: Some("banner"),
         show_notification: true,
@@ -10788,15 +11484,19 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
-        banner: RecipeIngredientTypes::Simple("minecraft:light_gray_banner"),
-        result: RecipeResultStruct {
-            id: "minecraft:light_gray_banner",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:light_gray_banner_duplicate",
+        recipe: SpecialCraftingRecipe::BannerDuplicate {
+            banner: RecipeIngredientTypes::Simple("minecraft:light_gray_banner"),
+            result: RecipeResultStruct {
+                id: "minecraft:light_gray_banner",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_gray_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed"),
         show_notification: true,
@@ -10815,6 +11515,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:light_gray_bundle",
         category: RecipeCategoryTypes::Equipment,
         group: Some("bundle_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:bundles"),
@@ -10828,6 +11529,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:light_gray_candle",
         category: RecipeCategoryTypes::Misc,
         group: Some("dyed_candle"),
         ingredients: &[
@@ -10841,6 +11543,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_gray_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("woolen_carpet"),
         show_notification: true,
@@ -10856,6 +11559,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:light_gray_concrete_powder",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_powder"),
         ingredients: &[
@@ -10876,6 +11580,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_gray_concrete_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_slab"),
         show_notification: true,
@@ -10891,6 +11596,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_gray_concrete_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_stairs"),
         show_notification: true,
@@ -10906,6 +11612,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_gray_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion"),
         show_notification: true,
@@ -10921,6 +11628,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:light_gray_dye_from_azure_bluet",
         category: RecipeCategoryTypes::Misc,
         group: Some("light_gray_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:azure_bluet")],
@@ -10931,6 +11639,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:light_gray_dye_from_black_white_dye",
         category: RecipeCategoryTypes::Misc,
         group: Some("light_gray_dye"),
         ingredients: &[
@@ -10945,6 +11654,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:light_gray_dye_from_gray_white_dye",
         category: RecipeCategoryTypes::Misc,
         group: Some("light_gray_dye"),
         ingredients: &[
@@ -10958,6 +11668,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:light_gray_dye_from_oxeye_daisy",
         category: RecipeCategoryTypes::Misc,
         group: Some("light_gray_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:oxeye_daisy")],
@@ -10968,6 +11679,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:light_gray_dye_from_white_tulip",
         category: RecipeCategoryTypes::Misc,
         group: Some("light_gray_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:white_tulip")],
@@ -10978,6 +11690,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_gray_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness"),
         show_notification: true,
@@ -10997,6 +11710,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:light_gray_shulker_box",
         category: RecipeCategoryTypes::Misc,
         group: Some("shulker_box_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:shulker_boxes"),
@@ -11010,6 +11724,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_gray_stained_glass",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_glass"),
         show_notification: true,
@@ -11028,6 +11743,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_gray_stained_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -11043,6 +11759,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_gray_stained_glass_pane_from_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -11061,6 +11778,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_gray_terracotta",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_terracotta"),
         show_notification: true,
@@ -11079,6 +11797,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_gray_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_slab"),
         show_notification: true,
@@ -11094,6 +11813,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_gray_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_stairs"),
         show_notification: true,
@@ -11109,6 +11829,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:light_weighted_pressure_plate",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -11121,6 +11842,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lightning_rod",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -11133,6 +11855,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lime_banner",
         category: RecipeCategoryTypes::Misc,
         group: Some("banner"),
         show_notification: true,
@@ -11147,15 +11870,19 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
-        banner: RecipeIngredientTypes::Simple("minecraft:lime_banner"),
-        result: RecipeResultStruct {
-            id: "minecraft:lime_banner",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:lime_banner_duplicate",
+        recipe: SpecialCraftingRecipe::BannerDuplicate {
+            banner: RecipeIngredientTypes::Simple("minecraft:lime_banner"),
+            result: RecipeResultStruct {
+                id: "minecraft:lime_banner",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lime_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed"),
         show_notification: true,
@@ -11171,6 +11898,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:lime_bundle",
         category: RecipeCategoryTypes::Equipment,
         group: Some("bundle_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:bundles"),
@@ -11184,6 +11912,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:lime_candle",
         category: RecipeCategoryTypes::Misc,
         group: Some("dyed_candle"),
         ingredients: &[
@@ -11197,6 +11926,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lime_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("woolen_carpet"),
         show_notification: true,
@@ -11209,6 +11939,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:lime_concrete_powder",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_powder"),
         ingredients: &[
@@ -11229,6 +11960,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lime_concrete_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_slab"),
         show_notification: true,
@@ -11244,6 +11976,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lime_concrete_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_stairs"),
         show_notification: true,
@@ -11259,6 +11992,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lime_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion"),
         show_notification: true,
@@ -11274,6 +12008,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:lime_dye",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -11287,6 +12022,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lime_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness"),
         show_notification: true,
@@ -11303,6 +12039,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:lime_shulker_box",
         category: RecipeCategoryTypes::Misc,
         group: Some("shulker_box_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:shulker_boxes"),
@@ -11316,6 +12053,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lime_stained_glass",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_glass"),
         show_notification: true,
@@ -11331,6 +12069,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lime_stained_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -11346,6 +12085,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lime_stained_glass_pane_from_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -11361,6 +12101,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lime_terracotta",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_terracotta"),
         show_notification: true,
@@ -11376,6 +12117,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lime_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_slab"),
         show_notification: true,
@@ -11388,6 +12130,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lime_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_stairs"),
         show_notification: true,
@@ -11400,6 +12143,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:lodestone",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -11418,6 +12162,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:loom",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -11433,6 +12178,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mace",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -11448,6 +12194,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:magenta_banner",
         category: RecipeCategoryTypes::Misc,
         group: Some("banner"),
         show_notification: true,
@@ -11462,15 +12209,19 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
-        banner: RecipeIngredientTypes::Simple("minecraft:magenta_banner"),
-        result: RecipeResultStruct {
-            id: "minecraft:magenta_banner",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:magenta_banner_duplicate",
+        recipe: SpecialCraftingRecipe::BannerDuplicate {
+            banner: RecipeIngredientTypes::Simple("minecraft:magenta_banner"),
+            result: RecipeResultStruct {
+                id: "minecraft:magenta_banner",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:magenta_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed"),
         show_notification: true,
@@ -11486,6 +12237,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:magenta_bundle",
         category: RecipeCategoryTypes::Equipment,
         group: Some("bundle_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:bundles"),
@@ -11499,6 +12251,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:magenta_candle",
         category: RecipeCategoryTypes::Misc,
         group: Some("dyed_candle"),
         ingredients: &[
@@ -11512,6 +12265,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:magenta_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("woolen_carpet"),
         show_notification: true,
@@ -11524,6 +12278,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:magenta_concrete_powder",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_powder"),
         ingredients: &[
@@ -11544,6 +12299,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:magenta_concrete_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_slab"),
         show_notification: true,
@@ -11559,6 +12315,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:magenta_concrete_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_stairs"),
         show_notification: true,
@@ -11574,6 +12331,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:magenta_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion"),
         show_notification: true,
@@ -11589,6 +12347,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:magenta_dye_from_allium",
         category: RecipeCategoryTypes::Misc,
         group: Some("magenta_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:allium")],
@@ -11599,6 +12358,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:magenta_dye_from_blue_red_pink",
         category: RecipeCategoryTypes::Misc,
         group: Some("magenta_dye"),
         ingredients: &[
@@ -11613,6 +12373,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:magenta_dye_from_blue_red_white_dye",
         category: RecipeCategoryTypes::Misc,
         group: Some("magenta_dye"),
         ingredients: &[
@@ -11628,6 +12389,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:magenta_dye_from_lilac",
         category: RecipeCategoryTypes::Misc,
         group: Some("magenta_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:lilac")],
@@ -11638,6 +12400,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:magenta_dye_from_purple_and_pink",
         category: RecipeCategoryTypes::Misc,
         group: Some("magenta_dye"),
         ingredients: &[
@@ -11651,6 +12414,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:magenta_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness"),
         show_notification: true,
@@ -11667,6 +12431,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:magenta_shulker_box",
         category: RecipeCategoryTypes::Misc,
         group: Some("shulker_box_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:shulker_boxes"),
@@ -11680,6 +12445,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:magenta_stained_glass",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_glass"),
         show_notification: true,
@@ -11695,6 +12461,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:magenta_stained_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -11710,6 +12477,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:magenta_stained_glass_pane_from_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -11725,6 +12493,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:magenta_terracotta",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_terracotta"),
         show_notification: true,
@@ -11740,6 +12509,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:magenta_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_slab"),
         show_notification: true,
@@ -11752,6 +12522,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:magenta_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_stairs"),
         show_notification: true,
@@ -11764,6 +12535,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:magma_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -11776,6 +12548,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:magma_cream",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -11789,6 +12562,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mangrove_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("boat"),
         show_notification: true,
@@ -11804,6 +12578,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:mangrove_button",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_button"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:mangrove_planks")],
@@ -11814,6 +12589,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:mangrove_chest_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("chest_boat"),
         ingredients: &[
@@ -11827,6 +12603,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mangrove_door",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_door"),
         show_notification: true,
@@ -11842,6 +12619,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mangrove_fence",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_fence"),
         show_notification: true,
@@ -11860,6 +12638,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mangrove_fence_gate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_fence_gate"),
         show_notification: true,
@@ -11878,6 +12657,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mangrove_hanging_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_hanging_sign"),
         show_notification: true,
@@ -11896,6 +12676,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:mangrove_planks",
         category: RecipeCategoryTypes::Building,
         group: Some("planks"),
         ingredients: &[RecipeIngredientTypes::Tagged("#minecraft:mangrove_logs")],
@@ -11906,6 +12687,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mangrove_pressure_plate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_pressure_plate"),
         show_notification: true,
@@ -11921,6 +12703,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mangrove_shelf",
         category: RecipeCategoryTypes::Misc,
         group: Some("shelf"),
         show_notification: true,
@@ -11936,6 +12719,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mangrove_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_sign"),
         show_notification: true,
@@ -11954,6 +12738,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mangrove_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_slab"),
         show_notification: true,
@@ -11969,6 +12754,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mangrove_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_stairs"),
         show_notification: true,
@@ -11984,6 +12770,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mangrove_trapdoor",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_trapdoor"),
         show_notification: true,
@@ -11999,6 +12786,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mangrove_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -12011,6 +12799,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:map",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -12026,6 +12815,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:map_cloning",
         category: RecipeCategoryTypes::Misc,
         group: Some("map_cloning"),
         input: RecipeIngredientTypes::Tagged("#minecraft:clonable_maps"),
@@ -12038,16 +12828,20 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::MapExtending {
-        map: RecipeIngredientTypes::Tagged("#minecraft:extendable_maps"),
-        material: RecipeIngredientTypes::Simple("minecraft:paper"),
-        result: RecipeResultStruct {
-            id: "minecraft:air",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:map_extending",
+        recipe: SpecialCraftingRecipe::MapExtending {
+            map: RecipeIngredientTypes::Tagged("#minecraft:extendable_maps"),
+            material: RecipeIngredientTypes::Simple("minecraft:paper"),
+            result: RecipeResultStruct {
+                id: "minecraft:air",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:melon",
         category: RecipeCategoryTypes::Building,
         group: None,
         ingredients: &[
@@ -12068,6 +12862,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:melon_seeds",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:melon_slice")],
@@ -12078,6 +12873,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:minecart",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -12090,6 +12886,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:mojang_banner_pattern",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -12103,6 +12900,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:moss_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet"),
         show_notification: true,
@@ -12115,6 +12913,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:mossy_cobblestone_from_moss_block",
         category: RecipeCategoryTypes::Building,
         group: Some("mossy_cobblestone"),
         ingredients: &[
@@ -12128,6 +12927,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:mossy_cobblestone_from_vine",
         category: RecipeCategoryTypes::Building,
         group: Some("mossy_cobblestone"),
         ingredients: &[
@@ -12141,6 +12941,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mossy_cobblestone_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -12156,6 +12957,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mossy_cobblestone_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -12171,6 +12973,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mossy_cobblestone_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -12186,6 +12989,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mossy_stone_brick_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -12201,6 +13005,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mossy_stone_brick_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -12216,6 +13021,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mossy_stone_brick_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -12231,6 +13037,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:mossy_stone_bricks_from_moss_block",
         category: RecipeCategoryTypes::Building,
         group: Some("mossy_stone_bricks"),
         ingredients: &[
@@ -12244,6 +13051,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:mossy_stone_bricks_from_vine",
         category: RecipeCategoryTypes::Building,
         group: Some("mossy_stone_bricks"),
         ingredients: &[
@@ -12257,6 +13065,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mud_brick_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -12269,6 +13078,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mud_brick_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -12281,6 +13091,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mud_brick_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -12293,6 +13104,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:mud_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -12305,6 +13117,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:muddy_mangrove_roots",
         category: RecipeCategoryTypes::Building,
         group: None,
         ingredients: &[
@@ -12318,6 +13131,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:mushroom_stew",
         category: RecipeCategoryTypes::Misc,
         group: Some("mushroom_stew"),
         ingredients: &[
@@ -12332,6 +13146,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:music_disc_5",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -12352,6 +13167,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:name_tag",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -12370,6 +13186,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:nether_brick_fence",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -12388,6 +13205,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:nether_brick_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -12403,6 +13221,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:nether_brick_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -12418,6 +13237,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:nether_brick_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -12433,6 +13253,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:nether_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -12445,6 +13266,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:nether_wart_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         ingredients: &[
@@ -12465,6 +13287,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:netherite_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -12480,6 +13303,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:netherite_ingot",
         category: RecipeCategoryTypes::Misc,
         group: Some("netherite_ingot"),
         ingredients: &[
@@ -12499,6 +13323,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:netherite_ingot_from_netherite_block",
         category: RecipeCategoryTypes::Misc,
         group: Some("netherite_ingot"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:netherite_block")],
@@ -12509,6 +13334,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:netherite_upgrade_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -12528,6 +13354,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:note_block",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -12543,6 +13370,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oak_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("boat"),
         show_notification: true,
@@ -12555,6 +13383,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:oak_button",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_button"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:oak_planks")],
@@ -12565,6 +13394,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:oak_chest_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("chest_boat"),
         ingredients: &[
@@ -12578,6 +13408,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oak_door",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_door"),
         show_notification: true,
@@ -12590,6 +13421,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oak_fence",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_fence"),
         show_notification: true,
@@ -12605,6 +13437,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oak_fence_gate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_fence_gate"),
         show_notification: true,
@@ -12620,6 +13453,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oak_hanging_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_hanging_sign"),
         show_notification: true,
@@ -12638,6 +13472,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:oak_planks",
         category: RecipeCategoryTypes::Building,
         group: Some("planks"),
         ingredients: &[RecipeIngredientTypes::Tagged("#minecraft:oak_logs")],
@@ -12648,6 +13483,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oak_pressure_plate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_pressure_plate"),
         show_notification: true,
@@ -12660,6 +13496,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oak_shelf",
         category: RecipeCategoryTypes::Misc,
         group: Some("shelf"),
         show_notification: true,
@@ -12675,6 +13512,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oak_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_sign"),
         show_notification: true,
@@ -12690,6 +13528,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oak_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_slab"),
         show_notification: true,
@@ -12702,6 +13541,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oak_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_stairs"),
         show_notification: true,
@@ -12714,6 +13554,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oak_trapdoor",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_trapdoor"),
         show_notification: true,
@@ -12726,6 +13567,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oak_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -12738,6 +13580,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:observer",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -12754,6 +13597,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:orange_banner",
         category: RecipeCategoryTypes::Misc,
         group: Some("banner"),
         show_notification: true,
@@ -12768,15 +13612,19 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
-        banner: RecipeIngredientTypes::Simple("minecraft:orange_banner"),
-        result: RecipeResultStruct {
-            id: "minecraft:orange_banner",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:orange_banner_duplicate",
+        recipe: SpecialCraftingRecipe::BannerDuplicate {
+            banner: RecipeIngredientTypes::Simple("minecraft:orange_banner"),
+            result: RecipeResultStruct {
+                id: "minecraft:orange_banner",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:orange_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed"),
         show_notification: true,
@@ -12792,6 +13640,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:orange_bundle",
         category: RecipeCategoryTypes::Equipment,
         group: Some("bundle_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:bundles"),
@@ -12805,6 +13654,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:orange_candle",
         category: RecipeCategoryTypes::Misc,
         group: Some("dyed_candle"),
         ingredients: &[
@@ -12818,6 +13668,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:orange_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("woolen_carpet"),
         show_notification: true,
@@ -12830,6 +13681,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:orange_concrete_powder",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_powder"),
         ingredients: &[
@@ -12850,6 +13702,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:orange_concrete_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_slab"),
         show_notification: true,
@@ -12865,6 +13718,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:orange_concrete_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_stairs"),
         show_notification: true,
@@ -12880,6 +13734,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:orange_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion"),
         show_notification: true,
@@ -12895,6 +13750,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:orange_dye_from_open_eyeblossom",
         category: RecipeCategoryTypes::Misc,
         group: Some("orange_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:open_eyeblossom")],
@@ -12905,6 +13761,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:orange_dye_from_orange_tulip",
         category: RecipeCategoryTypes::Misc,
         group: Some("orange_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:orange_tulip")],
@@ -12915,6 +13772,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:orange_dye_from_red_yellow",
         category: RecipeCategoryTypes::Misc,
         group: Some("orange_dye"),
         ingredients: &[
@@ -12928,6 +13786,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:orange_dye_from_torchflower",
         category: RecipeCategoryTypes::Misc,
         group: Some("orange_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:torchflower")],
@@ -12938,6 +13797,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:orange_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness"),
         show_notification: true,
@@ -12954,6 +13814,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:orange_shulker_box",
         category: RecipeCategoryTypes::Misc,
         group: Some("shulker_box_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:shulker_boxes"),
@@ -12967,6 +13828,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:orange_stained_glass",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_glass"),
         show_notification: true,
@@ -12982,6 +13844,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:orange_stained_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -12997,6 +13860,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:orange_stained_glass_pane_from_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -13012,6 +13876,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:orange_terracotta",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_terracotta"),
         show_notification: true,
@@ -13027,6 +13892,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:orange_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_slab"),
         show_notification: true,
@@ -13039,6 +13905,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:orange_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_stairs"),
         show_notification: true,
@@ -13051,6 +13918,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oxidized_chiseled_copper",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -13066,6 +13934,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oxidized_copper_bulb",
         category: RecipeCategoryTypes::Restone,
         group: Some("oxidized_copper_bulb"),
         show_notification: true,
@@ -13085,6 +13954,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oxidized_copper_grate",
         category: RecipeCategoryTypes::Building,
         group: Some("oxidized_copper_grate"),
         show_notification: true,
@@ -13100,6 +13970,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oxidized_cut_copper",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -13115,6 +13986,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oxidized_cut_copper_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -13130,6 +14002,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:oxidized_cut_copper_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -13145,6 +14018,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:packed_ice",
         category: RecipeCategoryTypes::Building,
         group: None,
         ingredients: &[
@@ -13165,6 +14039,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:packed_ice_brick_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -13180,6 +14055,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:packed_ice_brick_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -13195,6 +14071,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:packed_ice_brick_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -13210,6 +14087,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:packed_ice_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -13222,6 +14100,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:packed_mud",
         category: RecipeCategoryTypes::Building,
         group: None,
         ingredients: &[
@@ -13235,6 +14114,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:painting",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -13250,6 +14130,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pale_moss_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("carpet"),
         show_notification: true,
@@ -13265,6 +14146,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pale_oak_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("boat"),
         show_notification: true,
@@ -13280,6 +14162,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:pale_oak_button",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_button"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:pale_oak_planks")],
@@ -13290,6 +14173,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:pale_oak_chest_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("chest_boat"),
         ingredients: &[
@@ -13303,6 +14187,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pale_oak_door",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_door"),
         show_notification: true,
@@ -13318,6 +14203,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pale_oak_fence",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_fence"),
         show_notification: true,
@@ -13336,6 +14222,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pale_oak_fence_gate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_fence_gate"),
         show_notification: true,
@@ -13354,6 +14241,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pale_oak_hanging_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_hanging_sign"),
         show_notification: true,
@@ -13372,6 +14260,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:pale_oak_planks",
         category: RecipeCategoryTypes::Building,
         group: Some("planks"),
         ingredients: &[RecipeIngredientTypes::Tagged("#minecraft:pale_oak_logs")],
@@ -13382,6 +14271,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pale_oak_pressure_plate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_pressure_plate"),
         show_notification: true,
@@ -13397,6 +14287,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pale_oak_shelf",
         category: RecipeCategoryTypes::Misc,
         group: Some("shelf"),
         show_notification: true,
@@ -13412,6 +14303,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pale_oak_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_sign"),
         show_notification: true,
@@ -13430,6 +14322,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pale_oak_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_slab"),
         show_notification: true,
@@ -13445,6 +14338,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pale_oak_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_stairs"),
         show_notification: true,
@@ -13460,6 +14354,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pale_oak_trapdoor",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_trapdoor"),
         show_notification: true,
@@ -13475,6 +14370,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pale_oak_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -13487,6 +14383,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:paper",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -13499,6 +14396,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pink_banner",
         category: RecipeCategoryTypes::Misc,
         group: Some("banner"),
         show_notification: true,
@@ -13513,15 +14411,19 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
-        banner: RecipeIngredientTypes::Simple("minecraft:pink_banner"),
-        result: RecipeResultStruct {
-            id: "minecraft:pink_banner",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:pink_banner_duplicate",
+        recipe: SpecialCraftingRecipe::BannerDuplicate {
+            banner: RecipeIngredientTypes::Simple("minecraft:pink_banner"),
+            result: RecipeResultStruct {
+                id: "minecraft:pink_banner",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pink_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed"),
         show_notification: true,
@@ -13537,6 +14439,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:pink_bundle",
         category: RecipeCategoryTypes::Equipment,
         group: Some("bundle_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:bundles"),
@@ -13550,6 +14453,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:pink_candle",
         category: RecipeCategoryTypes::Misc,
         group: Some("dyed_candle"),
         ingredients: &[
@@ -13563,6 +14467,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pink_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("woolen_carpet"),
         show_notification: true,
@@ -13575,6 +14480,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:pink_concrete_powder",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_powder"),
         ingredients: &[
@@ -13595,6 +14501,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pink_concrete_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_slab"),
         show_notification: true,
@@ -13610,6 +14517,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pink_concrete_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_stairs"),
         show_notification: true,
@@ -13625,6 +14533,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pink_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion"),
         show_notification: true,
@@ -13640,6 +14549,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:pink_dye_from_cactus_flower",
         category: RecipeCategoryTypes::Misc,
         group: Some("pink_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:cactus_flower")],
@@ -13650,6 +14560,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:pink_dye_from_peony",
         category: RecipeCategoryTypes::Misc,
         group: Some("pink_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:peony")],
@@ -13660,6 +14571,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:pink_dye_from_pink_petals",
         category: RecipeCategoryTypes::Misc,
         group: Some("pink_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:pink_petals")],
@@ -13670,6 +14582,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:pink_dye_from_pink_tulip",
         category: RecipeCategoryTypes::Misc,
         group: Some("pink_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:pink_tulip")],
@@ -13680,6 +14593,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:pink_dye_from_red_white_dye",
         category: RecipeCategoryTypes::Misc,
         group: Some("pink_dye"),
         ingredients: &[
@@ -13693,6 +14607,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pink_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness"),
         show_notification: true,
@@ -13709,6 +14624,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:pink_shulker_box",
         category: RecipeCategoryTypes::Misc,
         group: Some("shulker_box_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:shulker_boxes"),
@@ -13722,6 +14638,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pink_stained_glass",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_glass"),
         show_notification: true,
@@ -13737,6 +14654,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pink_stained_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -13752,6 +14670,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pink_stained_glass_pane_from_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -13767,6 +14686,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pink_terracotta",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_terracotta"),
         show_notification: true,
@@ -13782,6 +14702,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pink_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_slab"),
         show_notification: true,
@@ -13794,6 +14715,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:pink_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_stairs"),
         show_notification: true,
@@ -13806,6 +14728,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:piston",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -13823,6 +14746,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_andesite",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -13835,6 +14759,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_andesite_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -13850,6 +14775,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_andesite_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -13865,6 +14791,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_basalt",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -13877,6 +14804,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_blackstone",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -13889,6 +14817,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_blackstone_brick_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -13904,6 +14833,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_blackstone_brick_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -13919,6 +14849,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_blackstone_brick_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -13934,6 +14865,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_blackstone_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -13949,6 +14881,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:polished_blackstone_button",
         category: RecipeCategoryTypes::Restone,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple(
@@ -13961,6 +14894,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_blackstone_pressure_plate",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -13976,6 +14910,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_blackstone_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -13991,6 +14926,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_blackstone_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14006,6 +14942,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_blackstone_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -14021,6 +14958,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_calcite",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14033,6 +14971,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_calcite_brick_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14048,6 +14987,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_calcite_brick_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14063,6 +15003,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_calcite_brick_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -14078,6 +15019,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_calcite_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14093,6 +15035,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_calcite_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14108,6 +15051,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_calcite_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14123,6 +15067,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_calcite_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -14138,6 +15083,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_cinnabar",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14150,6 +15096,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_cinnabar_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14165,6 +15112,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_cinnabar_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14180,6 +15128,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_cinnabar_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -14195,6 +15144,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_deepslate",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14210,6 +15160,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_deepslate_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14225,6 +15176,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_deepslate_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14240,6 +15192,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_deepslate_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -14255,6 +15208,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_diorite",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14267,6 +15221,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_diorite_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14282,6 +15237,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_diorite_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14297,6 +15253,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_granite",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14309,6 +15266,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_granite_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14324,6 +15282,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_granite_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14339,6 +15298,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_sulfur",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14351,6 +15311,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_sulfur_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14366,6 +15327,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_sulfur_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14381,6 +15343,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_sulfur_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -14396,6 +15359,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_tuff",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14408,6 +15372,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_tuff_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14423,6 +15388,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_tuff_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14438,6 +15404,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:polished_tuff_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -14453,6 +15420,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:poplar_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("boat"),
         show_notification: true,
@@ -14468,6 +15436,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:poplar_button",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_button"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:poplar_planks")],
@@ -14478,6 +15447,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:poplar_chest_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("chest_boat"),
         ingredients: &[
@@ -14491,6 +15461,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:poplar_door",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_door"),
         show_notification: true,
@@ -14506,6 +15477,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:poplar_fence",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_fence"),
         show_notification: true,
@@ -14524,6 +15496,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:poplar_fence_gate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_fence_gate"),
         show_notification: true,
@@ -14542,6 +15515,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:poplar_hanging_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_hanging_sign"),
         show_notification: true,
@@ -14560,6 +15534,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:poplar_planks",
         category: RecipeCategoryTypes::Building,
         group: Some("planks"),
         ingredients: &[RecipeIngredientTypes::Tagged("#minecraft:poplar_logs")],
@@ -14570,6 +15545,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:poplar_pressure_plate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_pressure_plate"),
         show_notification: true,
@@ -14585,6 +15561,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:poplar_shelf",
         category: RecipeCategoryTypes::Misc,
         group: Some("shelf"),
         show_notification: true,
@@ -14600,6 +15577,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:poplar_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_sign"),
         show_notification: true,
@@ -14618,6 +15596,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:poplar_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_slab"),
         show_notification: true,
@@ -14633,6 +15612,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:poplar_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_stairs"),
         show_notification: true,
@@ -14648,6 +15628,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:poplar_trapdoor",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_trapdoor"),
         show_notification: true,
@@ -14663,6 +15644,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:poplar_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -14675,6 +15657,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:potent_sulfur",
         category: RecipeCategoryTypes::Building,
         group: None,
         ingredients: &[
@@ -14695,6 +15678,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:powered_rail",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -14711,6 +15695,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:prismarine",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14726,6 +15711,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:prismarine_brick_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14741,6 +15727,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:prismarine_brick_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14756,6 +15743,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:prismarine_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         ingredients: &[
@@ -14776,6 +15764,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:prismarine_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14788,6 +15777,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:prismarine_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -14800,6 +15790,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:prismarine_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -14812,6 +15803,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:pumpkin_pie",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -14826,6 +15818,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:pumpkin_seeds",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:pumpkin")],
@@ -14836,6 +15829,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:purple_banner",
         category: RecipeCategoryTypes::Misc,
         group: Some("banner"),
         show_notification: true,
@@ -14850,15 +15844,19 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
-        banner: RecipeIngredientTypes::Simple("minecraft:purple_banner"),
-        result: RecipeResultStruct {
-            id: "minecraft:purple_banner",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:purple_banner_duplicate",
+        recipe: SpecialCraftingRecipe::BannerDuplicate {
+            banner: RecipeIngredientTypes::Simple("minecraft:purple_banner"),
+            result: RecipeResultStruct {
+                id: "minecraft:purple_banner",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:purple_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed"),
         show_notification: true,
@@ -14874,6 +15872,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:purple_bundle",
         category: RecipeCategoryTypes::Equipment,
         group: Some("bundle_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:bundles"),
@@ -14887,6 +15886,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:purple_candle",
         category: RecipeCategoryTypes::Misc,
         group: Some("dyed_candle"),
         ingredients: &[
@@ -14900,6 +15900,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:purple_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("woolen_carpet"),
         show_notification: true,
@@ -14912,6 +15913,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:purple_concrete_powder",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_powder"),
         ingredients: &[
@@ -14932,6 +15934,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:purple_concrete_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_slab"),
         show_notification: true,
@@ -14947,6 +15950,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:purple_concrete_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_stairs"),
         show_notification: true,
@@ -14962,6 +15966,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:purple_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion"),
         show_notification: true,
@@ -14977,6 +15982,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:purple_dye",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -14990,6 +15996,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:purple_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness"),
         show_notification: true,
@@ -15006,6 +16013,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:purple_shulker_box",
         category: RecipeCategoryTypes::Misc,
         group: Some("shulker_box_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:shulker_boxes"),
@@ -15019,6 +16027,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:purple_stained_glass",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_glass"),
         show_notification: true,
@@ -15034,6 +16043,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:purple_stained_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -15049,6 +16059,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:purple_stained_glass_pane_from_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -15064,6 +16075,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:purple_terracotta",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_terracotta"),
         show_notification: true,
@@ -15079,6 +16091,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:purple_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_slab"),
         show_notification: true,
@@ -15091,6 +16104,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:purple_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_stairs"),
         show_notification: true,
@@ -15103,6 +16117,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:purpur_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15118,6 +16133,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:purpur_pillar",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15130,6 +16146,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:purpur_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15145,6 +16162,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:purpur_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15160,6 +16178,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:quartz_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15172,6 +16191,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:quartz_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15184,6 +16204,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:quartz_pillar",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15196,6 +16217,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:quartz_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15215,6 +16237,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:quartz_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15234,6 +16257,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:rabbit_stew_from_brown_mushroom",
         category: RecipeCategoryTypes::Misc,
         group: Some("rabbit_stew"),
         ingredients: &[
@@ -15250,6 +16274,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:rabbit_stew_from_red_mushroom",
         category: RecipeCategoryTypes::Misc,
         group: Some("rabbit_stew"),
         ingredients: &[
@@ -15266,6 +16291,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:rabbit_stew_from_shelf_mushroom",
         category: RecipeCategoryTypes::Misc,
         group: Some("rabbit_stew"),
         ingredients: &[
@@ -15282,6 +16308,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:rail",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -15297,6 +16324,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:raiser_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -15316,6 +16344,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:raw_copper",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:raw_copper_block")],
@@ -15326,6 +16355,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:raw_copper_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15338,6 +16368,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:raw_gold",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:raw_gold_block")],
@@ -15348,6 +16379,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:raw_gold_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15360,6 +16392,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:raw_iron",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:raw_iron_block")],
@@ -15370,6 +16403,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:raw_iron_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15382,6 +16416,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:recovery_compass",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -15397,6 +16432,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_banner",
         category: RecipeCategoryTypes::Misc,
         group: Some("banner"),
         show_notification: true,
@@ -15411,15 +16447,19 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
-        banner: RecipeIngredientTypes::Simple("minecraft:red_banner"),
-        result: RecipeResultStruct {
-            id: "minecraft:red_banner",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:red_banner_duplicate",
+        recipe: SpecialCraftingRecipe::BannerDuplicate {
+            banner: RecipeIngredientTypes::Simple("minecraft:red_banner"),
+            result: RecipeResultStruct {
+                id: "minecraft:red_banner",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed"),
         show_notification: true,
@@ -15435,6 +16475,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:red_bundle",
         category: RecipeCategoryTypes::Equipment,
         group: Some("bundle_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:bundles"),
@@ -15448,6 +16489,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:red_candle",
         category: RecipeCategoryTypes::Misc,
         group: Some("dyed_candle"),
         ingredients: &[
@@ -15461,6 +16503,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("woolen_carpet"),
         show_notification: true,
@@ -15473,6 +16516,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:red_concrete_powder",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_powder"),
         ingredients: &[
@@ -15493,6 +16537,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_concrete_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_slab"),
         show_notification: true,
@@ -15505,6 +16550,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_concrete_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_stairs"),
         show_notification: true,
@@ -15517,6 +16563,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion"),
         show_notification: true,
@@ -15532,6 +16579,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:red_dye_from_beetroot",
         category: RecipeCategoryTypes::Misc,
         group: Some("red_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:beetroot")],
@@ -15542,6 +16590,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:red_dye_from_poppy",
         category: RecipeCategoryTypes::Misc,
         group: Some("red_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:poppy")],
@@ -15552,6 +16601,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:red_dye_from_rose_bush",
         category: RecipeCategoryTypes::Misc,
         group: Some("red_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:rose_bush")],
@@ -15562,6 +16612,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:red_dye_from_tulip",
         category: RecipeCategoryTypes::Misc,
         group: Some("red_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:red_tulip")],
@@ -15572,6 +16623,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness"),
         show_notification: true,
@@ -15588,6 +16640,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_nether_brick_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15603,6 +16656,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_nether_brick_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15618,6 +16672,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_nether_brick_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -15633,6 +16688,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_nether_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15648,6 +16704,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_sandstone",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15660,6 +16717,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_sandstone_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15678,6 +16736,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_sandstone_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15697,6 +16756,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_sandstone_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -15712,6 +16772,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:red_shulker_box",
         category: RecipeCategoryTypes::Misc,
         group: Some("shulker_box_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:shulker_boxes"),
@@ -15725,6 +16786,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_stained_glass",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_glass"),
         show_notification: true,
@@ -15740,6 +16802,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_stained_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -15755,6 +16818,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_stained_glass_pane_from_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -15770,6 +16834,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_terracotta",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_terracotta"),
         show_notification: true,
@@ -15785,6 +16850,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_slab"),
         show_notification: true,
@@ -15797,6 +16863,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:red_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_stairs"),
         show_notification: true,
@@ -15809,6 +16876,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:redstone",
         category: RecipeCategoryTypes::Restone,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:redstone_block")],
@@ -15819,6 +16887,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:redstone_block",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -15831,6 +16900,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:redstone_lamp",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -15846,6 +16916,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:redstone_torch",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -15860,8 +16931,12 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::RepairItem),
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:repair_item",
+        recipe: SpecialCraftingRecipe::RepairItem,
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:repeater",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -15881,6 +16956,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:resin_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15893,6 +16969,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:resin_brick_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15905,6 +16982,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:resin_brick_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15917,6 +16995,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:resin_brick_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -15929,6 +17008,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:resin_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -15941,6 +17021,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:resin_clump",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:resin_block")],
@@ -15951,6 +17032,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:respawn_anchor",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -15969,6 +17051,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:rib_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -15988,6 +17071,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:saddle",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -16003,6 +17087,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:sandstone",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16015,6 +17100,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:sandstone_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16030,6 +17116,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:sandstone_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16049,6 +17136,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:sandstone_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -16061,6 +17149,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:scaffolding",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -16076,6 +17165,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:sea_lantern",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16097,6 +17187,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:sentry_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -16116,6 +17207,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:shaper_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -16135,6 +17227,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:shears",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -16147,6 +17240,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:shield",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -16164,16 +17258,20 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::ShieldDecoration {
-        banner: RecipeIngredientTypes::Tagged("#minecraft:banners"),
-        target: RecipeIngredientTypes::Simple("minecraft:shield"),
-        result: RecipeResultStruct {
-            id: "minecraft:shield",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:shield_decoration",
+        recipe: SpecialCraftingRecipe::ShieldDecoration {
+            banner: RecipeIngredientTypes::Tagged("#minecraft:banners"),
+            target: RecipeIngredientTypes::Simple("minecraft:shield"),
+            result: RecipeResultStruct {
+                id: "minecraft:shield",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:shulker_box",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -16192,6 +17290,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:silence_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -16214,6 +17313,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:skull_banner_pattern",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -16227,6 +17327,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:slime_ball",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:slime_block")],
@@ -16237,6 +17338,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:slime_block",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -16249,6 +17351,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:smithing_table",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -16264,6 +17367,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:smoker",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -16279,6 +17383,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:smooth_quartz_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16294,6 +17399,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:smooth_quartz_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16309,6 +17415,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:smooth_red_sandstone_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16324,6 +17431,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:smooth_red_sandstone_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16339,6 +17447,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:smooth_sandstone_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16354,6 +17463,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:smooth_sandstone_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16369,6 +17479,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:smooth_stone_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16381,6 +17492,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:snout_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -16400,6 +17512,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:snow",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -16412,6 +17525,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:snow_block",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16424,6 +17538,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:snow_brick_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16436,6 +17551,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:snow_brick_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16448,6 +17564,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:snow_brick_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -16460,6 +17577,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:snow_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16472,6 +17590,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:soul_campfire",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -16491,6 +17610,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:soul_lantern",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -16506,6 +17626,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:soul_torch",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -16528,6 +17649,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:spectral_arrow",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -16546,6 +17668,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:spire_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -16565,6 +17688,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:spruce_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("boat"),
         show_notification: true,
@@ -16580,6 +17704,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:spruce_button",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_button"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:spruce_planks")],
@@ -16590,6 +17715,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:spruce_chest_boat",
         category: RecipeCategoryTypes::Misc,
         group: Some("chest_boat"),
         ingredients: &[
@@ -16603,6 +17729,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:spruce_door",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_door"),
         show_notification: true,
@@ -16618,6 +17745,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:spruce_fence",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_fence"),
         show_notification: true,
@@ -16636,6 +17764,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:spruce_fence_gate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_fence_gate"),
         show_notification: true,
@@ -16654,6 +17783,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:spruce_hanging_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_hanging_sign"),
         show_notification: true,
@@ -16672,6 +17802,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:spruce_planks",
         category: RecipeCategoryTypes::Building,
         group: Some("planks"),
         ingredients: &[RecipeIngredientTypes::Tagged("#minecraft:spruce_logs")],
@@ -16682,6 +17813,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:spruce_pressure_plate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_pressure_plate"),
         show_notification: true,
@@ -16697,6 +17829,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:spruce_shelf",
         category: RecipeCategoryTypes::Misc,
         group: Some("shelf"),
         show_notification: true,
@@ -16712,6 +17845,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:spruce_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_sign"),
         show_notification: true,
@@ -16730,6 +17864,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:spruce_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_slab"),
         show_notification: true,
@@ -16745,6 +17880,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:spruce_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_stairs"),
         show_notification: true,
@@ -16760,6 +17896,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:spruce_trapdoor",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_trapdoor"),
         show_notification: true,
@@ -16775,6 +17912,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:spruce_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -16787,6 +17925,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:spyglass",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -16805,6 +17944,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stick",
         category: RecipeCategoryTypes::Misc,
         group: Some("sticks"),
         show_notification: true,
@@ -16817,6 +17957,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stick_from_bamboo_item",
         category: RecipeCategoryTypes::Misc,
         group: Some("sticks"),
         show_notification: true,
@@ -16829,6 +17970,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:sticky_piston",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -16844,6 +17986,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stone_axe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -16862,6 +18005,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stone_brick_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16874,6 +18018,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stone_brick_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16886,6 +18031,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stone_brick_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -16898,6 +18044,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stone_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16910,6 +18057,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:stone_button",
         category: RecipeCategoryTypes::Restone,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:stone")],
@@ -16920,6 +18068,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stone_hoe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -16938,6 +18087,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stone_pickaxe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -16956,6 +18106,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stone_pressure_plate",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -16968,6 +18119,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stone_shovel",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -16986,6 +18138,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stone_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -16998,6 +18151,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stone_spear",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -17016,6 +18170,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stone_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -17028,6 +18183,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stone_sword",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -17046,6 +18202,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stonecutter",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -17061,6 +18218,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:straw_bed",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -17073,6 +18231,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stripped_acacia_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -17088,6 +18247,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stripped_birch_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -17103,6 +18263,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stripped_cherry_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -17118,6 +18279,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stripped_crimson_hyphae",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -17133,6 +18295,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stripped_dark_oak_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -17148,6 +18311,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stripped_jungle_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -17163,6 +18327,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stripped_mangrove_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -17178,6 +18343,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stripped_oak_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -17193,6 +18359,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stripped_pale_oak_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -17208,6 +18375,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stripped_poplar_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -17223,6 +18391,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stripped_spruce_wood",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -17238,6 +18407,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:stripped_warped_hyphae",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -17253,6 +18423,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:sugar_from_honey_bottle",
         category: RecipeCategoryTypes::Misc,
         group: Some("sugar"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:honey_bottle")],
@@ -17263,6 +18434,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:sugar_from_sugar_cane",
         category: RecipeCategoryTypes::Misc,
         group: Some("sugar"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:sugar_cane")],
@@ -17273,6 +18445,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:sulfur_brick_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -17288,6 +18461,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:sulfur_brick_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -17303,6 +18477,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:sulfur_brick_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -17318,6 +18493,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:sulfur_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -17333,6 +18509,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:sulfur_from_sulfur_spikes",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -17345,6 +18522,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:sulfur_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -17357,6 +18535,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:sulfur_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -17369,6 +18548,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:sulfur_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -17381,6 +18561,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:suspicious_stew_from_allium",
         category: RecipeCategoryTypes::Misc,
         group: Some("suspicious_stew"),
         ingredients: &[
@@ -17406,6 +18587,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:suspicious_stew_from_azure_bluet",
         category: RecipeCategoryTypes::Misc,
         group: Some("suspicious_stew"),
         ingredients: &[
@@ -17431,6 +18613,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:suspicious_stew_from_blue_orchid",
         category: RecipeCategoryTypes::Misc,
         group: Some("suspicious_stew"),
         ingredients: &[
@@ -17456,6 +18639,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:suspicious_stew_from_closed_eyeblossom",
         category: RecipeCategoryTypes::Misc,
         group: Some("suspicious_stew"),
         ingredients: &[
@@ -17481,6 +18665,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:suspicious_stew_from_cornflower",
         category: RecipeCategoryTypes::Misc,
         group: Some("suspicious_stew"),
         ingredients: &[
@@ -17506,6 +18691,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:suspicious_stew_from_dandelion",
         category: RecipeCategoryTypes::Misc,
         group: Some("suspicious_stew"),
         ingredients: &[
@@ -17531,6 +18717,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:suspicious_stew_from_golden_dandelion",
         category: RecipeCategoryTypes::Misc,
         group: Some("suspicious_stew"),
         ingredients: &[
@@ -17556,6 +18743,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:suspicious_stew_from_lily_of_the_valley",
         category: RecipeCategoryTypes::Misc,
         group: Some("suspicious_stew"),
         ingredients: &[
@@ -17581,6 +18769,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:suspicious_stew_from_open_eyeblossom",
         category: RecipeCategoryTypes::Misc,
         group: Some("suspicious_stew"),
         ingredients: &[
@@ -17606,6 +18795,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:suspicious_stew_from_orange_tulip",
         category: RecipeCategoryTypes::Misc,
         group: Some("suspicious_stew"),
         ingredients: &[
@@ -17631,6 +18821,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:suspicious_stew_from_oxeye_daisy",
         category: RecipeCategoryTypes::Misc,
         group: Some("suspicious_stew"),
         ingredients: &[
@@ -17656,6 +18847,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:suspicious_stew_from_pink_tulip",
         category: RecipeCategoryTypes::Misc,
         group: Some("suspicious_stew"),
         ingredients: &[
@@ -17681,6 +18873,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:suspicious_stew_from_poppy",
         category: RecipeCategoryTypes::Misc,
         group: Some("suspicious_stew"),
         ingredients: &[
@@ -17706,6 +18899,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:suspicious_stew_from_red_tulip",
         category: RecipeCategoryTypes::Misc,
         group: Some("suspicious_stew"),
         ingredients: &[
@@ -17731,6 +18925,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:suspicious_stew_from_torchflower",
         category: RecipeCategoryTypes::Misc,
         group: Some("suspicious_stew"),
         ingredients: &[
@@ -17756,6 +18951,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:suspicious_stew_from_white_tulip",
         category: RecipeCategoryTypes::Misc,
         group: Some("suspicious_stew"),
         ingredients: &[
@@ -17781,6 +18977,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:suspicious_stew_from_wither_rose",
         category: RecipeCategoryTypes::Misc,
         group: Some("suspicious_stew"),
         ingredients: &[
@@ -17806,6 +19003,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:target",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -17821,6 +19019,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:tide_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -17840,6 +19039,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:tinted_glass",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -17857,16 +19057,20 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::Imbue {
-        source: RecipeIngredientTypes::Simple("minecraft:lingering_potion"),
-        material: RecipeIngredientTypes::Simple("minecraft:arrow"),
-        result: RecipeResultStruct {
-            id: "minecraft:tipped_arrow",
-            count: 8u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:tipped_arrow",
+        recipe: SpecialCraftingRecipe::Imbue {
+            source: RecipeIngredientTypes::Simple("minecraft:lingering_potion"),
+            material: RecipeIngredientTypes::Simple("minecraft:arrow"),
+            result: RecipeResultStruct {
+                id: "minecraft:tipped_arrow",
+                count: 8u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:tnt",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -17885,6 +19089,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:tnt_minecart",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -17898,6 +19103,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:torch",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -17916,6 +19122,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:trapped_chest",
         category: RecipeCategoryTypes::Restone,
         group: None,
         ingredients: &[
@@ -17929,6 +19136,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:tripwire_hook",
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -17945,6 +19153,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:tuff_brick_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -17957,6 +19166,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:tuff_brick_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -17969,6 +19179,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:tuff_brick_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -17981,6 +19192,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:tuff_bricks",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -17996,6 +19208,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:tuff_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -18008,6 +19221,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:tuff_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -18020,6 +19234,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:tuff_wall",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -18032,6 +19247,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:turtle_helmet",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -18044,6 +19260,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:vex_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -18063,6 +19280,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:ward_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -18085,6 +19303,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:warped_button",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_button"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:warped_planks")],
@@ -18095,6 +19314,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:warped_door",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_door"),
         show_notification: true,
@@ -18110,6 +19330,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:warped_fence",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_fence"),
         show_notification: true,
@@ -18128,6 +19349,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:warped_fence_gate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_fence_gate"),
         show_notification: true,
@@ -18146,6 +19368,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:warped_fungus_on_a_stick",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -18164,6 +19387,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:warped_hanging_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_hanging_sign"),
         show_notification: true,
@@ -18182,6 +19406,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:warped_hyphae",
         category: RecipeCategoryTypes::Building,
         group: Some("bark"),
         show_notification: true,
@@ -18194,6 +19419,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:warped_planks",
         category: RecipeCategoryTypes::Building,
         group: Some("planks"),
         ingredients: &[RecipeIngredientTypes::Tagged("#minecraft:warped_stems")],
@@ -18204,6 +19430,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:warped_pressure_plate",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_pressure_plate"),
         show_notification: true,
@@ -18219,6 +19446,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:warped_shelf",
         category: RecipeCategoryTypes::Misc,
         group: Some("shelf"),
         show_notification: true,
@@ -18234,6 +19462,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:warped_sign",
         category: RecipeCategoryTypes::Misc,
         group: Some("wooden_sign"),
         show_notification: true,
@@ -18252,6 +19481,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:warped_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_slab"),
         show_notification: true,
@@ -18267,6 +19497,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:warped_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("wooden_stairs"),
         show_notification: true,
@@ -18282,6 +19513,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:warped_trapdoor",
         category: RecipeCategoryTypes::Restone,
         group: Some("wooden_trapdoor"),
         show_notification: true,
@@ -18297,6 +19529,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_chiseled_copper",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_chiseled_copper"),
         show_notification: true,
@@ -18312,6 +19545,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_chiseled_copper_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_chiseled_copper"),
         ingredients: &[
@@ -18325,6 +19559,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_copper_bars_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_bar"),
         ingredients: &[
@@ -18338,6 +19573,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_copper_block_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_block"),
         ingredients: &[
@@ -18351,6 +19587,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_copper_bulb",
         category: RecipeCategoryTypes::Restone,
         group: Some("waxed_copper_bulb"),
         show_notification: true,
@@ -18370,6 +19607,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_copper_bulb_from_honeycomb",
         category: RecipeCategoryTypes::Restone,
         group: Some("waxed_copper_bulb"),
         ingredients: &[
@@ -18383,6 +19621,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_copper_chain_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_chain"),
         ingredients: &[
@@ -18396,6 +19635,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_copper_chest_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_chest"),
         ingredients: &[
@@ -18409,6 +19649,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_copper_door_from_honeycomb",
         category: RecipeCategoryTypes::Restone,
         group: Some("waxed_copper_door"),
         ingredients: &[
@@ -18422,6 +19663,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_copper_golem_statue_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_golem_statue"),
         ingredients: &[
@@ -18435,6 +19677,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_copper_grate",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_grate"),
         show_notification: true,
@@ -18450,6 +19693,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_copper_grate_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_grate"),
         ingredients: &[
@@ -18463,6 +19707,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_copper_lantern_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_lantern"),
         ingredients: &[
@@ -18476,6 +19721,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_copper_trapdoor_from_honeycomb",
         category: RecipeCategoryTypes::Restone,
         group: Some("waxed_copper_trapdoor"),
         ingredients: &[
@@ -18489,6 +19735,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_cut_copper",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_cut_copper"),
         show_notification: true,
@@ -18504,6 +19751,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_cut_copper_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_cut_copper"),
         ingredients: &[
@@ -18517,6 +19765,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_cut_copper_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_cut_copper_slab"),
         show_notification: true,
@@ -18532,6 +19781,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_cut_copper_slab_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_cut_copper_slab"),
         ingredients: &[
@@ -18545,6 +19795,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_cut_copper_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_cut_copper_stairs"),
         show_notification: true,
@@ -18560,6 +19811,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_cut_copper_stairs_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_cut_copper_stairs"),
         ingredients: &[
@@ -18573,6 +19825,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_exposed_chiseled_copper",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_exposed_chiseled_copper"),
         show_notification: true,
@@ -18588,6 +19841,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_exposed_chiseled_copper_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_exposed_chiseled_copper"),
         ingredients: &[
@@ -18601,6 +19855,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_exposed_copper_bars_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_bar"),
         ingredients: &[
@@ -18614,6 +19869,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_exposed_copper_bulb",
         category: RecipeCategoryTypes::Restone,
         group: Some("waxed_exposed_copper_bulb"),
         show_notification: true,
@@ -18633,6 +19889,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_exposed_copper_bulb_from_honeycomb",
         category: RecipeCategoryTypes::Restone,
         group: Some("waxed_exposed_copper_bulb"),
         ingredients: &[
@@ -18646,6 +19903,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_exposed_copper_chain_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_chain"),
         ingredients: &[
@@ -18659,6 +19917,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_exposed_copper_chest_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_chest"),
         ingredients: &[
@@ -18672,6 +19931,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_exposed_copper_door_from_honeycomb",
         category: RecipeCategoryTypes::Restone,
         group: Some("waxed_copper_door"),
         ingredients: &[
@@ -18685,6 +19945,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_exposed_copper_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_block"),
         ingredients: &[
@@ -18698,6 +19959,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_exposed_copper_golem_statue_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_golem_statue"),
         ingredients: &[
@@ -18711,6 +19973,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_exposed_copper_grate",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_exposed_copper_grate"),
         show_notification: true,
@@ -18726,6 +19989,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_exposed_copper_grate_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_exposed_copper_grate"),
         ingredients: &[
@@ -18739,6 +20003,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_exposed_copper_lantern_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_lantern"),
         ingredients: &[
@@ -18752,6 +20017,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_exposed_copper_trapdoor_from_honeycomb",
         category: RecipeCategoryTypes::Restone,
         group: Some("waxed_copper_trapdoor"),
         ingredients: &[
@@ -18765,6 +20031,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_exposed_cut_copper",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_exposed_cut_copper"),
         show_notification: true,
@@ -18780,6 +20047,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_exposed_cut_copper_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_exposed_cut_copper"),
         ingredients: &[
@@ -18793,6 +20061,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_exposed_cut_copper_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_exposed_cut_copper_slab"),
         show_notification: true,
@@ -18808,6 +20077,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_exposed_cut_copper_slab_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_exposed_cut_copper_slab"),
         ingredients: &[
@@ -18821,6 +20091,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_exposed_cut_copper_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_exposed_cut_copper_stairs"),
         show_notification: true,
@@ -18836,6 +20107,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_exposed_cut_copper_stairs_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_exposed_cut_copper_stairs"),
         ingredients: &[
@@ -18849,6 +20121,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_exposed_lightning_rod_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_lightning_rod"),
         ingredients: &[
@@ -18862,6 +20135,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_lightning_rod_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_lightning_rod"),
         ingredients: &[
@@ -18875,6 +20149,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_oxidized_chiseled_copper",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_oxidized_chiseled_copper"),
         show_notification: true,
@@ -18890,6 +20165,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_oxidized_chiseled_copper_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_oxidized_chiseled_copper"),
         ingredients: &[
@@ -18903,6 +20179,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_oxidized_copper_bars_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_bar"),
         ingredients: &[
@@ -18916,6 +20193,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_oxidized_copper_bulb",
         category: RecipeCategoryTypes::Restone,
         group: Some("waxed_oxidized_copper_bulb"),
         show_notification: true,
@@ -18935,6 +20213,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_oxidized_copper_bulb_from_honeycomb",
         category: RecipeCategoryTypes::Restone,
         group: Some("waxed_oxidized_copper_bulb"),
         ingredients: &[
@@ -18948,6 +20227,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_oxidized_copper_chain_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_chain"),
         ingredients: &[
@@ -18961,6 +20241,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_oxidized_copper_chest_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_chest"),
         ingredients: &[
@@ -18974,6 +20255,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_oxidized_copper_door_from_honeycomb",
         category: RecipeCategoryTypes::Restone,
         group: Some("waxed_copper_door"),
         ingredients: &[
@@ -18987,6 +20269,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_oxidized_copper_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_block"),
         ingredients: &[
@@ -19000,6 +20283,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_oxidized_copper_golem_statue_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_golem_statue"),
         ingredients: &[
@@ -19013,6 +20297,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_oxidized_copper_grate",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_oxidized_copper_grate"),
         show_notification: true,
@@ -19028,6 +20313,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_oxidized_copper_grate_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_oxidized_copper_grate"),
         ingredients: &[
@@ -19041,6 +20327,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_oxidized_copper_lantern_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_lantern"),
         ingredients: &[
@@ -19054,6 +20341,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_oxidized_copper_trapdoor_from_honeycomb",
         category: RecipeCategoryTypes::Restone,
         group: Some("waxed_copper_trapdoor"),
         ingredients: &[
@@ -19067,6 +20355,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_oxidized_cut_copper",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_oxidized_cut_copper"),
         show_notification: true,
@@ -19082,6 +20371,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_oxidized_cut_copper_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_oxidized_cut_copper"),
         ingredients: &[
@@ -19095,6 +20385,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_oxidized_cut_copper_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_oxidized_cut_copper_slab"),
         show_notification: true,
@@ -19110,6 +20401,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_oxidized_cut_copper_slab_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_oxidized_cut_copper_slab"),
         ingredients: &[
@@ -19123,6 +20415,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_oxidized_cut_copper_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_oxidized_cut_copper_stairs"),
         show_notification: true,
@@ -19138,6 +20431,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_oxidized_cut_copper_stairs_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_oxidized_cut_copper_stairs"),
         ingredients: &[
@@ -19151,6 +20445,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_oxidized_lightning_rod_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_lightning_rod"),
         ingredients: &[
@@ -19164,6 +20459,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_weathered_chiseled_copper",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_weathered_chiseled_copper"),
         show_notification: true,
@@ -19179,6 +20475,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_weathered_chiseled_copper_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_weathered_chiseled_copper"),
         ingredients: &[
@@ -19192,6 +20489,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_weathered_copper_bars_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_bar"),
         ingredients: &[
@@ -19205,6 +20503,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_weathered_copper_bulb",
         category: RecipeCategoryTypes::Restone,
         group: Some("waxed_weathered_copper_bulb"),
         show_notification: true,
@@ -19224,6 +20523,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_weathered_copper_bulb_from_honeycomb",
         category: RecipeCategoryTypes::Restone,
         group: Some("waxed_weathered_copper_bulb"),
         ingredients: &[
@@ -19237,6 +20537,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_weathered_copper_chain_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_chain"),
         ingredients: &[
@@ -19250,6 +20551,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_weathered_copper_chest_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_chest"),
         ingredients: &[
@@ -19263,6 +20565,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_weathered_copper_door_from_honeycomb",
         category: RecipeCategoryTypes::Restone,
         group: Some("waxed_copper_door"),
         ingredients: &[
@@ -19276,6 +20579,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_weathered_copper_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_block"),
         ingredients: &[
@@ -19289,6 +20593,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_weathered_copper_golem_statue_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_golem_statue"),
         ingredients: &[
@@ -19302,6 +20607,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_weathered_copper_grate",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_weathered_copper_grate"),
         show_notification: true,
@@ -19317,6 +20623,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_weathered_copper_grate_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_weathered_copper_grate"),
         ingredients: &[
@@ -19330,6 +20637,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_weathered_copper_lantern_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_copper_lantern"),
         ingredients: &[
@@ -19343,6 +20651,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_weathered_copper_trapdoor_from_honeycomb",
         category: RecipeCategoryTypes::Restone,
         group: Some("waxed_copper_trapdoor"),
         ingredients: &[
@@ -19356,6 +20665,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_weathered_cut_copper",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_weathered_cut_copper"),
         show_notification: true,
@@ -19371,6 +20681,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_weathered_cut_copper_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_weathered_cut_copper"),
         ingredients: &[
@@ -19384,6 +20695,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_weathered_cut_copper_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_weathered_cut_copper_slab"),
         show_notification: true,
@@ -19399,6 +20711,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_weathered_cut_copper_slab_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_weathered_cut_copper_slab"),
         ingredients: &[
@@ -19412,6 +20725,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:waxed_weathered_cut_copper_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_weathered_cut_copper_stairs"),
         show_notification: true,
@@ -19427,6 +20741,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_weathered_cut_copper_stairs_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_weathered_cut_copper_stairs"),
         ingredients: &[
@@ -19440,6 +20755,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:waxed_weathered_lightning_rod_from_honeycomb",
         category: RecipeCategoryTypes::Building,
         group: Some("waxed_lightning_rod"),
         ingredients: &[
@@ -19453,6 +20769,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:wayfinder_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -19472,6 +20789,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:weathered_chiseled_copper",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -19487,6 +20805,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:weathered_copper_bulb",
         category: RecipeCategoryTypes::Restone,
         group: Some("weathered_copper_bulb"),
         show_notification: true,
@@ -19506,6 +20825,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:weathered_copper_grate",
         category: RecipeCategoryTypes::Building,
         group: Some("weathered_copper_grate"),
         show_notification: true,
@@ -19521,6 +20841,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:weathered_cut_copper",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -19536,6 +20857,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:weathered_cut_copper_slab",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -19551,6 +20873,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:weathered_cut_copper_stairs",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -19566,6 +20889,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:wheat",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:hay_block")],
@@ -19576,6 +20900,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:white_banner",
         category: RecipeCategoryTypes::Misc,
         group: Some("banner"),
         show_notification: true,
@@ -19590,15 +20915,19 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
-        banner: RecipeIngredientTypes::Simple("minecraft:white_banner"),
-        result: RecipeResultStruct {
-            id: "minecraft:white_banner",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:white_banner_duplicate",
+        recipe: SpecialCraftingRecipe::BannerDuplicate {
+            banner: RecipeIngredientTypes::Simple("minecraft:white_banner"),
+            result: RecipeResultStruct {
+                id: "minecraft:white_banner",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:white_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed"),
         show_notification: true,
@@ -19614,6 +20943,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:white_bundle",
         category: RecipeCategoryTypes::Equipment,
         group: Some("bundle_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:bundles"),
@@ -19627,6 +20957,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:white_candle",
         category: RecipeCategoryTypes::Misc,
         group: Some("dyed_candle"),
         ingredients: &[
@@ -19640,6 +20971,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:white_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("woolen_carpet"),
         show_notification: true,
@@ -19652,6 +20984,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:white_concrete_powder",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_powder"),
         ingredients: &[
@@ -19672,6 +21005,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:white_concrete_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_slab"),
         show_notification: true,
@@ -19687,6 +21021,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:white_concrete_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_stairs"),
         show_notification: true,
@@ -19702,6 +21037,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:white_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion"),
         show_notification: true,
@@ -19717,6 +21053,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:white_dye",
         category: RecipeCategoryTypes::Misc,
         group: Some("white_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:bone_meal")],
@@ -19727,6 +21064,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:white_dye_from_lily_of_the_valley",
         category: RecipeCategoryTypes::Misc,
         group: Some("white_dye"),
         ingredients: &[RecipeIngredientTypes::Simple(
@@ -19739,6 +21077,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:white_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness"),
         show_notification: true,
@@ -19755,6 +21094,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:white_shulker_box",
         category: RecipeCategoryTypes::Misc,
         group: Some("shulker_box_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:shulker_boxes"),
@@ -19768,6 +21108,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:white_stained_glass",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_glass"),
         show_notification: true,
@@ -19783,6 +21124,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:white_stained_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -19798,6 +21140,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:white_stained_glass_pane_from_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -19813,6 +21156,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:white_terracotta",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_terracotta"),
         show_notification: true,
@@ -19828,6 +21172,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:white_wool_from_string",
         category: RecipeCategoryTypes::Building,
         group: None,
         show_notification: true,
@@ -19840,6 +21185,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:white_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_slab"),
         show_notification: true,
@@ -19852,6 +21198,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:white_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_stairs"),
         show_notification: true,
@@ -19864,6 +21211,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:wild_armor_trim_smithing_template",
         category: RecipeCategoryTypes::Misc,
         group: None,
         show_notification: true,
@@ -19886,6 +21234,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:wind_charge",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:breeze_rod")],
@@ -19896,6 +21245,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:wolf_armor",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -19910,16 +21260,20 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::Dye {
-        target: RecipeIngredientTypes::Simple("minecraft:wolf_armor"),
-        dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
-        result: RecipeResultStruct {
-            id: "minecraft:wolf_armor",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:wolf_armor_dyed",
+        recipe: SpecialCraftingRecipe::Dye {
+            target: RecipeIngredientTypes::Simple("minecraft:wolf_armor"),
+            dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
+            result: RecipeResultStruct {
+                id: "minecraft:wolf_armor",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:wooden_axe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -19938,6 +21292,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:wooden_hoe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -19956,6 +21311,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:wooden_pickaxe",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -19974,6 +21330,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:wooden_shovel",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -19992,6 +21349,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:wooden_spear",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -20010,6 +21368,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:wooden_sword",
         category: RecipeCategoryTypes::Equipment,
         group: None,
         show_notification: true,
@@ -20028,6 +21387,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:writable_book",
         category: RecipeCategoryTypes::Misc,
         group: None,
         ingredients: &[
@@ -20042,6 +21402,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:yellow_banner",
         category: RecipeCategoryTypes::Misc,
         group: Some("banner"),
         show_notification: true,
@@ -20056,15 +21417,19 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
-        banner: RecipeIngredientTypes::Simple("minecraft:yellow_banner"),
-        result: RecipeResultStruct {
-            id: "minecraft:yellow_banner",
-            count: 1u8,
-            components: &[],
+    CraftingRecipeTypes::CraftingSpecial {
+        recipe_id: "minecraft:yellow_banner_duplicate",
+        recipe: SpecialCraftingRecipe::BannerDuplicate {
+            banner: RecipeIngredientTypes::Simple("minecraft:yellow_banner"),
+            result: RecipeResultStruct {
+                id: "minecraft:yellow_banner",
+                count: 1u8,
+                components: &[],
+            },
         },
-    }),
+    },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:yellow_bed",
         category: RecipeCategoryTypes::Misc,
         group: Some("bed"),
         show_notification: true,
@@ -20080,6 +21445,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:yellow_bundle",
         category: RecipeCategoryTypes::Equipment,
         group: Some("bundle_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:bundles"),
@@ -20093,6 +21459,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:yellow_candle",
         category: RecipeCategoryTypes::Misc,
         group: Some("dyed_candle"),
         ingredients: &[
@@ -20106,6 +21473,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:yellow_carpet",
         category: RecipeCategoryTypes::Misc,
         group: Some("woolen_carpet"),
         show_notification: true,
@@ -20118,6 +21486,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:yellow_concrete_powder",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_powder"),
         ingredients: &[
@@ -20138,6 +21507,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:yellow_concrete_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_slab"),
         show_notification: true,
@@ -20153,6 +21523,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:yellow_concrete_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("concrete_stairs"),
         show_notification: true,
@@ -20168,6 +21539,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:yellow_cushion",
         category: RecipeCategoryTypes::Misc,
         group: Some("cushion"),
         show_notification: true,
@@ -20183,6 +21555,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:yellow_dye_from_dandelion",
         category: RecipeCategoryTypes::Misc,
         group: Some("yellow_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:dandelion")],
@@ -20193,6 +21566,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:yellow_dye_from_golden_dandelion",
         category: RecipeCategoryTypes::Misc,
         group: Some("yellow_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:golden_dandelion")],
@@ -20203,6 +21577,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:yellow_dye_from_sunflower",
         category: RecipeCategoryTypes::Misc,
         group: Some("yellow_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:sunflower")],
@@ -20213,6 +21588,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShapeless {
+        recipe_id: "minecraft:yellow_dye_from_wildflowers",
         category: RecipeCategoryTypes::Misc,
         group: Some("yellow_dye"),
         ingredients: &[RecipeIngredientTypes::Simple("minecraft:wildflowers")],
@@ -20223,6 +21599,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:yellow_harness",
         category: RecipeCategoryTypes::Equipment,
         group: Some("harness"),
         show_notification: true,
@@ -20239,6 +21616,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingTransmute {
+        recipe_id: "minecraft:yellow_shulker_box",
         category: RecipeCategoryTypes::Misc,
         group: Some("shulker_box_dye"),
         input: RecipeIngredientTypes::Tagged("#minecraft:shulker_boxes"),
@@ -20252,6 +21630,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:yellow_stained_glass",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_glass"),
         show_notification: true,
@@ -20267,6 +21646,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:yellow_stained_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -20282,6 +21662,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:yellow_stained_glass_pane_from_glass_pane",
         category: RecipeCategoryTypes::Misc,
         group: Some("stained_glass_pane"),
         show_notification: true,
@@ -20297,6 +21678,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:yellow_terracotta",
         category: RecipeCategoryTypes::Building,
         group: Some("stained_terracotta"),
         show_notification: true,
@@ -20312,6 +21694,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:yellow_wool_slab",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_slab"),
         show_notification: true,
@@ -20324,6 +21707,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        recipe_id: "minecraft:yellow_wool_stairs",
         category: RecipeCategoryTypes::Building,
         group: Some("woolen_stairs"),
         show_notification: true,
@@ -21934,6 +23318,7 @@ pub static RECIPES_COOKING: &[CookingRecipeType] = &[
 ];
 pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
     StonecutterRecipe {
+        recipe_id: "minecraft:andesite_slab_from_andesite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:andesite"),
         result: RecipeResultStruct {
@@ -21943,6 +23328,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:andesite_stairs_from_andesite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:andesite"),
         result: RecipeResultStruct {
@@ -21952,6 +23338,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:andesite_wall_from_andesite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:andesite"),
         result: RecipeResultStruct {
@@ -21961,6 +23348,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:black_concrete_slab_from_black_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:black_concrete"),
         result: RecipeResultStruct {
@@ -21970,6 +23358,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:black_concrete_stairs_from_black_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:black_concrete"),
         result: RecipeResultStruct {
@@ -21979,6 +23368,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:blackstone_slab_from_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:blackstone"),
         result: RecipeResultStruct {
@@ -21988,6 +23378,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:blackstone_stairs_from_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:blackstone"),
         result: RecipeResultStruct {
@@ -21997,6 +23388,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:blackstone_wall_from_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:blackstone"),
         result: RecipeResultStruct {
@@ -22006,6 +23398,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:blue_concrete_slab_from_blue_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:blue_concrete"),
         result: RecipeResultStruct {
@@ -22015,6 +23408,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:blue_concrete_stairs_from_blue_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:blue_concrete"),
         result: RecipeResultStruct {
@@ -22024,6 +23418,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:brick_slab_from_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:bricks"),
         result: RecipeResultStruct {
@@ -22033,6 +23428,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:brick_stairs_from_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:bricks"),
         result: RecipeResultStruct {
@@ -22042,6 +23438,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:brick_wall_from_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:bricks"),
         result: RecipeResultStruct {
@@ -22051,6 +23448,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:brown_concrete_slab_from_brown_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:brown_concrete"),
         result: RecipeResultStruct {
@@ -22060,6 +23458,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:brown_concrete_stairs_from_brown_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:brown_concrete"),
         result: RecipeResultStruct {
@@ -22069,6 +23468,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:calcite_pillar_from_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
         result: RecipeResultStruct {
@@ -22078,6 +23478,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:calcite_slab_from_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
         result: RecipeResultStruct {
@@ -22087,6 +23488,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:calcite_stairs_from_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
         result: RecipeResultStruct {
@@ -22096,6 +23498,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:calcite_wall_from_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
         result: RecipeResultStruct {
@@ -22105,6 +23508,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_cinnabar_from_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cinnabar"),
         result: RecipeResultStruct {
@@ -22114,6 +23518,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_copper_from_copper_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:copper_block"),
         result: RecipeResultStruct {
@@ -22123,6 +23528,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_copper_from_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cut_copper"),
         result: RecipeResultStruct {
@@ -22132,6 +23538,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_deepslate_from_cobbled_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobbled_deepslate"),
         result: RecipeResultStruct {
@@ -22141,6 +23548,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_deepslate_from_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate"),
         result: RecipeResultStruct {
@@ -22150,6 +23558,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_nether_bricks_from_nether_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:nether_bricks"),
         result: RecipeResultStruct {
@@ -22159,6 +23568,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_packed_ice_from_packed_ice_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice_bricks"),
         result: RecipeResultStruct {
@@ -22168,6 +23578,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_packed_ice_from_packed_ice_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice"),
         result: RecipeResultStruct {
@@ -22177,6 +23588,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_polished_blackstone_from_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:blackstone"),
         result: RecipeResultStruct {
@@ -22186,6 +23598,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_polished_blackstone_from_polished_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_blackstone"),
         result: RecipeResultStruct {
@@ -22195,6 +23608,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_quartz_block_from_quartz_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:quartz_block"),
         result: RecipeResultStruct {
@@ -22204,6 +23618,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_red_sandstone_from_red_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:red_sandstone"),
         result: RecipeResultStruct {
@@ -22213,6 +23628,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_resin_bricks_from_resin_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:resin_bricks"),
         result: RecipeResultStruct {
@@ -22222,6 +23638,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_sandstone_from_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sandstone"),
         result: RecipeResultStruct {
@@ -22231,6 +23648,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_stone_bricks_from_stone_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:stone_bricks"),
         result: RecipeResultStruct {
@@ -22240,6 +23658,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_stone_bricks_from_stone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:stone"),
         result: RecipeResultStruct {
@@ -22249,6 +23668,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_sulfur_from_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sulfur"),
         result: RecipeResultStruct {
@@ -22258,6 +23678,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_tuff_bricks_from_polished_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_tuff"),
         result: RecipeResultStruct {
@@ -22267,6 +23688,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_tuff_bricks_from_tuff_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:tuff_bricks"),
         result: RecipeResultStruct {
@@ -22276,6 +23698,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_tuff_bricks_from_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:tuff"),
         result: RecipeResultStruct {
@@ -22285,6 +23708,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:chiseled_tuff_from_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:tuff"),
         result: RecipeResultStruct {
@@ -22294,6 +23718,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cinnabar_brick_slab_from_cinnabar_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cinnabar_bricks"),
         result: RecipeResultStruct {
@@ -22303,6 +23728,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cinnabar_brick_slab_from_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cinnabar"),
         result: RecipeResultStruct {
@@ -22312,6 +23738,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cinnabar_brick_slab_from_polished_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_cinnabar"),
         result: RecipeResultStruct {
@@ -22321,6 +23748,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cinnabar_brick_stairs_from_cinnabar_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cinnabar_bricks"),
         result: RecipeResultStruct {
@@ -22330,6 +23758,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cinnabar_brick_stairs_from_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cinnabar"),
         result: RecipeResultStruct {
@@ -22339,6 +23768,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cinnabar_brick_stairs_from_polished_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_cinnabar"),
         result: RecipeResultStruct {
@@ -22348,6 +23778,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cinnabar_brick_wall_from_cinnabar_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cinnabar_bricks"),
         result: RecipeResultStruct {
@@ -22357,6 +23788,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cinnabar_brick_wall_from_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cinnabar"),
         result: RecipeResultStruct {
@@ -22366,6 +23798,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cinnabar_brick_wall_from_polished_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_cinnabar"),
         result: RecipeResultStruct {
@@ -22375,6 +23808,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cinnabar_bricks_from_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cinnabar"),
         result: RecipeResultStruct {
@@ -22384,6 +23818,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cinnabar_bricks_from_polished_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_cinnabar"),
         result: RecipeResultStruct {
@@ -22393,6 +23828,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cinnabar_slab_from_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cinnabar"),
         result: RecipeResultStruct {
@@ -22402,6 +23838,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cinnabar_stairs_from_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cinnabar"),
         result: RecipeResultStruct {
@@ -22411,6 +23848,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cinnabar_wall_from_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cinnabar"),
         result: RecipeResultStruct {
@@ -22420,6 +23858,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cobbled_deepslate_from_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate"),
         result: RecipeResultStruct {
@@ -22429,6 +23868,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cobbled_deepslate_slab_from_cobbled_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobbled_deepslate"),
         result: RecipeResultStruct {
@@ -22438,6 +23878,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cobbled_deepslate_slab_from_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate"),
         result: RecipeResultStruct {
@@ -22447,6 +23888,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cobbled_deepslate_stairs_from_cobbled_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobbled_deepslate"),
         result: RecipeResultStruct {
@@ -22456,6 +23898,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cobbled_deepslate_stairs_from_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate"),
         result: RecipeResultStruct {
@@ -22465,6 +23908,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cobbled_deepslate_wall_from_cobbled_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobbled_deepslate"),
         result: RecipeResultStruct {
@@ -22474,6 +23918,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cobbled_deepslate_wall_from_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate"),
         result: RecipeResultStruct {
@@ -22483,6 +23928,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cobblestone_from_stone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:stone"),
         result: RecipeResultStruct {
@@ -22492,6 +23938,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cobblestone_slab_from_cobblestone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobblestone"),
         result: RecipeResultStruct {
@@ -22501,6 +23948,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cobblestone_slab_from_stone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:stone"),
         result: RecipeResultStruct {
@@ -22510,6 +23958,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cobblestone_stairs_from_cobblestone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobblestone"),
         result: RecipeResultStruct {
@@ -22519,6 +23968,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cobblestone_stairs_from_stone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:stone"),
         result: RecipeResultStruct {
@@ -22528,6 +23978,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cobblestone_wall_from_cobblestone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobblestone"),
         result: RecipeResultStruct {
@@ -22537,6 +23988,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cobblestone_wall_from_stone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:stone"),
         result: RecipeResultStruct {
@@ -22546,6 +23998,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:copper_grate_from_copper_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:copper_block"),
         result: RecipeResultStruct {
@@ -22555,6 +24008,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cut_copper_from_copper_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:copper_block"),
         result: RecipeResultStruct {
@@ -22564,6 +24018,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cut_copper_slab_from_copper_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:copper_block"),
         result: RecipeResultStruct {
@@ -22573,6 +24028,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cut_copper_slab_from_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cut_copper"),
         result: RecipeResultStruct {
@@ -22582,6 +24038,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cut_copper_stairs_from_copper_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:copper_block"),
         result: RecipeResultStruct {
@@ -22591,6 +24048,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cut_copper_stairs_from_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cut_copper"),
         result: RecipeResultStruct {
@@ -22600,6 +24058,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cut_red_sandstone_from_red_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:red_sandstone"),
         result: RecipeResultStruct {
@@ -22609,6 +24068,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cut_red_sandstone_slab_from_cut_red_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cut_red_sandstone"),
         result: RecipeResultStruct {
@@ -22618,6 +24078,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cut_red_sandstone_slab_from_red_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:red_sandstone"),
         result: RecipeResultStruct {
@@ -22627,6 +24088,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cut_sandstone_from_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sandstone"),
         result: RecipeResultStruct {
@@ -22636,6 +24098,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cut_sandstone_slab_from_cut_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cut_sandstone"),
         result: RecipeResultStruct {
@@ -22645,6 +24108,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cut_sandstone_slab_from_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sandstone"),
         result: RecipeResultStruct {
@@ -22654,6 +24118,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cyan_concrete_slab_from_cyan_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cyan_concrete"),
         result: RecipeResultStruct {
@@ -22663,6 +24128,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:cyan_concrete_stairs_from_cyan_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cyan_concrete"),
         result: RecipeResultStruct {
@@ -22672,6 +24138,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:dark_prismarine_slab_from_dark_prismarine_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:dark_prismarine"),
         result: RecipeResultStruct {
@@ -22681,6 +24148,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:dark_prismarine_stairs_from_dark_prismarine_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:dark_prismarine"),
         result: RecipeResultStruct {
@@ -22690,6 +24158,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_brick_slab_from_cobbled_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobbled_deepslate"),
         result: RecipeResultStruct {
@@ -22699,6 +24168,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_brick_slab_from_deepslate_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate_bricks"),
         result: RecipeResultStruct {
@@ -22708,6 +24178,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_brick_slab_from_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate"),
         result: RecipeResultStruct {
@@ -22717,6 +24188,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_brick_slab_from_polished_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_deepslate"),
         result: RecipeResultStruct {
@@ -22726,6 +24198,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_brick_stairs_from_cobbled_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobbled_deepslate"),
         result: RecipeResultStruct {
@@ -22735,6 +24208,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_brick_stairs_from_deepslate_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate_bricks"),
         result: RecipeResultStruct {
@@ -22744,6 +24218,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_brick_stairs_from_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate"),
         result: RecipeResultStruct {
@@ -22753,6 +24228,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_brick_stairs_from_polished_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_deepslate"),
         result: RecipeResultStruct {
@@ -22762,6 +24238,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_brick_wall_from_cobbled_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobbled_deepslate"),
         result: RecipeResultStruct {
@@ -22771,6 +24248,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_brick_wall_from_deepslate_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate_bricks"),
         result: RecipeResultStruct {
@@ -22780,6 +24258,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_brick_wall_from_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate"),
         result: RecipeResultStruct {
@@ -22789,6 +24268,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_brick_wall_from_polished_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_deepslate"),
         result: RecipeResultStruct {
@@ -22798,6 +24278,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_bricks_from_cobbled_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobbled_deepslate"),
         result: RecipeResultStruct {
@@ -22807,6 +24288,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_bricks_from_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate"),
         result: RecipeResultStruct {
@@ -22816,6 +24298,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_bricks_from_polished_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_deepslate"),
         result: RecipeResultStruct {
@@ -22825,6 +24308,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tile_slab_from_cobbled_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobbled_deepslate"),
         result: RecipeResultStruct {
@@ -22834,6 +24318,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tile_slab_from_deepslate_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate_bricks"),
         result: RecipeResultStruct {
@@ -22843,6 +24328,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tile_slab_from_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate"),
         result: RecipeResultStruct {
@@ -22852,6 +24338,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tile_slab_from_deepslate_tiles_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate_tiles"),
         result: RecipeResultStruct {
@@ -22861,6 +24348,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tile_slab_from_polished_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_deepslate"),
         result: RecipeResultStruct {
@@ -22870,6 +24358,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tile_stairs_from_cobbled_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobbled_deepslate"),
         result: RecipeResultStruct {
@@ -22879,6 +24368,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tile_stairs_from_deepslate_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate_bricks"),
         result: RecipeResultStruct {
@@ -22888,6 +24378,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tile_stairs_from_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate"),
         result: RecipeResultStruct {
@@ -22897,6 +24388,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tile_stairs_from_deepslate_tiles_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate_tiles"),
         result: RecipeResultStruct {
@@ -22906,6 +24398,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tile_stairs_from_polished_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_deepslate"),
         result: RecipeResultStruct {
@@ -22915,6 +24408,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tile_wall_from_cobbled_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobbled_deepslate"),
         result: RecipeResultStruct {
@@ -22924,6 +24418,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tile_wall_from_deepslate_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate_bricks"),
         result: RecipeResultStruct {
@@ -22933,6 +24428,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tile_wall_from_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate"),
         result: RecipeResultStruct {
@@ -22942,6 +24438,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tile_wall_from_deepslate_tiles_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate_tiles"),
         result: RecipeResultStruct {
@@ -22951,6 +24448,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tile_wall_from_polished_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_deepslate"),
         result: RecipeResultStruct {
@@ -22960,6 +24458,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tiles_from_cobbled_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobbled_deepslate"),
         result: RecipeResultStruct {
@@ -22969,6 +24468,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tiles_from_deepslate_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate_bricks"),
         result: RecipeResultStruct {
@@ -22978,6 +24478,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tiles_from_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate"),
         result: RecipeResultStruct {
@@ -22987,6 +24488,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:deepslate_tiles_from_polished_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_deepslate"),
         result: RecipeResultStruct {
@@ -22996,6 +24498,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:diorite_slab_from_diorite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:diorite"),
         result: RecipeResultStruct {
@@ -23005,6 +24508,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:diorite_stairs_from_diorite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:diorite"),
         result: RecipeResultStruct {
@@ -23014,6 +24518,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:diorite_wall_from_diorite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:diorite"),
         result: RecipeResultStruct {
@@ -23023,6 +24528,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:end_stone_brick_slab_from_end_stone_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:end_stone_bricks"),
         result: RecipeResultStruct {
@@ -23032,6 +24538,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:end_stone_brick_slab_from_end_stone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:end_stone"),
         result: RecipeResultStruct {
@@ -23041,6 +24548,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:end_stone_brick_stairs_from_end_stone_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:end_stone_bricks"),
         result: RecipeResultStruct {
@@ -23050,6 +24558,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:end_stone_brick_stairs_from_end_stone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:end_stone"),
         result: RecipeResultStruct {
@@ -23059,6 +24568,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:end_stone_brick_wall_from_end_stone_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:end_stone_bricks"),
         result: RecipeResultStruct {
@@ -23068,6 +24578,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:end_stone_brick_wall_from_end_stone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:end_stone"),
         result: RecipeResultStruct {
@@ -23077,6 +24588,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:end_stone_bricks_from_end_stone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:end_stone"),
         result: RecipeResultStruct {
@@ -23086,6 +24598,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:exposed_chiseled_copper_from_exposed_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:exposed_copper"),
         result: RecipeResultStruct {
@@ -23095,6 +24608,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:exposed_chiseled_copper_from_exposed_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:exposed_cut_copper"),
         result: RecipeResultStruct {
@@ -23104,6 +24618,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:exposed_copper_grate_from_exposed_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:exposed_copper"),
         result: RecipeResultStruct {
@@ -23113,6 +24628,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:exposed_cut_copper_from_exposed_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:exposed_copper"),
         result: RecipeResultStruct {
@@ -23122,6 +24638,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:exposed_cut_copper_slab_from_exposed_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:exposed_copper"),
         result: RecipeResultStruct {
@@ -23131,6 +24648,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:exposed_cut_copper_slab_from_exposed_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:exposed_cut_copper"),
         result: RecipeResultStruct {
@@ -23140,6 +24658,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:exposed_cut_copper_stairs_from_exposed_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:exposed_copper"),
         result: RecipeResultStruct {
@@ -23149,6 +24668,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:exposed_cut_copper_stairs_from_exposed_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:exposed_cut_copper"),
         result: RecipeResultStruct {
@@ -23158,6 +24678,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:granite_slab_from_granite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:granite"),
         result: RecipeResultStruct {
@@ -23167,6 +24688,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:granite_stairs_from_granite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:granite"),
         result: RecipeResultStruct {
@@ -23176,6 +24698,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:granite_wall_from_granite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:granite"),
         result: RecipeResultStruct {
@@ -23185,6 +24708,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:gray_concrete_slab_from_gray_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:gray_concrete"),
         result: RecipeResultStruct {
@@ -23194,6 +24718,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:gray_concrete_stairs_from_gray_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:gray_concrete"),
         result: RecipeResultStruct {
@@ -23203,6 +24728,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:green_concrete_slab_from_green_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:green_concrete"),
         result: RecipeResultStruct {
@@ -23212,6 +24738,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:green_concrete_stairs_from_green_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:green_concrete"),
         result: RecipeResultStruct {
@@ -23221,6 +24748,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:light_blue_concrete_slab_from_light_blue_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:light_blue_concrete"),
         result: RecipeResultStruct {
@@ -23230,6 +24758,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:light_blue_concrete_stairs_from_light_blue_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:light_blue_concrete"),
         result: RecipeResultStruct {
@@ -23239,6 +24768,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:light_gray_concrete_slab_from_light_gray_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:light_gray_concrete"),
         result: RecipeResultStruct {
@@ -23248,6 +24778,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:light_gray_concrete_stairs_from_light_gray_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:light_gray_concrete"),
         result: RecipeResultStruct {
@@ -23257,6 +24788,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:lime_concrete_slab_from_lime_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:lime_concrete"),
         result: RecipeResultStruct {
@@ -23266,6 +24798,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:lime_concrete_stairs_from_lime_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:lime_concrete"),
         result: RecipeResultStruct {
@@ -23275,6 +24808,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:magenta_concrete_slab_from_magenta_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:magenta_concrete"),
         result: RecipeResultStruct {
@@ -23284,6 +24818,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:magenta_concrete_stairs_from_magenta_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:magenta_concrete"),
         result: RecipeResultStruct {
@@ -23293,6 +24828,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:mossy_cobblestone_slab_from_mossy_cobblestone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:mossy_cobblestone"),
         result: RecipeResultStruct {
@@ -23302,6 +24838,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:mossy_cobblestone_stairs_from_mossy_cobblestone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:mossy_cobblestone"),
         result: RecipeResultStruct {
@@ -23311,6 +24848,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:mossy_cobblestone_wall_from_mossy_cobblestone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:mossy_cobblestone"),
         result: RecipeResultStruct {
@@ -23320,6 +24858,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:mossy_stone_brick_slab_from_mossy_stone_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:mossy_stone_bricks"),
         result: RecipeResultStruct {
@@ -23329,6 +24868,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:mossy_stone_brick_stairs_from_mossy_stone_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:mossy_stone_bricks"),
         result: RecipeResultStruct {
@@ -23338,6 +24878,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:mossy_stone_brick_wall_from_mossy_stone_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:mossy_stone_bricks"),
         result: RecipeResultStruct {
@@ -23347,6 +24888,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:mud_brick_slab_from_mud_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:mud_bricks"),
         result: RecipeResultStruct {
@@ -23356,6 +24898,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:mud_brick_stairs_from_mud_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:mud_bricks"),
         result: RecipeResultStruct {
@@ -23365,6 +24908,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:mud_brick_wall_from_mud_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:mud_bricks"),
         result: RecipeResultStruct {
@@ -23374,6 +24918,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:nether_brick_slab_from_nether_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:nether_bricks"),
         result: RecipeResultStruct {
@@ -23383,6 +24928,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:nether_brick_stairs_from_nether_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:nether_bricks"),
         result: RecipeResultStruct {
@@ -23392,6 +24938,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:nether_brick_wall_from_nether_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:nether_bricks"),
         result: RecipeResultStruct {
@@ -23401,6 +24948,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:orange_concrete_slab_from_orange_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:orange_concrete"),
         result: RecipeResultStruct {
@@ -23410,6 +24958,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:orange_concrete_stairs_from_orange_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:orange_concrete"),
         result: RecipeResultStruct {
@@ -23419,6 +24968,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:oxidized_chiseled_copper_from_oxidized_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:oxidized_copper"),
         result: RecipeResultStruct {
@@ -23428,6 +24978,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:oxidized_chiseled_copper_from_oxidized_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:oxidized_cut_copper"),
         result: RecipeResultStruct {
@@ -23437,6 +24988,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:oxidized_copper_grate_from_oxidized_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:oxidized_copper"),
         result: RecipeResultStruct {
@@ -23446,6 +24998,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:oxidized_cut_copper_from_oxidized_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:oxidized_copper"),
         result: RecipeResultStruct {
@@ -23455,6 +25008,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:oxidized_cut_copper_slab_from_oxidized_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:oxidized_copper"),
         result: RecipeResultStruct {
@@ -23464,6 +25018,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:oxidized_cut_copper_slab_from_oxidized_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:oxidized_cut_copper"),
         result: RecipeResultStruct {
@@ -23473,6 +25028,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:oxidized_cut_copper_stairs_from_oxidized_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:oxidized_copper"),
         result: RecipeResultStruct {
@@ -23482,6 +25038,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:oxidized_cut_copper_stairs_from_oxidized_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:oxidized_cut_copper"),
         result: RecipeResultStruct {
@@ -23491,6 +25048,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:packed_ice_brick_slab_from_packed_ice_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice_bricks"),
         result: RecipeResultStruct {
@@ -23500,6 +25058,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:packed_ice_brick_slab_from_packed_ice_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice"),
         result: RecipeResultStruct {
@@ -23509,6 +25068,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:packed_ice_brick_stairs_from_packed_ice_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice_bricks"),
         result: RecipeResultStruct {
@@ -23518,6 +25078,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:packed_ice_brick_stairs_from_packed_ice_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice"),
         result: RecipeResultStruct {
@@ -23527,6 +25088,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:packed_ice_brick_wall_from_packed_ice_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice_bricks"),
         result: RecipeResultStruct {
@@ -23536,6 +25098,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:packed_ice_brick_wall_from_packed_ice_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice"),
         result: RecipeResultStruct {
@@ -23545,6 +25108,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:packed_ice_bricks_from_packed_ice_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice"),
         result: RecipeResultStruct {
@@ -23554,6 +25118,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:pink_concrete_slab_from_pink_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:pink_concrete"),
         result: RecipeResultStruct {
@@ -23563,6 +25128,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:pink_concrete_stairs_from_pink_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:pink_concrete"),
         result: RecipeResultStruct {
@@ -23572,6 +25138,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_andesite_from_andesite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:andesite"),
         result: RecipeResultStruct {
@@ -23581,6 +25148,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_andesite_slab_from_andesite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:andesite"),
         result: RecipeResultStruct {
@@ -23590,6 +25158,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_andesite_slab_from_polished_andesite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_andesite"),
         result: RecipeResultStruct {
@@ -23599,6 +25168,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_andesite_stairs_from_andesite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:andesite"),
         result: RecipeResultStruct {
@@ -23608,6 +25178,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_andesite_stairs_from_polished_andesite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_andesite"),
         result: RecipeResultStruct {
@@ -23617,6 +25188,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_basalt_from_basalt_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:basalt"),
         result: RecipeResultStruct {
@@ -23626,6 +25198,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_brick_slab_from_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:blackstone"),
         result: RecipeResultStruct {
@@ -23635,6 +25208,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_brick_slab_from_polished_blackstone_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_blackstone_bricks"),
         result: RecipeResultStruct {
@@ -23644,6 +25218,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_brick_slab_from_polished_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_blackstone"),
         result: RecipeResultStruct {
@@ -23653,6 +25228,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_brick_stairs_from_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:blackstone"),
         result: RecipeResultStruct {
@@ -23662,6 +25238,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_brick_stairs_from_polished_blackstone_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_blackstone_bricks"),
         result: RecipeResultStruct {
@@ -23671,6 +25248,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_brick_stairs_from_polished_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_blackstone"),
         result: RecipeResultStruct {
@@ -23680,6 +25258,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_brick_wall_from_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:blackstone"),
         result: RecipeResultStruct {
@@ -23689,6 +25268,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_brick_wall_from_polished_blackstone_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_blackstone_bricks"),
         result: RecipeResultStruct {
@@ -23698,6 +25278,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_brick_wall_from_polished_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_blackstone"),
         result: RecipeResultStruct {
@@ -23707,6 +25288,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_bricks_from_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:blackstone"),
         result: RecipeResultStruct {
@@ -23716,6 +25298,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_bricks_from_polished_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_blackstone"),
         result: RecipeResultStruct {
@@ -23725,6 +25308,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_from_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:blackstone"),
         result: RecipeResultStruct {
@@ -23734,6 +25318,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_slab_from_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:blackstone"),
         result: RecipeResultStruct {
@@ -23743,6 +25328,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_slab_from_polished_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_blackstone"),
         result: RecipeResultStruct {
@@ -23752,6 +25338,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_stairs_from_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:blackstone"),
         result: RecipeResultStruct {
@@ -23761,6 +25348,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_stairs_from_polished_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_blackstone"),
         result: RecipeResultStruct {
@@ -23770,6 +25358,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_wall_from_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:blackstone"),
         result: RecipeResultStruct {
@@ -23779,6 +25368,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_blackstone_wall_from_polished_blackstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_blackstone"),
         result: RecipeResultStruct {
@@ -23788,6 +25378,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_brick_slab_from_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
         result: RecipeResultStruct {
@@ -23797,6 +25388,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_brick_slab_from_polished_calcite_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite_bricks"),
         result: RecipeResultStruct {
@@ -23806,6 +25398,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_brick_slab_from_polished_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
         result: RecipeResultStruct {
@@ -23815,6 +25408,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_brick_stairs_from_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
         result: RecipeResultStruct {
@@ -23824,6 +25418,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_brick_stairs_from_polished_calcite_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite_bricks"),
         result: RecipeResultStruct {
@@ -23833,6 +25428,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_brick_stairs_from_polished_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
         result: RecipeResultStruct {
@@ -23842,6 +25438,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_brick_wall_from_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
         result: RecipeResultStruct {
@@ -23851,6 +25448,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_brick_wall_from_polished_calcite_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite_bricks"),
         result: RecipeResultStruct {
@@ -23860,6 +25458,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_brick_wall_from_polished_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
         result: RecipeResultStruct {
@@ -23869,6 +25468,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_bricks_from_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
         result: RecipeResultStruct {
@@ -23878,6 +25478,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_bricks_from_polished_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
         result: RecipeResultStruct {
@@ -23887,6 +25488,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_from_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
         result: RecipeResultStruct {
@@ -23896,6 +25498,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_slab_from_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
         result: RecipeResultStruct {
@@ -23905,6 +25508,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_slab_from_polished_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
         result: RecipeResultStruct {
@@ -23914,6 +25518,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_stairs_from_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
         result: RecipeResultStruct {
@@ -23923,6 +25528,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_stairs_from_polished_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
         result: RecipeResultStruct {
@@ -23932,6 +25538,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_wall_from_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
         result: RecipeResultStruct {
@@ -23941,6 +25548,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_calcite_wall_from_polished_calcite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
         result: RecipeResultStruct {
@@ -23950,6 +25558,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_cinnabar_from_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cinnabar"),
         result: RecipeResultStruct {
@@ -23959,6 +25568,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_cinnabar_slab_from_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cinnabar"),
         result: RecipeResultStruct {
@@ -23968,6 +25578,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_cinnabar_slab_from_polished_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_cinnabar"),
         result: RecipeResultStruct {
@@ -23977,6 +25588,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_cinnabar_stairs_from_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cinnabar"),
         result: RecipeResultStruct {
@@ -23986,6 +25598,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_cinnabar_stairs_from_polished_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_cinnabar"),
         result: RecipeResultStruct {
@@ -23995,6 +25608,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_cinnabar_wall_from_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cinnabar"),
         result: RecipeResultStruct {
@@ -24004,6 +25618,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_cinnabar_wall_from_polished_cinnabar_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_cinnabar"),
         result: RecipeResultStruct {
@@ -24013,6 +25628,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_deepslate_from_cobbled_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobbled_deepslate"),
         result: RecipeResultStruct {
@@ -24022,6 +25638,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_deepslate_from_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate"),
         result: RecipeResultStruct {
@@ -24031,6 +25648,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_deepslate_slab_from_cobbled_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobbled_deepslate"),
         result: RecipeResultStruct {
@@ -24040,6 +25658,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_deepslate_slab_from_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate"),
         result: RecipeResultStruct {
@@ -24049,6 +25668,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_deepslate_slab_from_polished_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_deepslate"),
         result: RecipeResultStruct {
@@ -24058,6 +25678,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_deepslate_stairs_from_cobbled_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobbled_deepslate"),
         result: RecipeResultStruct {
@@ -24067,6 +25688,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_deepslate_stairs_from_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate"),
         result: RecipeResultStruct {
@@ -24076,6 +25698,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_deepslate_stairs_from_polished_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_deepslate"),
         result: RecipeResultStruct {
@@ -24085,6 +25708,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_deepslate_wall_from_cobbled_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cobbled_deepslate"),
         result: RecipeResultStruct {
@@ -24094,6 +25718,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_deepslate_wall_from_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:deepslate"),
         result: RecipeResultStruct {
@@ -24103,6 +25728,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_deepslate_wall_from_polished_deepslate_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_deepslate"),
         result: RecipeResultStruct {
@@ -24112,6 +25738,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_diorite_from_diorite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:diorite"),
         result: RecipeResultStruct {
@@ -24121,6 +25748,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_diorite_slab_from_diorite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:diorite"),
         result: RecipeResultStruct {
@@ -24130,6 +25758,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_diorite_slab_from_polished_diorite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_diorite"),
         result: RecipeResultStruct {
@@ -24139,6 +25768,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_diorite_stairs_from_diorite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:diorite"),
         result: RecipeResultStruct {
@@ -24148,6 +25778,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_diorite_stairs_from_polished_diorite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_diorite"),
         result: RecipeResultStruct {
@@ -24157,6 +25788,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_granite_from_granite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:granite"),
         result: RecipeResultStruct {
@@ -24166,6 +25798,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_granite_slab_from_granite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:granite"),
         result: RecipeResultStruct {
@@ -24175,6 +25808,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_granite_slab_from_polished_granite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_granite"),
         result: RecipeResultStruct {
@@ -24184,6 +25818,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_granite_stairs_from_granite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:granite"),
         result: RecipeResultStruct {
@@ -24193,6 +25828,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_granite_stairs_from_polished_granite_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_granite"),
         result: RecipeResultStruct {
@@ -24202,6 +25838,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_sulfur_from_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sulfur"),
         result: RecipeResultStruct {
@@ -24211,6 +25848,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_sulfur_slab_from_polished_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_sulfur"),
         result: RecipeResultStruct {
@@ -24220,6 +25858,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_sulfur_slab_from_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sulfur"),
         result: RecipeResultStruct {
@@ -24229,6 +25868,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_sulfur_stairs_from_polished_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_sulfur"),
         result: RecipeResultStruct {
@@ -24238,6 +25878,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_sulfur_stairs_from_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sulfur"),
         result: RecipeResultStruct {
@@ -24247,6 +25888,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_sulfur_wall_from_polished_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_sulfur"),
         result: RecipeResultStruct {
@@ -24256,6 +25898,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_sulfur_wall_from_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sulfur"),
         result: RecipeResultStruct {
@@ -24265,6 +25908,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_tuff_from_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:tuff"),
         result: RecipeResultStruct {
@@ -24274,6 +25918,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_tuff_slab_from_polished_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_tuff"),
         result: RecipeResultStruct {
@@ -24283,6 +25928,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_tuff_slab_from_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:tuff"),
         result: RecipeResultStruct {
@@ -24292,6 +25938,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_tuff_stairs_from_polished_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_tuff"),
         result: RecipeResultStruct {
@@ -24301,6 +25948,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_tuff_stairs_from_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:tuff"),
         result: RecipeResultStruct {
@@ -24310,6 +25958,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_tuff_wall_from_polished_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_tuff"),
         result: RecipeResultStruct {
@@ -24319,6 +25968,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:polished_tuff_wall_from_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:tuff"),
         result: RecipeResultStruct {
@@ -24328,6 +25978,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:prismarine_brick_slab_from_prismarine_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:prismarine_bricks"),
         result: RecipeResultStruct {
@@ -24337,6 +25988,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:prismarine_brick_stairs_from_prismarine_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:prismarine_bricks"),
         result: RecipeResultStruct {
@@ -24346,6 +25998,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:prismarine_slab_from_prismarine_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:prismarine"),
         result: RecipeResultStruct {
@@ -24355,6 +26008,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:prismarine_stairs_from_prismarine_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:prismarine"),
         result: RecipeResultStruct {
@@ -24364,6 +26018,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:prismarine_wall_from_prismarine_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:prismarine"),
         result: RecipeResultStruct {
@@ -24373,6 +26028,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:purple_concrete_slab_from_purple_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:purple_concrete"),
         result: RecipeResultStruct {
@@ -24382,6 +26038,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:purple_concrete_stairs_from_purple_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:purple_concrete"),
         result: RecipeResultStruct {
@@ -24391,6 +26048,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:purpur_pillar_from_purpur_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:purpur_block"),
         result: RecipeResultStruct {
@@ -24400,6 +26058,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:purpur_slab_from_purpur_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:purpur_block"),
         result: RecipeResultStruct {
@@ -24409,6 +26068,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:purpur_stairs_from_purpur_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:purpur_block"),
         result: RecipeResultStruct {
@@ -24418,6 +26078,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:quartz_bricks_from_quartz_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:quartz_block"),
         result: RecipeResultStruct {
@@ -24427,6 +26088,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:quartz_pillar_from_quartz_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:quartz_block"),
         result: RecipeResultStruct {
@@ -24436,6 +26098,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:quartz_slab_from_quartz_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:quartz_block"),
         result: RecipeResultStruct {
@@ -24445,6 +26108,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:quartz_stairs_from_quartz_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:quartz_block"),
         result: RecipeResultStruct {
@@ -24454,6 +26118,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:red_concrete_slab_from_red_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:red_concrete"),
         result: RecipeResultStruct {
@@ -24463,6 +26128,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:red_concrete_stairs_from_red_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:red_concrete"),
         result: RecipeResultStruct {
@@ -24472,6 +26138,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:red_nether_brick_slab_from_red_nether_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:red_nether_bricks"),
         result: RecipeResultStruct {
@@ -24481,6 +26148,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:red_nether_brick_stairs_from_red_nether_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:red_nether_bricks"),
         result: RecipeResultStruct {
@@ -24490,6 +26158,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:red_nether_brick_wall_from_red_nether_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:red_nether_bricks"),
         result: RecipeResultStruct {
@@ -24499,6 +26168,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:red_sandstone_slab_from_red_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:red_sandstone"),
         result: RecipeResultStruct {
@@ -24508,6 +26178,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:red_sandstone_stairs_from_red_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:red_sandstone"),
         result: RecipeResultStruct {
@@ -24517,6 +26188,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:red_sandstone_wall_from_red_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:red_sandstone"),
         result: RecipeResultStruct {
@@ -24526,6 +26198,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:resin_brick_slab_from_resin_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:resin_bricks"),
         result: RecipeResultStruct {
@@ -24535,6 +26208,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:resin_brick_stairs_from_resin_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:resin_bricks"),
         result: RecipeResultStruct {
@@ -24544,6 +26218,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:resin_brick_wall_from_resin_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:resin_bricks"),
         result: RecipeResultStruct {
@@ -24553,6 +26228,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:sandstone_slab_from_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sandstone"),
         result: RecipeResultStruct {
@@ -24562,6 +26238,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:sandstone_stairs_from_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sandstone"),
         result: RecipeResultStruct {
@@ -24571,6 +26248,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:sandstone_wall_from_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sandstone"),
         result: RecipeResultStruct {
@@ -24580,6 +26258,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:smooth_quartz_slab_from_smooth_quartz_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:smooth_quartz"),
         result: RecipeResultStruct {
@@ -24589,6 +26268,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:smooth_quartz_stairs_from_smooth_quartz_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:smooth_quartz"),
         result: RecipeResultStruct {
@@ -24598,6 +26278,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:smooth_red_sandstone_slab_from_smooth_red_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:smooth_red_sandstone"),
         result: RecipeResultStruct {
@@ -24607,6 +26288,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:smooth_red_sandstone_stairs_from_smooth_red_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:smooth_red_sandstone"),
         result: RecipeResultStruct {
@@ -24616,6 +26298,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:smooth_sandstone_slab_from_smooth_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:smooth_sandstone"),
         result: RecipeResultStruct {
@@ -24625,6 +26308,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:smooth_sandstone_stairs_from_smooth_sandstone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:smooth_sandstone"),
         result: RecipeResultStruct {
@@ -24634,6 +26318,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:smooth_stone_slab_from_smooth_stone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:smooth_stone"),
         result: RecipeResultStruct {
@@ -24643,6 +26328,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:stone_brick_slab_from_stone_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:stone_bricks"),
         result: RecipeResultStruct {
@@ -24652,6 +26338,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:stone_brick_slab_from_stone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:stone"),
         result: RecipeResultStruct {
@@ -24661,6 +26348,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:stone_brick_stairs_from_stone_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:stone_bricks"),
         result: RecipeResultStruct {
@@ -24670,6 +26358,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:stone_brick_stairs_from_stone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:stone"),
         result: RecipeResultStruct {
@@ -24679,6 +26368,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:stone_brick_wall_from_stone_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:stone_bricks"),
         result: RecipeResultStruct {
@@ -24688,6 +26378,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:stone_brick_wall_from_stone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:stone"),
         result: RecipeResultStruct {
@@ -24697,6 +26388,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:stone_bricks_from_stone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:stone"),
         result: RecipeResultStruct {
@@ -24706,6 +26398,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:stone_slab_from_stone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:stone"),
         result: RecipeResultStruct {
@@ -24715,6 +26408,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:stone_stairs_from_stone_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:stone"),
         result: RecipeResultStruct {
@@ -24724,6 +26418,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:sulfur_brick_slab_from_polished_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_sulfur"),
         result: RecipeResultStruct {
@@ -24733,6 +26428,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:sulfur_brick_slab_from_sulfur_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sulfur_bricks"),
         result: RecipeResultStruct {
@@ -24742,6 +26438,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:sulfur_brick_slab_from_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sulfur"),
         result: RecipeResultStruct {
@@ -24751,6 +26448,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:sulfur_brick_stairs_from_polished_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_sulfur"),
         result: RecipeResultStruct {
@@ -24760,6 +26458,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:sulfur_brick_stairs_from_sulfur_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sulfur_bricks"),
         result: RecipeResultStruct {
@@ -24769,6 +26468,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:sulfur_brick_stairs_from_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sulfur"),
         result: RecipeResultStruct {
@@ -24778,6 +26478,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:sulfur_brick_wall_from_polished_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_sulfur"),
         result: RecipeResultStruct {
@@ -24787,6 +26488,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:sulfur_brick_wall_from_sulfur_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sulfur_bricks"),
         result: RecipeResultStruct {
@@ -24796,6 +26498,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:sulfur_brick_wall_from_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sulfur"),
         result: RecipeResultStruct {
@@ -24805,6 +26508,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:sulfur_bricks_from_polished_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_sulfur"),
         result: RecipeResultStruct {
@@ -24814,6 +26518,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:sulfur_bricks_from_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sulfur"),
         result: RecipeResultStruct {
@@ -24823,6 +26528,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:sulfur_slab_from_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sulfur"),
         result: RecipeResultStruct {
@@ -24832,6 +26538,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:sulfur_stairs_from_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sulfur"),
         result: RecipeResultStruct {
@@ -24841,6 +26548,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:sulfur_wall_from_sulfur_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:sulfur"),
         result: RecipeResultStruct {
@@ -24850,6 +26558,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:tuff_brick_slab_from_polished_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_tuff"),
         result: RecipeResultStruct {
@@ -24859,6 +26568,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:tuff_brick_slab_from_tuff_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:tuff_bricks"),
         result: RecipeResultStruct {
@@ -24868,6 +26578,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:tuff_brick_slab_from_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:tuff"),
         result: RecipeResultStruct {
@@ -24877,6 +26588,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:tuff_brick_stairs_from_polished_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_tuff"),
         result: RecipeResultStruct {
@@ -24886,6 +26598,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:tuff_brick_stairs_from_tuff_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:tuff_bricks"),
         result: RecipeResultStruct {
@@ -24895,6 +26608,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:tuff_brick_stairs_from_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:tuff"),
         result: RecipeResultStruct {
@@ -24904,6 +26618,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:tuff_brick_wall_from_polished_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_tuff"),
         result: RecipeResultStruct {
@@ -24913,6 +26628,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:tuff_brick_wall_from_tuff_bricks_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:tuff_bricks"),
         result: RecipeResultStruct {
@@ -24922,6 +26638,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:tuff_brick_wall_from_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:tuff"),
         result: RecipeResultStruct {
@@ -24931,6 +26648,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:tuff_bricks_from_polished_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_tuff"),
         result: RecipeResultStruct {
@@ -24940,6 +26658,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:tuff_bricks_from_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:tuff"),
         result: RecipeResultStruct {
@@ -24949,6 +26668,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:tuff_slab_from_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:tuff"),
         result: RecipeResultStruct {
@@ -24958,6 +26678,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:tuff_stairs_from_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:tuff"),
         result: RecipeResultStruct {
@@ -24967,6 +26688,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:tuff_wall_from_tuff_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:tuff"),
         result: RecipeResultStruct {
@@ -24976,6 +26698,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_chiseled_copper_from_waxed_copper_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_copper_block"),
         result: RecipeResultStruct {
@@ -24985,6 +26708,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_chiseled_copper_from_waxed_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_cut_copper"),
         result: RecipeResultStruct {
@@ -24994,6 +26718,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_copper_grate_from_waxed_copper_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_copper_block"),
         result: RecipeResultStruct {
@@ -25003,6 +26728,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_cut_copper_from_waxed_copper_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_copper_block"),
         result: RecipeResultStruct {
@@ -25012,6 +26738,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_cut_copper_slab_from_waxed_copper_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_copper_block"),
         result: RecipeResultStruct {
@@ -25021,6 +26748,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_cut_copper_slab_from_waxed_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_cut_copper"),
         result: RecipeResultStruct {
@@ -25030,6 +26758,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_cut_copper_stairs_from_waxed_copper_block_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_copper_block"),
         result: RecipeResultStruct {
@@ -25039,6 +26768,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_cut_copper_stairs_from_waxed_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_cut_copper"),
         result: RecipeResultStruct {
@@ -25048,6 +26778,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_exposed_chiseled_copper_from_waxed_exposed_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_exposed_copper"),
         result: RecipeResultStruct {
@@ -25057,6 +26788,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_exposed_chiseled_copper_from_waxed_exposed_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_exposed_cut_copper"),
         result: RecipeResultStruct {
@@ -25066,6 +26798,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_exposed_copper_grate_from_waxed_exposed_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_exposed_copper"),
         result: RecipeResultStruct {
@@ -25075,6 +26808,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_exposed_cut_copper_from_waxed_exposed_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_exposed_copper"),
         result: RecipeResultStruct {
@@ -25084,6 +26818,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_exposed_cut_copper_slab_from_waxed_exposed_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_exposed_copper"),
         result: RecipeResultStruct {
@@ -25093,6 +26828,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_exposed_cut_copper_slab_from_waxed_exposed_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_exposed_cut_copper"),
         result: RecipeResultStruct {
@@ -25102,6 +26838,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_exposed_cut_copper_stairs_from_waxed_exposed_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_exposed_copper"),
         result: RecipeResultStruct {
@@ -25111,6 +26848,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_exposed_cut_copper_stairs_from_waxed_exposed_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_exposed_cut_copper"),
         result: RecipeResultStruct {
@@ -25120,6 +26858,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_oxidized_chiseled_copper_from_waxed_oxidized_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_oxidized_copper"),
         result: RecipeResultStruct {
@@ -25129,6 +26868,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_oxidized_chiseled_copper_from_waxed_oxidized_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_oxidized_cut_copper"),
         result: RecipeResultStruct {
@@ -25138,6 +26878,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_oxidized_copper_grate_from_waxed_oxidized_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_oxidized_copper"),
         result: RecipeResultStruct {
@@ -25147,6 +26888,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_oxidized_cut_copper_from_waxed_oxidized_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_oxidized_copper"),
         result: RecipeResultStruct {
@@ -25156,6 +26898,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_oxidized_cut_copper_slab_from_waxed_oxidized_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_oxidized_copper"),
         result: RecipeResultStruct {
@@ -25165,6 +26908,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_oxidized_cut_copper_slab_from_waxed_oxidized_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_oxidized_cut_copper"),
         result: RecipeResultStruct {
@@ -25174,6 +26918,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_oxidized_cut_copper_stairs_from_waxed_oxidized_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_oxidized_copper"),
         result: RecipeResultStruct {
@@ -25183,6 +26928,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_oxidized_cut_copper_stairs_from_waxed_oxidized_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_oxidized_cut_copper"),
         result: RecipeResultStruct {
@@ -25192,6 +26938,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_weathered_chiseled_copper_from_waxed_weathered_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_weathered_copper"),
         result: RecipeResultStruct {
@@ -25201,6 +26948,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_weathered_chiseled_copper_from_waxed_weathered_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_weathered_cut_copper"),
         result: RecipeResultStruct {
@@ -25210,6 +26958,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_weathered_copper_grate_from_waxed_weathered_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_weathered_copper"),
         result: RecipeResultStruct {
@@ -25219,6 +26968,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_weathered_cut_copper_from_waxed_weathered_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_weathered_copper"),
         result: RecipeResultStruct {
@@ -25228,6 +26978,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_weathered_cut_copper_slab_from_waxed_weathered_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_weathered_copper"),
         result: RecipeResultStruct {
@@ -25237,6 +26988,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_weathered_cut_copper_slab_from_waxed_weathered_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_weathered_cut_copper"),
         result: RecipeResultStruct {
@@ -25246,6 +26998,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_weathered_cut_copper_stairs_from_waxed_weathered_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_weathered_copper"),
         result: RecipeResultStruct {
@@ -25255,6 +27008,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:waxed_weathered_cut_copper_stairs_from_waxed_weathered_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:waxed_weathered_cut_copper"),
         result: RecipeResultStruct {
@@ -25264,6 +27018,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:weathered_chiseled_copper_from_weathered_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:weathered_copper"),
         result: RecipeResultStruct {
@@ -25273,6 +27028,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:weathered_chiseled_copper_from_weathered_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:weathered_cut_copper"),
         result: RecipeResultStruct {
@@ -25282,6 +27038,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:weathered_copper_grate_from_weathered_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:weathered_copper"),
         result: RecipeResultStruct {
@@ -25291,6 +27048,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:weathered_cut_copper_from_weathered_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:weathered_copper"),
         result: RecipeResultStruct {
@@ -25300,6 +27058,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:weathered_cut_copper_slab_from_weathered_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:weathered_copper"),
         result: RecipeResultStruct {
@@ -25309,6 +27068,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:weathered_cut_copper_slab_from_weathered_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:weathered_cut_copper"),
         result: RecipeResultStruct {
@@ -25318,6 +27078,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:weathered_cut_copper_stairs_from_weathered_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:weathered_copper"),
         result: RecipeResultStruct {
@@ -25327,6 +27088,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:weathered_cut_copper_stairs_from_weathered_cut_copper_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:weathered_cut_copper"),
         result: RecipeResultStruct {
@@ -25336,6 +27098,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:white_concrete_slab_from_white_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:white_concrete"),
         result: RecipeResultStruct {
@@ -25345,6 +27108,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:white_concrete_stairs_from_white_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:white_concrete"),
         result: RecipeResultStruct {
@@ -25354,6 +27118,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:yellow_concrete_slab_from_yellow_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:yellow_concrete"),
         result: RecipeResultStruct {
@@ -25363,6 +27128,7 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         },
     },
     StonecutterRecipe {
+        recipe_id: "minecraft:yellow_concrete_stairs_from_yellow_concrete_stonecutting",
         group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:yellow_concrete"),
         result: RecipeResultStruct {
@@ -25374,108 +27140,126 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
 ];
 pub static RECIPES_SMITHING_TRIM: &[SmithingTrimRecipe] = &[
     SmithingTrimRecipe {
+        recipe_id: "minecraft:bolt_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:bolt_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:bolt",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:coast_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:coast_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:coast",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:dune_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:dune_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:dune",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:eye_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:eye_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:eye",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:flow_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:flow_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:flow",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:host_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:host_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:host",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:raiser_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:raiser_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:raiser",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:rib_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:rib_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:rib",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:sentry_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:sentry_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:sentry",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:shaper_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:shaper_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:shaper",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:silence_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:silence_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:silence",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:snout_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:snout_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:snout",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:spire_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:spire_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:spire",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:tide_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:tide_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:tide",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:vex_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:vex_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:vex",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:ward_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:ward_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:ward",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:wayfinder_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:wayfinder_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
         pattern: "minecraft:wayfinder",
     },
     SmithingTrimRecipe {
+        recipe_id: "minecraft:wild_armor_trim_smithing_template_smithing_trim",
         template: RecipeIngredientTypes::Simple("minecraft:wild_armor_trim_smithing_template"),
         base: RecipeIngredientTypes::Tagged("#minecraft:trimmable_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:trim_materials"),
@@ -25484,6 +27268,7 @@ pub static RECIPES_SMITHING_TRIM: &[SmithingTrimRecipe] = &[
 ];
 pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_axe_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_axe"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25494,6 +27279,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_boots_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_boots"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25504,6 +27290,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_chestplate_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_chestplate"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25514,6 +27301,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_helmet_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_helmet"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25524,6 +27312,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_hoe_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_hoe"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25534,6 +27323,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_horse_armor_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_horse_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25544,6 +27334,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_leggings_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_leggings"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25554,6 +27345,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_nautilus_armor_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_nautilus_armor"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25564,6 +27356,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_pickaxe_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_pickaxe"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25574,6 +27367,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_shovel_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_shovel"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25584,6 +27378,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_spear_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_spear"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25594,6 +27389,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
         },
     },
     SmithingTransformRecipe {
+        recipe_id: "minecraft:netherite_sword_smithing",
         template: RecipeIngredientTypes::Simple("minecraft:netherite_upgrade_smithing_template"),
         base: RecipeIngredientTypes::Simple("minecraft:diamond_sword"),
         addition: RecipeIngredientTypes::Tagged("#minecraft:netherite_tool_materials"),
@@ -25606,6 +27402,7 @@ pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
 ];
 #[derive(Clone, Debug, Serialize)]
 pub struct SmithingTrimRecipe {
+    pub recipe_id: &'static str,
     pub template: RecipeIngredientTypes,
     pub base: RecipeIngredientTypes,
     pub addition: RecipeIngredientTypes,
@@ -25631,6 +27428,7 @@ pub fn get_smithing_trim_recipe(
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct SmithingTransformRecipe {
+    pub recipe_id: &'static str,
     pub template: RecipeIngredientTypes,
     pub base: RecipeIngredientTypes,
     pub addition: RecipeIngredientTypes,
@@ -25692,6 +27490,21 @@ pub fn get_cooking_recipe_with_ingredient(
                 .then_some(cooking_recipe),
             _ => None,
         })
+}
+#[doc = r#" Returns whether `recipe_id` (normalized as `"minecraft:<path>"`) matches any static vanilla recipe."#]
+#[must_use]
+pub fn is_vanilla_recipe_id(recipe_id: &str) -> bool {
+    RECIPES_CRAFTING.iter().any(|r| r.recipe_id() == recipe_id)
+        || RECIPES_COOKING.iter().any(|r| r.recipe_id() == recipe_id)
+        || RECIPES_STONECUTTING
+            .iter()
+            .any(|r| r.recipe_id == recipe_id)
+        || RECIPES_SMITHING_TRIM
+            .iter()
+            .any(|r| r.recipe_id == recipe_id)
+        || RECIPES_SMITHING_TRANSFORM
+            .iter()
+            .any(|r| r.recipe_id == recipe_id)
 }
 #[doc = r" Get the experience value for a recipe by its recipe ID."]
 #[doc = r" Used for calculating XP when extracting from furnace."]

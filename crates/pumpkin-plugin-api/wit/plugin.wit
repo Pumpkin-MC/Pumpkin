@@ -12856,13 +12856,14 @@ interface java-packets {
     /// WARNING: Could not fully translate type `& 'a [DynamicRecipe]` to WIT
     dynamic-recipes: list<inexpressible-host-type>,
   }
-  /// Variant of [`CRecipeBookAdd`] that skips dynamic recipes where `visibility[i]` is `false`
+  /// Variant of [`CRecipeBookAdd`] that skips recipes where their visibility flag is `false`
   /// while preserving each recipe's stable global display ID.
   record c-recipe-book-add-filtered {
     replace: bool,
     /// WARNING: Could not fully translate type `& 'a [DynamicRecipe]` to WIT
     dynamic-recipes: list<inexpressible-host-type>,
     visibility: list<bool>,
+    vanilla-visibility: option<list<bool>>,
   }
   record c-recipe-book-remove {
     recipes: list<s32>,
@@ -15347,6 +15348,33 @@ interface player {
         /// Returns the current container or personal inventory view.
         @since(version = 0.3.0)
         inventory-view: func() -> option<inventory-view>;
+        /// Unlocks a single recipe in this player's recipe book.
+        ///
+        /// Returns `true` if the recipe exists, was not already discovered, and was not cancelled
+        /// by a `PlayerRecipeDiscoverEvent` listener.
+        @since(version = 0.3.0)
+        discover-recipe: async func(id: string) -> bool;
+        /// Unlocks multiple recipes in this player's recipe book in a single batched packet.
+        ///
+        /// Returns the number of recipes newly discovered.
+        @since(version = 0.3.0)
+        discover-recipes: async func(ids: list<string>) -> u32;
+        /// Removes a recipe from this player's discovered recipe book.
+        ///
+        /// Returns `true` if the recipe was previously discovered.
+        @since(version = 0.3.0)
+        undiscover-recipe: func(id: string) -> bool;
+        /// Removes multiple recipes from this player's discovered recipe book in a single batched packet.
+        ///
+        /// Returns the number of recipes removed.
+        @since(version = 0.3.0)
+        undiscover-recipes: func(ids: list<string>) -> u32;
+        /// Returns whether this player has discovered the given recipe ID.
+        @since(version = 0.3.0)
+        has-discovered-recipe: func(id: string) -> bool;
+        /// Returns all recipe IDs discovered by this player in sorted order.
+        @since(version = 0.3.0)
+        get-discovered-recipes: func() -> list<string>;
         /// Closes the player's currently open container or GUI screen.
         close-inventory: async func();
         /// Returns whether the player currently has an external container or GUI screen open.
@@ -16185,6 +16213,25 @@ interface recipe {
         /// Lists all registered dynamic recipes (datapack and plugin).
         @since(version = 0.3.0)
         list-recipes: func() -> list<recipe-info>;
+        /// Disables a static vanilla recipe by ID (normalized to `"minecraft:<path>"`).
+        ///
+        /// Returns `true` if the recipe is a known vanilla recipe and was newly disabled.
+        @since(version = 0.3.0)
+        disable-vanilla-recipe: func(id: string) -> bool;
+        /// Re-enables a previously disabled static vanilla recipe by ID.
+        ///
+        /// Returns `true` if the recipe's disabled state changed.
+        @since(version = 0.3.0)
+        enable-vanilla-recipe: func(id: string) -> bool;
+        /// Returns whether the static vanilla recipe identified by `id` is currently disabled.
+        @since(version = 0.3.0)
+        is-vanilla-recipe-disabled: func(id: string) -> bool;
+        /// Disables all vanilla recipes and clears all dynamic recipes and custom fuels.
+        @since(version = 0.3.0)
+        clear-recipes: func();
+        /// Re-enables all vanilla recipes and reloads datapack recipes.
+        @since(version = 0.3.0)
+        reset-recipes: async func();
     }
 }
 

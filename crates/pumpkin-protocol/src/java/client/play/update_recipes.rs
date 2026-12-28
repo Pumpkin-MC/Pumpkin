@@ -45,6 +45,20 @@ impl<'a> CUpdateRecipes<'a> {
         dynamic_recipes: &[DynamicRecipe],
         version: JavaMinecraftVersion,
     ) -> Result<Vec<u8>, WritingError> {
+        Self::encode_payload_filtered(dynamic_recipes, |_| false, version)
+    }
+
+    /// Encodes the Java 1.21.2+ `ClientboundUpdateRecipesPacket` payload, omitting vanilla
+    /// recipes for which `is_vanilla_disabled(recipe_id)` returns `true`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "encodes all 7 vanilla recipe property sets and stonecutter recipes in one pass"
+    )]
+    pub fn encode_payload_filtered(
+        dynamic_recipes: &[DynamicRecipe],
+        is_vanilla_disabled: impl Fn(&str) -> bool,
+        version: JavaMinecraftVersion,
+    ) -> Result<Vec<u8>, WritingError> {
         let mut smithing_base = BTreeSet::new();
         let mut smithing_template = BTreeSet::new();
         let mut smithing_addition = BTreeSet::new();
@@ -54,16 +68,25 @@ impl<'a> CUpdateRecipes<'a> {
         let mut campfire_input = BTreeSet::new();
 
         for recipe in RECIPES_SMITHING_TRANSFORM {
+            if is_vanilla_disabled(recipe.recipe_id) {
+                continue;
+            }
             collect_static_ingredient(&recipe.template, version, &mut smithing_template);
             collect_static_ingredient(&recipe.base, version, &mut smithing_base);
             collect_static_ingredient(&recipe.addition, version, &mut smithing_addition);
         }
         for recipe in RECIPES_SMITHING_TRIM {
+            if is_vanilla_disabled(recipe.recipe_id) {
+                continue;
+            }
             collect_static_ingredient(&recipe.template, version, &mut smithing_template);
             collect_static_ingredient(&recipe.base, version, &mut smithing_base);
             collect_static_ingredient(&recipe.addition, version, &mut smithing_addition);
         }
         for recipe in RECIPES_COOKING {
+            if is_vanilla_disabled(recipe.recipe_id()) {
+                continue;
+            }
             match recipe {
                 CookingRecipeType::Smelting(r) => {
                     collect_static_ingredient(&r.ingredient, version, &mut furnace_input);
@@ -132,9 +155,16 @@ impl<'a> CUpdateRecipes<'a> {
             }
         }
 
-        let total_stonecutting = RECIPES_STONECUTTING.len() + dynamic_stonecutting.len();
+        let enabled_vanilla_stonecutting = RECIPES_STONECUTTING
+            .iter()
+            .filter(|recipe| !is_vanilla_disabled(recipe.recipe_id))
+            .count();
+        let total_stonecutting = enabled_vanilla_stonecutting + dynamic_stonecutting.len();
         buf.write_var_int(&VarInt(total_stonecutting as i32))?;
         for recipe in RECIPES_STONECUTTING {
+            if is_vanilla_disabled(recipe.recipe_id) {
+                continue;
+            }
             write_ingredient_holderset(&mut buf, &recipe.ingredient, version)?;
             write_result_slot_display(&mut buf, &recipe.result, version)?;
         }
@@ -293,5 +323,27 @@ mod tests {
         // Stonecutter recipe count includes static + 1 dynamic recipe
         let stonecutter_count = cursor.get_var_int().expect("stonecutter count").0 as usize;
         assert_eq!(stonecutter_count, RECIPES_STONECUTTING.len() + 1);
+    }
+
+    #[test]
+    fn encode_payload_filtered_omits_disabled_vanilla_stonecutting() {
+        let first_id = RECIPES_STONECUTTING[0].recipe_id;
+        let payload = CUpdateRecipes::encode_payload_filtered(
+            &[],
+            |id| id == first_id,
+            JavaMinecraftVersion::V_26_4,
+        )
+        .expect("filtered payload should encode");
+        let mut cursor: &[u8] = &payload;
+        let set_count = cursor.get_var_int().expect("set count").0;
+        for _ in 0..set_count {
+            let _key = cursor.get_str().expect("property set key");
+            let count = cursor.get_var_int().expect("item count").0 as usize;
+            for _ in 0..count {
+                let _ = cursor.get_var_int().expect("item id");
+            }
+        }
+        let stonecutter_count = cursor.get_var_int().expect("stonecutter count").0 as usize;
+        assert_eq!(stonecutter_count, RECIPES_STONECUTTING.len() - 1);
     }
 }

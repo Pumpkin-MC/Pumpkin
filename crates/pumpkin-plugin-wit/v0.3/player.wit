@@ -1251,6 +1251,33 @@ interface player {
         /// Returns the current container or personal inventory view.
         @since(version = 0.3.0)
         inventory-view: func() -> option<inventory-view>;
+        /// Unlocks a single recipe in this player's recipe book.
+        ///
+        /// Returns `true` if the recipe exists, was not already discovered, and was not cancelled
+        /// by a `PlayerRecipeDiscoverEvent` listener.
+        @since(version = 0.3.0)
+        discover-recipe: async func(id: string) -> bool;
+        /// Unlocks multiple recipes in this player's recipe book in a single batched packet.
+        ///
+        /// Returns the number of recipes newly discovered.
+        @since(version = 0.3.0)
+        discover-recipes: async func(ids: list<string>) -> u32;
+        /// Removes a recipe from this player's discovered recipe book.
+        ///
+        /// Returns `true` if the recipe was previously discovered.
+        @since(version = 0.3.0)
+        undiscover-recipe: func(id: string) -> bool;
+        /// Removes multiple recipes from this player's discovered recipe book in a single batched packet.
+        ///
+        /// Returns the number of recipes removed.
+        @since(version = 0.3.0)
+        undiscover-recipes: func(ids: list<string>) -> u32;
+        /// Returns whether this player has discovered the given recipe ID.
+        @since(version = 0.3.0)
+        has-discovered-recipe: func(id: string) -> bool;
+        /// Returns all recipe IDs discovered by this player in sorted order.
+        @since(version = 0.3.0)
+        get-discovered-recipes: func() -> list<string>;
         /// Closes the player's currently open container or GUI screen.
         close-inventory: async func();
         /// Returns whether the player currently has an external container or GUI screen open.

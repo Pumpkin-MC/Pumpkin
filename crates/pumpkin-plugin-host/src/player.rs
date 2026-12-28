@@ -2312,6 +2312,73 @@ impl Player {
         InventoryView::current(&self.0)
     }
 
+    /// Unlocks a single recipe in this player's recipe book.
+    ///
+    /// Returns `true` if the recipe exists, was not already discovered, and was not cancelled
+    /// by a `PlayerRecipeDiscoverEvent` listener.
+    #[api(blocking, since = "0.3.0")]
+    #[must_use]
+    pub fn discover_recipe(&self, id: &str) -> bool {
+        let Some(server) = self.0.world().server.upgrade() else {
+            return false;
+        };
+        self.0.discover_recipe(&server, id)
+    }
+
+    /// Unlocks multiple recipes in this player's recipe book in a single batched packet.
+    ///
+    /// Returns the number of recipes newly discovered.
+    #[api(blocking, since = "0.3.0")]
+    #[must_use]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "blocking WIT method moves owned list into spawn_blocking"
+    )]
+    pub fn discover_recipes(&self, ids: Vec<String>) -> u32 {
+        let Some(server) = self.0.world().server.upgrade() else {
+            return 0;
+        };
+        self.0.discover_recipes(&server, &ids)
+    }
+
+    /// Removes a recipe from this player's discovered recipe book.
+    ///
+    /// Returns `true` if the recipe was previously discovered.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn undiscover_recipe(&self, id: &str) -> bool {
+        let Some(server) = self.0.world().server.upgrade() else {
+            return false;
+        };
+        self.0.undiscover_recipe(&server, id)
+    }
+
+    /// Removes multiple recipes from this player's discovered recipe book in a single batched packet.
+    ///
+    /// Returns the number of recipes removed.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn undiscover_recipes(&self, ids: &[String]) -> u32 {
+        let Some(server) = self.0.world().server.upgrade() else {
+            return 0;
+        };
+        self.0.undiscover_recipes(&server, ids)
+    }
+
+    /// Returns whether this player has discovered the given recipe ID.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn has_discovered_recipe(&self, id: &str) -> bool {
+        self.0.has_discovered_recipe(id)
+    }
+
+    /// Returns all recipe IDs discovered by this player in sorted order.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn get_discovered_recipes(&self) -> Vec<String> {
+        self.0.get_discovered_recipes()
+    }
+
     /// Closes the player's currently open container or GUI screen.
     #[api(blocking)]
     pub fn close_inventory(&self) {

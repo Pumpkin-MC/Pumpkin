@@ -79,13 +79,7 @@ impl JavaClient {
         // Count crafting display IDs.
         let crafting_display_count = RECIPES_CRAFTING
             .iter()
-            .filter(|r| {
-                !matches!(
-                    r,
-                    CraftingRecipeTypes::CraftingSpecial(_)
-                        | CraftingRecipeTypes::CraftingDecoratedPot { .. }
-                )
-            })
+            .filter(|r| r.is_recipe_book_displayable())
             .count();
         let cooking_display_count = RECIPES_COOKING.len();
         let all_dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
@@ -107,6 +101,12 @@ impl JavaClient {
             }
             if target_id < crafting_display_count + cooking_display_count {
                 let cooking_recipe = &RECIPES_COOKING[target_id - crafting_display_count];
+                if server
+                    .recipe_manager
+                    .is_vanilla_recipe_disabled(cooking_recipe.recipe_id())
+                {
+                    return;
+                }
                 let ingredient = match (window_type, cooking_recipe) {
                     (Some(WindowType::Furnace), CookingRecipeType::Smelting(r))
                     | (Some(WindowType::BlastFurnace), CookingRecipeType::Blasting(r))
@@ -151,11 +151,7 @@ impl JavaClient {
             // Crafting recipe
             let mut counter = 0usize;
             let recipe = RECIPES_CRAFTING.iter().find(|r| {
-                if matches!(
-                    r,
-                    CraftingRecipeTypes::CraftingSpecial(_)
-                        | CraftingRecipeTypes::CraftingDecoratedPot { .. }
-                ) {
+                if !r.is_recipe_book_displayable() {
                     return false;
                 }
                 let found = counter == target_id;
@@ -163,6 +159,12 @@ impl JavaClient {
                 found
             });
             let Some(recipe) = recipe else { return };
+            if server
+                .recipe_manager
+                .is_vanilla_recipe_disabled(recipe.recipe_id())
+            {
+                return;
+            }
 
             match recipe {
                 CraftingRecipeTypes::CraftingShaped { pattern, key, .. } => {

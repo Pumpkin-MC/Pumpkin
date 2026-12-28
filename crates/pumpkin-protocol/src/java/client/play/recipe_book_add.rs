@@ -82,12 +82,80 @@ impl<'a> CRecipeBookAdd<'a> {
     }
 }
 
-/// Variant of [`CRecipeBookAdd`] that skips dynamic recipes where `visibility[i]` is `false`
+/// Returns the total number of vanilla recipes serialized into the Java recipe book
+/// (displayable crafting + cooking recipes).
+#[must_use]
+pub fn vanilla_recipe_book_display_count() -> usize {
+    RECIPES_CRAFTING
+        .iter()
+        .filter(|r| r.is_recipe_book_displayable())
+        .count()
+        + RECIPES_COOKING.len()
+}
+
+/// Builds a per-display-ID visibility mask for vanilla recipe book entries in stable order.
+#[must_use]
+pub fn build_vanilla_visibility_mask(is_visible: impl Fn(&str) -> bool) -> Vec<bool> {
+    let mut mask = Vec::with_capacity(vanilla_recipe_book_display_count());
+    for recipe in RECIPES_CRAFTING {
+        if recipe.is_recipe_book_displayable() {
+            mask.push(is_visible(recipe.recipe_id()));
+        }
+    }
+    for recipe in RECIPES_COOKING {
+        mask.push(is_visible(recipe.recipe_id()));
+    }
+    mask
+}
+
+/// Resolves the stable Java recipe book display ID for a normalized recipe ID
+/// (`"minecraft:<path>"` or `"<ns>:<path>"`) across vanilla and dynamic recipes.
+#[must_use]
+pub fn resolve_recipe_book_display_id(
+    recipe_id: &str,
+    dynamic_recipes: &[DynamicRecipe],
+) -> Option<i32> {
+    let mut display_id: i32 = 0;
+    for recipe in RECIPES_CRAFTING {
+        if !recipe.is_recipe_book_displayable() {
+            continue;
+        }
+        if recipe.recipe_id() == recipe_id {
+            return Some(display_id);
+        }
+        display_id += 1;
+    }
+    for recipe in RECIPES_COOKING {
+        if recipe.recipe_id() == recipe_id {
+            return Some(display_id);
+        }
+        display_id += 1;
+    }
+    for recipe in dynamic_recipes {
+        if !is_recipe_book_dynamic(recipe) {
+            continue;
+        }
+        if recipe.recipe_id().is_some_and(|id| {
+            id == recipe_id
+                || (!id.contains(':')
+                    && recipe_id
+                        .strip_prefix("minecraft:")
+                        .is_some_and(|stripped| stripped == id))
+        }) {
+            return Some(display_id);
+        }
+        display_id += 1;
+    }
+    None
+}
+
+/// Variant of [`CRecipeBookAdd`] that skips recipes where their visibility flag is `false`
 /// while preserving each recipe's stable global display ID.
 pub struct CRecipeBookAddFiltered<'a> {
     pub replace: bool,
     pub dynamic_recipes: &'a [DynamicRecipe],
     pub visibility: &'a [bool],
+    pub vanilla_visibility: Option<&'a [bool]>,
 }
 
 impl<'a> CRecipeBookAddFiltered<'a> {
@@ -101,7 +169,14 @@ impl<'a> CRecipeBookAddFiltered<'a> {
             replace,
             dynamic_recipes,
             visibility,
+            vanilla_visibility: None,
         }
+    }
+
+    #[must_use]
+    pub const fn with_vanilla_visibility(mut self, vanilla_visibility: &'a [bool]) -> Self {
+        self.vanilla_visibility = Some(vanilla_visibility);
+        self
     }
 }
 
@@ -120,6 +195,7 @@ impl ClientPacket for CRecipeBookAddFiltered<'_> {
         write_recipe_book_add(
             self.replace,
             self.dynamic_recipes,
+            self.vanilla_visibility,
             Some(self.visibility),
             write,
             *version,
@@ -492,7 +568,7 @@ fn write_entry(
             }
             // Skip special/decorated_pot recipes as they have no useful display
             CraftingRecipeTypes::CraftingDecoratedPot { .. }
-            | CraftingRecipeTypes::CraftingSpecial(_) => {
+            | CraftingRecipeTypes::CraftingSpecial { .. } => {
                 return Ok(false);
             }
         }
@@ -541,7 +617,14 @@ impl ClientPacket for CRecipeBookAdd<'_> {
         write: impl Write,
         version: &JavaMinecraftVersion,
     ) -> Result<(), WritingError> {
-        write_recipe_book_add(self.replace, self.dynamic_recipes, None, write, *version)
+        write_recipe_book_add(
+            self.replace,
+            self.dynamic_recipes,
+            None,
+            None,
+            write,
+            *version,
+        )
     }
 }
 
@@ -549,6 +632,7 @@ impl ClientPacket for CRecipeBookAdd<'_> {
 fn write_recipe_book_add(
     replace: bool,
     dynamic_recipes: &[DynamicRecipe],
+    vanilla_visibility: Option<&[bool]>,
     visibility: Option<&[bool]>,
     write: impl Write,
     version: JavaMinecraftVersion,
@@ -567,17 +651,24 @@ fn write_recipe_book_add(
     let campfire = Item::from_registry_key("campfire")
         .ok_or_else(|| WritingError::Message("campfire item must exist".into()))?;
 
-    // First pass - count and skip CraftingSpecial and CraftingDecoratedPot entries.
-    let crafting_count: usize = RECIPES_CRAFTING
-        .iter()
-        .filter(|r| {
-            !matches!(
-                r,
-                CraftingRecipeTypes::CraftingSpecial(_)
-                    | CraftingRecipeTypes::CraftingDecoratedPot { .. }
-            )
-        })
-        .count();
+    // First pass - count visible entries across vanilla crafting, vanilla cooking, and dynamic recipes.
+    let mut vanilla_count = 0usize;
+    let mut vanilla_idx = 0usize;
+    for recipe in RECIPES_CRAFTING {
+        if !recipe.is_recipe_book_displayable() {
+            continue;
+        }
+        if vanilla_visibility.is_none_or(|mask| mask.get(vanilla_idx).copied().unwrap_or(false)) {
+            vanilla_count += 1;
+        }
+        vanilla_idx += 1;
+    }
+    for _ in RECIPES_COOKING {
+        if vanilla_visibility.is_none_or(|mask| mask.get(vanilla_idx).copied().unwrap_or(false)) {
+            vanilla_count += 1;
+        }
+        vanilla_idx += 1;
+    }
     let dynamic_count = dynamic_recipes
         .iter()
         .enumerate()
@@ -586,7 +677,7 @@ fn write_recipe_book_add(
                 && visibility.is_none_or(|mask| mask.get(*idx).copied().unwrap_or(false))
         })
         .count();
-    let total = crafting_count + RECIPES_COOKING.len() + dynamic_count;
+    let total = vanilla_count + dynamic_count;
 
     // Entry count (VarInt)
     write.write_var_int(&VarInt(total as i32))?;
@@ -598,6 +689,19 @@ fn write_recipe_book_add(
 
     // Write crafting recipes
     for recipe in RECIPES_CRAFTING {
+        if !recipe.is_recipe_book_displayable() {
+            continue;
+        }
+        let current_display_id = display_id;
+        display_id += 1;
+        if vanilla_visibility.is_some_and(|mask| {
+            !mask
+                .get(current_display_id as usize)
+                .copied()
+                .unwrap_or(false)
+        }) {
+            continue;
+        }
         let (group, notification) = match recipe {
             CraftingRecipeTypes::CraftingShaped {
                 group,
@@ -609,13 +713,13 @@ fn write_recipe_book_add(
                 (group.map(Cow::Borrowed), true)
             }
             CraftingRecipeTypes::CraftingDecoratedPot { .. }
-            | CraftingRecipeTypes::CraftingSpecial(_) => (None, true),
+            | CraftingRecipeTypes::CraftingSpecial { .. } => (None, true),
         };
         let group_id = resolve_group_id_owned(&mut group_ids, &mut next_group_id, group);
         let flags = entry_flags(replace, notification, highlight);
-        let written = write_entry(
+        write_entry(
             &mut write,
-            display_id,
+            current_display_id,
             version,
             group_id,
             flags,
@@ -627,13 +731,20 @@ fn write_recipe_book_add(
             Some(recipe),
             None,
         )?;
-        if written {
-            display_id += 1;
-        }
     }
 
     // Write cooking recipes
     for recipe in RECIPES_COOKING {
+        let current_display_id = display_id;
+        display_id += 1;
+        if vanilla_visibility.is_some_and(|mask| {
+            !mask
+                .get(current_display_id as usize)
+                .copied()
+                .unwrap_or(false)
+        }) {
+            continue;
+        }
         let (book_category, group) = match recipe {
             CookingRecipeType::Smelting(r) => (
                 match r.category {
@@ -658,7 +769,7 @@ fn write_recipe_book_add(
         let flags = entry_flags(replace, true, highlight);
         write_entry(
             &mut write,
-            display_id,
+            current_display_id,
             version,
             group_id,
             flags,
@@ -670,7 +781,6 @@ fn write_recipe_book_add(
             None,
             Some((recipe, book_category)),
         )?;
-        display_id += 1;
     }
 
     // Write dynamic recipes

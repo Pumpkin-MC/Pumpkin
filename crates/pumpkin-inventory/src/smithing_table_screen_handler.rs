@@ -15,10 +15,7 @@ use crate::inventory::SimpleInventory;
 use pumpkin_data::data_component_impl::{ProvidesTrimMaterialImpl, TrimImpl};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::recipes::{
-    RECIPES_SMITHING_TRANSFORM, RECIPES_SMITHING_TRIM, get_smithing_transform_recipe,
-    get_smithing_trim_recipe,
-};
+use pumpkin_data::recipes::{RECIPES_SMITHING_TRANSFORM, RECIPES_SMITHING_TRIM};
 use pumpkin_data::screen::WindowType;
 use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_data::world::WorldEvent;
@@ -42,12 +39,13 @@ pub fn is_smithing_template_stack(
         return false;
     }
     let item = stack.item;
+    let is_disabled = |id: &str| provider.is_some_and(|p| p.is_vanilla_recipe_disabled(id));
     RECIPES_SMITHING_TRANSFORM
         .iter()
-        .any(|r| r.template.match_item(item))
+        .any(|r| !is_disabled(r.recipe_id) && r.template.match_item(item))
         || RECIPES_SMITHING_TRIM
             .iter()
-            .any(|r| r.template.match_item(item))
+            .any(|r| !is_disabled(r.recipe_id) && r.template.match_item(item))
         || provider.is_some_and(|p| {
             p.get_dynamic_recipes().iter().any(|d| match d {
                 DynamicRecipe::SmithingTransform(r) => {
@@ -67,12 +65,13 @@ pub fn is_smithing_base_stack(stack: &ItemStack, provider: Option<&dyn RecipePro
         return false;
     }
     let item = stack.item;
+    let is_disabled = |id: &str| provider.is_some_and(|p| p.is_vanilla_recipe_disabled(id));
     RECIPES_SMITHING_TRANSFORM
         .iter()
-        .any(|r| r.base.match_item(item))
+        .any(|r| !is_disabled(r.recipe_id) && r.base.match_item(item))
         || RECIPES_SMITHING_TRIM
             .iter()
-            .any(|r| r.base.match_item(item))
+            .any(|r| !is_disabled(r.recipe_id) && r.base.match_item(item))
         || provider.is_some_and(|p| {
             p.get_dynamic_recipes().iter().any(|d| match d {
                 DynamicRecipe::SmithingTransform(r) => {
@@ -95,12 +94,13 @@ pub fn is_smithing_addition_stack(
         return false;
     }
     let item = stack.item;
+    let is_disabled = |id: &str| provider.is_some_and(|p| p.is_vanilla_recipe_disabled(id));
     RECIPES_SMITHING_TRANSFORM
         .iter()
-        .any(|r| r.addition.match_item(item))
+        .any(|r| !is_disabled(r.recipe_id) && r.addition.match_item(item))
         || RECIPES_SMITHING_TRIM
             .iter()
-            .any(|r| r.addition.match_item(item))
+            .any(|r| !is_disabled(r.recipe_id) && r.addition.match_item(item))
         || provider.is_some_and(|p| {
             p.get_dynamic_recipes().iter().any(|d| match d {
                 DynamicRecipe::SmithingTransform(r) => {
@@ -116,12 +116,13 @@ pub fn is_smithing_addition_stack(
 
 #[must_use]
 pub fn is_smithing_template_item(item: &Item, provider: Option<&dyn RecipeProvider>) -> bool {
+    let is_disabled = |id: &str| provider.is_some_and(|p| p.is_vanilla_recipe_disabled(id));
     RECIPES_SMITHING_TRANSFORM
         .iter()
-        .any(|r| r.template.match_item(item))
+        .any(|r| !is_disabled(r.recipe_id) && r.template.match_item(item))
         || RECIPES_SMITHING_TRIM
             .iter()
-            .any(|r| r.template.match_item(item))
+            .any(|r| !is_disabled(r.recipe_id) && r.template.match_item(item))
         || provider.is_some_and(|p| {
             p.get_dynamic_recipes().iter().any(|d| match d {
                 DynamicRecipe::SmithingTransform(r) => {
@@ -137,12 +138,13 @@ pub fn is_smithing_template_item(item: &Item, provider: Option<&dyn RecipeProvid
 
 #[must_use]
 pub fn is_smithing_base_item(item: &Item, provider: Option<&dyn RecipeProvider>) -> bool {
+    let is_disabled = |id: &str| provider.is_some_and(|p| p.is_vanilla_recipe_disabled(id));
     RECIPES_SMITHING_TRANSFORM
         .iter()
-        .any(|r| r.base.match_item(item))
+        .any(|r| !is_disabled(r.recipe_id) && r.base.match_item(item))
         || RECIPES_SMITHING_TRIM
             .iter()
-            .any(|r| r.base.match_item(item))
+            .any(|r| !is_disabled(r.recipe_id) && r.base.match_item(item))
         || provider.is_some_and(|p| {
             p.get_dynamic_recipes().iter().any(|d| match d {
                 DynamicRecipe::SmithingTransform(r) => {
@@ -158,12 +160,13 @@ pub fn is_smithing_base_item(item: &Item, provider: Option<&dyn RecipeProvider>)
 
 #[must_use]
 pub fn is_smithing_addition_item(item: &Item, provider: Option<&dyn RecipeProvider>) -> bool {
+    let is_disabled = |id: &str| provider.is_some_and(|p| p.is_vanilla_recipe_disabled(id));
     RECIPES_SMITHING_TRANSFORM
         .iter()
-        .any(|r| r.addition.match_item(item))
+        .any(|r| !is_disabled(r.recipe_id) && r.addition.match_item(item))
         || RECIPES_SMITHING_TRIM
             .iter()
-            .any(|r| r.addition.match_item(item))
+            .any(|r| !is_disabled(r.recipe_id) && r.addition.match_item(item))
         || provider.is_some_and(|p| {
             p.get_dynamic_recipes().iter().any(|d| match d {
                 DynamicRecipe::SmithingTransform(r) => {
@@ -360,8 +363,13 @@ impl SmithingTableScreenHandler {
             return Some(result);
         }
 
-        if let Some(recipe) = get_smithing_transform_recipe(template.item, base.item, addition.item)
-        {
+        if let Some(recipe) = RECIPES_SMITHING_TRANSFORM.iter().find(|r| {
+            !self
+                .recipe_provider
+                .as_ref()
+                .is_some_and(|p| p.is_vanilla_recipe_disabled(r.recipe_id))
+                && r.matches(template.item, base.item, addition.item)
+        }) {
             let res_key = recipe
                 .result
                 .id
@@ -423,7 +431,13 @@ impl SmithingTableScreenHandler {
         if let Some(pattern) = match_dynamic(true) {
             return Some(pattern);
         }
-        if let Some(recipe) = get_smithing_trim_recipe(template.item, base.item, addition.item) {
+        if let Some(recipe) = RECIPES_SMITHING_TRIM.iter().find(|r| {
+            !self
+                .recipe_provider
+                .as_ref()
+                .is_some_and(|p| p.is_vanilla_recipe_disabled(r.recipe_id))
+                && r.matches(template.item, base.item, addition.item)
+        }) {
             return Some(recipe.pattern.to_string());
         }
         match_dynamic(false)

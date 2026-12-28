@@ -948,9 +948,9 @@ fn recipe_matches(
                 custom_remainders: None,
             })
         }
-        GenericRecipe::Vanilla(CraftingRecipeTypes::CraftingSpecial(special)) => {
-            match_special_recipe(special, count, inventory)
-        }
+        GenericRecipe::Vanilla(CraftingRecipeTypes::CraftingSpecial {
+            recipe: special, ..
+        }) => match_special_recipe(special, count, inventory),
         GenericRecipe::Dynamic(OwnedCraftingRecipe::Shaped {
             recipe_id,
             pattern,
@@ -1215,7 +1215,10 @@ pub fn match_crafting_recipe(
     }
 
     for recipe in RECIPES_CRAFTING {
-        if let Some(result) = recipe_matches(
+        if provider.is_some_and(|p| p.is_vanilla_recipe_disabled(recipe.recipe_id())) {
+            continue;
+        }
+        if let Some(mut result) = recipe_matches(
             GenericRecipe::Vanilla(recipe),
             input_height,
             input_width,
@@ -1224,6 +1227,9 @@ pub fn match_crafting_recipe(
             count,
             inventory,
         ) {
+            if result.recipe_id.is_none() {
+                result.recipe_id = Some(recipe.recipe_id().to_string());
+            }
             return Some(result);
         }
     }

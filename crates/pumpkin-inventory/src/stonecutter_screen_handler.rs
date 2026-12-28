@@ -62,6 +62,9 @@ pub fn get_stonecutter_recipes(
     let item = input.item;
     let mut results = Vec::new();
     for r in RECIPES_STONECUTTING {
+        if provider.is_some_and(|p| p.is_vanilla_recipe_disabled(r.recipe_id)) {
+            continue;
+        }
         if r.ingredient.match_item(item) {
             results.push(StonecutterRecipeChoice {
                 result_id: r.result.id.to_string(),

@@ -4,13 +4,55 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use pumpkin_data::{
     item::Item,
     item_stack::ItemStack,
-    recipes::{CookingRecipe, CookingRecipeKind, get_cooking_recipe_with_ingredient},
+    recipes::{
+        CookingRecipe, CookingRecipeKind, CookingRecipeType, RECIPES_COOKING, RECIPES_CRAFTING,
+        RECIPES_SMITHING_TRANSFORM, RECIPES_SMITHING_TRIM, RECIPES_STONECUTTING,
+        is_vanilla_recipe_id,
+    },
 };
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 pub use pumpkin_protocol::codec::recipe::{
     DynamicFuel, DynamicRecipe, OwnedCookingRecipe, OwnedCookingRecipeType, OwnedCraftingRecipe,
 };
 use pumpkin_util::PermissionLvl;
+use rustc_hash::FxHashSet;
+
+/// Normalizes a recipe identifier to `"minecraft:<path>"` when unqualified.
+#[must_use]
+pub fn normalize_recipe_id(id: &str) -> String {
+    if id.contains(':') {
+        id.to_string()
+    } else {
+        format!("minecraft:{id}")
+    }
+}
+
+/// Zero-clone snapshot of the disabled vanilla recipe mask.
+#[derive(Clone, Default)]
+pub struct DisabledVanillaRecipes {
+    pub all_disabled: bool,
+    pub disabled_ids: Arc<FxHashSet<String>>,
+}
+
+impl DisabledVanillaRecipes {
+    /// Returns whether the normalized vanilla recipe ID (`"minecraft:<path>"`) is disabled.
+    #[must_use]
+    pub fn is_disabled(&self, recipe_id: &str) -> bool {
+        if self.all_disabled {
+            return true;
+        }
+        if self.disabled_ids.is_empty() {
+            return false;
+        }
+        self.disabled_ids.contains(recipe_id)
+    }
+
+    /// Returns whether any vanilla recipe is currently disabled.
+    #[must_use]
+    pub fn has_any_disabled(&self) -> bool {
+        self.all_disabled || !self.disabled_ids.is_empty()
+    }
+}
 
 /// Category/kind of a dynamic recipe for inspection queries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +179,10 @@ impl RecipeProvider for PlayerRecipeProvider {
         server
             .permission_manager
             .has_permission(&self.player_uuid, permission, level)
+    }
+
+    fn is_vanilla_recipe_disabled(&self, recipe_id: &str) -> bool {
+        self.recipe_manager.is_vanilla_recipe_disabled(recipe_id)
     }
 }
 
@@ -271,6 +317,9 @@ struct RecipeStore {
     combined: Arc<[DynamicRecipe]>,
     plugin_fuels: Vec<PluginFuelEntry>,
     combined_fuels: Arc<[DynamicFuel]>,
+    disabled_vanilla: FxHashSet<String>,
+    all_vanilla_disabled: bool,
+    disabled_vanilla_snapshot: DisabledVanillaRecipes,
 }
 
 impl Default for RecipeStore {
@@ -281,6 +330,9 @@ impl Default for RecipeStore {
             combined: Arc::from([]),
             plugin_fuels: Vec::new(),
             combined_fuels: Arc::from([]),
+            disabled_vanilla: FxHashSet::default(),
+            all_vanilla_disabled: false,
+            disabled_vanilla_snapshot: DisabledVanillaRecipes::default(),
         }
     }
 }
@@ -301,6 +353,13 @@ impl RecipeStore {
             .map(|entry| entry.fuel.clone())
             .collect();
         self.combined_fuels = Arc::from(fuels);
+    }
+
+    fn rebuild_disabled_vanilla(&mut self) {
+        self.disabled_vanilla_snapshot = DisabledVanillaRecipes {
+            all_disabled: self.all_vanilla_disabled,
+            disabled_ids: Arc::new(self.disabled_vanilla.clone()),
+        };
     }
 }
 
@@ -514,6 +573,150 @@ impl RecipeManager {
         store.combined_fuels = Arc::from([]);
     }
 
+    /// Returns a zero-clone snapshot of the disabled vanilla recipe mask.
+    #[must_use]
+    pub fn get_disabled_vanilla_recipes(&self) -> DisabledVanillaRecipes {
+        self.store
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .disabled_vanilla_snapshot
+            .clone()
+    }
+
+    /// Returns whether the vanilla recipe identified by `id` is currently disabled.
+    #[must_use]
+    pub fn is_vanilla_recipe_disabled(&self, id: &str) -> bool {
+        let normalized = normalize_recipe_id(id);
+        let store = self
+            .store
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        store.all_vanilla_disabled || store.disabled_vanilla.contains(&normalized)
+    }
+
+    /// Disables a known vanilla recipe by ID. Returns `true` if it was newly disabled.
+    #[must_use]
+    pub fn disable_vanilla_recipe(&self, id: &str) -> bool {
+        let normalized = normalize_recipe_id(id);
+        if !is_vanilla_recipe_id(&normalized) {
+            return false;
+        }
+        let mut store = self
+            .store
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if store.all_vanilla_disabled {
+            return false;
+        }
+        if store.disabled_vanilla.insert(normalized) {
+            store.rebuild_disabled_vanilla();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Re-enables a previously disabled vanilla recipe by ID. Returns `true` if its state changed.
+    #[must_use]
+    pub fn enable_vanilla_recipe(&self, id: &str) -> bool {
+        let normalized = normalize_recipe_id(id);
+        if !is_vanilla_recipe_id(&normalized) {
+            return false;
+        }
+        let mut store = self
+            .store
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if store.all_vanilla_disabled {
+            store.disabled_vanilla.clear();
+            for r in RECIPES_CRAFTING {
+                if r.recipe_id() != normalized {
+                    store.disabled_vanilla.insert(r.recipe_id().to_string());
+                }
+            }
+            for r in RECIPES_COOKING {
+                if r.recipe_id() != normalized {
+                    store.disabled_vanilla.insert(r.recipe_id().to_string());
+                }
+            }
+            for r in RECIPES_STONECUTTING {
+                if r.recipe_id != normalized {
+                    store.disabled_vanilla.insert(r.recipe_id.to_string());
+                }
+            }
+            for r in RECIPES_SMITHING_TRIM {
+                if r.recipe_id != normalized {
+                    store.disabled_vanilla.insert(r.recipe_id.to_string());
+                }
+            }
+            for r in RECIPES_SMITHING_TRANSFORM {
+                if r.recipe_id != normalized {
+                    store.disabled_vanilla.insert(r.recipe_id.to_string());
+                }
+            }
+            store.all_vanilla_disabled = false;
+            store.rebuild_disabled_vanilla();
+            return true;
+        }
+        if store.disabled_vanilla.remove(&normalized) {
+            store.rebuild_disabled_vanilla();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Disables all vanilla recipes and clears all dynamic recipes and custom fuels.
+    pub fn clear_all_recipes(&self) {
+        let mut store = self
+            .store
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        store.datapack_recipes.clear();
+        store.plugin_recipes.clear();
+        store.combined = Arc::from([]);
+        store.plugin_fuels.clear();
+        store.combined_fuels = Arc::from([]);
+        store.disabled_vanilla.clear();
+        store.all_vanilla_disabled = true;
+        store.rebuild_disabled_vanilla();
+    }
+
+    /// Re-enables all vanilla recipes (clears the disabled vanilla mask).
+    pub fn reset_vanilla_recipes(&self) {
+        let mut store = self
+            .store
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        store.disabled_vanilla.clear();
+        store.all_vanilla_disabled = false;
+        store.rebuild_disabled_vanilla();
+    }
+
+    /// Returns whether `id` matches an active (non-disabled) vanilla recipe or a registered
+    /// dynamic recipe.
+    #[must_use]
+    pub fn recipe_exists(&self, id: &str) -> bool {
+        let normalized = normalize_recipe_id(id);
+        let (disabled, dynamic) = {
+            let store = self
+                .store
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                store.disabled_vanilla_snapshot.clone(),
+                Arc::clone(&store.combined),
+            )
+        };
+        if !disabled.is_disabled(&normalized) && is_vanilla_recipe_id(&normalized) {
+            return true;
+        }
+        dynamic.iter().any(|r| {
+            r.recipe_id()
+                .is_some_and(|rid| normalize_recipe_id(rid) == normalized)
+        })
+    }
+
     #[must_use]
     pub fn get_dynamic_recipes_internal(&self) -> Arc<[DynamicRecipe]> {
         Arc::clone(
@@ -645,8 +848,22 @@ impl RecipeManager {
             }
         }
 
-        if let Some(vanilla) = get_cooking_recipe_with_ingredient(stack.item, kind.clone())
-            && let Some(resolved) = ResolvedCookingRecipe::from_vanilla(vanilla)
+        let disabled_vanilla = self.get_disabled_vanilla_recipes();
+        if let Some(vanilla) = RECIPES_COOKING.iter().find_map(|recipe| {
+            let ((CookingRecipeType::Blasting(cooking_recipe), CookingRecipeKind::Blasting)
+            | (CookingRecipeType::Smelting(cooking_recipe), CookingRecipeKind::Smelting)
+            | (CookingRecipeType::Smoking(cooking_recipe), CookingRecipeKind::Smoking)
+            | (
+                CookingRecipeType::CampfireCooking(cooking_recipe),
+                CookingRecipeKind::CampfireCooking,
+            )) = (recipe, kind)
+            else {
+                return None;
+            };
+            (!disabled_vanilla.is_disabled(cooking_recipe.recipe_id)
+                && cooking_recipe.ingredient.match_item(stack.item))
+            .then_some(cooking_recipe)
+        }) && let Some(resolved) = ResolvedCookingRecipe::from_vanilla(vanilla)
         {
             return Some(resolved);
         }
@@ -706,6 +923,10 @@ impl RecipeProvider for RecipeManager {
 
     fn get_dynamic_fuels(&self) -> Arc<[DynamicFuel]> {
         self.get_dynamic_fuels_internal()
+    }
+
+    fn is_vanilla_recipe_disabled(&self, recipe_id: &str) -> bool {
+        Self::is_vanilla_recipe_disabled(self, recipe_id)
     }
 }
 
@@ -915,5 +1136,79 @@ mod tests {
         assert_eq!(for_diamond[0].id, "my_plugin:ruby_gem");
 
         assert_eq!(manager.list_recipes().len(), 2);
+    }
+
+    #[test]
+    fn vanilla_recipe_masking_blocks_crafting_cooking_and_restores_on_enable_and_reset() {
+        use pumpkin_inventory::crafting::crafting_screen_handler::CraftingTableScreenHandler;
+        use pumpkin_inventory::entity_equipment::EntityEquipment;
+        use pumpkin_inventory::player::player_inventory::PlayerInventory;
+        use pumpkin_inventory::screen_handler::ScreenHandler;
+        use pumpkin_inventory::slot::Slot;
+
+        let manager = Arc::new(RecipeManager::new());
+        let provider: Arc<dyn RecipeProvider> = manager.clone();
+
+        // Crafting table: 2 oak planks vertically -> 4 sticks ("minecraft:stick")
+        let player_inv = Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(rustc_hash::FxHashMap::default()),
+        ));
+        let table = CraftingTableScreenHandler::new(1, &player_inv, Some(provider));
+        table.get_behaviour().slots[1].set_stack(ItemStack::new(1, &Item::OAK_PLANKS));
+        table.get_behaviour().slots[4].set_stack(ItemStack::new(1, &Item::OAK_PLANKS));
+        table.result_slot.refill_output();
+        assert_eq!(table.result_slot.get_stack().item.id, Item::STICK.id);
+
+        // Disable "stick" (unqualified) -> normalizes to "minecraft:stick" and blocks crafting.
+        assert!(manager.disable_vanilla_recipe("stick"));
+        assert!(!manager.disable_vanilla_recipe("minecraft:stick"));
+        assert!(manager.is_vanilla_recipe_disabled("minecraft:stick"));
+        table.result_slot.refill_output();
+        assert!(table.result_slot.get_stack().is_empty());
+
+        // Re-enable restores crafting.
+        assert!(manager.enable_vanilla_recipe("minecraft:stick"));
+        assert!(!manager.is_vanilla_recipe_disabled("stick"));
+        table.result_slot.refill_output();
+        assert_eq!(table.result_slot.get_stack().item.id, Item::STICK.id);
+
+        // Unknown vanilla recipe ID returns false.
+        assert!(!manager.disable_vanilla_recipe("minecraft:nonexistent_recipe_xyz"));
+
+        // Cooking: disabling iron_ingot_from_smelting_raw_iron blocks smelting raw iron.
+        let smelting = manager
+            .find_cooking_recipe(&Item::RAW_IRON, &CookingRecipeKind::Smelting)
+            .expect("raw iron should smelt in vanilla");
+        assert!(manager.disable_vanilla_recipe(&smelting.recipe_id));
+        assert!(
+            manager
+                .find_cooking_recipe(&Item::RAW_IRON, &CookingRecipeKind::Smelting)
+                .is_none()
+        );
+
+        // clear_all_recipes disables all vanilla recipes and clears dynamic recipes.
+        manager.add_plugin_recipe(Some("p".to_string()), shapeless("p:custom"));
+        manager.clear_all_recipes();
+        assert!(manager.list_recipes().is_empty());
+        assert!(manager.is_vanilla_recipe_disabled("minecraft:stick"));
+        table.result_slot.refill_output();
+        assert!(table.result_slot.get_stack().is_empty());
+
+        // Enabling one recipe after clear_all_recipes enables only that recipe.
+        assert!(manager.enable_vanilla_recipe("minecraft:stick"));
+        assert!(!manager.is_vanilla_recipe_disabled("minecraft:stick"));
+        assert!(manager.is_vanilla_recipe_disabled(&smelting.recipe_id));
+        table.result_slot.refill_output();
+        assert_eq!(table.result_slot.get_stack().item.id, Item::STICK.id);
+
+        // reset_vanilla_recipes restores all vanilla recipes.
+        manager.reset_vanilla_recipes();
+        assert!(!manager.is_vanilla_recipe_disabled(&smelting.recipe_id));
+        assert!(
+            manager
+                .find_cooking_recipe(&Item::RAW_IRON, &CookingRecipeKind::Smelting)
+                .is_some()
+        );
     }
 }

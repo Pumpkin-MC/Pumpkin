@@ -127,17 +127,32 @@ impl FurnaceLikeScreenHandler {
 
     #[must_use]
     pub fn can_smelt(&self, item_stack: &ItemStack) -> bool {
-        if can_smelt_item(item_stack.item, self.window_type) {
-            return true;
-        }
-        let Some(provider) = &self.recipe_provider else {
-            return false;
-        };
         let kind = match self.window_type {
             WindowType::Furnace => CookingRecipeKind::Smelting,
             WindowType::BlastFurnace => CookingRecipeKind::Blasting,
             WindowType::Smoker => CookingRecipeKind::Smoking,
             _ => return false,
+        };
+        let vanilla_matches =
+            pumpkin_data::recipes::RECIPES_COOKING
+                .iter()
+                .any(|recipe| match (recipe, &kind) {
+                    (CookingRecipeType::Smelting(r), CookingRecipeKind::Smelting)
+                    | (CookingRecipeType::Blasting(r), CookingRecipeKind::Blasting)
+                    | (CookingRecipeType::Smoking(r), CookingRecipeKind::Smoking) => {
+                        !self
+                            .recipe_provider
+                            .as_ref()
+                            .is_some_and(|p| p.is_vanilla_recipe_disabled(r.recipe_id))
+                            && r.ingredient.match_item(item_stack.item)
+                    }
+                    _ => false,
+                });
+        if vanilla_matches {
+            return true;
+        }
+        let Some(provider) = &self.recipe_provider else {
+            return false;
         };
         provider
             .get_dynamic_recipes()
