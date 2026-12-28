@@ -889,29 +889,33 @@ fn acquire_lock() {
     use std::sync::atomic::Ordering;
     if LOW.with(Cell::get) {
         let asked = since_epoch();
-        let mut turn = false;
         let mut gate = GATE.lock().unwrap_or_else(PoisonError::into_inner);
-        loop {
+        let (guard, turn) = loop {
             let now = since_epoch();
             let last = std::time::Duration::from_micros(HIGH_LAST.load(Ordering::Acquire));
             let quiet = now.saturating_sub(last);
             let busy = HIGH_WAITING.load(Ordering::Acquire) > 0;
+            // Only when free: `quiet` also grows during a long call, and those that call one after
+            // another take the lock before one that waits at it.
             if !busy && quiet >= GRACE {
-                break;
+                match CALLS.try_lock() {
+                    Ok(guard) => break (guard, false),
+                    Err(std::sync::TryLockError::Poisoned(poisoned)) => break (poisoned.into_inner(), false),
+                    Err(std::sync::TryLockError::WouldBlock) => {}
+                }
             }
             let since = asked.max(std::time::Duration::from_micros(TURN_LAST.load(Ordering::Acquire)));
             let left = (since + PATIENCE).saturating_sub(now);
             if left.is_zero() && !TURN_DUE.swap(true, Ordering::AcqRel) {
-                turn = true;
-                break;
+                drop(gate);
+                break (CALLS.lock().unwrap_or_else(PoisonError::into_inner), true);
             }
             // Another's turn when none is left; its end notifies nobody of this priority.
             let left = if left.is_zero() { TURN } else { left };
-            let wait = if busy { left } else { left.min(GRACE - quiet) };
+            let calm = if quiet < GRACE { GRACE - quiet } else { std::time::Duration::from_millis(1) };
+            let wait = if busy { left } else { left.min(calm) };
             gate = GATE_OPEN.wait_timeout(gate, wait).unwrap_or_else(PoisonError::into_inner).0;
-        }
-        drop(gate);
-        let guard = CALLS.lock().unwrap_or_else(PoisonError::into_inner);
+        };
         HELD.with(|held| *held.borrow_mut() = Some(guard));
         TURN_END.with(|end| end.set(if turn { since_epoch() + TURN } else { std::time::Duration::ZERO }));
         if turn {
@@ -2561,6 +2565,12 @@ mod tests {
     /// A tick that calls all the time leaves no quiet moment; the terrain has its turns anyway.
     #[test]
     fn a_low_priority_call_has_its_turn_among_many() {
+        turns_among(2, std::time::Duration::from_micros(500));
+        // One long call after another: nobody waits and the last one ended a while ago.
+        turns_among(1, std::time::Duration::from_millis(8));
+    }
+
+    fn turns_among(threads: usize, lasts: std::time::Duration) {
         use std::sync::atomic::{AtomicBool, Ordering};
         let done = AtomicBool::new(false);
         // The lock alone: `one_thread` also writes in the module, here one of another test's that
@@ -2574,10 +2584,10 @@ mod tests {
             }
         };
         std::thread::scope(|scope| {
-            for _ in 0..2 {
+            for _ in 0..threads {
                 scope.spawn(|| {
                     while !done.load(Ordering::Relaxed) {
-                        call(std::time::Duration::from_micros(500));
+                        call(lasts);
                     }
                 });
             }
@@ -2591,7 +2601,7 @@ mod tests {
             let finished = low.is_finished();
             // The others end first, so the test does too when it fails.
             done.store(true, Ordering::Relaxed);
-            assert!(finished, "the low-priority calls never had the module");
+            assert!(finished, "the low-priority calls never had the module among {threads} of {lasts:?}");
         });
     }
 

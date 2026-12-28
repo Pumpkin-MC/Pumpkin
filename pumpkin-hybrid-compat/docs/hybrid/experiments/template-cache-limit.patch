@@ -1,0 +1,75 @@
+--- a/crates/pumpkin-world/src/generation/structure/template/cache.rs
++++ b/crates/pumpkin-world/src/generation/structure/template/cache.rs
+@@ -3,7 +3,10 @@
+ //! This module provides a lazy-loading cache for structure templates that are
+ //! embedded in the binary at compile time using `include_bytes!`.
+ 
+-use std::sync::Arc;
++use std::sync::{
++    Arc,
++    atomic::{AtomicUsize, Ordering},
++};
+ 
+ use dashmap::DashMap;
+ 
+@@ -32,6 +35,10 @@
+ pub struct TemplateCache {
+     cache: DashMap<String, Arc<StructureTemplate>>,
+     dynamic_templates: DashMap<String, Arc<[u8]>>,
++    /// The blocks of the templates put in `cache` since it was last empty, and how many it may
++    /// hold before it starts over.
++    blocks: AtomicUsize,
++    most_blocks: AtomicUsize,
+ }
+ 
+ impl Default for TemplateCache {
+@@ -47,7 +54,15 @@
+         Self {
+             cache: DashMap::new(),
+             dynamic_templates: DashMap::new(),
+-        }
++            blocks: AtomicUsize::new(0),
++            most_blocks: AtomicUsize::new(usize::MAX),
++        }
++    }
++
++    /// Bounds the cached templates by their blocks, each some 56 bytes: over it the cache starts
++    /// over, and what is still used is read again. Without a call there is no bound.
++    pub fn limit_blocks(&self, most: usize) {
++        self.most_blocks.store(most, Ordering::Relaxed);
+     }
+ 
+     /// Registers raw template NBT bytes from a dynamic datapack.
+@@ -125,7 +140,12 @@
+         };
+         template.name = Some(key.clone());
+ 
++        let blocks = template.blocks.len();
+         let arc = Arc::new(template);
++        if self.blocks.fetch_add(blocks, Ordering::Relaxed) + blocks > self.most_blocks.load(Ordering::Relaxed) {
++            self.cache.clear();
++            self.blocks.store(blocks, Ordering::Relaxed);
++        }
+         self.cache.insert(key, Arc::clone(&arc));
+         Ok(arc)
+     }
+@@ -207,3 +227,19 @@
+ pub const fn all_embedded_datapack_names() -> &'static [&'static str] {
+     pumpkin_data::structure_template::all_embedded_datapack_names()
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_bounded_cache_starts_over() {
++        let cache = TemplateCache::new();
++        let names = all_template_names();
++        let first = cache.get(names[0]).unwrap();
++        cache.limit_blocks(first.blocks.len());
++        assert!(names[1..20].iter().all(|name| cache.get(name).is_some()));
++        assert!(cache.len() < 20);
++        assert_eq!(cache.get(names[0]).unwrap().blocks.len(), first.blocks.len());
++    }
++}

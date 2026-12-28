@@ -550,6 +550,15 @@ Partida de 40 minutos con un jugador que viaja (perfil `perf`, una partida por c
 
 Con turnos hubo 101 recogidas. Cada una hizo esperar 224 ms repartidos, 38 ms de media en la parada más larga y 62 ms como máximo; antes se paraba 0,42 s de una vez. La copia necesita memoria propia durante un segundo o dos, unos 200–480 MiB.
 
+Ese turno se perdía si el tick encadenaba llamadas largas (8 ms): el hilo pasaba a esperar el módulo sin turno, y quien vuelve a pedirlo enseguida se lo lleva antes. Ahora solo lo toma sin turno si está libre. Lo prueba `a_low_priority_call_has_its_turn_among_many`.
+
+Dos cosas más ya no se quedan en memoria:
+
+- **Plantillas de estructuras:** el servidor guarda como mucho 500 000 bloques leídos (unos 28 MB). Al pasarse, vacía la caché y vuelve a leer lo que use (`template-cache-limit.patch`; sin la llamada `limit_blocks` no hay límite).
+- **Índice del JAR del mod** (unos 24 MB): se cierra al terminar el arranque.
+
+La misma partida de 40 minutos, una vez, dio 1267 MiB de media al final (antes 1305), 57 avisos de retraso (59) y 8,6 s en la gema más lenta (7,3 s). Con una sola partida, diferencias así pueden ser casualidad. El módulo estuvo ocupado unos 2550 s en total: ahí está el límite de rendimiento, no en la espera de los turnos.
+
 Desde esta fecha los perfiles `iter` y `perf` no usan ThinLTO entre unidades (compilar tras un cambio baja de 645 a 67 s). Sus tiempos de CPU no se comparan con los anteriores; los perfiles de publicación no cambian.
 
 La recolección solo existe en Linux x86-64.

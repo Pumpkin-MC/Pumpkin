@@ -465,6 +465,9 @@ pub(super) fn server_started(server: &Arc<pumpkin_core::server::Server>) {
     fire(Lifecycle::ServerStarted, &|| vec![add(Object::Server(server.clone()))]);
     neoforge::post(None, &neoforge::Event::Server(neoforge::SERVER_STARTED, server.clone()), false);
     neoforge::STARTED.store(true, std::sync::atomic::Ordering::Relaxed);
+    resources::close_archive();
+    // Some 28 MB: a mod's villages and ruins were 100 MB after a while of travelling.
+    pumpkin_world::generation::structure::template::global_cache().limit_blocks(500_000);
 }
 
 /// Fabric's events as the server stops: `SERVER_STOPPING`, each level's `UNLOAD`, then
@@ -1088,6 +1091,16 @@ fn forget_player(player: &Arc<Player>) {
         if matches!(&known.0, Object::Player(other) | Object::Connection(other) if Arc::ptr_eq(other, player)) {
             known.0 = Object::Left(player.gameprofile.id, player.living_entity.entity.entity_id);
         }
+    }
+}
+
+/// An entity's UUID, also a player's that left: a mod may still save something of theirs.
+fn uuid_of(entity: &Object) -> Option<uuid::Uuid> {
+    match entity {
+        Object::Player(player) => Some(player.gameprofile.id),
+        Object::Entity(entity) => Some(entity.get_entity().entity_uuid),
+        Object::Left(id, _) => Some(*id),
+        _ => None,
     }
 }
 
@@ -2701,6 +2714,12 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
         }
     }
     if answer.is_none() {
+        if trace_on() {
+            trace_last_calls();
+            for &word in arguments {
+                eprintln!("ARGUMENT {word:x} {:?}", MODULE.get().and_then(|module| module.class_of(word)));
+            }
+        }
         let mut reported = REPORTED.lock().unwrap_or_else(PoisonError::into_inner);
         if !reported.contains(slot) {
             let on = match get(receiver) {
@@ -3767,11 +3786,9 @@ fn serve_stages(slot: &HostSlot, class: &str, receiver: Option<u64>, this: Optio
             Object::Server(_) => 0,
             _ => return None,
         },
-        ("Entity" | "LivingEntity" | "Mob" | "Player" | "ServerPlayer", "getStringUUID") => match this? {
-            Object::Player(player) => string(&player.gameprofile.id.to_string()),
-            Object::Entity(entity) => string(&entity.get_entity().entity_uuid.to_string()),
-            _ => return None,
-        },
+        ("Entity" | "LivingEntity" | "Mob" | "Player" | "ServerPlayer", "getStringUUID") => {
+            string(&uuid_of(&this?)?.to_string())
+        }
         ("Player" | "ServerPlayer", "getInventory") => match this? {
             Object::Player(player) => add(Object::Inventory(player)),
             _ => return None,
@@ -4211,12 +4228,7 @@ fn serve_stages(slot: &HostSlot, class: &str, receiver: Option<u64>, this: Optio
         }
         // The halves of an entity's UUID, which the library's `UUID` is made of.
         ("HostEntities", "uuidMost" | "uuidLeast") => {
-            let uuid = match argument(arguments[0])? {
-                Object::Player(player) => player.gameprofile.id,
-                Object::Entity(entity) => entity.get_entity().entity_uuid,
-                _ => return None,
-            };
-            let (most, least) = uuid.as_u64_pair();
+            let (most, least) = uuid_of(&argument(arguments[0])?)?.as_u64_pair();
             (if name == "uuidMost" { most } else { least }) as i64
         }
         ("HostEntities", "hosted") => matches!(argument(arguments[0]), Some(Object::Player(_) | Object::Entity(_))).into(),
@@ -6914,6 +6926,13 @@ mod tests {
             let handle = coded(&Object::Block(block)).unwrap() - pumpkin_hybrid_compat::aot::general_runtime::CODED;
             assert!(matches!(decoded(handle), Some(Object::Block(read)) if read.id == block.id), "{}", block.name);
         }
+    }
+
+    #[test]
+    fn a_player_that_left_keeps_its_uuid() {
+        let id = uuid::Uuid::from_u128(7);
+        assert_eq!(uuid_of(&Object::Left(id, 3)), Some(id));
+        assert_eq!(uuid_of(&Object::Inert), None);
     }
 
     #[test]

@@ -271,6 +271,8 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/tag-lookup-fast-path.p
 # The blocks of a structure template share their states.
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/template-shared-states.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/template-shared-nbt.patch"
+# The host may bound how many templates stay read.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/template-cache-limit.patch"
 # The properties of a mod's own blocks, in commands.
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/dynamic-block-custom-properties.patch"
 # Upstream's WASM plugin host, over the types the series changed (the recipe book packet's

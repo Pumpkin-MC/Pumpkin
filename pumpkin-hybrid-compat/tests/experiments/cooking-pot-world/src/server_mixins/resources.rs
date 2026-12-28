@@ -1,7 +1,6 @@
 //! `SERVER_DATA` reload listeners (`ResourceManagerHelper`), `ResourceManager`, and `Resource`
 //! backed by the loaded mod JARs.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
@@ -31,8 +30,14 @@ struct DataIndex {
 
 static DATA_INDEX: OnceLock<DataIndex> = OnceLock::new();
 
-thread_local! {
-    static CACHED_ARCHIVE: RefCell<Option<(PathBuf, ZipArchive<File>)>> = const { RefCell::new(None) };
+/// The last JAR read from, open: its list of files takes some 24 MB for Cobblemon's.
+// shortcut: one read during the game leaves it open from then on; index the entries by
+// their place in the file if mods read data then.
+static CACHED_ARCHIVE: Mutex<Option<(PathBuf, ZipArchive<File>)>> = Mutex::new(None);
+
+/// Closes it, once the server has started.
+pub(super) fn close_archive() {
+    *CACHED_ARCHIVE.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }
 
 fn data_index() -> Option<&'static DataIndex> {
@@ -78,22 +83,15 @@ pub(super) fn data(namespace: &str, path: &str) -> Option<Vec<u8>> {
 }
 
 fn read_jar_entry(jar: &Path, entry_name: &str) -> Option<Vec<u8>> {
-    CACHED_ARCHIVE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let needs_open = cache
-            .as_ref()
-            .is_none_or(|(cached_path, _)| cached_path != jar);
-        if needs_open {
-            let file = File::open(jar).ok()?;
-            let archive = ZipArchive::new(file).ok()?;
-            *cache = Some((jar.to_path_buf(), archive));
-        }
-        let (_, archive) = cache.as_mut()?;
-        let mut entry = archive.by_name(entry_name).ok()?;
-        let mut bytes = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut bytes).ok()?;
-        Some(bytes)
-    })
+    let mut cache = CACHED_ARCHIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    if cache.as_ref().is_none_or(|(cached_path, _)| cached_path != jar) {
+        *cache = Some((jar.to_path_buf(), ZipArchive::new(File::open(jar).ok()?).ok()?));
+    }
+    let (_, archive) = cache.as_mut()?;
+    let mut entry = archive.by_name(entry_name).ok()?;
+    let mut bytes = Vec::with_capacity(entry.size() as usize);
+    entry.read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// The English texts of a mod's JAR, a file for each of its namespaces.
