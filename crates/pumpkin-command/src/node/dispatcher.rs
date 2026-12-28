@@ -237,7 +237,11 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// Checks this node's requirements and the path to its redirect target.
     #[must_use]
     pub fn node_access(&self, id: NodeId, source: &S) -> NodeAccess {
-        self.node_access_if(id, |node| self.tree.can_use(node, source))
+        self.node_access_with_input(id, source, "")
+    }
+
+    fn node_access_with_input(&self, id: NodeId, source: &S, input: &str) -> NodeAccess {
+        self.node_access_if(id, |node| self.tree.can_use_with_input(node, source, input))
     }
 
     fn redirect_access(&self, id: NodeId, permitted: impl Fn(NodeId) -> bool) -> NodeAccess {
@@ -345,6 +349,35 @@ impl<S: CommandSource> CommandDispatcher<S> {
         self.insert_family(&primary, node, aliases, &mut Vec::new())
     }
 
+    fn alternate_slash_name(name: &str) -> Option<String> {
+        let base = name.strip_prefix('/')?;
+        Some(
+            base.strip_prefix('/')
+                .map_or_else(|| format!("//{base}"), |base| format!("/{base}")),
+        )
+    }
+
+    pub(super) fn check_new_names(
+        &self,
+        primary: &str,
+        aliases: &[String],
+    ) -> Result<(), RegistrationError> {
+        let mut names = FxHashSet::default();
+        for name in std::iter::once(primary).chain(aliases.iter().map(String::as_str)) {
+            let name = Self::normalize_command_name(name);
+            let alternate = Self::alternate_slash_name(&name);
+            for candidate in std::iter::once(name).chain(alternate) {
+                if self.tree.get(&candidate).is_some() {
+                    return Err(RegistrationError::Occupied(candidate));
+                }
+                if !names.insert(candidate.clone()) {
+                    return Err(RegistrationError::DuplicateName(candidate));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn register_owned(
         &mut self,
         scope: &Arc<CommandScope>,
@@ -354,6 +387,16 @@ impl<S: CommandSource> CommandDispatcher<S> {
     ) -> Result<Vec<String>, RegistrationError> {
         if scope.is_closed() {
             return Err(RegistrationError::Closed);
+        }
+        for name in
+            std::iter::once(node.meta.literal.as_ref()).chain(aliases.iter().map(String::as_str))
+        {
+            if name.starts_with("///")
+                || name.trim_start_matches('/').is_empty()
+                || name.contains(char::is_whitespace)
+            {
+                return Err(RegistrationError::InvalidName(name.to_owned()));
+            }
         }
         let primary = Self::prepare_primary(&mut node);
         let merging = self.tree.get(&primary).is_some();
@@ -415,10 +458,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .chain(aliases.iter().map(AsRef::as_ref))
         {
             let alias = literal.to_ascii_lowercase();
-            let alternate = alias
-                .strip_prefix("//")
-                .map(|tail| format!("/{tail}"))
-                .or_else(|| alias.strip_prefix('/').map(|tail| format!("//{tail}")));
+            let alternate = Self::alternate_slash_name(&alias);
             for candidate in std::iter::once(alias).chain(alternate) {
                 if candidate == name.as_ref()
                     || self.alias_target(&candidate) == Some(name.as_ref())
@@ -549,7 +589,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let mut potentials: Vec<ParsingResult<'a, S>> = Vec::new();
 
         for child in self.tree.get_relevant_nodes(original_reader, node) {
-            let access = self.node_access(child, &source);
+            let access = self.node_access_with_input(child, &source, original_reader.string());
             if !access.is_visible() {
                 continue;
             }
@@ -630,7 +670,12 @@ impl<S: CommandSource> CommandDispatcher<S> {
     #[must_use]
     pub fn strip_command_prefix<'a>(&self, input: &'a str) -> &'a str {
         if let Some(sliced) = input.strip_prefix('/')
-            && !self.has_command(Self::command_name(input))
+            // Retired literals in an older snapshot still reserve their original spelling.
+            && self.tree.get(Self::command_name(input)).is_none()
+            && self
+                .tree
+                .get(Self::command_name(sliced))
+                .is_none_or(|id| self.tree[id].allow_slash_fallback)
             && (!sliced.starts_with('/') || self.has_command(Self::command_name(sliced)))
         {
             return sliced;
@@ -641,14 +686,53 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// Dispatches a command with an optional leading slash and reports errors to the source.
     /// For player packets whose prefix is already removed, use [`Self::handle_command_input`].
     pub fn handle_command(&self, source: &S, input: &str) {
-        self.handle_command_input(source, self.strip_command_prefix(input));
+        let _ = self.try_handle_command(source, input);
+    }
+
+    /// Dispatches a command with an optional leading slash and reports errors to the source.
+    ///
+    /// # Errors
+    /// Returns the parse or execution error sent to the source.
+    pub fn try_handle_command(&self, source: &S, input: &str) -> Result<i32, CommandSyntaxError> {
+        self.try_handle_command_input(source, self.strip_command_prefix(input))
     }
 
     /// Dispatches input verbatim, treating any remaining slash as part of the name.
     pub fn handle_command_input(&self, source: &S, input: &str) {
-        if let Err(error) = self.execute_input(input, source) {
-            Self::send_error_to_source(source, error, input);
+        let _ = self.try_handle_command_input(source, input);
+    }
+
+    /// Dispatches input whose chat prefix has already been removed.
+    ///
+    /// # Errors
+    /// Returns the parse or execution error sent to the source.
+    pub fn try_handle_command_input(
+        &self,
+        source: &S,
+        input: &str,
+    ) -> Result<i32, CommandSyntaxError> {
+        self.execute_input(input, source).inspect_err(|error| {
+            Self::send_error_to_source(source, error.clone(), input);
+        })
+    }
+
+    /// Parses and checks the executable path without invoking executors or redirect modifiers.
+    ///
+    /// # Errors
+    /// Returns a syntax error if the command is unavailable or incomplete.
+    pub fn validate_command(&self, source: &S, input: &str) -> Result<(), CommandSyntaxError> {
+        let input = self.strip_command_prefix(input);
+        if self.is_disabled(Self::command_name(input)) {
+            return Err(Self::unknown_command_error(&StringReader::new(input)));
         }
+        let parsed = self.parse_input(input, source);
+        if parsed.reader.peek().is_some() {
+            return Err(Self::unparsed_input_error(&parsed));
+        }
+        let context = parsed.context.build(input);
+        ContextChain::try_flatten(&context)
+            .map(|_| ())
+            .ok_or_else(|| Self::unknown_command_error(&parsed.reader))
     }
 
     /// Sends a command error to the provided source.
@@ -663,7 +747,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         source.send_message(error.message.color(Color::Named(NamedColor::Red)));
 
         if let Some(context) = error.context {
-            let i = context.input.len().min(context.cursor);
+            let i = context.input.floor_char_boundary(context.cursor);
 
             let mut error_text = TextComponent::empty()
                 .color(Color::Named(NamedColor::Gray))
@@ -675,7 +759,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
                 error_text = error_text.add_text("...");
             }
 
-            let start = i.saturating_sub(10);
+            let start = context.input.ceil_char_boundary(i.saturating_sub(10));
 
             let command_snippet = &context.input[start..i];
             error_text = error_text.add_text(command_snippet.to_owned());
@@ -732,7 +816,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// Results from a different dispatcher snapshot yield no suggestions.
     ///
     /// # Panics
-    /// Panics if `cursor` precedes the start of the parse or falls inside a UTF-8 character.
+    /// Panics if `cursor` precedes the start of the parse.
     #[must_use]
     pub fn get_completion_suggestions(
         &self,
@@ -744,7 +828,8 @@ impl<S: CommandSource> CommandDispatcher<S> {
         }
         let context = parsing_result.context;
         let full_input = parsing_result.reader.string();
-        let truncated_input = &full_input[..cursor.min(full_input.len())];
+        let cursor = full_input.floor_char_boundary(cursor);
+        let truncated_input = &full_input[..cursor];
         let node_before_cursor = context.find_suggestion_context(cursor);
         let parent = node_before_cursor.parent;
         let start = node_before_cursor
@@ -754,7 +839,10 @@ impl<S: CommandSource> CommandDispatcher<S> {
         // If parsing already entered the target's context, its root supplies the
         // children directly. Follow a redirect only where parsing stopped.
         let (via, suggestion_parent) = if start > context.last_child().range.end {
-            match self.redirect_access(parent, |id| self.tree.can_use(id, &context.source)) {
+            match self.redirect_access(parent, |id| {
+                self.tree
+                    .can_use_with_input(id, &context.source, truncated_input)
+            }) {
                 NodeAccess::Redirect { via, target } => (Some(via), target),
                 NodeAccess::Direct => (None, parent),
                 NodeAccess::Hidden | NodeAccess::ExecuteOnly => return Suggestions::empty(),
@@ -774,10 +862,25 @@ impl<S: CommandSource> CommandDispatcher<S> {
         for &child in children.values() {
             let (name, lowercase) = match &self.tree[child] {
                 AttachedNode::Root(_) => continue,
-                AttachedNode::Literal(node) => (&node.meta.literal, &node.meta.literal_lowercase),
+                AttachedNode::Literal(node) => {
+                    if let Some(provider) = &node.meta.suggestion_provider {
+                        if self
+                            .node_access_with_input(child, &context.source, truncated_input)
+                            .is_visible()
+                            && node.owned.is_active()
+                        {
+                            let builder = SuggestionsBuilder::new(truncated_input, start);
+                            suggestions.push((child, provider.suggest(&context, builder)));
+                        }
+                        continue;
+                    }
+                    (&node.meta.literal, &node.meta.literal_lowercase)
+                }
                 AttachedNode::Command(node) => (&node.meta.literal, &node.meta.literal_lowercase),
                 AttachedNode::Argument(node) => {
-                    if !self.node_access(child, &context.source).is_visible()
+                    if !self
+                        .node_access_with_input(child, &context.source, truncated_input)
+                        .is_visible()
                         || !node.owned.is_active()
                     {
                         continue;
@@ -796,7 +899,9 @@ impl<S: CommandSource> CommandDispatcher<S> {
             };
             let prefix = prefix.get_or_insert_with(|| remaining.to_lowercase());
             if !lowercase.starts_with(prefix.as_str())
-                || !self.node_access(child, &context.source).is_visible()
+                || !self
+                    .node_access_with_input(child, &context.source, truncated_input)
+                    .is_visible()
             {
                 continue;
             }
@@ -900,6 +1005,45 @@ impl<S: CommandSource> CommandDispatcher<S> {
         }
 
         commands
+    }
+
+    /// Returns the plugin that owns a primary command or alias, if any.
+    #[must_use]
+    pub fn command_owner(&self, name: &str) -> Option<&str> {
+        self.tree
+            .owners
+            .get(self.alias_target(name).unwrap_or(name))
+            .map(|family| family.scope.name.as_str())
+    }
+
+    /// Lists each permitted command once, with its enabled aliases.
+    pub fn get_permitted_command_summaries(
+        &self,
+        source: &S,
+    ) -> impl Iterator<Item = (&super::CommandNodeMetadata, String, Vec<String>)> {
+        let mut commands = BTreeMap::new();
+        let mut aliases = FxHashMap::<_, Vec<String>>::default();
+        for id in self.tree.get_root_children() {
+            let meta = &self.tree[id].meta;
+            if let Some(primary) = self.tree.alias_primary(id.into()) {
+                if !self.is_disabled(&meta.literal) && self.tree.branch_available(id.into()) {
+                    aliases
+                        .entry(primary)
+                        .or_default()
+                        .push(meta.literal.to_string());
+                }
+            } else if let Some(usage) = self.get_usage_of_command(id, source) {
+                commands.insert(&meta.literal, (id, meta, usage));
+            }
+        }
+        commands.into_values().filter_map(move |(id, meta, usage)| {
+            if !self.tree.branch_available(id.into()) {
+                return None;
+            }
+            let mut names = aliases.remove(&NodeId::from(id)).unwrap_or_default();
+            names.sort_unstable();
+            Some((meta, usage, names))
+        })
     }
 
     /// Gets the description and usage of commands from a specific plugin.
@@ -1049,10 +1193,16 @@ impl<S: CommandSource> CommandDispatcher<S> {
 
 #[cfg(test)]
 mod test {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
     use pumpkin_util::text::TextComponent;
 
     use crate::argument_builder::{
         ArgumentBuilder, CommandArgumentBuilder, LiteralArgumentBuilder, RequiredArgumentBuilder,
+        command, literal,
     };
     use crate::argument_types::core::integer::IntegerArgumentType;
     use crate::context::command_context::CommandContext;
@@ -1060,6 +1210,10 @@ mod test {
     use crate::node::dispatcher::CommandDispatcher;
     use crate::node::{CommandExecutor, CommandExecutorResult};
     use crate::source::{CommandSource, DummySource};
+    use crate::suggestion::{
+        provider::SuggestionProvider,
+        suggestions::{Suggestions, SuggestionsBuilder},
+    };
 
     #[test]
     fn unknown_command() {
@@ -1218,6 +1372,8 @@ mod test {
         assert_eq!(hits[0].load(Ordering::Relaxed), 0);
         assert_eq!(hits[1].load(Ordering::Relaxed), 1);
         dispatcher.handle_command(&source, "/clear");
+        assert_eq!(hits[0].load(Ordering::Relaxed), 0);
+        dispatcher.handle_command(&source, "clear");
         assert_eq!(hits[0].load(Ordering::Relaxed), 1);
         assert!(dispatcher.unregister_owned(&primary, "/CLEAR"));
     }
@@ -1389,6 +1545,39 @@ mod test {
     }
 
     #[test]
+    fn unloading_a_plugin_preserves_later_redirects_and_drops_old_children() {
+        let mut dispatcher = CommandDispatcher::new();
+        let executor: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(0);
+        let scope = Arc::new(super::CommandScope::new("plugin"));
+        dispatcher
+            .register_owned(
+                &scope,
+                command("old", "")
+                    .then(literal("child").executes(executor))
+                    .build(),
+                &["alias".into()],
+                None,
+            )
+            .unwrap();
+        dispatcher.register_with_aliases(
+            command("keep", "").then(literal("child").executes(executor)),
+            &["redirect", "/other"],
+        );
+        assert!(dispatcher.unregister_owner(&scope));
+        dispatcher.register(command("old", "").executes(executor));
+        let source = DummySource::dummy();
+        assert!(dispatcher.validate_command(&source, "old child").is_err());
+        assert!(dispatcher.validate_command(&source, "alias child").is_err());
+        assert_eq!(
+            dispatcher.try_handle_command(&source, "/redirect child"),
+            Ok(0)
+        );
+        assert_eq!(dispatcher.execute_input("//other child", &source), Ok(0));
+        dispatcher.disable_command("keep");
+        assert!(dispatcher.execute_input("//other child", &source).is_err());
+    }
+
+    #[test]
     fn arithmetic_command() {
         enum Operation {
             Add,
@@ -1496,6 +1685,127 @@ mod test {
     }
 
     #[test]
+    fn completion_offsets_follow_original_utf8_input() {
+        // U+0130 expands to three bytes when lowercased.
+        let input = "echo İİ É";
+        let start = "echo İİ ".len();
+        let builder = SuggestionsBuilder::new(input, start);
+        assert_eq!(builder.remaining_lowercase(), "é");
+        assert_eq!(
+            builder.create_offset("echo ".len()).remaining_lowercase(),
+            "i\u{307}i\u{307} é"
+        );
+        assert_eq!(builder.suggest("éclair").build().range.start, start);
+    }
+
+    #[test]
+    fn aliases_share_usage_and_preserve_literal_suggestions() -> Result<(), &'static str> {
+        struct Provider;
+
+        impl SuggestionProvider for Provider {
+            fn suggest(&self, _: &CommandContext, builder: SuggestionsBuilder) -> Suggestions {
+                builder.suggest("join").build()
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let mut dispatcher = CommandDispatcher::new();
+        let executor: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(1);
+        dispatcher.register_with_aliases(
+            command("arena", "Arena").then(
+                literal("join")
+                    .requires(crate::node::Requirement::with_input(move |_, input| {
+                        if input.is_empty() {
+                            counter.fetch_add(1, Ordering::Relaxed);
+                        }
+                        !input.starts_with("blocked ")
+                    }))
+                    .suggests(Provider)
+                    .executes(executor),
+            ),
+            &["queue", "blocked"],
+        );
+        let source = DummySource::dummy();
+        let (_, usage, aliases) = dispatcher
+            .get_permitted_command_summaries(&source)
+            .next()
+            .ok_or("missing arena command")?;
+        assert_eq!(usage, "/arena join");
+        assert_eq!(aliases, ["blocked", "queue"]);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(dispatcher.suggest("blocked ", &source).is_empty());
+        assert!(dispatcher.execute_input("blocked join", &source).is_err());
+        assert_eq!(dispatcher.suggest("queue ", &source)[0].suggestion, "join");
+        Ok(())
+    }
+
+    #[test]
+    fn completion_respects_child_permissions() {
+        #[derive(Clone)]
+        struct PermissionSource(bool);
+
+        impl CommandSource for PermissionSource {
+            fn send_message(&self, _message: TextComponent) {}
+
+            fn has_permission(&self, permission: &str) -> bool {
+                permission == "test.manage" && self.0
+            }
+        }
+
+        struct CountingProvider(Arc<AtomicUsize>);
+
+        impl SuggestionProvider<PermissionSource> for CountingProvider {
+            fn suggest(
+                &self,
+                _context: &CommandContext<PermissionSource>,
+                builder: SuggestionsBuilder,
+            ) -> Suggestions {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                builder.suggest("123").build()
+            }
+        }
+
+        let mut dispatcher = CommandDispatcher::<PermissionSource>::new();
+        let executor: fn(&CommandContext<PermissionSource>) -> CommandExecutorResult = |_| Ok(1);
+        let calls = Arc::new(AtomicUsize::new(0));
+        dispatcher.register(
+            CommandArgumentBuilder::new("warp", "Warp commands")
+                .then(LiteralArgumentBuilder::new("list").executes(executor))
+                .then(
+                    LiteralArgumentBuilder::new("set")
+                        .requires("test.manage")
+                        .executes(executor),
+                )
+                .then(
+                    RequiredArgumentBuilder::new("warp-id", IntegerArgumentType::any())
+                        .requires("test.manage")
+                        .suggests(CountingProvider(calls.clone()))
+                        .executes(executor),
+                ),
+        );
+
+        let denied = dispatcher.suggest("warp ", &PermissionSource(false));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert!(!denied.iter().any(|entry| entry.suggestion == "123"));
+        let allowed = dispatcher.suggest("warp ", &PermissionSource(true));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(allowed.iter().any(|entry| entry.suggestion == "123"));
+        assert!(denied.iter().any(|entry| entry.suggestion == "list"));
+        assert!(!denied.iter().any(|entry| entry.suggestion == "set"));
+        assert!(allowed.iter().any(|entry| entry.suggestion == "set"));
+        assert!(
+            dispatcher
+                .execute_input("warp set", &PermissionSource(false))
+                .is_err()
+        );
+        assert_eq!(
+            dispatcher.execute_input("warp set", &PermissionSource(true)),
+            Ok(1)
+        );
+    }
+
+    #[test]
     fn alias_inherits_root_permission_without_root_executor() {
         #[derive(Clone)]
         struct PermissionSource(bool);
@@ -1588,6 +1898,36 @@ mod test {
             dispatcher.execute_input("recurse 1 2 4 8 16 32 64 128 256 512", &source),
             Ok(1)
         );
+    }
+
+    #[test]
+    fn retired_slash_commands_do_not_fall_back_to_another_owner() {
+        let mut dispatcher = CommandDispatcher::new();
+        let source = DummySource::dummy();
+        let bare: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(1);
+        let slash: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(2);
+        dispatcher.register_with_aliases(command("paint", "").executes(bare), &["p"]);
+        assert_eq!(dispatcher.try_handle_command(&source, "/paint"), Ok(1));
+        let scope = Arc::new(super::CommandScope::new("brush"));
+        let plugin = || command("//paint", "").executes(slash).build();
+        dispatcher
+            .register_owned(&scope, plugin(), &["/p".into()], None)
+            .unwrap();
+        assert_eq!(dispatcher.try_handle_command(&source, "/paint"), Ok(2));
+        let stale = dispatcher.clone();
+        assert!(dispatcher.unregister_owner(&scope));
+        for input in ["/paint", "//paint", "/p", "//p"] {
+            assert!(stale.try_handle_command(&source, input).is_err());
+            assert!(dispatcher.validate_command(&source, input).is_err());
+            assert!(dispatcher.try_handle_command(&source, input).is_err());
+        }
+        assert_eq!(dispatcher.try_handle_command(&source, "paint"), Ok(1));
+        dispatcher
+            .register_owned(&scope, plugin(), &[], None)
+            .unwrap();
+        assert_eq!(dispatcher.try_handle_command(&source, "/paint"), Ok(2));
+        assert!(dispatcher.unregister_owned(&scope, "/paint"));
+        assert!(dispatcher.try_handle_command(&source, "/paint").is_err());
     }
 
     #[test]

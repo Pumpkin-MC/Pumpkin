@@ -8,7 +8,7 @@ use pumpkin_protocol::{
 };
 use std::sync::Arc;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::command::node::{
     attached::{AttachedNode, NodeId},
@@ -92,6 +92,20 @@ pub fn send_commands(player: &Arc<Player>, server: &Arc<Server>) {
     }
 }
 
+// An automatic /set alias and its //set primary share one wire name.
+fn visible_wire_root(dispatcher: &CommandDispatcher, literal: &str) -> bool {
+    if !literal.starts_with('/') {
+        return true;
+    }
+    let wire = wire_literal_name(literal);
+    if let Some(primary) = dispatcher.alias_target(wire)
+        && primary.strip_prefix('/') == Some(wire)
+    {
+        return literal == primary;
+    }
+    literal == wire || dispatcher.tree.get(wire).is_none()
+}
+
 // Filters can hide a primary and keep its alias, but cannot add unauthorized names.
 fn visible_roots<'a>(
     player: &Arc<Player>,
@@ -106,8 +120,7 @@ fn visible_roots<'a>(
             AttachedNode::Literal(lit) => &lit.meta.literal,
             _ => continue,
         };
-        let shadowed = literal.starts_with("//") && dispatcher.tree.get(&literal[1..]).is_some();
-        if !shadowed && access(id).is_visible() {
+        if visible_wire_root(dispatcher, literal) && access(id).is_visible() {
             roots.push((id, wire_literal_name(literal)));
         }
     }
@@ -123,86 +136,98 @@ fn java_commands<'a>(
     server: &Arc<Server>,
     dispatcher: &'a CommandDispatcher,
 ) -> CCommands<'a> {
-    let mut proto_nodes = Vec::with_capacity(dispatcher.tree.len());
-    let source = &super::CommandSender::Player(player.clone()).into_source(server);
-    let access = dispatcher.cached_access(source);
-    let wire_id = |id: NodeId| VarInt((id.0.get() - 1) as i32);
-    for (id, node) in dispatcher.tree.iter_with_ids() {
-        let permitted = access(id);
-        let children = match permitted {
-            NodeAccess::Direct if id == ROOT_NODE_ID => {
-                visible_roots(player, server, dispatcher, &access)
-                    .into_iter()
-                    .map(|(id, _)| wire_id(id))
-                    .collect()
+    let tree = &dispatcher.tree;
+    let source = player.get_command_source(server);
+    let access = dispatcher.cached_access(&source);
+    let roots = visible_roots(player, server, dispatcher, &access);
+    let mut indices = vec![None; tree.len()];
+    indices[ROOT_NODE_ID.0.get() - 1] = Some(0);
+    let mut nodes = vec![(ROOT_NODE_ID, None)];
+    let mut pending: Vec<_> = roots.iter().map(|&(id, _)| id).collect();
+    while let Some(id) = pending.pop() {
+        let first_in_chain = nodes.len();
+        let mut previous: Option<usize> = None;
+        let mut next = Some(id);
+        while let Some(id) = next {
+            if let Some(index) = indices[id.0.get() - 1] {
+                // The Java client accepts redirects back to an ancestor, but rejects
+                // cycles made entirely of redirect edges.
+                if let Some(previous) = previous
+                    && index < first_in_chain
+                {
+                    nodes[previous].1 = Some(index);
+                }
+                break;
             }
-            NodeAccess::Direct => node
-                .children_ref()
-                .values()
-                .copied()
-                .filter(|&id| access(id).is_visible())
-                .map(wire_id)
-                .collect(),
-            NodeAccess::Redirect { .. } | NodeAccess::Hidden | NodeAccess::ExecuteOnly => {
-                Box::default()
+            let permitted = access(id);
+            if !permitted.is_visible() {
+                break;
             }
-        };
 
-        let redirect_target = permitted.redirect_target().map(|target| wire_id(target).0);
-        let restricted = !permitted.is_visible();
-
-        match node {
-            AttachedNode::Root(_) => {
-                proto_nodes.push(ProtoNode {
-                    children,
-                    node_type: ProtoNodeType::Root,
-                });
+            let index = nodes.len();
+            indices[id.0.get() - 1] = Some(index);
+            nodes.push((id, None));
+            if let Some(previous) = previous {
+                nodes[previous].1 = Some(index);
             }
-            AttachedNode::Literal(literal_attached_node) => {
-                let name = wire_literal_name(&literal_attached_node.meta.literal);
-                let node = ProtoNode {
-                    children,
-                    node_type: ProtoNodeType::Literal {
-                        name,
-                        is_executable: literal_attached_node.owned.command.is_some(),
-                        redirect_target,
-                        restricted,
-                    },
-                };
-                proto_nodes.push(node);
+            previous = Some(index);
+            if permitted == NodeAccess::Direct {
+                pending.extend(tree[id].children_ref().values().copied());
             }
-            AttachedNode::Command(command_attached_node) => {
-                let name = wire_literal_name(&command_attached_node.meta.literal);
-                let node = ProtoNode {
-                    children,
-                    node_type: ProtoNodeType::Literal {
-                        name,
-                        is_executable: command_attached_node.owned.command.is_some(),
-                        redirect_target,
-                        restricted,
-                    },
-                };
-                proto_nodes.push(node);
-            }
-            AttachedNode::Argument(argument_attached_node) => {
-                let node = ProtoNode {
-                    children,
-                    node_type: ProtoNodeType::Argument {
-                        name: &argument_attached_node.meta.name,
-                        is_executable: argument_attached_node.owned.command.is_some(),
-                        parser: argument_attached_node.client_parser(),
-                        override_suggestion_type: argument_attached_node.client_suggestions(),
-                        redirect_target,
-                        restricted,
-                    },
-                };
-                proto_nodes.push(node);
-            }
+            next = permitted.redirect_target();
         }
     }
 
-    let root_node_index = ROOT_NODE_ID.0.get() - 1;
-    CCommands::new(proto_nodes.into(), VarInt(root_node_index as i32))
+    let proto_nodes = nodes
+        .into_iter()
+        .map(|(id, redirect)| {
+            let node = &tree[id];
+            let wire_id = |id: NodeId| indices[id.0.get() - 1].map(|index| VarInt(index as i32));
+            let children = if id == ROOT_NODE_ID {
+                roots.iter().filter_map(|&(id, _)| wire_id(id)).collect()
+            } else if access(id) == NodeAccess::Direct {
+                node.children_ref()
+                    .values()
+                    .copied()
+                    .filter_map(wire_id)
+                    .collect()
+            } else {
+                Box::default()
+            };
+            ProtoNode {
+                children,
+                node_type: java_node_type(node, redirect.map(|index| index as i32)),
+            }
+        })
+        .collect();
+    CCommands::new(proto_nodes, VarInt(0))
+}
+
+fn java_node_type(node: &AttachedNode, redirect_target: Option<i32>) -> ProtoNodeType<'_> {
+    let is_executable = node.command().is_some();
+    match node {
+        AttachedNode::Root(_) => ProtoNodeType::Root,
+        AttachedNode::Literal(literal) => ProtoNodeType::Literal {
+            name: wire_literal_name(&literal.meta.literal),
+            is_executable,
+            redirect_target,
+            restricted: false,
+        },
+        AttachedNode::Command(command) => ProtoNodeType::Literal {
+            name: wire_literal_name(&command.meta.literal),
+            is_executable,
+            redirect_target,
+            restricted: false,
+        },
+        AttachedNode::Argument(argument) => ProtoNodeType::Argument {
+            name: &argument.meta.name,
+            is_executable,
+            parser: argument.client_parser(),
+            override_suggestion_type: argument.client_suggestions(),
+            redirect_target,
+            restricted: false,
+        },
+    }
 }
 
 struct BuilderContext<'a> {
@@ -218,9 +243,10 @@ fn bedrock_commands(
 ) -> CAvailableCommands {
     let mut enum_values = Vec::new();
     let mut enums = Vec::new();
-    let mut commands = Vec::new();
+    let mut commands: Vec<CommandData> = Vec::new();
+    let mut encoded = FxHashMap::default();
     let tree = &dispatcher.tree;
-    let source = super::CommandSender::Player(player.clone()).into_source(server);
+    let source = player.get_command_source(server);
     let access = dispatcher.cached_access(&source);
     let mut ctx = BuilderContext {
         access: &access,
@@ -228,13 +254,35 @@ fn bedrock_commands(
         enums: &mut enums,
     };
     for (id, name) in visible_roots(player, server, dispatcher, &access) {
-        let overloads = build_overloads_from_attached_nodes(tree, id, &mut ctx);
-        if overloads.is_empty() {
-            continue;
-        }
+        // Aliases share argument paths. A redirect's zero-argument form belongs to the source.
+        let key = (
+            access(id).redirect_target().unwrap_or(id),
+            tree[id].command().is_some(),
+        );
+        let overloads = if let Some(&index) = encoded.get(&key) {
+            let command: &CommandData = &commands[index];
+            command
+                .overloads
+                .iter()
+                .map(|overload| OverloadData {
+                    is_chaining: overload.is_chaining,
+                    parameter_data: overload.parameter_data.clone(),
+                })
+                .collect()
+        } else {
+            let overloads = build_overloads_from_attached_nodes(tree, id, &mut ctx);
+            if overloads.is_empty() {
+                continue;
+            }
+            encoded.insert(key, commands.len());
+            overloads
+        };
         commands.push(CommandData {
             name: name.to_string(),
-            description: String::new(),
+            description: match &tree[id] {
+                AttachedNode::Command(cmd) => cmd.meta.description.to_string(),
+                _ => String::new(),
+            },
             flags: 0,
             permission_level: CommandPermissionLevel::Any.into(),
             alias_enum: -1,
@@ -319,10 +367,20 @@ fn collect_overloads_from_attached(
                     arg_flags::ARG_FLAG_VALID | arg_flags::ARG_FLAG_ENUM | enum_idx as u32,
                 )
             }
-            AttachedNode::Argument(arg) => (
-                arg.meta.name.as_ref(),
-                bedrock_param_type(&arg.client_parser()),
-            ),
+            AttachedNode::Argument(arg) => {
+                let parse_symbol = if let Some(choices) = arg.client_choices() {
+                    let index = ensure_command_enum(
+                        ctx.enums,
+                        ctx.enum_values,
+                        &format!("Choices_{}", child_id.0),
+                        choices,
+                    );
+                    arg_flags::ARG_FLAG_VALID | arg_flags::ARG_FLAG_ENUM | index as u32
+                } else {
+                    bedrock_param_type(&arg.client_parser())
+                };
+                (arg.meta.name.as_ref(), parse_symbol)
+            }
             AttachedNode::Root(_) | AttachedNode::Command(_) => continue,
         };
         let mut params = current_params.to_vec();
@@ -437,12 +495,15 @@ mod tests {
     use pumpkin_util::GameMode;
     use uuid::Uuid;
 
-    use super::send_commands;
+    use super::{VarInt, send_commands};
     use crate::{
         command::{
-            argument_builder::{ArgumentBuilder, command, literal},
+            argument_builder::{ArgumentBuilder, argument, command, literal},
+            argument_types::core::string::StringArgumentType,
             context::command_context::CommandContext,
-            node::{CommandExecutor, CommandExecutorResult, dispatcher::CommandDispatcher},
+            node::{
+                CommandExecutor, CommandExecutorResult, Redirection, dispatcher::CommandDispatcher,
+            },
         },
         entity::{ai::test_support, player::Player},
         net::{
@@ -867,19 +928,15 @@ mod tests {
             let bedrock = super::bedrock_commands(&player, &server, &dispatcher);
             for name in ["via", "alias", "local"] {
                 let visible = permitted || name == "local";
-                let index = dispatcher.tree.get(name).unwrap().0.get() - 1;
-                assert_eq!(roots.iter().any(|id| id.0 as usize == index), visible);
-                let ProtoNodeType::Literal {
-                    redirect_target,
-                    restricted,
-                    ..
-                } = &java.nodes[index].node_type
-                else {
-                    panic!("expected a literal");
-                };
-                assert_eq!(!restricted, visible);
-                assert_eq!(redirect_target.is_some(), permitted);
-                assert!(java.nodes[index].children.is_empty());
+                let node = roots.iter().map(|id| &java.nodes[id.0 as usize])
+                    .find(|node| matches!(node.node_type, ProtoNodeType::Literal { name: literal, .. } if literal == name));
+                assert_eq!(node.is_some(), visible);
+                if let Some(node) = node {
+                    assert!(
+                        matches!(node.node_type, ProtoNodeType::Literal { redirect_target, restricted: false, .. } if redirect_target.is_some() == permitted)
+                    );
+                    assert!(node.children.is_empty());
+                }
                 let command = bedrock.commands.iter().find(|c| c.name == name);
                 assert_eq!(command.is_some(), visible);
                 if let Some(command) = command {
@@ -901,8 +958,6 @@ mod tests {
 
     #[test]
     fn bedrock_omits_commands_with_only_filtered_overloads() {
-        use crate::command::argument_builder::Redirection;
-
         let server = TestServer::new();
         let player = test_player(&server, ClientPlatform::simulated_player(false));
         let mut dispatcher = CommandDispatcher::default();
@@ -1019,6 +1074,202 @@ mod tests {
         let params = &alias.overloads[0].parameter_data;
         assert_eq!(params.len(), 1);
         assert_eq!(params[0].name, "run");
+    }
+
+    fn dispatcher_with_redirects() -> Result<CommandDispatcher, &'static str> {
+        let mut dispatcher = CommandDispatcher::default();
+        let warp = dispatcher.register_with_aliases(
+            command("warp", "Warp commands")
+                .then(literal("list").executes(NoopExecutor))
+                .then(
+                    literal("set")
+                        .requires("test:manage")
+                        .then(literal("destination").executes(NoopExecutor)),
+                )
+                .then(literal("run").redirect(Redirection::Root))
+                .build(),
+            &["w"],
+        );
+        dispatcher.register(
+            command("//paint", "Paint blocks")
+                .then(argument("block", StringArgumentType::SingleWord).executes(NoopExecutor)),
+        );
+        let set = *dispatcher.tree[warp].children.get("set").ok_or("No set")?;
+        dispatcher.register(command("shortcut", "Set a warp").redirect(Redirection::Local(set)));
+        let only = dispatcher.register(command("only", "Redirect-only target"));
+        let cycle = dispatcher.register(command("cycle", "Cyclic redirect"));
+        dispatcher.tree[cycle].redirect = Some(Redirection::Local(cycle.into()));
+
+        let target = dispatcher.tree.add_child(
+            warp.into(),
+            literal("target")
+                .then(argument("value", StringArgumentType::SingleWord).executes(NoopExecutor)),
+        );
+        assert_eq!(
+            dispatcher.tree[warp].children.remove("target"),
+            Some(target)
+        );
+        dispatcher.tree[only].redirect = Some(Redirection::Local(target));
+        Ok(dispatcher)
+    }
+
+    #[test]
+    fn command_packets_omit_denied_nodes_and_resolve_redirects()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let server = TestServer::new();
+        let denied = test_player(&server, ClientPlatform::simulated_player(false));
+        let allowed = test_player(&server, ClientPlatform::simulated_player(false));
+        server
+            .permission_manager
+            .set_permission(allowed.gameprofile.id, "test:manage", true);
+
+        let dispatcher = dispatcher_with_redirects()?;
+        for (player, permitted) in [(&denied, false), (&allowed, true)] {
+            let packet = super::java_commands(player, &server, &dispatcher);
+            let root = usize::try_from(packet.root_node_index.0)?;
+            assert!(matches!(packet.nodes[root].node_type, ProtoNodeType::Root));
+            let mut named_nodes = std::collections::HashMap::new();
+            for (index, node) in packet.nodes.iter().enumerate() {
+                for child in &node.children {
+                    assert!(usize::try_from(child.0)? < packet.nodes.len());
+                }
+                if let ProtoNodeType::Literal {
+                    name,
+                    redirect_target,
+                    restricted,
+                    ..
+                }
+                | ProtoNodeType::Argument {
+                    name,
+                    redirect_target,
+                    restricted,
+                    ..
+                } = node.node_type
+                {
+                    assert!(!restricted);
+                    let redirect = redirect_target.map(usize::try_from).transpose()?;
+                    assert!(redirect.is_none_or(|target| target < packet.nodes.len()));
+                    named_nodes.insert(name, (index, redirect));
+                }
+            }
+            let (paint, _) = named_nodes["/paint"];
+            assert_eq!(
+                packet.nodes[paint].children.as_ref(),
+                &[VarInt(named_nodes["block"].0 as i32)]
+            );
+            let (warp, _) = named_nodes["warp"];
+            let warp_has_child = |name: &str| {
+                named_nodes.get(name).is_some_and(|&(index, _)| {
+                    packet.nodes[warp].children.contains(&VarInt(index as i32))
+                })
+            };
+            assert!(warp_has_child("list"));
+            assert_eq!(warp_has_child("set"), permitted);
+            assert_eq!(named_nodes.contains_key("set"), permitted);
+            assert_eq!(named_nodes.contains_key("destination"), permitted);
+            assert_eq!(named_nodes["w"].1, Some(warp));
+            assert_eq!(named_nodes["run"].1, Some(root));
+            assert_eq!(named_nodes["cycle"].1, None);
+            let (target, _) = named_nodes["target"];
+            assert_eq!(named_nodes["only"].1, Some(target));
+            assert_eq!(
+                packet.nodes[target].children.as_ref(),
+                &[VarInt(named_nodes["value"].0 as i32)]
+            );
+            assert!(!warp_has_child("target"));
+            assert_eq!(named_nodes.contains_key("shortcut"), permitted);
+            if permitted {
+                assert_eq!(named_nodes["shortcut"].1, Some(named_nodes["set"].0));
+            }
+
+            let bedrock = super::bedrock_commands(player, &server, &dispatcher);
+            let params = |name: &str| {
+                bedrock
+                    .commands
+                    .iter()
+                    .find(|cmd| cmd.name == name)
+                    .map(|cmd| &cmd.overloads[0].parameter_data)
+            };
+            assert_eq!(params("shortcut").is_some(), permitted);
+            assert_eq!(
+                params("shortcut")
+                    .and_then(|params| params.first())
+                    .map(|p| p.name.as_str()),
+                permitted.then_some("destination")
+            );
+            assert_eq!(
+                params("only")
+                    .ok_or("Missing redirect")?
+                    .first()
+                    .map(|p| p.name.as_str()),
+                Some("value")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bedrock_command_packet_omits_denied_overloads_and_enums() {
+        let server = TestServer::new();
+        let denied = test_player(&server, ClientPlatform::simulated_player(false));
+        let allowed = test_player(&server, ClientPlatform::simulated_player(false));
+        server
+            .permission_manager
+            .set_permission(allowed.gameprofile.id, "test:manage", true);
+        let mut dispatcher = CommandDispatcher::default();
+        let checks = Arc::new(AtomicUsize::new(0));
+        let counter = checks.clone();
+        dispatcher.register_with_aliases(
+            command("//warp", "Warp commands")
+                .then(
+                    literal("list")
+                        .requires(move |_: &crate::command::CommandSource| {
+                            counter.fetch_add(1, Ordering::Relaxed);
+                            true
+                        })
+                        .executes(NoopExecutor),
+                )
+                .then(
+                    literal("set")
+                        .requires("test:manage")
+                        .then(literal("destination").executes(NoopExecutor)),
+                ),
+            &["w", "travel"],
+        );
+
+        for (player, permitted) in [(&denied, false), (&allowed, true)] {
+            let packet = super::bedrock_commands(player, &server, &dispatcher);
+            assert_eq!(checks.swap(0, Ordering::Relaxed), 1);
+            assert_eq!(packet.commands.len(), 3);
+            for warp in &packet.commands {
+                assert!(matches!(warp.name.as_str(), "/warp" | "w" | "travel"));
+                assert_eq!(warp.description, "Warp commands");
+                let mut overloads: Vec<Vec<_>> = warp
+                    .overloads
+                    .iter()
+                    .map(|overload| {
+                        overload
+                            .parameter_data
+                            .iter()
+                            .map(|param| param.name.as_str())
+                            .collect()
+                    })
+                    .collect();
+                overloads.sort_unstable();
+                let expected = if permitted {
+                    vec![vec!["list"], vec!["set", "destination"]]
+                } else {
+                    vec![vec!["list"]]
+                };
+                assert_eq!(overloads, expected);
+            }
+            for name in ["set", "destination"] {
+                assert_eq!(
+                    packet.enum_values.iter().any(|value| value == name),
+                    permitted
+                );
+            }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

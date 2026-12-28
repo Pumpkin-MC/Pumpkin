@@ -37,7 +37,6 @@ pub use crate::bindings::pumpkin;
 use wasmtime::component::{Accessor, HasSelf, InstancePre, Linker, Resource};
 use wasmtime::{Engine, Store};
 
-pub mod args;
 mod bindings;
 pub mod commands;
 pub mod common;

@@ -921,6 +921,13 @@ impl DatapackManager {
             .register_entry(registry_id, entry_id, data, max_raw_id)
     }
 
+    /// Returns None when the registry is unavailable for validation.
+    #[must_use]
+    pub fn dynamic_registry_entry_status(&self, registry_id: &str, entry_id: &str) -> Option<bool> {
+        self.dynamic_registry_manager
+            .entry_status(registry_id, entry_id)
+    }
+
     #[must_use]
     pub fn has_dynamic_registry_entry(&self, registry_id: &str, entry_id: &str) -> bool {
         self.dynamic_registry_manager
@@ -972,6 +979,21 @@ impl DatapackManager {
 
     #[must_use]
     pub fn get_tag_entries(&self, category: &str, tag_id: &str) -> Option<Vec<String>> {
+        self.with_tag(category, tag_id, |entry| entry.map(<[String]>::to_vec))
+            .flatten()
+    }
+
+    #[must_use]
+    pub(crate) fn tag_status(&self, category: &str, tag_id: &str) -> Option<bool> {
+        self.with_tag(category, tag_id, |entry| entry.is_some())
+    }
+
+    fn with_tag<T>(
+        &self,
+        category: &str,
+        tag_id: &str,
+        visit: impl FnOnce(Option<&[String]>) -> T,
+    ) -> Option<T> {
         let guard = self
             .tags
             .read()
@@ -984,8 +1006,8 @@ impl DatapackManager {
         } else {
             format!("minecraft:{tag_id}")
         };
-        let tag_entry = cat_tags.get(&full_tag).or_else(|| cat_tags.get(tag_id))?;
-        Some(tag_entry.values.clone())
+        let tag_entry = cat_tags.get(&full_tag).or_else(|| cat_tags.get(tag_id));
+        Some(visit(tag_entry.map(|entry| entry.values.as_slice())))
     }
 
     #[must_use]

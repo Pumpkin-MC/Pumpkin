@@ -64,9 +64,11 @@ pub use wit::pumpkin::plugin as host;
 
 /// Command WIT API re-exports.
 pub mod command {
+    pub use crate::player::CommandFailure;
+    pub use crate::server::CommandInfo;
     pub use crate::wit::pumpkin::plugin::command::{
-        Arg, ArgumentType, Command, CommandError, CommandNode, CommandSender, CommandSuggestion,
-        CommandSuggestions, ConsumedArgs, StringType, SuggestionRequest,
+        Arg, ArgumentType, Command, CommandContext, CommandError, CommandNode, CommandSender,
+        CommandSuggestion, CommandSuggestions, ConsumedArgs, StringType, SuggestionRequest,
     };
 }
 
@@ -314,11 +316,15 @@ pub mod runtime {
     }
 
     pub async fn on_load(context: Context) -> Result<()> {
-        plugin().on_load(context).await
+        let result = plugin().on_load(context).await;
+        commands::collect_released_handlers();
+        result
     }
 
     pub async fn on_unload(context: Context) -> Result<()> {
-        plugin().on_unload(context).await
+        let result = plugin().on_unload(context).await;
+        commands::collect_released_handlers();
+        result
     }
 
     pub async fn handle_event(event_id: u32, server: Server, event: &Event) {

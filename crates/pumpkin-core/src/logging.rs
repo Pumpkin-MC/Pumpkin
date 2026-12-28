@@ -497,21 +497,24 @@ mod tests {
 
         let server = TestServer::new();
         server.register_test_command(command("tool", "").then(literal("regular")));
-        let scope = server.register_test_command(command("//tool", "").then(literal("plugin")));
         let helper = PumpkinCommandCompleter::new();
         *helper.server.write().unwrap() = Some(server.clone());
         let history = FileHistory::new();
         let ctx = rustyline::Context::new(&history);
         let complete = |line: &str| helper.complete(line, line.len(), &ctx).unwrap();
 
+        let (start, candidates) = complete("/tool r");
+        assert_eq!(start, "/tool ".len());
+        assert_eq!(candidates, ["regular"]);
+
+        let scope = server.register_test_command(command("//tool", "").then(literal("plugin")));
         for input in ["/tool ", "//tool "] {
             assert_eq!(complete(input), (input.len(), vec!["plugin".to_owned()]));
         }
         assert!(server.command_dispatcher.close(&scope).is_some());
         assert!(complete("//tool ").1.is_empty());
-        let (start, candidates) = complete("/tool r");
-        assert_eq!(start, "/tool ".len());
-        assert_eq!(candidates, ["regular"]);
+        assert!(complete("/tool r").1.is_empty());
+        assert_eq!(complete("tool r").1, ["regular"]);
     }
 
     #[test]

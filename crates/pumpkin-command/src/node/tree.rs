@@ -191,6 +191,13 @@ impl<S: CommandSource> Tree<S> {
             if id == ROOT_NODE_ID || std::mem::replace(&mut branches[index(id)].removed, true) {
                 continue;
             }
+            // Removing /foo must not reroute callers to a surviving foo.
+            if let AttachedNode::Command(command) = &self[id]
+                && let Some(bare) = command.meta.literal.strip_prefix('/')
+                && let Some(other) = self.get(bare)
+            {
+                self[other].allow_slash_fallback = false;
+            }
             let removed = &self.nodes[index(id)];
             if let Some(registration) = &removed.owned_node_data_ref().registration {
                 registration.retire();
@@ -429,7 +436,11 @@ impl<S: CommandSource> Tree<S> {
     /// Returns whether the given node is able to be used by a given source.
     #[must_use]
     pub fn can_use(&self, node: NodeId, source: &S) -> bool {
-        self.branch_available(node) && self[node].requirements().evaluate(source)
+        self.can_use_with_input(node, source, "")
+    }
+
+    pub(super) fn can_use_with_input(&self, node: NodeId, source: &S, input: &str) -> bool {
+        self.branch_available(node) && self[node].requirements().evaluate_with_input(source, input)
     }
 
     pub(super) fn branch_available(&self, node: NodeId) -> bool {

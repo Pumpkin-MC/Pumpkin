@@ -103,7 +103,7 @@ pub struct LiteralAttachedNode<S: CommandSource = DummySource> {
     pub owned: OwnedNodeData<S>,
     pub children: FxHashMap<String, NodeId>,
     pub redirect: Option<Redirection>,
-    pub meta: LiteralNodeMetadata,
+    pub meta: LiteralNodeMetadata<S>,
 }
 
 /// Represents a literal, command node that has already been attached
@@ -114,6 +114,7 @@ pub struct CommandAttachedNode<S: CommandSource = DummySource> {
     pub children: FxHashMap<String, NodeId>,
     pub redirect: Option<Redirection>,
     pub meta: CommandNodeMetadata,
+    pub(super) allow_slash_fallback: bool,
 }
 
 /// Represents a node that accepts a specific type of argument that has already been attached
@@ -134,6 +135,16 @@ impl<S: CommandSource> ArgumentAttachedNode<S> {
             self.meta.argument_type.client_side_parser()
         } else {
             self.meta.client_parser.clone()
+        }
+    }
+
+    /// Returns the allowed values for a Bedrock enum while the parser is active.
+    #[must_use]
+    pub fn client_choices(&self) -> Option<&[String]> {
+        if self.owned.is_active() {
+            self.meta.argument_type.choices()
+        } else {
+            None
         }
     }
 
@@ -190,6 +201,7 @@ impl<S: CommandSource> AttachedNode<S> {
                 meta,
             }),
             NodeMetadata::Command(meta) => Self::Command(CommandAttachedNode {
+                allow_slash_fallback: true,
                 owned,
                 children,
                 redirect,

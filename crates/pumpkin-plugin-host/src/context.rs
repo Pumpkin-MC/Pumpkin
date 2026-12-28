@@ -114,7 +114,6 @@ impl Context {
     pub fn register_command(&self, command: Command, permission: String) {
         let aliases = command.names.get(1..).unwrap_or_default();
         let context = &self.0.core;
-        // The guest API has no return value for registration errors or skipped aliases.
         let plugin = &context.get_metadata().name;
         match context.register_command_with_aliases(command.builder.build(), aliases, permission) {
             Ok(skipped) => {
@@ -124,6 +123,22 @@ impl Context {
             }
             Err(error) => tracing::warn!(%plugin, %error, "Command registration rejected"),
         }
+    }
+
+    /// Returns a conflict instead of replacing an existing command or alias.
+    #[api(since = "0.3.0", blocking)]
+    pub fn try_register_command(&self, command: Command, permission: String) -> Result<(), String> {
+        let aliases = command.names.get(1..).unwrap_or_default();
+        self.0
+            .core
+            .try_register_command(command.builder.build(), aliases, permission)
+    }
+
+    /// Removes a command belonging to this plugin. Its aliases are removed too.
+    #[api(since = "0.3.0", blocking)]
+    #[must_use]
+    pub fn unregister_command(&self, name: &str) -> bool {
+        self.0.core.unregister_command(name)
     }
 
     /// Resends the command tree to all currently connected players.

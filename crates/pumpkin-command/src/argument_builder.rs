@@ -112,6 +112,7 @@ pub fn argument<S: CommandSource>(
 pub struct LiteralArgumentBuilder<S: CommandSource = DummySource> {
     common: CommonArgumentBuilder<S>,
     literal: Cow<'static, str>,
+    suggestion_provider: Option<Arc<dyn SuggestionProvider<S>>>,
 }
 
 /// A builder that builds a command [`DetachedNode`].
@@ -359,7 +360,14 @@ impl<S: CommandSource> LiteralArgumentBuilder<S> {
         Self {
             common: CommonArgumentBuilder::new(),
             literal: literal.into(),
+            suggestion_provider: None,
         }
+    }
+
+    #[must_use]
+    pub fn suggests(mut self, provider: impl SuggestionProvider<S> + 'static) -> Self {
+        self.suggestion_provider = Some(Arc::new(provider));
+        self
     }
 }
 
@@ -418,6 +426,7 @@ impl<S: CommandSource> ArgumentBuilder<S, LiteralDetachedNode<S>> for LiteralArg
             self.common.modifier,
             self.common.forks,
         );
+        node.meta.suggestion_provider = self.suggestion_provider;
         node.children = self.common.arguments;
         node
     }

@@ -64,7 +64,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 19;
+pub const PLUGIN_API_VERSION: u32 = 20;
 
 const PLUGIN_DIR: &str = "./plugins";
 // Older decisions were keyed by a declared name or a separate read of the path.
@@ -1128,6 +1128,7 @@ impl PluginManager {
                 .unwrap_or_else(|_| Err("on_load panicked".to_string()));
             match result {
                 Ok(()) => {
+                    context.server.command_dispatcher.finish_loading(&context.commands);
                     // A waiting unload must not count this task's context as an external reference.
                     drop(context);
                     let still_reserved = {

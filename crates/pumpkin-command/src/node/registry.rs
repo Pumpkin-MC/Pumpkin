@@ -72,16 +72,46 @@ impl<S: CommandSource> CommandRegistry<S> {
         aliases: &[String],
         permission: Option<&str>,
     ) -> Result<Vec<String>, RegistrationError> {
+        self.publish(owner, |next| {
+            next.register_owned(owner, node.clone(), aliases, permission)
+        })
+    }
+
+    /// Registers a new command only if every requested name is free.
+    ///
+    /// # Errors
+    /// In addition to registration errors, rejects duplicate or occupied aliases.
+    pub fn register_new(
+        &self,
+        owner: &Arc<CommandScope>,
+        node: &CommandDetachedNode<S>,
+        aliases: &[String],
+        permission: Option<&str>,
+    ) -> Result<(), RegistrationError> {
+        self.publish(owner, |next| {
+            next.check_new_names(&node.meta.literal, aliases)?;
+            next.register_owned(owner, node.clone(), aliases, permission)?;
+            Ok(())
+        })
+    }
+
+    fn publish<T>(
+        &self,
+        owner: &Arc<CommandScope>,
+        edit: impl FnOnce(&mut CommandDispatcher<S>) -> Result<T, RegistrationError>,
+    ) -> Result<T, RegistrationError> {
         // Keep the input and old tree alive until unlock. Plugin destructors can re-enter here.
         let guard = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = (**self.current.load()).clone();
-        let conflicts = next.register_owned(owner, node.clone(), aliases, permission)?;
+        let result = edit(&mut next)?;
         owner.mark_published();
         let previous = self.current.swap(Arc::new(next));
+        if !owner.loading.load(Ordering::Relaxed) {
+            self.invalidate();
+        }
         drop(guard);
-        self.invalidate();
         drop(previous);
-        Ok(conflicts)
+        Ok(result)
     }
 
     /// Removes a command and its aliases by primary name or alias.
@@ -119,8 +149,20 @@ impl<S: CommandSource> CommandRegistry<S> {
             return None;
         }
         let previous = self.current.swap(Arc::new(next));
-        self.invalidate();
+        if name.is_none() || !owner.loading.load(Ordering::Relaxed) {
+            self.invalidate();
+        }
         Some(previous)
+    }
+
+    /// Requests one refresh for commands published during initialization.
+    pub fn finish_loading(&self, owner: &CommandScope) {
+        // Serialize the handoff with a registration racing the end of on_load.
+        let _writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        owner.loading.store(false, Ordering::Relaxed);
+        if owner.has_published() && !owner.is_closed() {
+            self.invalidate();
+        }
     }
 
     /// Requests a client command list refresh.
@@ -139,6 +181,38 @@ impl<S: CommandSource> CommandRegistry<S> {
 mod tests {
     use super::*;
     use crate::{ArgumentBuilder, argument_builder::command};
+
+    #[test]
+    fn strict_registration_reserves_all_names_or_none() {
+        let registry = CommandRegistry::new(CommandDispatcher::<DummySource>::new());
+        let owner = Arc::new(CommandScope::loading("demo"));
+        let register = |name: &'static str, alias: &str| {
+            registry.register_new(&owner, &command(name, "").build(), &[alias.into()], None)
+        };
+        register("paint", "//brush").unwrap();
+        assert!(!registry.take_refresh());
+        registry.finish_loading(&owner);
+        assert!(registry.take_refresh());
+        let snapshot = registry.load_full();
+        assert_eq!(snapshot.command_owner("/brush"), Some("demo"));
+        assert_eq!(
+            register("draw", "/BRUSH"),
+            Err(RegistrationError::Occupied("/brush".into()))
+        );
+        assert!(matches!(
+            register("paint", "p"),
+            Err(RegistrationError::Occupied(_))
+        ));
+        assert!(matches!(
+            register("/draw", "//draw"),
+            Err(RegistrationError::DuplicateName(_))
+        ));
+        assert!(registry.is_current(&snapshot));
+        assert!(!registry.take_refresh());
+        assert!(registry.unregister(&owner, "/brush"));
+        register("draw", "/brush").unwrap();
+        assert!(registry.take_refresh());
+    }
 
     #[test]
     #[should_panic(expected = "cannot adopt another registry's callbacks")]

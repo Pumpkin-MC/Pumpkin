@@ -67,7 +67,7 @@ impl Context {
     ) -> Self {
         let permission_manager = server.permission_manager.clone();
         Self {
-            commands: Arc::new(CommandScope::new(&metadata.name)),
+            commands: Arc::new(CommandScope::loading(&metadata.name)),
             metadata,
             server,
             plugin_manager,
@@ -243,20 +243,42 @@ impl Context {
         aliases: &[String],
         permission: impl Into<String>,
     ) -> Result<Vec<String>, RegistrationError> {
-        if self.is_closed() || self.lifetime.is_sealed() {
-            return Err(RegistrationError::Closed);
-        }
-        let permission = permission.into();
-        let permission = if permission.contains(':') {
-            permission
-        } else {
-            format!("{}:{permission}", self.metadata.name)
-        };
+        let permission = self.command_permission(permission.into())?;
         // Convert plugin-defined builders before taking the registry's writer lock.
         let node = node.into();
         self.server
             .command_dispatcher
             .register(&self.commands, &node, aliases, Some(&permission))
+    }
+
+    /// Registers a new command and its aliases atomically.
+    ///
+    /// # Errors
+    /// Rejects occupied names, including commands from this load, and invalid registrations.
+    pub fn try_register_command(
+        &self,
+        node: impl Into<CommandDetachedNode>,
+        aliases: &[String],
+        permission: String,
+    ) -> Result<(), String> {
+        let permission = self
+            .command_permission(permission)
+            .map_err(|error| error.to_string())?;
+        self.server
+            .command_dispatcher
+            .register_new(&self.commands, &node.into(), aliases, Some(&permission))
+            .map_err(|error| error.to_string())
+    }
+
+    fn command_permission(&self, permission: String) -> Result<String, RegistrationError> {
+        if self.is_closed() || self.lifetime.is_sealed() {
+            return Err(RegistrationError::Closed);
+        }
+        Ok(if permission.contains(':') {
+            permission
+        } else {
+            format!("{}:{permission}", self.metadata.name)
+        })
     }
 
     /// Removes a command and all its aliases by primary name or alias.

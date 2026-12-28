@@ -2,7 +2,7 @@ use crate::{
     HostContext, HostResult,
     common::GameMode,
     permission::{Permission, PermissionLevel},
-    player::parse_ban_expiry,
+    player::{CommandFailure, parse_ban_expiry},
     uuid::Uuid,
     world_chunks::GeneratorPhases,
 };
@@ -178,6 +178,25 @@ pub struct SoundEntry {
 pub enum CommandSender {
     Console,
     Player(Player),
+}
+
+impl From<CommandSender> for CoreCommandSender {
+    fn from(sender: CommandSender) -> Self {
+        match sender {
+            CommandSender::Console => Self::Console,
+            CommandSender::Player(player) => Self::Player(player),
+        }
+    }
+}
+
+/// A visible command and its usage for a specific sender.
+#[api(since = "0.3.0")]
+pub struct CommandInfo {
+    pub name: String,
+    pub description: String,
+    pub usage: String,
+    pub owner: Option<String>,
+    pub aliases: Vec<String>,
 }
 
 /// Interface for querying and managing server operators.
@@ -690,12 +709,56 @@ impl Server {
 
     #[api(blocking)]
     pub fn execute_command(&self, command: &str, sender: CommandSender) {
-        let native_sender = match sender {
-            CommandSender::Console => CoreCommandSender::Console,
-            CommandSender::Player(player) => CoreCommandSender::Player(player),
-        };
+        let _ = self.try_execute_command(command, sender);
+    }
+
+    /// Executes with normal sender feedback. A successful result may be zero.
+    /// Forked commands return the number of successful branches. Zero can mean
+    /// no targets or all branches failed. The result does not identify failed targets.
+    #[api(since = "0.3.0", blocking)]
+    pub fn try_execute_command(
+        &self,
+        command: &str,
+        sender: CommandSender,
+    ) -> Result<i32, CommandFailure> {
+        let source = CoreCommandSender::from(sender).into_source(&self.0);
+        self.0
+            .command_dispatcher()
+            .try_handle_command(&source, command)
+            .map_err(Into::into)
+    }
+
+    /// Checks syntax and requirements without running the command or sending feedback.
+    /// Execution-time errors such as missing targets are not checked.
+    #[api(since = "0.3.0", blocking)]
+    pub fn validate_command(
+        &self,
+        command: &str,
+        sender: CommandSender,
+    ) -> Result<(), CommandFailure> {
+        let source = CoreCommandSender::from(sender).into_source(&self.0);
+        self.0
+            .command_dispatcher()
+            .validate_command(&source, command)
+            .map_err(Into::into)
+    }
+
+    /// Lists only commands and aliases available to this sender.
+    #[api(since = "0.3.0", blocking)]
+    #[must_use]
+    pub fn commands(&self, sender: CommandSender) -> Vec<CommandInfo> {
+        let source = CoreCommandSender::from(sender).into_source(&self.0);
         let dispatcher = self.0.command_dispatcher();
-        dispatcher.handle_command(&native_sender.into_source(&self.0), command);
+        dispatcher
+            .get_permitted_command_summaries(&source)
+            .map(|(meta, usage, aliases)| CommandInfo {
+                name: meta.literal.to_string(),
+                description: meta.description.to_string(),
+                owner: dispatcher.command_owner(&meta.literal).map(str::to_owned),
+                usage,
+                aliases,
+            })
+            .collect()
     }
 
     /// Creates or loads a world by its name and dimension.

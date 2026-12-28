@@ -15,6 +15,7 @@ pub struct CommandScope {
     pub(super) name: String,
     closed: AtomicBool,
     published: AtomicBool,
+    pub(super) loading: AtomicBool,
 }
 
 impl CommandScope {
@@ -24,6 +25,15 @@ impl CommandScope {
         Self {
             name: name.into(),
             ..Self::default()
+        }
+    }
+
+    /// Creates a scope whose automatic command list refresh waits for plugin initialization.
+    #[must_use]
+    pub fn loading(name: impl Into<String>) -> Self {
+        Self {
+            loading: AtomicBool::new(true),
+            ..Self::new(name)
         }
     }
 
@@ -54,6 +64,10 @@ impl CommandScope {
 pub enum RegistrationError {
     #[error("the plugin is unloading")]
     Closed,
+    #[error("invalid command name {0:?}")]
+    InvalidName(String),
+    #[error("duplicate command name {0:?}")]
+    DuplicateName(String),
     #[error("command name {0:?} is already in use")]
     Occupied(String),
     #[error("cannot merge a non-literal node at {0:?}")]
@@ -89,12 +103,10 @@ impl CommandFamily {
         if !self.permissions.iter().any(|p| p.as_ref() == permission) {
             let name = Arc::<str>::from(permission);
             self.permissions.push(name.clone());
-            node.owned
-                .requirements
-                .0
-                .push(Requirement(Arc::new(move |source| {
-                    source.has_permission(&name)
-                })));
+            node.owned.requirements.0.insert(
+                0,
+                Requirement::from(move |source: &S| source.has_permission(&name)),
+            );
         }
     }
 }
@@ -164,9 +176,9 @@ impl Registration {
         for predicate in &mut data.requirements.0 {
             let registration = self.clone();
             let original = predicate.clone();
-            *predicate = Requirement(Arc::new(move |source| {
-                !registration.is_retired() && original.evaluate(source)
-            }));
+            *predicate = Requirement::with_input(move |source, input| {
+                !registration.is_retired() && original.0(source, input)
+            });
         }
     }
 }

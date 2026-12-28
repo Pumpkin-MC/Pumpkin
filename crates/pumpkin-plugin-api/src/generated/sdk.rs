@@ -360,7 +360,7 @@ macro_rules! sdk_exports {
         pub use $crate::host::player:: { PlayerWeather, ProjectileType, ClientGameEvent,
         KnownServerLink, ServerLinkLabel, ServerLink, PlayerAbilities, PlayerSkin,
         SkinParts, BedrockAbility, BedrockStatusFlag, JavaMinecraftVersion,
-        BedrockMinecraftVersion, ChatError, ChatMode, JavaPlayerSettings,
+        BedrockMinecraftVersion, CommandFailure, ChatError, ChatMode, JavaPlayerSettings,
         BedrockDeviceOs, BedrockInputMode, BedrockUiProfile, BedrockGraphicsMode,
         BedrockPlayerSettings, BedrockDisconnectReason, SocketTeardownPolicy,
         JavaKickOptions, BedrockKickOptions, BanPlayerOptions, BanIpOptions,
@@ -493,7 +493,8 @@ macro_rules! sdk_exports {
     (types server) => {
         pub use $crate::host::server:: { CustomBiomeConfig, OpEntry, BannedPlayerEntry,
         BannedIpEntry, WhitelistEntry, Difficulty, Dimension, SysInfo, ServerTickInfo,
-        SoundEntry, CommandSender, BanManager, OpManager, Server, WhitelistManager };
+        SoundEntry, CommandSender, CommandInfo, BanManager, OpManager, Server,
+        WhitelistManager };
     };
     (server) => {
         sdk_exports!(types server);
@@ -502,11 +503,12 @@ macro_rules! sdk_exports {
         pub use $crate::host::command:: { CommandError, SuggestionRequest,
         CommandSuggestion, CommandSuggestions, EntityArgument, CommandSenderType,
         PermissionLevel, StringType, ArgumentType, SuggestionType, BossbarColor,
-        BossbarStyle, SoundCategory, EntityAnchor, Number, NotInBounds, Arg, Command,
-        CommandNode, CommandSender, ConsumedArgs };
+        BossbarStyle, SoundCategory, EntityAnchor, Number, NotInBounds, Arg,
+        CommandContext, Command, CommandNode, CommandSender, ConsumedArgs };
     };
     (command) => {
-        sdk_exports!(types command);
+        sdk_exports!(types command); pub use $crate::host::command:: {
+        take_released_handlers };
     };
     (types context) => {
         pub use $crate::host::context:: { MarketplaceMetadata, Context };
