@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use pumpkin_data::block_properties::WhiteBedLikeProperties;
 use pumpkin_data::entity::{EntityPose, EntityType};
@@ -78,12 +79,9 @@ impl VillagerEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .replace(bed_pos);
-        if previous == Some(bed_pos) {
-            return;
-        }
         let world = self.get_entity().world.load();
         // A `/data merge` that moves a sleeper to another bed frees the one it leaves.
-        if let Some(previous) = previous
+        if let Some(previous) = previous.filter(|previous| *previous != bed_pos)
             && let Some(state_id) = world.get_block_state_id_if_loaded(&previous)
         {
             let block = Block::from_state_id(state_id);
@@ -91,10 +89,15 @@ impl VillagerEntity {
                 self.release_bed(&world, block, &previous, state_id);
             }
         }
-        self.get_entity().set_pose(EntityPose::Sleeping);
+        self.get_entity().restore_pose(EntityPose::Sleeping);
         self.get_entity()
             .set_synced_data(tracked_data::villager::SLEEPING_POS_ID, Some(bed_pos));
 
+        // While loading, `Pos` and the bed were saved along with the villager, and it may still be
+        // refused by the world. Vanilla only moves it to the bed after its first tick too.
+        if self.get_entity().first_tick.load(Ordering::Relaxed) {
+            return;
+        }
         // A bed in an unloaded chunk is left to the `check_bed_exists` check in the tick.
         let Some(state_id) = world.get_block_state_id_if_loaded(&bed_pos) else {
             return;
@@ -170,8 +173,17 @@ impl VillagerEntity {
             return false;
         };
         let world = self.get_entity().world.load();
-        let (block, state) = world.get_block_and_state(&bed_pos);
-        block.has_tag(&BlockTag::MINECRAFT_BEDS) && BedBlock::get_sleep_height(state).is_some()
+        // An unloaded chunk reads as air, which doesn't mean the bed is gone.
+        world
+            .get_block_state_id_if_loaded(&bed_pos)
+            .is_none_or(|state_id| {
+                lying_pos(
+                    bed_pos,
+                    Block::from_state_id(state_id),
+                    BlockState::from_id(state_id),
+                )
+                .is_some()
+            })
     }
 }
 
@@ -187,13 +199,16 @@ fn lying_pos(bed_pos: BlockPos, block: &Block, state: &BlockState) -> Option<Vec
 #[cfg(test)]
 mod tests {
     use pumpkin_data::dimension::Dimension;
+    use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::chunk::ChunkData;
     use pumpkin_world::world::BlockFlags;
 
     use super::*;
     use crate::entity::Entity;
+    use crate::entity::ai::brain::memory::codec::block_pos_to_tag;
     use crate::entity::ai::test_support::server;
+    use crate::entity::mob::Mob;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn waking_from_a_restored_bed_keeps_it_occupied_for_its_sleeper()
@@ -234,6 +249,52 @@ mod tests {
 
         sleeper.stop_sleeping();
         assert!(!occupied());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sleeping_pos_only_touches_the_world_on_a_live_villager()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let bed = BlockPos(Vector3::new(8, 64, 8));
+        let elsewhere = Vector3::new(4.5, 70.0, 4.5);
+        let mut nbt = NbtCompound::new();
+        nbt.put("sleeping_pos", block_pos_to_tag(bed));
+
+        let villager =
+            VillagerEntity::new(Entity::new(world.clone(), elsewhere, &EntityType::VILLAGER));
+        villager.mob_read_nbt(&nbt);
+        assert_eq!(villager.get_entity().pose.load(), EntityPose::Sleeping);
+        assert!(villager.check_bed_exists(), "the bed's chunk is not loaded");
+
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        assert!(!villager.check_bed_exists(), "loaded, and there is no bed");
+        world.set_block_state(&bed, Block::WHITE_BED.default_state.id, BlockFlags::empty());
+        let occupied =
+            || WhiteBedLikeProperties::from_state_id(world.get_block_state(&bed).id).occupied;
+
+        villager.mob_read_nbt(&nbt);
+        assert!(!occupied());
+        assert_eq!(villager.get_entity().pos.load(), elsewhere);
+
+        // A `/data merge` that only changes `Pos` puts the sleeper back on its bed.
+        villager
+            .get_entity()
+            .first_tick
+            .store(false, Ordering::Relaxed);
+        villager.mob_read_nbt(&nbt);
+        assert!(occupied());
+        let state = world.get_block_state(&bed);
+        assert_eq!(
+            Some(villager.get_entity().pos.load()),
+            lying_pos(bed, &Block::WHITE_BED, state)
+        );
         server.shutdown().await;
         Ok(())
     }

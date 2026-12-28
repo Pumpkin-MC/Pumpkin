@@ -5338,7 +5338,17 @@ impl Entity {
                 return;
             }
         }
+        self.apply_pose(pose);
+    }
 
+    /// Sets a pose read from NBT, like vanilla writing `DATA_POSE` directly: no plugin event.
+    pub(crate) fn restore_pose(&self, pose: EntityPose) {
+        if self.pose.load() != pose {
+            self.apply_pose(pose);
+        }
+    }
+
+    fn apply_pose(&self, pose: EntityPose) {
         self.pose.store(pose);
         let mut bedrock_meta = SyncedActorDataList::new();
         if self.entity_type == &EntityType::WARDEN {

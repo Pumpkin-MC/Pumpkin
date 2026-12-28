@@ -50,12 +50,15 @@ mod tests {
     use pumpkin_data::entity::{EntityPose, EntityType};
     use pumpkin_data::tag::Taggable;
     use pumpkin_data::{Block, block_properties::WhiteBedLikeProperties, dimension::Dimension};
+    use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
     use super::*;
+    use crate::entity::ai::brain::memory::codec::block_pos_to_tag;
     use crate::entity::ai::brain::{Brain, activity::ActivityData};
     use crate::entity::ai::test_support::server;
+    use crate::entity::mob::Mob;
     use crate::entity::{Entity, EntityBase};
     use crate::plugin::{
         BoxFuture, EventRwHandler,
@@ -122,6 +125,12 @@ mod tests {
 
         assert_eq!(brain.get(types::LAST_WOKEN), Some(&42));
         assert!(!WhiteBedLikeProperties::from_state_id(world.get_block_state(&bed).id).occupied);
+
+        // Loading a saved sleeper is not a pose change plugins can veto.
+        let mut nbt = NbtCompound::new();
+        nbt.put("sleeping_pos", block_pos_to_tag(bed));
+        villager.mob_read_nbt(&nbt);
+        assert_eq!(villager.get_entity().pose.load(), EntityPose::Sleeping);
         server.shutdown().await;
         Ok(())
     }
