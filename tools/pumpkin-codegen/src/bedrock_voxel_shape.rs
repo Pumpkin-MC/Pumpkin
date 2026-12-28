@@ -1,65 +1,10 @@
-use std::{
-    fs,
-    io::{Error, ErrorKind, Read, Write},
-};
+use std::{fs, io::Read};
 
 use flate2::read::GzDecoder;
 use indexmap::IndexMap;
 use proc_macro2::{Literal, TokenStream};
 use quote::quote;
 use serde::Deserialize;
-
-trait PacketWrite {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error>;
-}
-
-impl PacketWrite for u8 {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        writer.write_all(&[*self])
-    }
-}
-
-impl PacketWrite for u16 {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        writer.write_all(&self.to_le_bytes())
-    }
-}
-
-impl PacketWrite for f32 {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        writer.write_all(&self.to_le_bytes())
-    }
-}
-
-impl PacketWrite for str {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        VarUInt(
-            u32::try_from(self.len())
-                .map_err(|_| Error::new(ErrorKind::InvalidData, "voxel shape name is too long"))?,
-        )
-        .write(writer)?;
-        writer.write_all(self.as_bytes())
-    }
-}
-
-struct VarUInt(u32);
-
-impl PacketWrite for VarUInt {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        let mut value = self.0;
-        loop {
-            let mut byte = (value & 0x7f) as u8;
-            value >>= 7;
-            if value != 0 {
-                byte |= 0x80;
-            }
-            writer.write_all(&[byte])?;
-            if value == 0 {
-                return Ok(());
-            }
-        }
-    }
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,65 +31,17 @@ struct SerializableCellsJson {
     storage: Vec<u8>,
 }
 
-fn write_f32_slice<W: Write>(writer: &mut W, values: &[f32]) -> Result<(), Error> {
-    VarUInt(u32::try_from(values.len()).expect("coordinate count fits in u32")).write(writer)?;
-    for &value in values {
-        value.write(writer)?;
-    }
-    Ok(())
+fn f32_slice_tokens(values: &[f32]) -> TokenStream {
+    let items = values.iter().map(|&value| {
+        let lit = Literal::f32_suffixed(value);
+        quote! { #lit }
+    });
+    quote! { &[#(#items),*] }
 }
 
-fn encode_voxel_shapes(doc: &VoxelShapesDocumentJson) -> Result<Vec<u8>, Error> {
-    let mut payload = Vec::new();
-
-    VarUInt(u32::try_from(doc.shapes.len()).expect("shape count fits in u32"))
-        .write(&mut payload)?;
-    for shape in &doc.shapes {
-        assert_eq!(
-            shape.x_coordinates.len(),
-            usize::from(shape.cells.x_size) + 1,
-            "Voxel shape xCoordinates count must equal xSize + 1"
-        );
-        assert_eq!(
-            shape.y_coordinates.len(),
-            usize::from(shape.cells.y_size) + 1,
-            "Voxel shape yCoordinates count must equal ySize + 1"
-        );
-        assert_eq!(
-            shape.z_coordinates.len(),
-            usize::from(shape.cells.z_size) + 1,
-            "Voxel shape zCoordinates count must equal zSize + 1"
-        );
-
-        shape.cells.x_size.write(&mut payload)?;
-        shape.cells.y_size.write(&mut payload)?;
-        shape.cells.z_size.write(&mut payload)?;
-
-        VarUInt(u32::try_from(shape.cells.storage.len()).expect("storage length fits in u32"))
-            .write(&mut payload)?;
-        payload.write_all(&shape.cells.storage)?;
-
-        write_f32_slice(&mut payload, &shape.x_coordinates)?;
-        write_f32_slice(&mut payload, &shape.y_coordinates)?;
-        write_f32_slice(&mut payload, &shape.z_coordinates)?;
-    }
-
-    VarUInt(u32::try_from(doc.names.len()).expect("name map size fits in u32"))
-        .write(&mut payload)?;
-    for (name, &handle) in &doc.names {
-        assert!(
-            usize::from(handle) < doc.shapes.len(),
-            "Voxel shape handle {handle} for {name} out of bounds ({})",
-            doc.shapes.len()
-        );
-        name.as_str().write(&mut payload)?;
-        handle.write(&mut payload)?;
-    }
-
-    // Custom shape count (u16 LE, added in v944; 0 for vanilla shapes).
-    0u16.write(&mut payload)?;
-
-    Ok(payload)
+fn u8_slice_tokens(values: &[u8]) -> TokenStream {
+    let lit = Literal::byte_string(values);
+    quote! { #lit }
 }
 
 pub fn build() -> TokenStream {
@@ -165,12 +62,84 @@ pub fn build() -> TokenStream {
 
     let shape_count = doc.shapes.len();
     let name_map_count = doc.names.len();
-    let payload = encode_voxel_shapes(&doc).expect("Failed to encode bedrock/voxel_shapes.json.gz");
-    let payload_len = payload.len();
-    let payload_lit = Literal::byte_string(&payload);
+
+    let shape_tokens = doc.shapes.iter().map(|shape| {
+        assert_eq!(
+            shape.x_coordinates.len(),
+            usize::from(shape.cells.x_size) + 1,
+            "Voxel shape xCoordinates count must equal xSize + 1"
+        );
+        assert_eq!(
+            shape.y_coordinates.len(),
+            usize::from(shape.cells.y_size) + 1,
+            "Voxel shape yCoordinates count must equal ySize + 1"
+        );
+        assert_eq!(
+            shape.z_coordinates.len(),
+            usize::from(shape.cells.z_size) + 1,
+            "Voxel shape zCoordinates count must equal zSize + 1"
+        );
+
+        let x_size = shape.cells.x_size;
+        let y_size = shape.cells.y_size;
+        let z_size = shape.cells.z_size;
+        let storage = u8_slice_tokens(&shape.cells.storage);
+        let x_coords = f32_slice_tokens(&shape.x_coordinates);
+        let y_coords = f32_slice_tokens(&shape.y_coordinates);
+        let z_coords = f32_slice_tokens(&shape.z_coordinates);
+
+        quote! {
+            VoxelShape {
+                x_size: #x_size,
+                y_size: #y_size,
+                z_size: #z_size,
+                storage: #storage,
+                x_coordinates: #x_coords,
+                y_coordinates: #y_coords,
+                z_coordinates: #z_coords,
+            }
+        }
+    });
+
+    let name_map_tokens = doc.names.iter().map(|(name, &handle)| {
+        assert!(
+            usize::from(handle) < doc.shapes.len(),
+            "Voxel shape handle {handle} for {name} out of bounds ({})",
+            doc.shapes.len()
+        );
+        quote! {
+            (#name, #handle)
+        }
+    });
 
     quote! {
-        pub const VOXEL_SHAPES: &[u8; #payload_len] = #payload_lit;
+        pub struct VoxelShapesData {
+            pub shapes: &'static [VoxelShape],
+            pub names: &'static [(&'static str, u16)],
+            pub custom_shape_count: u16,
+        }
+
+        pub struct VoxelShape {
+            pub x_size: u8,
+            pub y_size: u8,
+            pub z_size: u8,
+            pub storage: &'static [u8],
+
+            pub x_coordinates: &'static [f32],
+            pub y_coordinates: &'static [f32],
+            pub z_coordinates: &'static [f32],
+        }
+
+        pub const VOXEL_SHAPES_DATA: VoxelShapesData = VoxelShapesData {
+            shapes: &[
+                #(#shape_tokens),*
+            ],
+            names: &[
+                #(#name_map_tokens),*
+            ],
+            custom_shape_count: 0,
+        };
+
         pub const SHAPE_COUNT: usize = #shape_count;
         pub const NAME_MAP_COUNT: usize = #name_map_count;
     }

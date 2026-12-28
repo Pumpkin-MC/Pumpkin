@@ -2795,7 +2795,7 @@ impl World {
             },
         };
         client.send_packet(&CJigsawStructureData).await;
-        client.send_packet(&CVoxelShapes).await;
+        client.send_packet(&CVoxelShapes::vanilla()).await;
         if let Ok(data) = client.serialize_packet(&start_game) {
             client.send_game_packet(data).await;
         }

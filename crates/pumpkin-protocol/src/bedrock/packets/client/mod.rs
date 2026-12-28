@@ -126,4 +126,4 @@ pub use update_attributes::*;
 pub use update_block::*;
 pub use update_equip::*;
 pub use update_trade::*;
-pub use voxel_shapes::*;
+pub use voxel_shapes::CVoxelShapes;

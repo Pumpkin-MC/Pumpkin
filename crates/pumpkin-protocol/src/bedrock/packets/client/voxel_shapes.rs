@@ -1,19 +1,99 @@
 // Last verified for v2259
 
-use std::io::{Error, Write};
-
-use pumpkin_data::bedrock_voxel_shape::VOXEL_SHAPES;
+use pumpkin_data::bedrock_voxel_shape::{VOXEL_SHAPES_DATA, VoxelShape, VoxelShapesData};
 use pumpkin_macros::packet;
 
-use crate::serial::PacketWrite;
+use crate::serial::{PacketRead, PacketWrite};
 
 /// Sends collision and selection voxel shapes to the client before `CStartGame`.
+///
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/voxel-shapes-packet/>
 #[packet(337)]
-pub struct CVoxelShapes;
+#[derive(PacketWrite)]
+pub struct CVoxelShapes {
+    pub shapes: Vec<SerializableVoxelShape>,
 
-impl PacketWrite for CVoxelShapes {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        writer.write_all(VOXEL_SHAPES)
+    // Official docs show this as `object`, and Endstone shows a String => RegistryHandle map
+    // In practice the wire format is just a list of key-value pairs. For simplicity,
+    // we use a Vec here. This can be changed in the future if needed.
+    pub name_map: Vec<VoxelShapeNameMapEntry>,
+
+    pub custom_shape_count: u16,
+}
+
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/voxel-shapes-serializable-voxel-shape/>
+#[derive(PacketWrite)]
+pub struct SerializableVoxelShape {
+    pub cells: SerializableCells,
+    #[serial(min_items = 1, max_items = 128)]
+    pub x_coordinates: Vec<f32>,
+    #[serial(min_items = 1, max_items = 128)]
+    pub y_coordinates: Vec<f32>,
+    #[serial(min_items = 1, max_items = 128)]
+    pub z_coordinates: Vec<f32>,
+}
+
+#[derive(PacketWrite, PacketRead)]
+pub struct SerializableCells {
+    #[serial(maximum = 127)]
+    pub x_size: u8,
+    #[serial(maximum = 127)]
+    pub y_size: u8,
+    #[serial(maximum = 127)]
+    pub z_size: u8,
+    #[serial(max_items = 256048)]
+    pub storage: Vec<u8>,
+}
+
+/// Newtype used for the items in `CVoxelShape.name_map`. Diverges from docs a bit (see note on field).
+#[derive(PacketWrite)]
+pub struct VoxelShapeNameMapEntry(pub String, pub RegistryHandle);
+
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/voxel-shapes-registry-handle/>
+#[derive(PacketWrite, Copy, Clone, PartialEq, Eq)]
+pub struct RegistryHandle(pub u16);
+
+// Conversions from codegen'd initializers
+
+impl From<&VoxelShape> for SerializableVoxelShape {
+    fn from(shape: &VoxelShape) -> Self {
+        Self {
+            cells: SerializableCells {
+                x_size: shape.x_size,
+                y_size: shape.y_size,
+                z_size: shape.z_size,
+                storage: shape.storage.to_vec(),
+            },
+            x_coordinates: shape.x_coordinates.to_vec(),
+            y_coordinates: shape.y_coordinates.to_vec(),
+            z_coordinates: shape.z_coordinates.to_vec(),
+        }
+    }
+}
+
+impl From<&VoxelShapesData> for CVoxelShapes {
+    fn from(data: &VoxelShapesData) -> Self {
+        Self {
+            shapes: data
+                .shapes
+                .iter()
+                .map(SerializableVoxelShape::from)
+                .collect(),
+            name_map: data
+                .names
+                .iter()
+                .map(|&(name, handle)| {
+                    VoxelShapeNameMapEntry(name.to_owned(), RegistryHandle(handle))
+                })
+                .collect(),
+            custom_shape_count: data.custom_shape_count,
+        }
+    }
+}
+
+impl CVoxelShapes {
+    pub fn vanilla() -> Self {
+        (&VOXEL_SHAPES_DATA).into()
     }
 }
 
@@ -47,7 +127,7 @@ mod tests {
     #[test]
     fn voxel_shapes_wire_payload_decodes_cleanly() {
         let mut encoded = Vec::new();
-        CVoxelShapes.write(&mut encoded).unwrap();
+        CVoxelShapes::vanilla().write(&mut encoded).unwrap();
 
         let mut cursor = Cursor::new(encoded.as_slice());
         let shape_count = VarUInt::read(&mut cursor).unwrap().0 as usize;
