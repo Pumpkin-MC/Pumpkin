@@ -45,7 +45,7 @@ impl BlockBehaviour for BannerBlock {
                 return None;
             }
             let block = tag::Block::MINECRAFT_BANNERS
-                .1
+                .built_in_ids()
                 .iter()
                 .filter_map(|&id| BlockId::new(id))
                 .map(BlockId::to_block)

@@ -30,6 +30,12 @@ use crate::world::{World, game_event::GameEventContext};
 #[pumpkin_block_from_tag("minecraft:wooden_shelves")]
 pub struct ShelfBlock;
 
+/// Vanilla wants both the tag and the properties of a `ShelfBlock`.
+fn is_shelf(block: &Block) -> bool {
+    block.has_tag(&tag::Block::MINECRAFT_WOODEN_SHELVES)
+        && block.has_built_in_tag(&tag::Block::MINECRAFT_WOODEN_SHELVES)
+}
+
 impl ShelfBlock {
     const ROWS: usize = 1;
     const COLUMNS: usize = 3;
@@ -145,8 +151,7 @@ impl ShelfBlock {
     }
 
     fn is_connectable(block: &Block, state_id: BlockStateId) -> bool {
-        block.has_tag(&tag::Block::MINECRAFT_WOODEN_SHELVES)
-            && AcaciaShelfLikeProperties::from_state_id(state_id).powered
+        is_shelf(block) && AcaciaShelfLikeProperties::from_state_id(state_id).powered
     }
 
     fn connectable_part_at(
@@ -155,7 +160,7 @@ impl ShelfBlock {
         facing: HorizontalFacing,
     ) -> Option<SideChainPart> {
         let (block, state_id) = world.get_block_and_state_id(pos);
-        if !block.has_tag(&tag::Block::MINECRAFT_WOODEN_SHELVES) {
+        if !is_shelf(block) {
             return None;
         }
         let props = AcaciaShelfLikeProperties::from_state_id(state_id);
@@ -164,7 +169,7 @@ impl ShelfBlock {
 
     fn set_part(world: &Arc<World>, pos: &BlockPos, new_part: SideChainPart) {
         let (block, state_id) = world.get_block_and_state_id(pos);
-        if !block.has_tag(&tag::Block::MINECRAFT_WOODEN_SHELVES) {
+        if !is_shelf(block) {
             return;
         }
         let mut props = AcaciaShelfLikeProperties::from_state_id(state_id);

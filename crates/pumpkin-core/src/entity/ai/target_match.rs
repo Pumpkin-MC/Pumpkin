@@ -183,7 +183,12 @@ impl SearchArea {
 impl TargetMatch {
     pub const UNDEAD: Self = Self::Tag(&tag::EntityType::MINECRAFT_UNDEAD);
     /// `AbstractIllager`.
-    pub const ILLAGER: Self = Self::Tag(&tag::EntityType::MINECRAFT_ILLAGER);
+    pub const ILLAGER: Self = Self::AnyOf(&[
+        &EntityType::EVOKER,
+        &EntityType::ILLUSIONER,
+        &EntityType::PILLAGER,
+        &EntityType::VINDICATOR,
+    ]);
     pub const CAT_LIKE: Self = Self::AnyOf(&[&EntityType::CAT, &EntityType::OCELOT]);
     /// `AbstractSchoolingFish`: the ones that swim in schools.
     pub const FISH: Self = Self::AnyOf(&[
