@@ -3,7 +3,6 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
-use pumpkin_data::block_properties::WhiteBedLikeProperties;
 use pumpkin_data::cat_sound_variant::CatSoundVariant;
 use pumpkin_data::cat_variant::{CatSpawnCondition, CatVariant};
 use pumpkin_data::data_component_impl::DyeImpl;
@@ -13,6 +12,7 @@ use pumpkin_data::environment_attribute::EnvironmentAttribute;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::{Block, BlockStateId, FacingExt, Property, PropertyKey};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use pumpkin_protocol::codec::var_int::VarInt;
@@ -766,12 +766,7 @@ impl Goal for CatRelaxOnOwnerGoal {
         if !block.has_tag(&tag::Block::MINECRAFT_CATS_CAN_LIE_ON) {
             return false;
         }
-        let goal_pos = if block.has_tag(&tag::Block::MINECRAFT_BEDS) {
-            let facing = WhiteBedLikeProperties::from_state_id(state.id).facing;
-            owner_pos.offset(facing.opposite().to_offset())
-        } else {
-            owner_pos
-        };
+        let goal_pos = lie_on_pos(owner_pos, block, state.id);
         self.goal_pos = Some(goal_pos);
         !Self::space_is_occupied(&cat, &goal_pos)
     }
@@ -920,5 +915,30 @@ impl Goal for CatTemptGoal {
 
     fn controls(&self) -> Controls {
         self.tempt_goal.controls()
+    }
+}
+
+/// The foot of the bed the owner sleeps in; `owner_pos` for a block that does not face anywhere.
+fn lie_on_pos(owner_pos: BlockPos, block: &Block, state_id: BlockStateId) -> BlockPos {
+    match block.get_property(state_id, PropertyKey::Facing) {
+        Some(Property::Facing(facing)) => {
+            owner_pos.offset(facing.to_block_direction().opposite().to_offset())
+        }
+        _ => owner_pos,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cats_lie_at_the_foot_of_any_bed() {
+        let pos = BlockPos::new(0, 64, 0);
+        let lie_on = |block: &Block| lie_on_pos(pos, block, block.default_state.id);
+        // The default beds face north.
+        assert_eq!(lie_on(&Block::WHITE_BED), pos.south());
+        assert_eq!(lie_on(&Block::STRAW_BED), pos.south());
+        assert_eq!(lie_on(&Block::STONE), pos);
     }
 }

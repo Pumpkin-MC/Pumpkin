@@ -23,7 +23,7 @@ pub struct CoralFanBlock;
 impl BlockMetadata for CoralFanBlock {
     fn ids() -> Box<[BlockId]> {
         let alive_wall_fans: Vec<BlockId> = tag::Block::MINECRAFT_WALL_CORALS
-            .1
+            .built_in_ids()
             .iter()
             .map(|v| BlockId::new_or_air(*v))
             .collect();
@@ -197,7 +197,7 @@ fn get_default_coral_fan_state_id(block: &Block, waterlogged: bool) -> BlockStat
 }
 
 fn is_wall_fan(block: &Block) -> bool {
-    block.has_tag(&tag::Block::MINECRAFT_WALL_CORALS)
+    block.has_built_in_tag(&tag::Block::MINECRAFT_WALL_CORALS)
         || block == &Block::DEAD_BRAIN_CORAL_WALL_FAN
         || block == &Block::DEAD_BUBBLE_CORAL_WALL_FAN
         || block == &Block::DEAD_FIRE_CORAL_WALL_FAN

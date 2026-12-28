@@ -26,8 +26,8 @@ type PressurePlateProps = pumpkin_data::block_properties::StonePressurePlateLike
 impl BlockMetadata for PressurePlateBlock {
     fn ids() -> Box<[BlockId]> {
         let mut combined = Vec::new();
-        combined.extend_from_slice(tag::Block::MINECRAFT_WOODEN_PRESSURE_PLATES.1);
-        combined.extend_from_slice(tag::Block::MINECRAFT_STONE_PRESSURE_PLATES.1);
+        combined.extend_from_slice(tag::Block::MINECRAFT_WOODEN_PRESSURE_PLATES.built_in_ids());
+        combined.extend_from_slice(tag::Block::MINECRAFT_STONE_PRESSURE_PLATES.built_in_ids());
         combined.iter().map(|v| BlockId::new_or_air(*v)).collect()
     }
 }
@@ -110,7 +110,7 @@ impl PressurePlate for PressurePlateBlock {
     }
 
     fn click_sounds(&self, block: &Block) -> (Sound, Sound) {
-        if block.has_tag(&tag::Block::MINECRAFT_WOODEN_PRESSURE_PLATES) {
+        if block.has_built_in_tag(&tag::Block::MINECRAFT_WOODEN_PRESSURE_PLATES) {
             (
                 Sound::BlockWoodenPressurePlateClickOn,
                 Sound::BlockWoodenPressurePlateClickOff,

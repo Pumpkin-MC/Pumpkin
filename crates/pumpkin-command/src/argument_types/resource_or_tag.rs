@@ -58,9 +58,9 @@ impl ResourceOrTag {
                 .into_iter()
                 .collect(),
             Self::Tag(id) => tag::get_tag_values(RegistryKey::WorldgenBiome, &id.to_string())
-                .into_iter()
-                .flatten()
-                .filter_map(|name| Biome::from_name(name))
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Biome::from_name)
                 .map(|b| b.id)
                 .collect(),
         }

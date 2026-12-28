@@ -33,7 +33,7 @@ pub struct SpearItem;
 
 impl ItemMetadata for SpearItem {
     fn ids() -> Box<[u16]> {
-        tag::Item::MINECRAFT_SPEARS.1.into()
+        tag::Item::MINECRAFT_SPEARS.built_in_ids().into()
     }
 }
 

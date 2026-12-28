@@ -181,7 +181,7 @@ impl ButtonBlock {
         source: Option<&dyn crate::entity::EntityBase>,
     ) -> bool {
         let (block, state) = world.get_block_and_state_id(block_pos);
-        if !block.has_tag(&tag::Block::MINECRAFT_BUTTONS) {
+        if !block.has_built_in_tag(&tag::Block::MINECRAFT_BUTTONS) {
             return false;
         }
 
