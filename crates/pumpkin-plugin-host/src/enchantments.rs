@@ -38,15 +38,14 @@ impl EnchantmentManager {
                 anvil_cost: vanilla.anvil_cost,
                 supported_items: vanilla
                     .supported_items
-                    .0
-                    .first()
-                    .copied()
+                    .values()
+                    .get(0)
                     .unwrap_or("")
                     .to_string(),
                 weight: vanilla.weight.max(1) as u32,
                 slots: vanilla.slots.to_vec(),
                 exclusive_set: vanilla.exclusive_set.map_or_else(Vec::new, |tag| {
-                    tag.0.iter().map(|s| (*s).to_string()).collect()
+                    tag.values().iter().map(str::to_string).collect()
                 }),
             });
         }

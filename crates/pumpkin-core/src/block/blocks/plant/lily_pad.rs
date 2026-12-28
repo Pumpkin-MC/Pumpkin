@@ -13,12 +13,8 @@ pub struct LilyPadBlock;
 
 impl BlockBehaviour for LilyPadBlock {
     fn on_entity_collision(&self, args: OnEntityCollisionArgs<'_>) {
-        if args
-            .entity
-            .get_entity()
-            .entity_type
-            .has_tag(&tag::EntityType::MINECRAFT_BOAT)
-        {
+        // Vanilla `AbstractBoat`, which `minecraft:boat` lists without the chest boats.
+        if args.entity.get_entity().entity_type.boat.is_some() {
             args.world
                 .break_block(args.position, None, BlockFlags::NOTIFY_ALL);
         }
@@ -58,5 +54,55 @@ impl PlantBlockBase for LilyPadBlock {
             );
         (is_source_water || block.has_tag(&tag::Block::MINECRAFT_SUPPORTS_LILY_PAD))
             && *above_fluid == Fluid::EMPTY
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::Entity;
+    use crate::test_support::{ChangedTags, TestServer, runs_alone};
+    use pumpkin_data::{
+        dimension::Dimension,
+        entity::EntityType,
+        tag::{self, RegistryKey},
+    };
+    use pumpkin_world::chunk::ChunkData;
+
+    #[tokio::test]
+    async fn only_boats_break_a_lily_pad() {
+        if !runs_alone() {
+            return;
+        }
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        let _tags = ChangedTags::load(
+            RegistryKey::EntityType,
+            &[(&tag::EntityType::MINECRAFT_BOAT, &[EntityType::PIG.id])],
+        );
+        for (entity_type, breaks) in [
+            (&EntityType::OAK_BOAT, true),
+            (&EntityType::BAMBOO_CHEST_RAFT, true),
+            (&EntityType::PIG, false),
+        ] {
+            world.set_block_state(&pos, Block::LILY_PAD.default_state.id, BlockFlags::empty());
+            let (block, state) = world.get_block_and_state(&pos);
+            let entity = Entity::new(world.clone(), pos.to_f64(), entity_type);
+            LilyPadBlock.on_entity_collision(OnEntityCollisionArgs {
+                server: &server,
+                world: &world,
+                block,
+                state,
+                position: &pos,
+                entity: &entity,
+            });
+            let broken = world.get_block(&pos) != &Block::LILY_PAD;
+            assert_eq!(broken, breaks, "{}", entity_type.resource_name);
+        }
     }
 }

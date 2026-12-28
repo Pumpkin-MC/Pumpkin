@@ -420,10 +420,6 @@ impl Mob for CreakingEntity {
         self.tick_teardown(death_time)
     }
 
-    fn emits_entity_die_game_event(&self) -> bool {
-        true
-    }
-
     fn mob_death_animation_ticks(&self) -> u8 {
         if self.is_heart_bound() && self.is_tearing_down() {
             TWITCH_DEATH_DURATION + 1

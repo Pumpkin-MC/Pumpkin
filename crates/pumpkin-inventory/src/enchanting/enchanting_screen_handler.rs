@@ -6,15 +6,16 @@ use pumpkin_data::Enchantment;
 use pumpkin_data::data_component_impl::EnchantableImpl;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::loaded_tags::HolderSet;
 use pumpkin_data::screen::WindowType;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::statistic::{CustomStatistic, StatisticCategory};
-use pumpkin_data::tag::{Enchantment as EnchantmentTag, Taggable};
+use pumpkin_data::tag::Enchantment as EnchantmentTag;
 use pumpkin_util::random::{RandomImpl, legacy_rand::LegacyRand};
 
 use crate::{
     player::player_inventory::PlayerInventory,
-    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, offer_or_drop_stack},
+    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour},
     slot::{NormalSlot, Slot},
     window_property::{EnchantmentTable, WindowProperty},
 };
@@ -194,15 +195,15 @@ impl EnchantingTableScreenHandler {
         enchant_level = enchant_level.max(1);
 
         let mut available = Vec::new();
-        for enchant in Enchantment::all() {
-            if enchant.has_tag(&EnchantmentTag::MINECRAFT_IN_ENCHANTING_TABLE)
-                && enchant.can_enchant(item.item)
-            {
+        // TODO: vanilla also enchants books here, with every enchantment of the tag.
+        let offered = HolderSet::Tag(&EnchantmentTag::MINECRAFT_IN_ENCHANTING_TABLE);
+        for enchant in Enchantment::members(offered) {
+            if enchant.is_primary_item(item.item) {
                 for l in (1..=enchant.max_level).rev() {
                     if enchant_level >= enchant.min_cost.calculate(l)
                         && enchant_level <= enchant.max_cost.calculate(l)
                     {
-                        available.push((*enchant, l));
+                        available.push((enchant, l));
                         break;
                     }
                 }
@@ -234,6 +235,7 @@ impl EnchantingTableScreenHandler {
 
             // Add more?
             let mut current_level = enchant_level;
+            // TODO: vanilla compares with the whole cost here and halves it only after a pick.
             while random.next_bounded_i32(50) <= (current_level + 1) / 2 {
                 available.retain(|(e, _)| {
                     for (se, _) in &result {
@@ -316,16 +318,9 @@ impl ScreenHandler for EnchantingTableScreenHandler {
         &mut self.behaviour
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
         self.inventory.on_close();
-        // Return items to player
-        for i in 0..2 {
-            let stack = self.inventory.remove_stack(i);
-            if !stack.is_empty() {
-                offer_or_drop_stack(player, stack);
-            }
-        }
+        self.take_close_items(self.inventory.as_ref(), 2)
     }
 
     fn on_button_click(&mut self, player: &dyn InventoryPlayer, id: i32) -> bool {
@@ -467,5 +462,19 @@ mod tests {
     fn lapis_slot_only_accepts_lapis_lazuli() {
         assert!(is_lapis(&ItemStack::new(1, &Item::LAPIS_LAZULI)));
         assert!(!is_lapis(&ItemStack::new(1, &Item::DIRT)));
+    }
+
+    #[test]
+    fn the_table_only_offers_enchantments_the_item_is_primary_for() {
+        let axe = ItemStack::new(1, &Item::DIAMOND_AXE);
+        let mut offered = 0;
+        for seed in 0..200 {
+            let mut random = LegacyRand::from_seed(seed);
+            let offers = EnchantingTableScreenHandler::get_enchantment_list(&mut random, &axe, 30);
+            assert!(offers.iter().all(|(e, _)| e.is_primary_item(axe.item)));
+            assert!(offers.iter().all(|(e, _)| **e != Enchantment::SHARPNESS));
+            offered += offers.len();
+        }
+        assert_ne!(offered, 0);
     }
 }

@@ -61,10 +61,10 @@ pub fn compute_bars_state(
         let (other_block, other_block_state) = world.get_block_and_state(&other_block_pos);
 
         let connected = other_block == block
-            || other_block.has_tag(&tag::Block::MINECRAFT_BARS)
+            || other_block.has_built_in_tag(&tag::Block::MINECRAFT_BARS)
             || (!is_exception_for_connection(other_block)
                 && other_block_state.is_side_solid(direction.opposite().to_block_direction()))
-            || other_block.has_tag(&tag::Block::C_GLASS_PANES)
+            || other_block.has_built_in_tag(&tag::Block::C_GLASS_PANES)
             || other_block.has_tag(&tag::Block::MINECRAFT_WALLS);
 
         match direction {

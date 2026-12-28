@@ -16,6 +16,7 @@ use crate::text::{TextComponentBase, TextContent, style::Style};
 
 static VANILLA_EN_US_JSON: &str = include_str!("../../../assets/en_us_java.json");
 static PUMPKIN_EN_US_JSON: &str = include_str!("../../../assets/translations/en_us.json");
+static PUMPKIN_BG_BG_JSON: &str = include_str!("../../../assets/translations/bg_bg.json");
 static PUMPKIN_BRB_JSON: &str = include_str!("../../../assets/translations/brb.json");
 static PUMPKIN_DE_DE_JSON: &str = include_str!("../../../assets/translations/de_de.json");
 static PUMPKIN_ES_ES_JSON: &str = include_str!("../../../assets/translations/es_es.json");
@@ -372,6 +373,7 @@ pub static TRANSLATIONS: LazyLock<Mutex<[HashMap<String, String>; Locale::COUNT]
         };
         let vanilla_en_us = parse_json(VANILLA_EN_US_JSON);
         let pumpkin_en_us = parse_json(PUMPKIN_EN_US_JSON);
+        let pumpkin_bg_bg = parse_json(PUMPKIN_BG_BG_JSON);
         let pumpkin_brb = parse_json(PUMPKIN_BRB_JSON);
         let pumpkin_de_de = parse_json(PUMPKIN_DE_DE_JSON);
         let pumpkin_es_es = parse_json(PUMPKIN_ES_ES_JSON);
@@ -402,6 +404,9 @@ pub static TRANSLATIONS: LazyLock<Mutex<[HashMap<String, String>; Locale::COUNT]
         }
         for (key, value) in pumpkin_en_us {
             array[Locale::EnUs as usize].insert(format!("pumpkin:{key}"), value);
+        }
+        for (key, value) in pumpkin_bg_bg {
+            array[Locale::BgBg as usize].insert(format!("pumpkin:{key}"), value);
         }
         for (key, value) in pumpkin_brb {
             array[Locale::Brb as usize].insert(format!("pumpkin:{key}"), value);
