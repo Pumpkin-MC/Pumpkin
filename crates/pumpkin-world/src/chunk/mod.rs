@@ -922,7 +922,7 @@ pub fn block_entity_type_name(state_id: BlockStateId) -> Option<&'static str> {
         .copied()
         // Beds have a Bedrock block actor even without a Java block entity type.
         .or_else(|| {
-            (block == &Block::STRAW_BED || block.has_tag(&tag::Block::MINECRAFT_BEDS))
+            (block == &Block::STRAW_BED || block.has_built_in_tag(&tag::Block::MINECRAFT_BEDS))
                 .then_some("bed")
         })
 }

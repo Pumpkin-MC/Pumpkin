@@ -25,7 +25,7 @@ pub struct LeavesBlock;
 pub fn get_distance_at(block: &Block, state_id: BlockStateId) -> u8 {
     if block.has_tag(&tag::Block::MINECRAFT_PREVENTS_NEARBY_LEAF_DECAY) {
         0
-    } else if block.has_tag(&tag::Block::MINECRAFT_LEAVES) {
+    } else if block.has_built_in_tag(&tag::Block::MINECRAFT_LEAVES) {
         OakLeavesLikeProperties::from_state_id(state_id).distance
     } else {
         DECAY_DISTANCE

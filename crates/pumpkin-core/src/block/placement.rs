@@ -19,7 +19,8 @@ use pumpkin_world::world::BlockFlags;
 
 use crate::block::blocks::command::CommandBlock;
 use crate::block::entities::{
-    block_entity_path, command_block::CommandBlockEntity, mob_spawner::MobSpawnerBlockEntity,
+    block_entity_path, command_block::CommandBlockEntity, hanging_sign::HangingSignBlockEntity,
+    mob_spawner::MobSpawnerBlockEntity, sign::SignBlockEntity,
     trial_spawner::TrialSpawnerBlockEntity,
 };
 use crate::block::registry::BlockRegistry;
@@ -66,7 +67,7 @@ fn non_living_type_blocks_building(entity_type: &EntityType) -> bool {
     entity_type == &EntityType::END_CRYSTAL
         || entity_type == &EntityType::FALLING_BLOCK
         || entity_type == &EntityType::TNT
-        || entity_type.has_tag(&tag::EntityType::C_MINECARTS)
+        || entity_type.has_built_in_tag(&tag::EntityType::C_MINECARTS)
         || entity_type.boat.is_some()
 }
 
@@ -128,12 +129,14 @@ impl BlockRegistry {
                     .is_none_or(|id| block_entity_path(id) == Some(expected));
                 if id_matches
                     && (game_master
-                        || (!matches!(
+                        || !matches!(
                             entity.resource_location(),
                             CommandBlockEntity::ID
+                                | SignBlockEntity::ID
+                                | HangingSignBlockEntity::ID
                                 | MobSpawnerBlockEntity::ID
                                 | TrialSpawnerBlockEntity::ID
-                        ) && !state.to_block().has_tag(&tag::Block::MINECRAFT_ALL_SIGNS)))
+                        ))
                 {
                     let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
                     entity.write_internal(&mut nbt);

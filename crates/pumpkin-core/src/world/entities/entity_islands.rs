@@ -280,7 +280,7 @@ impl AuditedReach {
 // TODO: a touched tripwire updates hooks about 40 blocks along the wire, past the
 // `BLOCK_UPDATE_REACH` that the writer's reach adds.
 fn changes_on_contact(block: &Block) -> bool {
-    block.has_tag(&tag::Block::MINECRAFT_PRESSURE_PLATES)
+    block.has_built_in_tag(&tag::Block::MINECRAFT_PRESSURE_PLATES)
         || [
             &Block::DETECTOR_RAIL,
             &Block::TRIPWIRE,

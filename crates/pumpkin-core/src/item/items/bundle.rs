@@ -17,7 +17,7 @@ impl BundleItem {
 
 impl ItemMetadata for BundleItem {
     fn ids() -> Box<[u16]> {
-        tag::Item::MINECRAFT_BUNDLES.1.into()
+        tag::Item::MINECRAFT_BUNDLES.built_in_ids().into()
     }
 }
 

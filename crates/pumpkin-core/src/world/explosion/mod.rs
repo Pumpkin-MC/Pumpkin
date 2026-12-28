@@ -745,7 +745,7 @@ impl<'a> Explosion<'a> {
                 world.set_block_state_if(pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL, |id| {
                     id == state.id && world.matches_block_entity_owner(pos, id, owner.as_ref())
                 })?;
-                if !block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES) {
+                if !block.has_built_in_tag(&pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES) {
                     world.close_container_screens_at(pos);
                 }
             }

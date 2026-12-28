@@ -1,5 +1,5 @@
 use pumpkin_data::{
-    Block, BlockDirection, BlockState, BlockStateId, Enchantment,
+    Block, BlockDirection, BlockState, BlockStateId, Enchantment, Property, PropertyKey,
     block_properties::CampfireLikeProperties,
     damage::DamageType,
     data_component_impl::EquipmentSlot,
@@ -36,7 +36,7 @@ impl CampfireBlock {
     #[must_use]
     pub fn is_lit_campfire(block: &Block, state_id: BlockStateId) -> bool {
         block.has_tag(&tag::Block::MINECRAFT_CAMPFIRES)
-            && CampfireLikeProperties::from_state_id(state_id).lit
+            && block.get_property(state_id, PropertyKey::Lit) == Some(Property::Lit(true))
     }
 
     #[must_use]

@@ -230,7 +230,7 @@ impl BeehiveBlock {
     }
 
     pub(crate) fn is_hive(block: &Block) -> bool {
-        block.has_tag(&tag::Block::MINECRAFT_BEEHIVES)
+        block.has_built_in_tag(&tag::Block::MINECRAFT_BEEHIVES)
     }
 
     // Vanilla evacuates the hive in getDrops. Pumpkin must do this before committing
