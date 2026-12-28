@@ -6,6 +6,21 @@ use std::collections::BTreeMap;
 type TagKey = (String, Identifier);
 type TagValue = (Identifier, bool, bool);
 
+fn insert_bounded(
+    values: &mut indexmap::IndexSet<Identifier>,
+    member: &Identifier,
+    expanded_members: usize,
+    max_members: usize,
+) -> Result<(), String> {
+    if !values.contains(member) {
+        if expanded_members + values.len() >= max_members {
+            return Err("Expanded tag membership exceeds snapshot budget".to_owned());
+        }
+        values.insert(member.clone());
+    }
+    Ok(())
+}
+
 pub(super) fn prepare(
     resources: &Resources,
     context: &mut super::super::definition_codec::DefinitionCodecContext,
@@ -44,6 +59,9 @@ pub(super) fn prepare(
         }
     }
     let mut resolved = BTreeMap::<TagKey, indexmap::IndexSet<Identifier>>::new();
+    let mut expanded_members = 0usize;
+    let max_members =
+        super::MAX_ADVANCEMENT_SNAPSHOT_BYTES / (3 * std::mem::size_of::<Identifier>());
     let mut visited = std::collections::BTreeSet::new();
     for key in pending.keys() {
         let mut frontier = vec![(key.clone(), false)];
@@ -65,17 +83,20 @@ pub(super) fn prepare(
             for (id, tag, required) in entries {
                 if *tag {
                     if let Some(nested) = resolved.get(&(key.0.clone(), id.clone())) {
-                        values.extend(nested.iter().cloned());
+                        for member in nested {
+                            insert_bounded(&mut values, member, expanded_members, max_members)?;
+                        }
                     } else if *required {
                         valid = false;
                     }
                 } else if context.contains(&key.0, id) {
-                    values.insert(id.clone());
+                    insert_bounded(&mut values, id, expanded_members, max_members)?;
                 } else if *required {
                     valid = false;
                 }
             }
             if valid {
+                expanded_members += values.len();
                 resolved.insert(key, values);
             } else {
                 tracing::error!(
