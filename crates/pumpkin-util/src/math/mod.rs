@@ -1,6 +1,8 @@
 use num_traits::{Float, One, PrimInt, Zero};
 use std::sync::LazyLock;
 
+pub use crate::random::hash_block_pos as get_seed;
+
 pub mod atomic_f32;
 pub mod bit_storage;
 pub mod block_box;
@@ -501,17 +503,6 @@ pub fn quantize(value: f64, quantize_resolution: i32) -> i32 {
 }
 
 #[must_use]
-pub const fn get_seed(x: i32, y: i32, z: i32) -> i64 {
-    let mut seed =
-        ((x as i64).wrapping_mul(3129871)) ^ ((z as i64).wrapping_mul(116129781)) ^ (y as i64);
-    seed = seed
-        .wrapping_mul(seed)
-        .wrapping_mul(42317861)
-        .wrapping_add(seed.wrapping_mul(11));
-    seed >> 16
-}
-
-#[must_use]
 pub fn polynomial_rolling_hash(signatures: &[Box<[u8]>]) -> u8 {
     let mut i: i32 = 1;
 
@@ -580,6 +571,12 @@ macro_rules! vector_codec_impl {
     };
 }
 pub(crate) use vector_codec_impl;
+
+#[test]
+fn position_seed_wraps_x_before_widening() {
+    assert_eq!(get_seed(687, 64, -26), -140_691_500_008_546);
+    assert_eq!(get_seed(-687, 64, -26), -140_691_501_158_218);
+}
 
 #[test]
 #[expect(clippy::unicode_not_nfc)]

@@ -7,9 +7,11 @@ use crate::world::World;
 /// An event that occurs when a sculk catalyst blooms.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct SculkBloomEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,
+    #[event(writable)]
     pub charge: i32,
 }
 

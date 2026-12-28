@@ -31,6 +31,7 @@ pub struct EntityDyeEvent {
     pub entity_id: i32,
 
     /// The color applied.
+    #[event(default = "white")]
     pub color: DyeColor,
 
     /// The player dyeing the entity, if any.

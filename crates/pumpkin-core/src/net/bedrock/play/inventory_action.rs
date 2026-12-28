@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::item::registry::should_try_block_placement;
+use pumpkin_data::item::Item;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_protocol::bedrock::server::inventory_transaction::HandSlot;
 
@@ -57,7 +58,7 @@ impl BedrockClient {
                             .get_slot(screen_slot)
                             .get_cloned_stack();
                         if !current_stack.is_empty() {
-                            player.drop_item(current_stack);
+                            player.throw_item(current_stack);
 
                             player_screen_handler
                                 .get_slot(screen_slot)
@@ -96,7 +97,7 @@ impl BedrockClient {
                 let old_stack = descriptor_to_stack(&action.old_item);
                 let new_stack = descriptor_to_stack(&action.new_item);
                 if old_stack.is_empty() && !new_stack.is_empty() {
-                    player.drop_item(new_stack);
+                    player.throw_item(new_stack);
                 }
             } else if let Some(window_id) = action.window_id {
                 if let Some(screen_slot) =
@@ -224,7 +225,10 @@ impl BedrockClient {
                             )
                         };
                         if let Some(used_stack) = used() {
-                            if before_use.is_damageable() && used_stack.is_empty() {
+                            if before_use.is_damageable()
+                                && used_stack.is_empty()
+                                && held_item.item == &Item::AIR
+                            {
                                 player.increment_stat(
                                     pumpkin_data::statistic::StatisticCategory::Broken,
                                     i32::from(before_use.item.id),
@@ -540,7 +544,7 @@ impl BedrockClient {
                         {
                             server
                                 .item_registry
-                                .use_on_entity(&mut stack, player, event.target);
+                                .use_on_entity(&mut stack, player, &event.target);
                         }
                         if native_interaction.is_none() && !stack.are_equal(&before) {
                             player.increment_stat(

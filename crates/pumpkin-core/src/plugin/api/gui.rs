@@ -215,9 +215,10 @@ impl Slot for PluginPreviewSlot {
 }
 
 impl ScreenHandler for PluginScreenHandler {
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
+        let items = self.take_cursor_items();
         self.inventory.on_close();
+        items
     }
 
     fn as_any(&self) -> &dyn Any {

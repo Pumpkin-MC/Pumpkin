@@ -4,12 +4,14 @@ use pumpkin_util::math::position::BlockPos;
 /// An event that occurs when an entity exits a portal.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct EntityPortalExitEvent {
     /// Entity ID.
     pub entity_id: i32,
     /// Portal from position.
     pub from_pos: BlockPos,
     /// Destination position.
+    #[event(writable)]
     pub to_pos: Option<BlockPos>,
 }
 
