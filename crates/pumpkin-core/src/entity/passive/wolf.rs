@@ -257,7 +257,7 @@ impl WolfEntity {
         let repaired = armor.clone();
         drop(equipment);
         self.play_entity_sound(Sound::ItemWolfArmorRepair, 1.0, 1.0);
-        living.send_equipment_changes(&[(EquipmentSlot::BODY, repaired)]);
+        living.sync_equipment_mutation(&EquipmentSlot::BODY, repaired);
         true
     }
 

@@ -166,7 +166,11 @@ impl Packets {
                             let fields = fields
                                 .named
                                 .iter()
-                                .filter(|f| f.ident.as_ref().is_some_and(|i| i != "keys"))
+                                .filter(|f| {
+                                    f.ident
+                                        .as_ref()
+                                        .is_some_and(|i| i != "keys" && i != "highlights")
+                                })
                                 .cloned()
                                 .collect();
                             collect_fields(&fields, &self.types)

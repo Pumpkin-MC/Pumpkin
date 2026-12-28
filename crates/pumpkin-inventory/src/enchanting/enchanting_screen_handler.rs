@@ -14,7 +14,7 @@ use pumpkin_util::random::{RandomImpl, legacy_rand::LegacyRand};
 
 use crate::{
     player::player_inventory::PlayerInventory,
-    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, offer_or_drop_stack},
+    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour},
     slot::{NormalSlot, Slot},
     window_property::{EnchantmentTable, WindowProperty},
 };
@@ -316,16 +316,9 @@ impl ScreenHandler for EnchantingTableScreenHandler {
         &mut self.behaviour
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
         self.inventory.on_close();
-        // Return items to player
-        for i in 0..2 {
-            let stack = self.inventory.remove_stack(i);
-            if !stack.is_empty() {
-                offer_or_drop_stack(player, stack);
-            }
-        }
+        self.take_close_items(self.inventory.as_ref(), 2)
     }
 
     fn on_button_click(&mut self, player: &dyn InventoryPlayer, id: i32) -> bool {

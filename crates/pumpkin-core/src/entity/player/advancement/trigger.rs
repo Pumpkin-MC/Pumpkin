@@ -31,6 +31,7 @@ pub enum AdvancementTrigger {
     },
     TwoBirdsOneArrow,
     Arbalistic,
+    KillMobNearSculkCatalyst,
     EnterDimension {
         dimension: String,
     },
@@ -660,50 +661,6 @@ impl Player {
         });
     }
 
-    pub(crate) fn trigger_killed_entity(
-        &self,
-        victim: &dyn EntityBase,
-        source: predicate::DamageEventContext<'_>,
-    ) {
-        let world = self.world();
-        let origin = self.position();
-        self.trigger_criterion_event("minecraft:kill_mob_near_sculk_catalyst", |condition| {
-            matches!(condition, CriterionConditions::KilledByEntity { entity, killing_blow }
-                if entity.as_ref().is_none_or(|entity| predicate::matches_event_entity(entity, self, victim))
-                    && killing_blow.as_ref().is_none_or(|blow| source.matches_source(blow, &world, origin)))
-        });
-    }
-
-    pub(crate) fn trigger_kill_mob_near_sculk_catalyst(&self, victim: &dyn EntityBase) {
-        let world = self.world();
-        let living = victim.get_living_entity();
-        let last_damage =
-            living.and_then(crate::entity::living::LivingEntity::get_last_damage_source);
-        let direct = living
-            .and_then(crate::entity::living::LivingEntity::get_last_damage_direct_entity)
-            .and_then(|entity_id| world.get_entity_by_id(entity_id));
-        let cause = last_damage.and_then(|(_, entity_id)| world.get_entity_by_id(entity_id));
-        let source = last_damage.map_or(
-            predicate::DamageEventContext {
-                kind: DamageType::PLAYER_ATTACK,
-                direct: Some(self),
-                cause: Some(self),
-                dealt: 0.0,
-                taken: 0.0,
-                blocked: false,
-            },
-            |(kind, _)| predicate::DamageEventContext {
-                kind,
-                direct: direct.as_deref(),
-                cause: cause.as_deref(),
-                dealt: 0.0,
-                taken: 0.0,
-                blocked: false,
-            },
-        );
-        self.trigger_killed_entity(victim, source);
-    }
-
     pub(crate) fn trigger_voluntary_exile(&self) {
         self.trigger_criterion_event("minecraft:voluntary_exile", |condition| {
             matches!(condition, CriterionConditions::VoluntaryExile)
@@ -997,6 +954,10 @@ impl Player {
                 });
             }
 
+            AdvancementTrigger::KillMobNearSculkCatalyst => {
+                Self::evaluate_criteria(adv, "minecraft:kill_mob_near_sculk_catalyst", |_| true);
+            }
+
             AdvancementTrigger::PlayerKilledEntity {
                 origin,
                 entity_type_resource,
@@ -1131,7 +1092,8 @@ impl Player {
 
             AdvancementTrigger::PlayerKilledEntity { .. }
             | AdvancementTrigger::TwoBirdsOneArrow
-            | AdvancementTrigger::Arbalistic => {
+            | AdvancementTrigger::Arbalistic
+            | AdvancementTrigger::KillMobNearSculkCatalyst => {
                 if let Some(pending) = self.begin_kill_credit() {
                     self.credit_kill(&pending, trigger);
                 }

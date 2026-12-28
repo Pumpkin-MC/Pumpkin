@@ -19,7 +19,6 @@ pub struct GameEventContext<'a> {
     pub source_entity: Option<&'a dyn EntityBase>,
     pub affected_state: Option<&'a BlockState>,
     pub(crate) captured_source: Option<Arc<dyn EntityBase>>,
-    pub(crate) sculk_catalyst_handled: std::sync::atomic::AtomicBool,
 }
 
 impl<'a> GameEventContext<'a> {
@@ -41,7 +40,6 @@ impl<'a> GameEventContext<'a> {
             source_entity,
             affected_state,
             captured_source,
-            sculk_catalyst_handled: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -53,7 +51,6 @@ impl<'a> GameEventContext<'a> {
             source_entity: source.map(AsRef::as_ref),
             affected_state,
             captured_source: source.cloned(),
-            sculk_catalyst_handled: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -65,6 +62,10 @@ pub trait GameEventListener {
     fn listener_position(&self) -> Vector3<f64>;
 
     fn listener_radius(&self) -> i32;
+
+    fn delivery_by_distance(&self) -> bool {
+        false
+    }
 
     fn handle_game_event(
         &self,
@@ -115,6 +116,32 @@ pub fn notified_area(position: Vector3<f64>, radius: i32) -> BoundingBox {
 }
 
 impl World {
+    pub(crate) fn game_event(
+        &self,
+        source: Option<&dyn EntityBase>,
+        event: GameEvent,
+        position: Vector3<f64>,
+    ) {
+        self.emit_game_event_with_context(
+            event.name(),
+            position,
+            &GameEventContext::new(source, None),
+        );
+    }
+
+    pub(crate) fn block_change_event(
+        &self,
+        source: Option<&dyn EntityBase>,
+        pos: &BlockPos,
+        state: &BlockState,
+    ) {
+        self.emit_game_event_with_context(
+            GameEvent::BlockChange.name(),
+            pos.to_centered_f64(),
+            &GameEventContext::new(source, Some(state)),
+        );
+    }
+
     // Saved entries remain in the chunk after promotion. Cache only the latest snapshots
     // in a small neighbourhood per thread. A collision simply repeats the lazy lookup.
     fn prepare_event_listeners(&self, pos: Vector2<i32>) -> bool {

@@ -97,7 +97,7 @@ impl ItemBehaviour for ArmorStandItem {
             );
 
             world.spawn_entity(armor_stand);
-            world.emit_game_event(GameEvent::EntityPlace.name(), pos);
+            world.game_event(Some(player), GameEvent::EntityPlace, pos);
             item.decrement_unless_creative(player.gamemode.load(), 1);
             BlockActionResult::Success
         } else {
