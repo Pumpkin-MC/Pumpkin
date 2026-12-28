@@ -2185,7 +2185,7 @@ async fn rideable_minecart_interaction_rechecks_sneaking_after_mount_listener() 
 async fn java_classic_minecart_spawn_protection_uses_the_operator_list() -> TestResult {
     use super::vehicle_tests::outbound_packets_before_marker;
     use pumpkin_config::op::Op;
-    use pumpkin_data::item::Item;
+    use pumpkin_data::{dimension::Dimension, item::Item};
     use pumpkin_protocol::java::{
         client::play::{CKeepAlive, CSetPlayerInventory},
         packet_decoder::TCPNetworkDecoder,
@@ -2246,6 +2246,33 @@ async fn java_classic_minecart_spawn_protection_uses_the_operator_list() -> Test
     assert_eq!(payload.get_var_int()?.0, i32::from(Item::MINECART.id));
     assert_eq!(placed_minecarts(&world), 1);
     assert_eq!(player.inventory().held_item().uid, next.uid);
+
+    let nether = server.create_world("nether".to_owned(), Dimension::THE_NETHER);
+    for level in [&world, &nether] {
+        level.level_info.rcu(|current| {
+            let mut info = (**current).clone();
+            info.spawn_dimension = Dimension::THE_NETHER.minecraft_name.to_owned();
+            info.spawn_x = 8;
+            info.spawn_z = 8;
+            info
+        });
+    }
+    let (visitor, _peer) = java_rider(&server, &nether, "Visitor")?;
+    visitor.get_entity().set_pos(Vector3::new(8.5, 65.0, 6.5));
+    let eligible = crate::net::vehicle_block_use_is_eligible;
+    assert_eq!(
+        [
+            eligible(&player, &world, &rail),
+            eligible(&visitor, &nether, &rail)
+        ],
+        [true, false]
+    );
+    nether.level.shutdown().await;
+    world.level_info.rcu(|current| {
+        let mut info = (**current).clone();
+        info.spawn_dimension = Dimension::OVERWORLD.minecraft_name.to_owned();
+        info
+    });
 
     add_operator(player.gameprofile.id, "Notch");
     player.permission_lvl.store(PermissionLvl::Two);

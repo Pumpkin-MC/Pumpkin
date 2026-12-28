@@ -139,7 +139,7 @@ impl DecoratedPotBlock {
                     && existing.item_count < existing.get_max_stack_size()
             }
         };
-        if !can_insert {
+        if args.item_stack.is_empty() || !can_insert {
             return BlockActionResult::PassToDefaultBlockAction;
         }
 

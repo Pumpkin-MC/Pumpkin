@@ -141,6 +141,15 @@ fn backup_to_fence(path: &std::path::Path) -> io::Result<Option<VehicleBackup>> 
 /// Login can read the same damaged record several times. Preserve each
 /// distinct payload once, without overwriting an earlier archive.
 fn preserve_record(path: &std::path::Path, bytes: &[u8], label: &str) -> io::Result<()> {
+    preserve_record_with_sync(path, bytes, label, sync_parent)
+}
+
+fn preserve_record_with_sync(
+    path: &std::path::Path,
+    bytes: &[u8],
+    label: &str,
+    sync: impl FnOnce(&std::path::Path) -> io::Result<()>,
+) -> io::Result<()> {
     // The atomic writer uses a fixed sibling temp path. Only damaged
     // records need serialization, including across storage instances.
     static ARCHIVE_WRITES: Mutex<()> = Mutex::new(());
@@ -157,7 +166,8 @@ fn preserve_record(path: &std::path::Path, bytes: &[u8], label: &str) -> io::Res
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     match read_record(&archive) {
-        Ok(existing) if existing == bytes => return Ok(()),
+        // A previous rename may have succeeded before the directory sync failed.
+        Ok(existing) if existing == bytes => return sync(&archive),
         // Earlier direct writes could leave only a prefix after a crash.
         Ok(existing) if bytes.starts_with(&existing) => {}
         Ok(_) => {
@@ -170,7 +180,7 @@ fn preserve_record(path: &std::path::Path, bytes: &[u8], label: &str) -> io::Res
         Err(error) => return Err(error),
     }
     crate::chunk::io::write_file_atomically(&archive, bytes, true)?;
-    sync_parent(&archive)
+    sync(&archive)
 }
 
 #[derive(Default)]
@@ -543,6 +553,23 @@ impl PlayerDataStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identical_archive_retries_failed_directory_sync() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("player.dat");
+        let bytes = b"damaged record";
+        for _ in 0..2 {
+            let result = preserve_record_with_sync(&path, bytes, "broken", |archive| {
+                assert_eq!(std::fs::read(archive)?, bytes);
+                Err(io::Error::other("directory sync failed"))
+            });
+            assert!(result.is_err());
+        }
+        preserve_record(&path, bytes, "broken")?;
+        assert_eq!(directory.path().read_dir()?.count(), 1);
+        Ok(())
+    }
 
     #[test]
     fn backup_vehicle_is_fenced_even_after_interrupted_promotion()

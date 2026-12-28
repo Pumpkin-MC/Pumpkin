@@ -327,6 +327,10 @@ fn changes_on_contact(block: &Block) -> bool {
 pub enum EntityReach {
     Audited(AuditedReach),
     Conservative(TickReach),
+    LeashedMob {
+        reach: TickReach,
+        world: Arc<World>,
+    },
     PickupVehicle {
         reach: TickReach,
         boat_start: Option<BoundingBox>,
@@ -382,37 +386,36 @@ pub(in crate::world) fn boat_may_pick_up_ticking_mob(
     Some(false)
 }
 
-// Include dormant entities too. Construct this index once per plan, even when
-// thousands of boats occupy the same cell and none can release a leash.
-fn leash_grid(world: &World, budget: &mut PlanningBudget) -> Option<(Grid, Query)> {
-    let entities = world.entities.load();
-    budget.spend(entities.len())?;
-    let mut grid = Grid::default();
-    for candidate in entities.iter() {
-        let entity = candidate.get_entity();
-        if entity.has_leash_data() {
-            grid.insert(grid.boxes.len(), entity.bounding_box.load(), budget)?;
-        }
-    }
-    let query = Query::new(grid.boxes.len());
-    Some((grid, query))
+fn is_pickup_vehicle(entity: &Entity) -> bool {
+    entity.entity_type.boat.is_some() || entity.entity_type == &EntityType::MINECART
 }
 
-fn leash_restoration_needs_serial_tick(entity: &dyn EntityBase, body: &BoundingBox) -> bool {
-    let base = entity.get_entity();
-    // Restoring a leash can dismount a rider or precede a nearby vehicle's pickup.
-    base.has_leash_data()
-        && entity.get_mob().is_some()
-        && (base.has_vehicle()
-            || base
-                .world
-                .load()
-                .get_entities_at_box(&body.expand(PICKUP_RANGE, 0.0, PICKUP_RANGE))
-                .iter()
-                .any(|candidate| {
-                    let kind = candidate.get_entity().entity_type;
-                    kind.boat.is_some() || kind == &EntityType::MINECART
-                }))
+// Include dormant entities, which have no tick report. Build each side of the
+// leash/pickup check at most once and charge both scans and queries to the plan.
+fn check_pickup_overlap(
+    index: &mut Option<(Grid, Query)>,
+    world: &World,
+    matches: fn(&Entity) -> bool,
+    area: &BoundingBox,
+    budget: &mut PlanningBudget,
+) -> Option<()> {
+    if index.is_none() {
+        let entities = world.entities.load();
+        budget.spend(entities.len())?;
+        let mut grid = Grid::default();
+        for candidate in entities.iter() {
+            let entity = candidate.get_entity();
+            if matches(entity) {
+                grid.insert(grid.boxes.len(), entity.bounding_box.load(), budget)?;
+            }
+        }
+        let query = Query::new(grid.boxes.len());
+        *index = Some((grid, query));
+    }
+    let (grid, query) = index.as_mut()?;
+    let mut found = false;
+    grid.for_each_overlapping(query, area, budget, |_| found = true)?;
+    (!found).then_some(())
 }
 
 fn include_vehicle_block_reach(reach: &mut TickReach, base: &Entity, bounds: BoundingBox) {
@@ -581,7 +584,8 @@ impl EntityReach {
             reach.global |= base.has_vehicle();
         }
         // Growth can dismount a mob, including one picked up before its turn this tick.
-        reach.global |= grows_up || leash_restoration_needs_serial_tick(entity, &reach.body);
+        let leashed_mob = base.has_leash_data() && entity.get_mob().is_some();
+        reach.global |= grows_up || (leashed_mob && base.has_vehicle());
         if let Some(mob) = entity.get_mob() {
             let player_radius = radius.max(mob.player_tick_range() + movement);
             reach.players =
@@ -627,10 +631,15 @@ impl EntityReach {
                                 || plugins.has_handlers::<VehicleExitEvent>()
                                 || plugins.has_handlers::<EntityPoseChangeEvent>()))
                 }));
-        if base.entity_type.boat.is_some() || base.entity_type == &EntityType::MINECART {
+        if is_pickup_vehicle(base) {
             Self::PickupVehicle {
                 reach,
                 boat_start: boat.map(|_| bounds),
+                world: base.world.load_full(),
+            }
+        } else if leashed_mob {
+            Self::LeashedMob {
+                reach,
                 world: base.world.load_full(),
             }
         } else {
@@ -721,7 +730,9 @@ pub fn resolve(
 ) -> Option<Vec<TickReach>> {
     if reports.iter().any(|report| match report {
         EntityReach::Audited(reach) => reach.global,
-        EntityReach::Conservative(reach) | EntityReach::PickupVehicle { reach, .. } => reach.global,
+        EntityReach::Conservative(reach)
+        | EntityReach::LeashedMob { reach, .. }
+        | EntityReach::PickupVehicle { reach, .. } => reach.global,
     }) {
         return None;
     }
@@ -731,11 +742,17 @@ pub fn resolve(
     let mut threats = Grid::default();
 
     let mut leashes = None;
+    let mut vehicles = None;
     let mut hull_query = Query::new(reports.len());
     for report in &mut reports {
         let reach = match report {
             EntityReach::Audited(_) => continue,
             EntityReach::Conservative(reach) => reach,
+            EntityReach::LeashedMob { reach, world } => {
+                let area = reach.body.expand(PICKUP_RANGE, 0.0, PICKUP_RANGE);
+                check_pickup_overlap(&mut vehicles, world, is_pickup_vehicle, &area, &mut budget)?;
+                reach
+            }
             EntityReach::PickupVehicle {
                 reach,
                 boat_start,
@@ -758,19 +775,16 @@ pub fn resolve(
                         reach.block_writes = reach.block_writes.map(grow);
                     }
                 }
-                if leashes.is_none() {
-                    leashes = Some(leash_grid(world, &mut budget)?);
-                }
-                let (grid, query) = leashes.as_mut()?;
-                let mut found = false;
                 let area = boat_start.as_ref().map_or(reach.body, |start| {
                     union(&reach.body, &start.expand(PICKUP_RANGE, 0.0, PICKUP_RANGE))
                 });
-                grid.for_each_overlapping(query, &area, &mut budget, |_| found = true)?;
-                if found {
-                    return None;
-                }
-
+                check_pickup_overlap(
+                    &mut leashes,
+                    world,
+                    Entity::has_leash_data,
+                    &area,
+                    &mut budget,
+                )?;
                 reach
             }
         };
@@ -781,7 +795,9 @@ pub fn resolve(
     let mut reaches = Vec::with_capacity(reports.len());
     for report in reports {
         match report {
-            EntityReach::Conservative(reach) | EntityReach::PickupVehicle { reach, .. } => {
+            EntityReach::Conservative(reach)
+            | EntityReach::LeashedMob { reach, .. }
+            | EntityReach::PickupVehicle { reach, .. } => {
                 reaches.push(reach);
             }
             EntityReach::Audited(audited) => {
@@ -2207,10 +2223,24 @@ mod tests {
         let config = EntityIslandsConfig::default();
         assert!(resolve(vec![EntityReach::of(&cart, &config)], &config).is_some());
         pig.get_entity().attach_leash(&holder);
+        let pig_report = || EntityReach::of(pig.as_ref(), &config);
+        assert!(resolve(vec![pig_report()], &config).is_some());
+        // Idle vehicles are indexed at resolution, even without a tick report.
+        let before_vehicle = pig_report();
         world.add_entity_silent(boat.clone());
         world.add_entity_silent(pig.clone());
-        assert!(resolve(vec![EntityReach::of(boat.as_ref(), &config)], &config).is_none());
+        assert!(resolve(vec![before_vehicle], &config).is_none());
+        boat.get_entity().set_pos(Vector3::new(500.0, 64.0, 0.0));
+        assert!(resolve(vec![pig_report()], &config).is_some());
+        // A remote hull too large to index must exhaust the plan, not skip the query.
+        let hull = &boat.get_entity().bounding_box;
+        let remote = hull.load();
+        hull.store(remote.expand(0.0, 0.0, 1.0e8));
+        assert!(resolve(vec![pig_report()], &config).is_none());
+        hull.store(remote);
         assert!(resolve(vec![EntityReach::of(&cart, &config)], &config).is_none());
+        boat.get_entity().set_pos(Vector3::new(0.0, 64.0, 0.0));
+        assert!(resolve(vec![EntityReach::of(boat.as_ref(), &config)], &config).is_none());
 
         pig.get_entity().set_pos(Vector3::new(1.35, 64.0, 0.0));
         pig.get_entity()
@@ -2221,13 +2251,7 @@ mod tests {
             return Err("expected conservative boat reach".into());
         };
         assert!(!reach.global);
-        assert!(
-            resolve(
-                vec![EntityReach::of(pig.as_ref(), &config), boat_reach],
-                &config,
-            )
-            .is_none()
-        );
+        assert!(resolve(vec![pig_report(), boat_reach], &config).is_none());
 
         holder.get_entity().set_pos(Vector3::new(5.0, 64.0, 0.0));
         world.add_entity_silent(holder.clone());
@@ -2250,20 +2274,18 @@ mod tests {
                     return Err("expected conservative boat reach".into());
                 };
                 assert!(!reach.global, "leashes are checked during resolution");
-                assert!(
-                    resolve(
-                        vec![EntityReach::of(pig.as_ref(), &config), boat_reach],
-                        &config,
-                    )
-                    .is_none()
-                );
+                assert!(resolve(vec![pig_report(), boat_reach], &config).is_none());
             }
             boat.get_entity().add_passenger(boat.clone(), pig.clone());
+            assert!(resolve(vec![pig_report()], &config).is_none());
             entity.tick_leash(pig.as_ref());
             assert!(entity.is_leashed());
             assert!(!entity.has_vehicle());
             assert!(!boat.get_entity().has_passenger(entity.entity_id));
         }
+        boat.get_entity().set_pos(Vector3::new(500.0, 64.0, 0.0));
+        world.add_entity_silent(Arc::new(cart));
+        assert!(resolve(vec![pig_report()], &config).is_none());
         world.level.shutdown().await;
         Ok(())
     }

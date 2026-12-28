@@ -83,8 +83,8 @@ fn vehicle_spawn_is_protected(
     if player.client.java().is_none() {
         return world.is_in_spawn_protection(player, position);
     }
-    // Pumpkin stores the level's shared respawn point in the Overworld.
-    if world.dimension != pumpkin_data::dimension::Dimension::OVERWORLD {
+    let spawn = world.level_info.load();
+    if spawn.spawn_dimension != world.dimension.minecraft_name {
         return false;
     }
     let Some(server) = world.server.upgrade() else {
@@ -94,8 +94,9 @@ fn vehicle_spawn_is_protected(
     if radius == 0 {
         return false;
     }
-    let spawn = world.get_spawn_location().0;
-    if spawn.0.x.abs_diff(position.0.x) > radius || spawn.0.z.abs_diff(position.0.z) > radius {
+    if spawn.spawn_x.abs_diff(position.0.x) > radius
+        || spawn.spawn_z.abs_diff(position.0.z) > radius
+    {
         return false;
     }
     let operators = server

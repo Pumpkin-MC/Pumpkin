@@ -7880,6 +7880,46 @@ async fn boat_pot_transfer_rejects_a_retiring_or_detached_pot() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn empty_hand_pot_use_only_queues_the_negative_wobble() -> TestResult {
+    use crate::{
+        block::entities::decorated_pot::DecoratedPotBlockEntity,
+        entity::player::simulated_player::SimulatedPlayer,
+    };
+    use pumpkin_util::{Hand, math::position::BlockPos};
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let chunk = boat_placement_platform(&world);
+    let pos = BlockPos::new(8, 63, 8);
+    chunk.set_block_absolute_y(8, 63, 8, Block::DECORATED_POT.default_state.id);
+    let pot = Arc::new(DecoratedPotBlockEntity::new(pos));
+    world.add_block_entity(pot.clone());
+    let (player, _peer) = java_rider(&server, &world, "Notch")?;
+    player.get_entity().set_pos(BOAT_PLACEMENT_OFFSET);
+    SimulatedPlayer::new(player, Arc::downgrade(&server)).use_block_face(
+        &pos,
+        pumpkin_data::BlockDirection::Up,
+        Hand::Right,
+    )?;
+    assert!(pot.get_item().is_none_or(|item| item.is_empty()));
+    let event = {
+        let mut events = world
+            .synced_block_event_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let event = events.pop_front().ok_or("missing pot wobble")?;
+        assert!(events.pop_front().is_none(), "expected a single wobble");
+        event
+    };
+    assert_eq!(
+        (event.pos, event.block, event.r#type, event.data),
+        (pos, Block::DECORATED_POT.id, 1, 1)
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_boat_pot_uses_the_live_hand_and_leaves_canonical_air() -> TestResult {
     use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
     use pumpkin_data::{block_properties::LeverLikeProperties, item::Item, item_stack::ItemStack};
