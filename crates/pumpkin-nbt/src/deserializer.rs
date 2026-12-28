@@ -666,8 +666,12 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperLittleEndian<D
     }
 
     fn get_string(&mut self) -> Result<Cow<'a, str>> {
-        let len = usize::from(self.get_string_len()?);
-        self.reader.read_string(len)
+        // Bedrock strings are plain UTF-8, while `NbtDataSource::read_string` expects Java's CESU-8.
+        let mut bytes = vec![0; usize::from(self.get_string_len()?)];
+        self.reader.read_bytes(&mut bytes)?;
+        String::from_utf8(bytes)
+            .map(Cow::Owned)
+            .map_err(|_| Error::Utf8DecodingError)
     }
 
     fn get_byte_array(&mut self, len: usize) -> Result<Cow<'a, [i8]>> {
@@ -727,7 +731,7 @@ mod tests {
         writer.write_i64(i64::MIN).unwrap();
         writer.write_f32(1.5).unwrap();
         writer.write_f64(-2.5).unwrap();
-        writer.write_string("Damage").unwrap();
+        writer.write_string("a\0\u{1f600}").unwrap();
         writer.write_i32(-1).unwrap();
         writer.write_i32(7).unwrap();
         assert_eq!(bytes[..6], [0xfe, 0xff, 4, 3, 2, 1]);
@@ -738,7 +742,7 @@ mod tests {
         assert_eq!(reader.get_i64().unwrap(), i64::MIN);
         assert_eq!(reader.get_f32().unwrap().to_bits(), 1.5f32.to_bits());
         assert_eq!(reader.get_f64().unwrap().to_bits(), (-2.5f64).to_bits());
-        assert_eq!(reader.get_string().unwrap(), "Damage");
+        assert_eq!(reader.get_string().unwrap(), "a\0\u{1f600}");
         assert_eq!(reader.get_i32_array(2).unwrap(), [-1, 7]);
         assert!(reader.get_i32_array(usize::MAX).is_err());
     }
