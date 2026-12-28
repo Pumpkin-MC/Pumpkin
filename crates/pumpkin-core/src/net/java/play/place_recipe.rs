@@ -102,19 +102,45 @@ impl JavaClient {
         let mut ingredient_slots: Vec<Option<GenericIngredient<'_>>> = vec![None; grid_size];
 
         if is_cooking_window {
-            if target_id < crafting_display_count
-                || target_id >= crafting_display_count + cooking_display_count
-            {
+            if target_id < crafting_display_count {
                 return;
             }
-            let cooking_recipe = &RECIPES_COOKING[target_id - crafting_display_count];
-            let ingredient = match (window_type, cooking_recipe) {
-                (Some(WindowType::Furnace), CookingRecipeType::Smelting(r))
-                | (Some(WindowType::BlastFurnace), CookingRecipeType::Blasting(r))
-                | (Some(WindowType::Smoker), CookingRecipeType::Smoking(r)) => &r.ingredient,
-                _ => return,
-            };
-            ingredient_slots[0] = Some(GenericIngredient::Vanilla(ingredient));
+            if target_id < crafting_display_count + cooking_display_count {
+                let cooking_recipe = &RECIPES_COOKING[target_id - crafting_display_count];
+                let ingredient = match (window_type, cooking_recipe) {
+                    (Some(WindowType::Furnace), CookingRecipeType::Smelting(r))
+                    | (Some(WindowType::BlastFurnace), CookingRecipeType::Blasting(r))
+                    | (Some(WindowType::Smoker), CookingRecipeType::Smoking(r)) => &r.ingredient,
+                    _ => return,
+                };
+                ingredient_slots[0] = Some(GenericIngredient::Vanilla(ingredient));
+            } else {
+                let dynamic_offset = target_id - crafting_display_count - cooking_display_count;
+                let Some(DynamicRecipe::Cooking(cooking)) =
+                    pumpkin_protocol::java::client::play::resolve_dynamic_recipe_by_display_offset(
+                        &dynamic_recipes,
+                        dynamic_offset,
+                    )
+                else {
+                    return;
+                };
+                let ingredient = match (window_type, cooking) {
+                    (
+                        Some(WindowType::Furnace),
+                        pumpkin_protocol::codec::recipe::OwnedCookingRecipeType::Smelting(r),
+                    )
+                    | (
+                        Some(WindowType::BlastFurnace),
+                        pumpkin_protocol::codec::recipe::OwnedCookingRecipeType::Blasting(r),
+                    )
+                    | (
+                        Some(WindowType::Smoker),
+                        pumpkin_protocol::codec::recipe::OwnedCookingRecipeType::Smoking(r),
+                    ) => &r.ingredient,
+                    _ => return,
+                };
+                ingredient_slots[0] = Some(GenericIngredient::Dynamic(ingredient));
+            }
         } else if target_id < crafting_display_count {
             // Crafting recipe
             let mut counter = 0usize;
@@ -172,10 +198,13 @@ impl JavaClient {
             if target_id < crafting_display_count + cooking_display_count {
                 return;
             }
-            // TODO: `CRecipeBookAdd` numbers only the crafting and cooking recipes, this index counts
-            // all of them. Dynamic cooking recipes cannot be placed at all.
-            let dynamic_id = target_id - crafting_display_count - cooking_display_count;
-            let Some(DynamicRecipe::Crafting(crafting)) = dynamic_recipes.get(dynamic_id) else {
+            let dynamic_offset = target_id - crafting_display_count - cooking_display_count;
+            let Some(DynamicRecipe::Crafting(crafting)) =
+                pumpkin_protocol::java::client::play::resolve_dynamic_recipe_by_display_offset(
+                    &dynamic_recipes,
+                    dynamic_offset,
+                )
+            else {
                 return;
             };
 

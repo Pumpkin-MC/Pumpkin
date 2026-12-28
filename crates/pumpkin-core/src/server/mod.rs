@@ -1090,16 +1090,23 @@ impl Server {
             .load_all(&world_path, &enabled_packs, &self.recipe_manager);
         self.broadcast_tags();
 
+        self.sync_dynamic_recipes_to_players();
+    }
+
+    /// Broadcasts the current dynamic recipe book to all connected Java players.
+    pub fn sync_dynamic_recipes_to_players(&self) {
+        let players = self.get_all_players();
+        if players.is_empty() {
+            return;
+        }
         let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
-        for player in self.player_list() {
-            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
-                let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
-                    true,
-                    &dynamic_recipes,
-                );
-                if let Ok(data) = java_client.serialize_packet(&add_packet) {
-                    java_client.try_enqueue_packet(data);
-                }
+        let add_packet =
+            pumpkin_protocol::java::client::play::CRecipeBookAdd::new(true, &dynamic_recipes);
+        for player in players {
+            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
+                && let Ok(data) = java_client.serialize_packet(&add_packet)
+            {
+                java_client.try_enqueue_packet(data);
             }
         }
     }

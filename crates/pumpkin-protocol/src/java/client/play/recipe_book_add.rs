@@ -43,6 +43,27 @@ const CATEGORY_CAMPFIRE: i32 = 12;
 
 use crate::codec::recipe::DynamicRecipe;
 
+/// Returns whether a dynamic recipe is serialized into the Java recipe book.
+#[must_use]
+pub const fn is_recipe_book_dynamic(recipe: &DynamicRecipe) -> bool {
+    matches!(
+        recipe,
+        DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)
+    )
+}
+
+/// Resolves a dynamic recipe by its 0-based offset among recipes serialized into the Java recipe book.
+#[must_use]
+pub fn resolve_dynamic_recipe_by_display_offset(
+    dynamic_recipes: &[DynamicRecipe],
+    offset: usize,
+) -> Option<&DynamicRecipe> {
+    dynamic_recipes
+        .iter()
+        .filter(|recipe| is_recipe_book_dynamic(recipe))
+        .nth(offset)
+}
+
 /// Clientbound packet that adds recipes to the client's recipe book.
 /// `replace = true` means the client replaces its current recipe list.
 #[java_packet(RECIPE_BOOK_ADD)]
@@ -493,7 +514,7 @@ impl ClientPacket for CRecipeBookAdd<'_> {
         let dynamic_count = self
             .dynamic_recipes
             .iter()
-            .filter(|r| matches!(r, DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)))
+            .filter(|r| is_recipe_book_dynamic(r))
             .count();
         let total = crafting_count + RECIPES_COOKING.len() + dynamic_count;
 
@@ -809,16 +830,12 @@ fn write_dynamic_result_slot_display(
     result: &crate::codec::recipe::OwnedRecipeResult,
     version: JavaMinecraftVersion,
 ) -> Result<(), WritingError> {
-    let key = result
-        .item_id
-        .strip_prefix("minecraft:")
-        .unwrap_or(&result.item_id);
-    if let Some(item) = Item::from_registry_key(key) {
-        write_item_stack_slot_display(write, item, result.count, version)?;
-    } else {
-        write_empty_slot_display(write, version)?;
+    let stack = result.to_item_stack();
+    if stack.is_empty() {
+        return write_empty_slot_display(write, version);
     }
-    Ok(())
+    write.write_var_int(&VarInt(SLOT_DISPLAY_ITEM_STACK as i32))?;
+    ItemStackTemplateSerializer::from(stack).write_with_version(write, &version)
 }
 
 fn write_dynamic_crafting_entry(
@@ -959,5 +976,71 @@ mod tests {
         for version in [JavaMinecraftVersion::V_1_21_2, JavaMinecraftVersion::V_26_4] {
             packet.write_packet_data(Vec::new(), &version).unwrap();
         }
+    }
+
+    #[test]
+    fn mixed_dynamic_recipes_resolve_in_serialized_book_order() {
+        use crate::codec::recipe::{
+            OwnedBrewingRecipe, OwnedCookingRecipe, OwnedCookingRecipeType, OwnedCraftingRecipe,
+            OwnedRecipeIngredient, OwnedRecipeResult, OwnedStonecutterRecipe,
+        };
+
+        let result = OwnedRecipeResult::from_id_count("minecraft:diamond".to_string(), 1);
+        let recipes = vec![
+            DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
+                recipe_id: "test:stonecut".to_string(),
+                group: None,
+                ingredient: OwnedRecipeIngredient::Simple("minecraft:stone".to_string()),
+                result: result.clone(),
+            }),
+            DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
+                recipe_id: Some("test:craft_first".to_string()),
+                category: RecipeCategoryTypes::Misc,
+                group: None,
+                ingredients: vec![OwnedRecipeIngredient::Simple("minecraft:stick".to_string())],
+                result: result.clone(),
+            }),
+            DynamicRecipe::Brewing(OwnedBrewingRecipe {
+                recipe_id: "test:brew".to_string(),
+                input_item: "minecraft:potion".to_string(),
+                input_potion: None,
+                reagent: "minecraft:sugar".to_string(),
+                output_item: "minecraft:potion".to_string(),
+                output_potion: None,
+            }),
+            DynamicRecipe::Cooking(OwnedCookingRecipeType::Smelting(OwnedCookingRecipe {
+                recipe_id: "test:smelt_second".to_string(),
+                category: RecipeCategoryTypes::Misc,
+                group: None,
+                ingredient: OwnedRecipeIngredient::Simple("minecraft:cobblestone".to_string()),
+                cooking_time: 200,
+                experience: 0.1,
+                result: result.clone(),
+            })),
+            DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
+                recipe_id: Some("test:craft_third".to_string()),
+                category: RecipeCategoryTypes::Misc,
+                group: None,
+                ingredients: vec![OwnedRecipeIngredient::Simple("minecraft:dirt".to_string())],
+                result,
+            }),
+        ];
+
+        assert_eq!(
+            resolve_dynamic_recipe_by_display_offset(&recipes, 0)
+                .and_then(DynamicRecipe::recipe_id),
+            Some("test:craft_first")
+        );
+        assert_eq!(
+            resolve_dynamic_recipe_by_display_offset(&recipes, 1)
+                .and_then(DynamicRecipe::recipe_id),
+            Some("test:smelt_second")
+        );
+        assert_eq!(
+            resolve_dynamic_recipe_by_display_offset(&recipes, 2)
+                .and_then(DynamicRecipe::recipe_id),
+            Some("test:craft_third")
+        );
+        assert!(resolve_dynamic_recipe_by_display_offset(&recipes, 3).is_none());
     }
 }

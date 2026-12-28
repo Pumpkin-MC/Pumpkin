@@ -259,7 +259,19 @@ impl SmithingTableScreenHandler {
                         .strip_prefix("minecraft:")
                         .unwrap_or(&recipe.result.item_id);
                     if let Some(target_item) = Item::from_registry_key(res_key) {
-                        return Some(base.transmute_copy(target_item, recipe.result.count));
+                        let mut result = base.transmute_copy(target_item, recipe.result.count);
+                        if let Some(stack) = &recipe.result.stack {
+                            for (component, value) in &stack.patch {
+                                if let Some((_, existing)) =
+                                    result.patch.iter_mut().find(|(k, _)| k == component)
+                                {
+                                    existing.clone_from(value);
+                                } else {
+                                    result.patch.push((*component, value.clone()));
+                                }
+                            }
+                        }
+                        return Some(result);
                     }
                 }
             }

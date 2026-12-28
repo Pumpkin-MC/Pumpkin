@@ -314,6 +314,17 @@ impl InventoryViewState {
         })
     }
 
+    pub(crate) fn open_checked(
+        player: &Arc<CorePlayer>,
+        handler: &SharedScreenHandler,
+        title: &TextComponent,
+    ) -> Result<Self, ViewError> {
+        if player.client.closed() {
+            return Err(ViewError::Closed);
+        }
+        Self::open(player, handler, title).map_err(|_| ViewError::Closed)
+    }
+
     pub(crate) fn current(player: &Arc<CorePlayer>) -> Option<Self> {
         let id = player.active_view_id();
         (id != 0).then(|| Self {

@@ -67,6 +67,17 @@ interface recipe {
         category: option<recipe-category>,
     }
 
+    /// Represents a stonecutting recipe.
+    @since(version = 0.3.0)
+    record stonecutting-recipe {
+        /// The input ingredient placed in the stonecutter.
+        ingredient: ingredient,
+        /// The resulting item stack (preserving full data components).
+        output: item-stack,
+        /// The recipe group (optional).
+        group: option<string>,
+    }
+
     /// Types of cooking stations.
     enum cooking-type {
         smelting,
@@ -82,5 +93,11 @@ interface recipe {
         register-shapeless: async func(id: string, recipe: shapeless-recipe);
         /// Registers a cooking recipe.
         register-cooking: async func(id: string, station-type: cooking-type, recipe: cooking-recipe);
+        /// Registers a stonecutting recipe.
+        @since(version = 0.3.0)
+        register-stonecutting: async func(id: string, recipe: stonecutting-recipe);
+        /// Removes a dynamic recipe registered by this plugin.
+        @since(version = 0.3.0)
+        remove-recipe: func(id: string) -> bool;
     }
 }

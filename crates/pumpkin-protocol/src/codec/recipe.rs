@@ -1,6 +1,6 @@
-use pumpkin_data::recipes::RecipeCategoryTypes;
-
 use pumpkin_data::item::Item;
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::recipes::RecipeCategoryTypes;
 use pumpkin_data::tag::Taggable;
 
 #[derive(Clone, Debug)]
@@ -27,11 +27,60 @@ impl OwnedRecipeIngredient {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct OwnedRecipeResult {
     pub item_id: String,
     pub count: u8,
-    // TODO: Add components/enchantments if needed for the display result
+    /// Full output stack preserving data components (custom name, lore, enchantments, custom data, etc.).
+    pub stack: Option<ItemStack>,
+}
+
+impl std::fmt::Debug for OwnedRecipeResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnedRecipeResult")
+            .field("item_id", &self.item_id)
+            .field("count", &self.count)
+            .field(
+                "has_components",
+                &self.stack.as_ref().is_some_and(|s| !s.patch.is_empty()),
+            )
+            .finish()
+    }
+}
+
+impl OwnedRecipeResult {
+    #[must_use]
+    pub const fn from_id_count(item_id: String, count: u8) -> Self {
+        Self {
+            item_id,
+            count,
+            stack: None,
+        }
+    }
+
+    #[must_use]
+    pub fn from_stack(stack: ItemStack) -> Self {
+        Self {
+            item_id: format!("minecraft:{}", stack.item.registry_key),
+            count: stack.item_count,
+            stack: Some(stack),
+        }
+    }
+
+    #[must_use]
+    pub fn to_item_stack(&self) -> ItemStack {
+        if let Some(stack) = &self.stack {
+            return stack.clone();
+        }
+        let key = self
+            .item_id
+            .strip_prefix("minecraft:")
+            .unwrap_or(&self.item_id);
+        Item::from_registry_key(key).map_or_else(
+            || ItemStack::EMPTY.clone(),
+            |item| ItemStack::new(self.count, item),
+        )
+    }
 }
 
 #[derive(Clone, Debug)]

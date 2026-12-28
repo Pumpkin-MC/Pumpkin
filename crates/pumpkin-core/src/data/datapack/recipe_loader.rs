@@ -87,10 +87,7 @@ fn parse_ingredient(value: &Value) -> Option<OwnedRecipeIngredient> {
 
 fn parse_result(value: &Value) -> Option<OwnedRecipeResult> {
     match value {
-        Value::String(s) => Some(OwnedRecipeResult {
-            item_id: normalize_id(s),
-            count: 1,
-        }),
+        Value::String(s) => Some(OwnedRecipeResult::from_id_count(normalize_id(s), 1)),
         Value::Object(map) => {
             let id = map
                 .get("id")
@@ -101,10 +98,7 @@ fn parse_result(value: &Value) -> Option<OwnedRecipeResult> {
                 .and_then(Value::as_u64)
                 .unwrap_or(1)
                 .min(99) as u8;
-            Some(OwnedRecipeResult {
-                item_id: normalize_id(id),
-                count,
-            })
+            Some(OwnedRecipeResult::from_id_count(normalize_id(id), count))
         }
         _ => None,
     }
@@ -290,10 +284,8 @@ fn parse_transmute(recipe_id: String, value: &Value) -> Option<OwnedCraftingReci
         .map(ToString::to_string);
     let input = parse_ingredient(value.get("input")?)?;
     let material = parse_ingredient(value.get("material")?)?;
-    let result = parse_result(value.get("result")?).unwrap_or(OwnedRecipeResult {
-        item_id: "minecraft:filled_map".to_string(),
-        count: 1,
-    });
+    let result = parse_result(value.get("result")?)
+        .unwrap_or_else(|| OwnedRecipeResult::from_id_count("minecraft:filled_map".to_string(), 1));
     Some(OwnedCraftingRecipe::Shapeless {
         recipe_id: Some(recipe_id),
         category,

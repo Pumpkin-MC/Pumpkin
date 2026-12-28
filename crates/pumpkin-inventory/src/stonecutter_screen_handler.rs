@@ -27,11 +27,15 @@ pub struct StonecutterRecipeChoice {
     pub result_id: String,
     pub count: u8,
     pub components: &'static [(DataComponent, &'static dyn DataComponentImpl)],
+    pub assembled_stack: Option<ItemStack>,
 }
 
 impl StonecutterRecipeChoice {
     #[must_use]
     pub fn assemble(&self) -> ItemStack {
+        if let Some(stack) = &self.assembled_stack {
+            return stack.clone();
+        }
         let key = self
             .result_id
             .strip_prefix("minecraft:")
@@ -63,6 +67,7 @@ pub fn get_stonecutter_recipes(
                 result_id: r.result.id.to_string(),
                 count: r.result.count,
                 components: r.result.components,
+                assembled_stack: None,
             });
         }
     }
@@ -71,10 +76,12 @@ pub fn get_stonecutter_recipes(
             if let DynamicRecipe::Stonecutting(r) = dynamic
                 && r.ingredient.match_item(item)
             {
+                let assembled_stack = Some(r.result.to_item_stack());
                 results.push(StonecutterRecipeChoice {
                     result_id: r.result.item_id,
                     count: r.result.count,
                     components: &[],
+                    assembled_stack,
                 });
             }
         }
@@ -450,6 +457,7 @@ impl Slot for StonecutterOutputSlot {
 mod tests {
     use super::*;
     use crate::entity_equipment::EntityEquipment;
+    use pumpkin_data::data_component_impl::CustomNameImpl;
     use pumpkin_protocol::codec::recipe::{
         OwnedRecipeIngredient, OwnedRecipeResult, OwnedStonecutterRecipe,
     };
@@ -472,6 +480,7 @@ mod tests {
                 result: OwnedRecipeResult {
                     item_id: output.into(),
                     count: 1,
+                    stack: None,
                 },
             })
         };
@@ -511,6 +520,7 @@ mod tests {
                 result: OwnedRecipeResult {
                     item_id: if i < 255 { "stone" } else { "bricks" }.into(),
                     count: 1,
+                    stack: None,
                 },
             })
         });
@@ -531,5 +541,28 @@ mod tests {
         }
         handler.set_selected_recipe(None);
         assert!(handler.output_inventory.get_stack(0).is_empty());
+    }
+
+    #[test]
+    fn dynamic_stonecutting_preserves_output_components() {
+        let mut custom_output = ItemStack::new(2, &Item::DIAMOND);
+        custom_output.set_data_component(CustomNameImpl {
+            name: pumpkin_util::text::TextComponent::text("Cut Gem"),
+        });
+        let provider = Recipes(Mutex::new(vec![DynamicRecipe::Stonecutting(
+            OwnedStonecutterRecipe {
+                recipe_id: "test:cut_gem".to_string(),
+                group: None,
+                ingredient: OwnedRecipeIngredient::Simple("minecraft:stick".to_string()),
+                result: OwnedRecipeResult::from_stack(custom_output.clone()),
+            },
+        )]));
+
+        let choices = get_stonecutter_recipes(&ItemStack::new(1, &Item::STICK), Some(&provider));
+        assert_eq!(choices.len(), 1);
+        let assembled = choices[0].assemble();
+        assert_eq!(assembled.item.id, Item::DIAMOND.id);
+        assert_eq!(assembled.item_count, 2);
+        assert!(assembled.are_items_and_components_equal(&custom_output));
     }
 }

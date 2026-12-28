@@ -965,11 +965,7 @@ fn recipe_matches(
                     }
                 }
             }
-            matched.then_some(RecipeResult::simple(
-                result.item_id.clone(),
-                result.count,
-                &[],
-            ))
+            matched.then(|| RecipeResult::from_stack(result.to_item_stack(), None))
         }
         GenericRecipe::Dynamic(OwnedCraftingRecipe::Shapeless {
             ingredients,
@@ -993,11 +989,7 @@ fn recipe_matches(
                 }
                 return None;
             }
-            Some(RecipeResult::simple(
-                result.item_id.clone(),
-                result.count,
-                &[],
-            ))
+            Some(RecipeResult::from_stack(result.to_item_stack(), None))
         }
     }
 }
@@ -1868,5 +1860,54 @@ mod tests {
         assert_eq!(grid, 64);
         assert_eq!(source, 63);
         assert_eq!(grid + source, 63 + 64);
+    }
+
+    #[test]
+    fn dynamic_crafting_preserves_output_components() {
+        use pumpkin_data::data_component_impl::CustomNameImpl;
+        use pumpkin_protocol::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
+
+        struct StaticProvider(Vec<DynamicRecipe>);
+        impl RecipeProvider for StaticProvider {
+            fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
+                self.0.clone()
+            }
+        }
+
+        let mut expected = ItemStack::new(1, &Item::DIAMOND_SWORD);
+        expected.set_data_component(CustomNameImpl {
+            name: pumpkin_util::text::TextComponent::text("Relic"),
+        });
+        let provider: Arc<dyn RecipeProvider> =
+            Arc::new(StaticProvider(vec![DynamicRecipe::Crafting(
+                OwnedCraftingRecipe::Shaped {
+                    recipe_id: Some("test:relic".to_string()),
+                    category: pumpkin_data::recipes::RecipeCategoryTypes::Equipment,
+                    group: None,
+                    show_notification: true,
+                    key: vec![
+                        (
+                            'D',
+                            OwnedRecipeIngredient::Simple("minecraft:diamond".to_string()),
+                        ),
+                        (
+                            'S',
+                            OwnedRecipeIngredient::Simple("minecraft:stick".to_string()),
+                        ),
+                    ],
+                    pattern: vec!["D".to_string(), "S".to_string()],
+                    result: OwnedRecipeResult::from_stack(expected.clone()),
+                },
+            )]));
+
+        let (_, player_inventory, _) = test_handler();
+        let handler = CraftingTableScreenHandler::new(1, &player_inventory, Some(provider));
+        set_slot(&handler, 1, ItemStack::new(1, &Item::DIAMOND));
+        set_slot(&handler, 4, ItemStack::new(1, &Item::STICK));
+        refresh_result(&handler);
+
+        let output = grid_stack(&handler, 0);
+        assert!(output.are_items_and_components_equal(&expected));
+        assert_eq!(output.item_count, 1);
     }
 }

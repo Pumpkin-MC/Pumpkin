@@ -394,6 +394,18 @@ impl Context {
         }
     }
 
+    /// Removes every dynamic recipe this plugin registered and refreshes online recipe books.
+    pub(crate) fn unregister_recipes(&self) {
+        if self
+            .server
+            .recipe_manager
+            .remove_plugin_recipes(self.metadata.name.as_str())
+            > 0
+        {
+            self.server.sync_dynamic_recipes_to_players();
+        }
+    }
+
     /// Reloads (resends) all commands for all currently online players.
     pub fn reload_commands_for_everyone(&self) {
         for world in self.server.worlds.load().iter() {

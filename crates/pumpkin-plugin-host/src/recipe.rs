@@ -1,8 +1,9 @@
+use crate::HostContext;
 use pumpkin_data::recipes::RecipeCategoryTypes;
 use pumpkin_macros::api;
 use pumpkin_protocol::codec::recipe::{
     DynamicRecipe, OwnedCookingRecipe, OwnedCookingRecipeType, OwnedCraftingRecipe,
-    OwnedRecipeIngredient, OwnedRecipeResult,
+    OwnedRecipeIngredient, OwnedRecipeResult, OwnedStonecutterRecipe,
 };
 use std::sync::Arc;
 
@@ -81,6 +82,17 @@ pub struct CookingRecipe {
     pub category: Option<RecipeCategory>,
 }
 
+/// Represents a stonecutting recipe.
+#[api(since = "0.3.0")]
+pub struct StonecuttingRecipe {
+    /// The input ingredient placed in the stonecutter.
+    pub ingredient: Ingredient,
+    /// The resulting item stack (preserving full data components).
+    pub output: ItemStack,
+    /// The recipe group (optional).
+    pub group: Option<String>,
+}
+
 /// Types of cooking stations.
 #[api]
 #[derive(Clone, Copy)]
@@ -96,10 +108,16 @@ pub enum CookingType {
 #[derive(ref_cast::RefCast)]
 pub struct RecipeManager(pub Arc<pumpkin_core::server::RecipeManager>);
 
+impl<'a> From<&'a Arc<pumpkin_core::server::RecipeManager>> for &'a RecipeManager {
+    fn from(manager: &'a Arc<pumpkin_core::server::RecipeManager>) -> Self {
+        ref_cast::RefCast::ref_cast(manager)
+    }
+}
+
 #[api(resource, mapped)]
 impl RecipeManager {
     /// Registers a shaped crafting recipe.
-    pub async fn register_shaped(&self, id: String, recipe: ShapedRecipe) {
+    pub async fn register_shaped(&self, ctx: &HostContext<'_>, id: String, recipe: ShapedRecipe) {
         let result = recipe_output(&recipe.output).await;
 
         let category = recipe
@@ -125,11 +143,22 @@ impl RecipeManager {
             result,
         };
 
-        self.0.add_recipe(DynamicRecipe::Crafting(owned_recipe));
+        self.0.add_plugin_recipe(
+            ctx.name.map(str::to_owned),
+            DynamicRecipe::Crafting(owned_recipe),
+        );
+        if let Some(server) = ctx.server {
+            server.sync_dynamic_recipes_to_players();
+        }
     }
 
     /// Registers a shapeless crafting recipe.
-    pub async fn register_shapeless(&self, id: String, recipe: ShapelessRecipe) {
+    pub async fn register_shapeless(
+        &self,
+        ctx: &HostContext<'_>,
+        id: String,
+        recipe: ShapelessRecipe,
+    ) {
         let result = recipe_output(&recipe.output).await;
 
         let category = recipe
@@ -148,12 +177,19 @@ impl RecipeManager {
             result,
         };
 
-        self.0.add_recipe(DynamicRecipe::Crafting(owned_recipe));
+        self.0.add_plugin_recipe(
+            ctx.name.map(str::to_owned),
+            DynamicRecipe::Crafting(owned_recipe),
+        );
+        if let Some(server) = ctx.server {
+            server.sync_dynamic_recipes_to_players();
+        }
     }
 
     /// Registers a cooking recipe.
     pub async fn register_cooking(
         &self,
+        ctx: &HostContext<'_>,
         id: String,
         station_type: CookingType,
         recipe: CookingRecipe,
@@ -189,16 +225,49 @@ impl RecipeManager {
             }
         };
 
-        self.0.add_recipe(dynamic_recipe);
+        self.0
+            .add_plugin_recipe(ctx.name.map(str::to_owned), dynamic_recipe);
+        if let Some(server) = ctx.server {
+            server.sync_dynamic_recipes_to_players();
+        }
+    }
+
+    /// Registers a stonecutting recipe.
+    #[api(since = "0.3.0")]
+    pub async fn register_stonecutting(
+        &self,
+        ctx: &HostContext<'_>,
+        id: String,
+        recipe: StonecuttingRecipe,
+    ) {
+        let result = recipe_output(&recipe.output).await;
+        let owned_recipe = OwnedStonecutterRecipe {
+            recipe_id: id,
+            group: recipe.group,
+            ingredient: OwnedRecipeIngredient::from(recipe.ingredient),
+            result,
+        };
+        self.0.add_plugin_recipe(
+            ctx.name.map(str::to_owned),
+            DynamicRecipe::Stonecutting(owned_recipe),
+        );
+    }
+
+    /// Removes a dynamic recipe registered by this plugin.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn remove_recipe(&self, ctx: &HostContext<'_>, id: &str) -> bool {
+        let removed = self.0.remove_plugin_recipe(ctx.name, id);
+        if removed && let Some(server) = ctx.server {
+            server.sync_dynamic_recipes_to_players();
+        }
+        removed
     }
 }
 
 async fn recipe_output(stack: &ItemStack) -> OwnedRecipeResult {
     let stack = stack.lock().await;
-    OwnedRecipeResult {
-        item_id: stack.item.registry_key.to_string(),
-        count: stack.item_count,
-    }
+    OwnedRecipeResult::from_stack(stack.clone())
 }
 
 impl From<RecipeCategory> for RecipeCategoryTypes {

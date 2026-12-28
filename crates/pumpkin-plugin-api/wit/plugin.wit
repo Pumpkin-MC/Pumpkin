@@ -14059,6 +14059,7 @@ interface player {
     use damage-types.{damage-type};
     use entity-statuses.{entity-status};
     use forms.{form};
+    use gui.{view-error};
     use java-dialogs.{dialog};
     use particles.{particle};
     use permission.{permission-level};
@@ -14084,6 +14085,43 @@ interface player {
     use %world.{%world};
     use bedrock-packets.{clientbound-packet as bedrock-packet};
     use java-packets.{clientbound-packet as java-packet};
+
+    /// Functional vanilla workstation menus that can be opened without placing a world block.
+    @since(version = 0.3.0)
+    enum workstation {
+        crafting,
+        stonecutter,
+        grindstone,
+        smithing,
+        loom,
+        cartography,
+        anvil,
+    }
+
+    /// A custom trade offer for a virtual merchant screen.
+    @since(version = 0.3.0)
+    record merchant-offer {
+        /// Primary payment item stack (item, count, and components).
+        cost-a: item-stack,
+        /// Optional secondary payment item stack.
+        cost-b: option<item-stack>,
+        /// Resulting item stack granted on trade.
+        output: item-stack,
+        /// Maximum number of times this offer can be used before going out of stock.
+        max-uses: u32,
+        /// Current number of uses already consumed.
+        uses: u32,
+        /// Merchant experience awarded per trade.
+        xp: u32,
+        /// Demand price multiplier.
+        price-multiplier: f32,
+        /// Current demand modifier.
+        demand: s32,
+        /// Special price adjustment (discounts or markups).
+        special-price-diff: s32,
+        /// Whether completing the trade awards player XP.
+        reward-exp: bool,
+    }
 
     /// Represents per-player weather condition overrides.
     enum player-weather {
@@ -15254,6 +15292,12 @@ interface player {
         /// Opens a shared GUI and returns this player's view unless opening was cancelled.
         @since(version = 0.3.0)
         try-open-gui: async func(gui-ref: borrow<gui>) -> option<inventory-view>;
+        /// Opens a functional vanilla workstation screen without placing a world block.
+        @since(version = 0.3.0)
+        open-workstation: async func(station: workstation, title: option<text-component>) -> result<inventory-view, view-error>;
+        /// Opens a virtual merchant trade screen with custom offers and no backing villager entity.
+        @since(version = 0.3.0)
+        open-merchant: async func(title: borrow<text-component>, offers: list<merchant-offer>, level: u32, experience: u32, show-progress: bool, can-restock: bool) -> result<inventory-view, view-error>;
         /// Returns the current container or personal inventory view.
         @since(version = 0.3.0)
         inventory-view: func() -> option<inventory-view>;
@@ -15804,6 +15848,17 @@ interface recipe {
         category: option<recipe-category>,
     }
 
+    /// Represents a stonecutting recipe.
+    @since(version = 0.3.0)
+    record stonecutting-recipe {
+        /// The input ingredient placed in the stonecutter.
+        ingredient: ingredient,
+        /// The resulting item stack (preserving full data components).
+        output: item-stack,
+        /// The recipe group (optional).
+        group: option<string>,
+    }
+
     /// Types of cooking stations.
     enum cooking-type {
         smelting,
@@ -15819,6 +15874,12 @@ interface recipe {
         register-shapeless: async func(id: string, recipe: shapeless-recipe);
         /// Registers a cooking recipe.
         register-cooking: async func(id: string, station-type: cooking-type, recipe: cooking-recipe);
+        /// Registers a stonecutting recipe.
+        @since(version = 0.3.0)
+        register-stonecutting: async func(id: string, recipe: stonecutting-recipe);
+        /// Removes a dynamic recipe registered by this plugin.
+        @since(version = 0.3.0)
+        remove-recipe: func(id: string) -> bool;
     }
 }
 

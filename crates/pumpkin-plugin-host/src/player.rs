@@ -105,6 +105,46 @@ pub type TextComponent = pumpkin_util::text::TextComponent;
 pub type Gui = Arc<crate::gui::PluginGuiHandle>;
 #[api(import = "gui")]
 pub type InventoryView = crate::gui::InventoryViewState;
+#[api(import = "gui")]
+pub type ViewError = crate::gui::ViewError;
+
+/// Functional vanilla workstation menus that can be opened without placing a world block.
+#[api(since = "0.3.0")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Workstation {
+    Crafting,
+    Stonecutter,
+    Grindstone,
+    Smithing,
+    Loom,
+    Cartography,
+    Anvil,
+}
+
+/// A custom trade offer for a virtual merchant screen.
+#[api(since = "0.3.0")]
+pub struct MerchantOffer {
+    /// Primary payment item stack (item, count, and components).
+    pub cost_a: ItemStack,
+    /// Optional secondary payment item stack.
+    pub cost_b: Option<ItemStack>,
+    /// Resulting item stack granted on trade.
+    pub output: ItemStack,
+    /// Maximum number of times this offer can be used before going out of stock.
+    pub max_uses: u32,
+    /// Current number of uses already consumed.
+    pub uses: u32,
+    /// Merchant experience awarded per trade.
+    pub xp: u32,
+    /// Demand price multiplier.
+    pub price_multiplier: f32,
+    /// Current demand modifier.
+    pub demand: i32,
+    /// Special price adjustment (discounts or markups).
+    pub special_price_diff: i32,
+    /// Whether completing the trade awards player XP.
+    pub reward_exp: bool,
+}
 #[api(import = "scoreboard")]
 pub type Scoreboard = crate::scoreboard::ScoreboardProvider;
 #[api(import = "scoreboard")]
@@ -2020,6 +2060,233 @@ impl Player {
             )
         };
         InventoryView::open(&self.0, &handler, &title).ok()
+    }
+
+    /// Opens a functional vanilla workstation screen without placing a world block.
+    #[api(blocking, since = "0.3.0")]
+    pub fn open_workstation(
+        &self,
+        station: Workstation,
+        title: Option<TextComponent>,
+    ) -> Result<InventoryView, ViewError> {
+        use pumpkin_data::translation;
+        use pumpkin_inventory::{
+            SimpleInventory, anvil::AnvilScreenHandler,
+            cartography_table_screen_handler::CartographyTableScreenHandler,
+            crafting::crafting_screen_handler::CraftingTableScreenHandler,
+            grindstone_screen_handler::GrindstoneScreenHandler,
+            loom_screen_handler::LoomScreenHandler, screen_handler::SharedScreenHandler,
+            smithing_table_screen_handler::SmithingTableScreenHandler,
+            stonecutter_screen_handler::StonecutterScreenHandler,
+        };
+
+        if self.0.client.closed() {
+            return Err(ViewError::Closed);
+        }
+        let server = self
+            .0
+            .world()
+            .server
+            .upgrade()
+            .ok_or(ViewError::Unsupported)?;
+        self.0.increment_screen_handler_sync_id();
+        let sync_id = self.0.screen_handler_sync_id.load(Ordering::Relaxed);
+
+        let (handler, default_title): (SharedScreenHandler, TextComponent) = match station {
+            Workstation::Crafting => (
+                Arc::new(Mutex::new(CraftingTableScreenHandler::new(
+                    sync_id,
+                    &self.0.inventory,
+                    Some(server.recipe_manager.clone()),
+                ))),
+                pumpkin_macros::translate_cross!(
+                    translation::java::CONTAINER_CRAFTING,
+                    translation::bedrock::CONTAINER_CRAFTING
+                ),
+            ),
+            Workstation::Stonecutter => (
+                Arc::new(Mutex::new(StonecutterScreenHandler::new(
+                    sync_id,
+                    &self.0.inventory,
+                    Some(server.recipe_manager.clone()),
+                ))),
+                pumpkin_macros::translate_cross!(
+                    translation::java::CONTAINER_STONECUTTER,
+                    translation::bedrock::CONTAINER_STONECUTTER
+                ),
+            ),
+            Workstation::Grindstone => (
+                Arc::new(Mutex::new(GrindstoneScreenHandler::new(
+                    sync_id,
+                    &self.0.inventory,
+                    Arc::new(SimpleInventory::new(3)),
+                ))),
+                pumpkin_macros::translate_cross!(
+                    translation::java::CONTAINER_GRINDSTONE_TITLE,
+                    translation::bedrock::TILE_GRINDSTONE_NAME
+                ),
+            ),
+            Workstation::Smithing => (
+                Arc::new(Mutex::new(SmithingTableScreenHandler::new(
+                    sync_id,
+                    &self.0.inventory,
+                    Some(server.recipe_manager.clone()),
+                ))),
+                pumpkin_macros::translate_cross!(
+                    translation::java::CONTAINER_UPGRADE,
+                    translation::bedrock::TILE_SMITHING_TABLE_NAME
+                ),
+            ),
+            Workstation::Loom => (
+                Arc::new(Mutex::new(LoomScreenHandler::new(
+                    sync_id,
+                    &self.0.inventory,
+                ))),
+                pumpkin_macros::translate_cross!(
+                    translation::java::CONTAINER_LOOM,
+                    translation::bedrock::TILE_LOOM_NAME
+                ),
+            ),
+            Workstation::Cartography => (
+                Arc::new(Mutex::new(CartographyTableScreenHandler::new(
+                    sync_id,
+                    &self.0.inventory,
+                ))),
+                pumpkin_macros::translate_cross!(
+                    translation::java::CONTAINER_CARTOGRAPHY_TABLE,
+                    translation::bedrock::TILE_CARTOGRAPHY_TABLE_NAME
+                ),
+            ),
+            Workstation::Anvil => (
+                Arc::new(Mutex::new(AnvilScreenHandler::new(
+                    sync_id,
+                    &self.0.inventory,
+                    Arc::new(SimpleInventory::new(3)),
+                ))),
+                pumpkin_macros::translate_cross!(
+                    translation::java::CONTAINER_REPAIR,
+                    translation::bedrock::CONTAINER_REPAIR
+                ),
+            ),
+        };
+
+        let display_title = title.unwrap_or(default_title);
+        InventoryView::open_checked(&self.0, &handler, &display_title)
+    }
+
+    /// Opens a virtual merchant trade screen with custom offers and no backing villager entity.
+    #[api(blocking, since = "0.3.0")]
+    pub fn open_merchant(
+        &self,
+        title: &TextComponent,
+        offers: Vec<MerchantOffer>,
+        level: u32,
+        experience: u32,
+        show_progress: bool,
+        can_restock: bool,
+    ) -> Result<InventoryView, ViewError> {
+        use pumpkin_inventory::{
+            SimpleInventory, merchant::merchant_screen_handler::MerchantScreenHandler,
+            screen_handler::SharedScreenHandler,
+        };
+        use pumpkin_protocol::java::client::play::{
+            CMerchantOffers, MerchantOffer as ProtocolMerchantOffer,
+        };
+
+        if self.0.client.closed() {
+            return Err(ViewError::Closed);
+        }
+
+        let mut protocol_offers = Vec::with_capacity(offers.len());
+        for offer in offers {
+            let cost_a = offer.cost_a.blocking_lock().clone();
+            let output = offer.output.blocking_lock().clone();
+            if cost_a.is_empty() || output.is_empty() {
+                return Err(ViewError::Unsupported);
+            }
+            let cost_b = offer
+                .cost_b
+                .map(|stack| stack.blocking_lock().clone())
+                .filter(|stack| !stack.is_empty())
+                .map(ItemStackSerializer::from);
+            protocol_offers.push(ProtocolMerchantOffer {
+                base_cost_a: ItemStackSerializer::from(cost_a),
+                output: ItemStackSerializer::from(output),
+                cost_b,
+                reward_exp: offer.reward_exp,
+                uses: i32::try_from(offer.uses).unwrap_or(i32::MAX),
+                max_uses: i32::try_from(offer.max_uses).unwrap_or(i32::MAX),
+                xp: i32::try_from(offer.xp).unwrap_or(i32::MAX),
+                special_price: offer.special_price_diff,
+                price_multiplier: offer.price_multiplier,
+                demand: offer.demand,
+            });
+        }
+
+        self.0.increment_screen_handler_sync_id();
+        let sync_id = self.0.screen_handler_sync_id.load(Ordering::Relaxed);
+        let level_i32 = i32::try_from(level).unwrap_or(i32::MAX);
+        let exp_i32 = i32::try_from(experience).unwrap_or(i32::MAX);
+
+        let merchant_state = Arc::new(Mutex::new((protocol_offers.clone(), exp_i32)));
+        let mut handler = MerchantScreenHandler::new(
+            sync_id,
+            &self.0.inventory,
+            Arc::new(SimpleInventory::new(3)),
+            protocol_offers.clone(),
+        );
+        let view_id = handler.get_behaviour().view_id;
+
+        let state_for_trade = merchant_state;
+        let player_weak = Arc::downgrade(&self.0);
+        handler.on_trade = Some(Box::new(move |offer_index| {
+            let snapshot = {
+                let mut state = lock_ignore_poison(&state_for_trade);
+                let offer_xp = {
+                    let Some(offer) = state.0.get_mut(offer_index) else {
+                        return;
+                    };
+                    offer.uses = offer.uses.saturating_add(1);
+                    offer.xp
+                };
+                state.1 = state.1.saturating_add(offer_xp);
+                (state.0.clone(), state.1)
+            };
+            if let Some(player) = player_weak.upgrade()
+                && player.active_view_id() == view_id
+                && let ClientPlatform::Java(java_client) = player.client.as_ref()
+            {
+                let packet = CMerchantOffers::new(
+                    VarInt(i32::from(sync_id)),
+                    snapshot.0,
+                    VarInt(level_i32),
+                    VarInt(snapshot.1),
+                    show_progress,
+                    can_restock,
+                );
+                if let Ok(data) = java_client.serialize_packet(&packet) {
+                    java_client.try_enqueue_packet(data);
+                }
+            }
+        }));
+
+        let shared: SharedScreenHandler = Arc::new(Mutex::new(handler));
+        let view = InventoryView::open_checked(&self.0, &shared, title)?;
+
+        if let ClientPlatform::Java(java_client) = self.0.client.as_ref() {
+            let initial_packet = CMerchantOffers::new(
+                VarInt(i32::from(sync_id)),
+                protocol_offers,
+                VarInt(level_i32),
+                VarInt(exp_i32),
+                show_progress,
+                can_restock,
+            );
+            if let Ok(data) = java_client.serialize_packet(&initial_packet) {
+                java_client.try_enqueue_packet(data);
+            }
+        }
+        Ok(view)
     }
 
     /// Returns the current container or personal inventory view.

@@ -79,7 +79,7 @@ use std::collections::HashMap;
 
 pub use crate::wit::pumpkin::plugin::recipe::{
     CookingRecipe, CookingType, Ingredient as WitIngredient, RecipeCategory, RecipeManager,
-    ShapedRecipe, ShapelessRecipe,
+    ShapedRecipe, ShapelessRecipe, StonecuttingRecipe,
 };
 use crate::{Context, ItemStack, Server};
 
@@ -814,6 +814,71 @@ impl CookingRecipeBuilder {
     }
 }
 
+/// Builder for stonecutting recipes.
+pub struct StonecuttingRecipeBuilder {
+    id: String,
+    ingredient: Ingredient,
+    output: ItemStack,
+    group: Option<String>,
+}
+
+impl StonecuttingRecipeBuilder {
+    /// Creates a new stonecutting recipe builder.
+    #[must_use]
+    pub fn new(
+        id: impl Into<String>,
+        ingredient: impl Into<Ingredient>,
+        output: ItemStack,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            ingredient: ingredient.into(),
+            output,
+            group: None,
+        }
+    }
+
+    /// Sets the recipe group.
+    #[must_use]
+    pub fn group(mut self, group: impl Into<String>) -> Self {
+        self.group = Some(group.into());
+        self
+    }
+
+    /// Validates the recipe configuration.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if the ID is empty.
+    pub const fn validate(&self) -> Result<(), RecipeError> {
+        if self.id.is_empty() {
+            return Err(RecipeError::EmptyId);
+        }
+        Ok(())
+    }
+
+    /// Builds the stonecutting recipe structure after validating.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub fn build(self) -> Result<(String, StonecuttingRecipe), RecipeError> {
+        self.validate()?;
+        let recipe = StonecuttingRecipe {
+            ingredient: self.ingredient.into(),
+            output: self.output,
+            group: self.group,
+        };
+        Ok((self.id, recipe))
+    }
+
+    /// Registers this stonecutting recipe directly with the provided [`RecipeManager`].
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+        manager.register(self).await
+    }
+}
+
 /// Trait for recipe types that can be registered with a [`RecipeManager`].
 pub trait RegistrableRecipe {
     /// Registers this recipe with the provided recipe manager.
@@ -843,6 +908,14 @@ impl RegistrableRecipe for CookingRecipeBuilder {
     async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
         let (id, cooking_type, recipe) = self.build()?;
         manager.register_cooking(id, cooking_type, recipe).await;
+        Ok(())
+    }
+}
+
+impl RegistrableRecipe for StonecuttingRecipeBuilder {
+    async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+        let (id, recipe) = self.build()?;
+        manager.register_stonecutting(id, recipe).await;
         Ok(())
     }
 }
@@ -896,6 +969,17 @@ impl Context {
     ) -> Result<(), RecipeError> {
         self.register_recipe(builder).await
     }
+
+    /// Registers a stonecutting recipe.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub async fn register_stonecutting_recipe(
+        &self,
+        builder: StonecuttingRecipeBuilder,
+    ) -> Result<(), RecipeError> {
+        self.register_recipe(builder).await
+    }
 }
 
 impl Server {
@@ -938,6 +1022,17 @@ impl Server {
     pub async fn register_cooking_recipe(
         &self,
         builder: CookingRecipeBuilder,
+    ) -> Result<(), RecipeError> {
+        self.register_recipe(builder).await
+    }
+
+    /// Registers a stonecutting recipe.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub async fn register_stonecutting_recipe(
+        &self,
+        builder: StonecuttingRecipeBuilder,
     ) -> Result<(), RecipeError> {
         self.register_recipe(builder).await
     }
@@ -993,6 +1088,17 @@ impl RecipeManager {
     pub async fn register_cooking_recipe(
         &self,
         builder: CookingRecipeBuilder,
+    ) -> Result<(), RecipeError> {
+        self.register(builder).await
+    }
+
+    /// Registers a stonecutting recipe from a builder.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub async fn register_stonecutting_recipe(
+        &self,
+        builder: StonecuttingRecipeBuilder,
     ) -> Result<(), RecipeError> {
         self.register(builder).await
     }

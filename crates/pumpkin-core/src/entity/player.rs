@@ -9687,6 +9687,18 @@ impl Player {
             return;
         }
         let before = InventoryContentsChangeEvent::snapshot(server, &*screen_handler);
+        let craft_preview_before = (!plugin_gui && crafting)
+            .then(|| screen_handler.get_behaviour().slots[0].get_cloned_stack());
+        let anvil_before = (!plugin_gui && window_type == Some(WindowType::Anvil)).then(|| {
+            let cost = screen_handler
+                .as_any()
+                .downcast_ref::<pumpkin_inventory::anvil::AnvilScreenHandler>()
+                .map_or(0, |a| a.repair_cost.load(Ordering::Relaxed));
+            (
+                screen_handler.get_behaviour().slots[2].get_cloned_stack(),
+                cost,
+            )
+        });
         let furnace_output = (!plugin_gui
             && matches!(
                 window_type,
@@ -9736,6 +9748,26 @@ impl Player {
             SlotActionType::Throw => InventoryChangeCause::Drop,
             _ => InventoryChangeCause::PlayerClick,
         };
+        let craft_preview_after = craft_preview_before.and_then(|prev| {
+            let next = screen_handler.get_behaviour().slots[0].get_cloned_stack();
+            (!next.is_empty() && !prev.is_same_stack(&next))
+                .then(|| next.item.registry_key.to_string())
+        });
+        let anvil_after = anvil_before.and_then(|(prev_stack, prev_cost)| {
+            let anvil = screen_handler
+                .as_any()
+                .downcast_ref::<pumpkin_inventory::anvil::AnvilScreenHandler>()?;
+            let next_stack = screen_handler.get_behaviour().slots[2].get_cloned_stack();
+            let next_cost = anvil.repair_cost.load(Ordering::Relaxed);
+            (!next_stack.is_empty()
+                && (!prev_stack.is_same_stack(&next_stack) || prev_cost != next_cost))
+                .then(|| {
+                    (
+                        anvil.item_name.clone().unwrap_or_default(),
+                        u32::try_from(next_cost).unwrap_or(0),
+                    )
+                })
+        });
         let change = InventoryContentsChangeEvent::changes(self, &*screen_handler, cause, before);
         let furnace_pos = self.open_container_pos.load().unwrap_or(BlockPos::ZERO);
         drop(gates);
@@ -9743,6 +9775,59 @@ impl Player {
         drop(screen_handler);
         if let Some(change) = change {
             InventoryContentsChangeEvent::fire(server, change);
+        }
+        if let Some(recipe_id) = craft_preview_after {
+            let prep_craft = server.plugin_manager.fire_blocking(
+                server,
+                crate::plugin::api::events::inventory::prepare_item_craft::PrepareItemCraftEvent::new(
+                    self.clone(),
+                    recipe_id,
+                ),
+            );
+            if prep_craft.cancelled && self.active_view_id() == view_id {
+                let mut handler = screen_handler_arc
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if handler.get_behaviour().view_id == view_id {
+                    handler.get_behaviour().slots[0].set_stack(ItemStack::EMPTY.clone());
+                    handler.send_content_updates();
+                }
+            }
+        }
+        if let Some((rename_text, computed_cost)) = anvil_after {
+            let updated = server.plugin_manager.fire_blocking(
+                server,
+                crate::plugin::api::events::inventory::prepare_anvil::PrepareAnvilEvent::new(
+                    self.clone(),
+                    rename_text.clone(),
+                    computed_cost,
+                ),
+            );
+            if (updated.rename_text != rename_text || updated.repair_cost != computed_cost)
+                && self.active_view_id() == view_id
+            {
+                let mut handler = screen_handler_arc
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if handler.get_behaviour().view_id == view_id
+                    && let Some(anvil_handler) = handler
+                        .as_any_mut()
+                        .downcast_mut::<pumpkin_inventory::anvil::AnvilScreenHandler>(
+                    )
+                {
+                    if updated.rename_text != rename_text {
+                        anvil_handler
+                            .set_item_name(&updated.rename_text, self.has_infinite_materials());
+                    }
+                    if updated.repair_cost != computed_cost {
+                        anvil_handler.repair_cost.store(
+                            i32::try_from(updated.repair_cost).unwrap_or(i32::MAX),
+                            Ordering::Relaxed,
+                        );
+                    }
+                    handler.send_content_updates();
+                }
+            }
         }
         if let Some((item, count)) = extracted {
             server.plugin_manager.fire_blocking(

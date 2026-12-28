@@ -161,7 +161,7 @@ impl CommandExecutor for RecipeTakeExecutor {
 
         let displayable_recipes: Vec<_> = all_recipes
             .iter()
-            .filter(|r| matches!(r, DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)))
+            .filter(|r| pumpkin_protocol::java::client::play::is_recipe_book_dynamic(r))
             .collect();
 
         let is_all = recipe_str == "*";
