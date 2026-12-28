@@ -89,6 +89,17 @@ impl Packets {
                 {
                     specialize_light_data(s);
                 }
+                // WIT 0.2 has no world name in the spawn data.
+                if dir == "java/client/play"
+                    && let Item::Struct(s) = &mut item
+                    && s.ident == "PlayerSpawnData"
+                    && let Fields::Named(fields) = &mut s.fields
+                {
+                    fields.named = std::mem::take(&mut fields.named)
+                        .into_iter()
+                        .filter(|f| f.ident.as_ref().is_none_or(|i| i != "world_name"))
+                        .collect();
+                }
                 let (ident, attrs, is_helper) = match &item {
                     Item::Struct(s) => (&s.ident, &s.attrs, is_valid_helper_struct(s)),
                     Item::Enum(e) => (&e.ident, &e.attrs, is_valid_helper_enum(e)),

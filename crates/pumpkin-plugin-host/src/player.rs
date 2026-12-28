@@ -2676,10 +2676,15 @@ impl Player {
     /// Returns the dimension identifier and block position of the player's last death, if recorded.
     #[must_use]
     pub fn get_last_death_location(&self) -> Option<(String, BlockPos)> {
+        let server = self.0.world().server.upgrade();
         let guard = lock_ignore_poison(&self.0.last_death_location);
-        guard
-            .as_ref()
-            .map(|(dim, pos)| (dim.clone(), (*pos).into()))
+        guard.as_ref().map(|(key, pos)| {
+            let dimension = server.as_ref().map_or_else(
+                || key.clone(),
+                |server| server.dimension_name_of_world_key(key),
+            );
+            (dimension, (*pos).into())
+        })
     }
 
     /// Returns the view distance reported by the player's client settings.
@@ -3057,7 +3062,7 @@ impl Player {
         force: bool,
     ) {
         self.0
-            .set_respawn_point(world.dimension.clone(), pos.into(), yaw, pitch, force);
+            .set_respawn_point(&world, pos.into(), yaw, pitch, force);
     }
 
     /// Returns the player's respawn point as `(dimension-name, block-pos, yaw, pitch)`, if set.

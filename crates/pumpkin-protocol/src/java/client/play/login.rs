@@ -268,7 +268,7 @@ impl ClientPacket for CLogin<'_> {
                     // In 1.16 - 1.16.1 and 1.19 - 1.20.1, this field is the dimension Identifier string
                     write.write_string(self.spawn_data.dimension.minecraft_name)?;
                 }
-                write.write_string(self.spawn_data.dimension.minecraft_name)?;
+                write.write_string(self.spawn_data.world_name())?;
             }
         } else {
             let legacy_dim_id: i32 = match self.spawn_data.dimension.minecraft_name {
@@ -312,7 +312,7 @@ impl ClientPacket for CLogin<'_> {
                 } else {
                     write.write_string(self.spawn_data.dimension.minecraft_name)?;
                 }
-                write.write_string(self.spawn_data.dimension.minecraft_name)?;
+                write.write_string(self.spawn_data.world_name())?;
                 if *version < JavaMinecraftVersion::V_26_4 {
                     write.write_i64_be(self.spawn_data.hashed_seed)?;
                 }
@@ -520,5 +520,85 @@ mod tests {
             "Extra bytes remaining in 1.20 login packet: {} bytes",
             slice.len()
         );
+    }
+
+    /// The dimension type and the world name a login packet announces.
+    fn login_names(version: JavaMinecraftVersion) -> (String, String) {
+        use crate::ser::NetworkReadExt;
+
+        let spawn_data = PlayerSpawnData::new(
+            Dimension::OVERWORLD,
+            123_456_789,
+            0,
+            -1,
+            false,
+            false,
+            None,
+            VarInt(0),
+            VarInt(63),
+        )
+        .with_world_name("minecraft:arena");
+        let dimension_names = ["minecraft:overworld".into(), "minecraft:arena".into()];
+        let login_packet = CLogin::new(
+            42,
+            false,
+            &dimension_names,
+            VarInt(20),
+            VarInt(10),
+            VarInt(10),
+            false,
+            true,
+            false,
+            spawn_data,
+            false,
+            false,
+        );
+        let serialized = crate::java::packet_encoder::serialize_packet(&login_packet, &version)
+            .expect("serialization failed");
+
+        let mut slice = &serialized[..];
+        slice.get_var_int().expect("packet_id");
+        slice.get_i32_be().expect("entity_id");
+        slice.get_bool().expect("is_hardcore");
+        if version < JavaMinecraftVersion::V_1_20_2 {
+            slice.get_u8().expect("game_mode");
+            slice.get_i8().expect("prev_game_mode");
+        }
+        let count = slice.get_var_int().expect("dim_count").0;
+        for _ in 0..count {
+            slice.get_str().expect("dim_name");
+        }
+        if version < JavaMinecraftVersion::V_1_20_2 {
+            let mut cursor = std::io::Cursor::new(slice);
+            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+            pumpkin_nbt::Nbt::read(&mut reader).expect("NBT codec");
+            let nbt_len = cursor.position() as usize;
+            slice = &slice[nbt_len..];
+            let dimension = slice.get_str().expect("dim_type").to_string();
+            (dimension, slice.get_str().expect("world").to_string())
+        } else {
+            slice.get_var_int().expect("max_players");
+            slice.get_var_int().expect("view_distance");
+            slice.get_var_int().expect("sim_distance");
+            for flag in ["reduced_debug", "respawn_screen", "limited_crafting"] {
+                slice.get_bool().expect(flag);
+            }
+            let dimension = slice.get_var_int().expect("dim_type").0.to_string();
+            (dimension, slice.get_str().expect("world").to_string())
+        }
+    }
+
+    #[test]
+    fn world_name_is_separate_from_the_dimension_in_the_inline_format() {
+        let (dimension, world) = login_names(JavaMinecraftVersion::V_1_20);
+        assert_eq!(dimension, "minecraft:overworld");
+        assert_eq!(world, "minecraft:arena");
+    }
+
+    #[test]
+    fn world_name_is_separate_from_the_dimension_in_the_current_format() {
+        let (dimension, world) = login_names(JavaMinecraftVersion::V_26_4);
+        assert_eq!(dimension, Dimension::OVERWORLD.id.to_string());
+        assert_eq!(world, "minecraft:arena");
     }
 }

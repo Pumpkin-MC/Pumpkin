@@ -116,7 +116,7 @@ fn resolve_dimension(
     let worlds = context.server().worlds.load();
     worlds
         .iter()
-        .find(|w| w.dimension.minecraft_name == dimension_name)
+        .find(|w| w.world_key() == dimension_name)
         .cloned()
         .ok_or_else(|| {
             ERROR_INVALID_DIMENSION.create_without_context(TextComponent::text(dimension_name))

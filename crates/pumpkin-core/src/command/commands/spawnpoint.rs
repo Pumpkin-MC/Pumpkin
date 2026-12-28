@@ -65,7 +65,7 @@ impl CommandExecutor for SpawnpointExecutor {
         let dimension_name = dimension.minecraft_name.to_string();
 
         for target in &targets {
-            target.set_respawn_point(dimension.clone(), pos, yaw, pitch, true);
+            target.set_respawn_point(world, pos, yaw, pitch, true);
         }
 
         if targets.len() == 1 {
