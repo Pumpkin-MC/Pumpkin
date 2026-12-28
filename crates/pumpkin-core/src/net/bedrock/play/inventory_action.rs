@@ -58,7 +58,7 @@ impl BedrockClient {
                             .get_slot(screen_slot)
                             .get_cloned_stack();
                         if !current_stack.is_empty() {
-                            player.drop_item(current_stack);
+                            player.throw_item(current_stack);
 
                             player_screen_handler
                                 .get_slot(screen_slot)
@@ -97,7 +97,7 @@ impl BedrockClient {
                 let old_stack = descriptor_to_stack(&action.old_item);
                 let new_stack = descriptor_to_stack(&action.new_item);
                 if old_stack.is_empty() && !new_stack.is_empty() {
-                    player.drop_item(new_stack);
+                    player.throw_item(new_stack);
                 }
             } else if let Some(window_id) = action.window_id {
                 if let Some(screen_slot) =
@@ -274,7 +274,9 @@ impl BedrockClient {
 
                     let server_held = player.inventory().held_item();
                     if !server_held.is_empty()
-                        && server_held.item.has_tag(&tag::Item::MINECRAFT_BOATS)
+                        && server_held
+                            .item
+                            .has_built_in_tag(&tag::Item::MINECRAFT_BOATS)
                     {
                         // Bedrock sends ClickBlock (not ClickAir) when placing a boat on a block.
                         if Arc::ptr_eq(&world, &player.world()) {
@@ -544,7 +546,7 @@ impl BedrockClient {
                         {
                             server
                                 .item_registry
-                                .use_on_entity(&mut stack, player, event.target);
+                                .use_on_entity(&mut stack, player, &event.target);
                         }
                         if native_interaction.is_none() && !stack.are_equal(&before) {
                             player.increment_stat(

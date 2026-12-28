@@ -8,7 +8,7 @@ use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::tag::{Block as BlockTag, Taggable};
 use pumpkin_data::translation;
-use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId};
+use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId, Property, PropertyKey};
 use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -440,6 +440,12 @@ impl BedBlock {
         }
     }
 
+    /// False for a block without the property, which a data pack can add to the bed tags.
+    #[must_use]
+    pub fn is_occupied(block: &Block, state_id: BlockStateId) -> bool {
+        block.get_property(state_id, PropertyKey::Occupied) == Some(Property::Occupied(true))
+    }
+
     /// Vanilla `AbstractBedBlock.getSleepHeight`: the top of the bed's shape, if it has one.
     pub(crate) fn get_sleep_height(state: &BlockState) -> Option<f64> {
         state
@@ -539,9 +545,8 @@ fn find_stand_up_position_at_offset(
 }
 
 fn is_bunk_bed(world: &World, pos: &BlockPos) -> bool {
-    world
-        .get_block(&pos.down())
-        .has_tag(&BlockTag::MINECRAFT_BEDS)
+    let below = world.get_block(&pos.down());
+    below == &Block::STRAW_BED || below.has_built_in_tag(&BlockTag::MINECRAFT_BEDS)
 }
 
 fn is_facing_angle(direction: BlockDirection, yaw: f32) -> bool {
@@ -592,6 +597,22 @@ fn entity_prevents_sleep(entity: &Entity) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_bed_is_occupied() {
+        let occupied = |block: &'static Block| {
+            block
+                .states
+                .iter()
+                .filter(|state| BedBlock::is_occupied(block, state.id))
+                .count()
+        };
+        assert_eq!(
+            occupied(&Block::WHITE_BED),
+            Block::WHITE_BED.states.len() / 2
+        );
+        assert_eq!(occupied(&Block::STONE), 0);
+    }
 
     #[test]
     fn stand_up_offset_order_matches_vanilla() {
