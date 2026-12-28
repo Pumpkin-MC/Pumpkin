@@ -128,6 +128,8 @@ pub struct PackTags {
     files: HashMap<RegistryKey, Vec<PackTagFile>>,
     /// Function tags (vanilla `ServerFunctionLibrary`); `functions` is the pre-1.21 directory.
     functions: Vec<PackTagFile>,
+    /// Tag files of registries without built-in tags, by directory.
+    other: HashMap<String, Vec<PackTagFile>>,
 }
 
 impl PackTags {
@@ -149,7 +151,46 @@ impl PackTags {
                 loaded += read_tag_dir(&mut self.functions, namespace, &dir, &dir, source);
             }
         }
+        self.load_other_dirs(namespace, tags_dir, "", source);
         loaded
+    }
+
+    /// Reads the directories under `tags_dir` that [`Self::load_dir`] has no registry for.
+    fn load_other_dirs(&mut self, namespace: &str, tags_dir: &Path, prefix: &str, source: &str) {
+        let Ok(entries) = fs::read_dir(tags_dir.join(prefix)) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let registry = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            match registry.as_str() {
+                "worldgen" => self.load_other_dirs(namespace, tags_dir, "worldgen/", source),
+                "function" | "functions" => {}
+                _ if RegistryKey::from_string(&registry).is_some() => {}
+                _ => {
+                    let files = self.other.entry(registry).or_default();
+                    read_tag_dir(files, namespace, &dir, &dir, source);
+                }
+            }
+        }
+    }
+
+    /// The names of the pack tags that [`Self::resolve`] leaves out, by registry.
+    #[must_use]
+    pub fn unresolved_names(&self) -> HashMap<String, HashSet<String>> {
+        self.files
+            .iter()
+            .filter(|(registry, _)| !has_element_ids(**registry))
+            .map(|(registry, files)| (registry.identifier_string(), files))
+            .chain(self.other.iter().map(|(dir, files)| (dir.as_str(), files)))
+            .map(|(registry, files)| {
+                let names = files.iter().map(|file| file.tag.clone()).collect();
+                (registry.to_owned(), names)
+            })
+            .collect()
     }
 
     /// Resolves the function tags against the functions that `exists`, to full function ids.

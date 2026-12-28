@@ -49,7 +49,7 @@ pub struct LiteralDetachedNode<S: CommandSource = DummySource> {
     pub owned: OwnedNodeData<S>,
     pub children: FxHashMap<String, DetachedNode<S>>,
     pub redirect: Option<Redirection>,
-    pub meta: LiteralNodeMetadata,
+    pub meta: LiteralNodeMetadata<S>,
 }
 
 impl<S: CommandSource> LiteralDetachedNode<S> {

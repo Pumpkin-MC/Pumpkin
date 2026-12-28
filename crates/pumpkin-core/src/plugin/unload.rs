@@ -43,7 +43,7 @@ impl Registrations {
 /// Hands a plugin's library back to its loader once nothing runs its handlers, holds its
 /// services, or holds its instance.
 ///
-/// `commands`: its commands stay in the command tree, the library is kept right away.
+/// `commands`: outstanding dispatcher snapshots may still reference the library.
 /// `children_unloading`: plugins from its loaders still run, the library is kept right away.
 /// A loader without `can_unload` keeps it right away too, without an error.
 ///
@@ -67,9 +67,8 @@ pub(super) async fn release_library(
         keep_library(loader, loader_data);
         return Ok(());
     }
-    // Tree never drops nodes: executors and argument types run its code
-    // TODO: remove a plugin's nodes from the command tree after reload
-    if commands {
+    // Dispatches that started before removal can still run plugin executors and argument parsers.
+    if commands && loader.commands_require_library() {
         drop(registrations);
         drop(instance);
         warn!("Plugin {name} registered commands, keeping its library loaded");

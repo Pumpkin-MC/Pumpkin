@@ -3,11 +3,30 @@
 //! # Building versus running
 //!
 //! Building a command is synchronous, since `Command::new`, `then` and `execute` are plain host
-//! calls, and only the callbacks the host runs later are async: one when the command executes and
-//! one when a client asks for suggestions
+//! calls. Handlers run asynchronously when the host checks requirements, validates arguments,
+//! executes commands or requests suggestions.
 //!
 //! `execute` and `suggest` store your handler in a table here, get an id and hand only that id to
 //! the host, the same way events and tasks work
+//!
+//! # Registering a subcommand
+//!
+//! ```rust,ignore
+//! let join = CommandNode::literal("join")
+//!     .require_permission("arena:join")
+//!     .then(CommandNode::choices("team", &["red".into(), "blue".into()])?.execute(Join));
+//! let arena = Command::new(&["arena".into(), "a".into()], "Join an arena").then(join);
+//! context.try_register_command(arena, "use".into()).await?;
+//! ```
+//!
+//! In the handler, `args.try_get_value("team")` returns `Some(Arg::Simple(team))`.
+//! Use `args.context()` for the effective executor and position after `/execute` redirects.
+//! The sender still owns the command's feedback. Use `sender.get_locale()` when choosing
+//! localized messages and tooltips.
+//!
+//! `Resource` and `ResourceOrTag` validate entries against available built-in and datapack
+//! registries. If the server has no data for a registry, it checks the identifier syntax
+//! only. Use `ResourceKey` when the entry need not exist.
 //!
 //! # Where to look
 //!
@@ -15,20 +34,51 @@
 //! * [`CommandSuggestionHandler`] answers a client's request for completions
 //! * [`Command::execute`] and [`CommandNode::execute`] attach a handler
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use crate::{
     Server,
     host::command::{
-        Command, CommandError, CommandNode, CommandSender, CommandSuggestions, ConsumedArgs,
-        SuggestionRequest,
+        Command, CommandContext, CommandError, CommandNode, CommandSender, CommandSuggestion,
+        CommandSuggestions, ConsumedArgs, StringType, SuggestionRequest,
     },
+    player::CommandFailure,
     registry::{LocalBoxFuture, Registry},
     text::TextComponent,
 };
 
 static COMMAND_HANDLERS: Registry<dyn ErasedCommandHandler> = Registry::new();
 static COMMAND_SUGGESTION_HANDLERS: Registry<dyn ErasedSuggestionHandler> = Registry::new();
+
+static HAS_COMMANDS: AtomicBool = AtomicBool::new(false);
+
+/// Releases captures after dropped builders, failed registrations or unregistration.
+///
+/// The SDK collects before attaching new handlers and after load and unload. Call this
+/// explicitly after removing a command to release its captures sooner. A dispatch still
+/// using an older command tree delays release until a later collection.
+pub fn collect_released_handlers() {
+    if !HAS_COMMANDS.load(Ordering::Relaxed) {
+        return;
+    }
+    for (id, suggestion) in crate::host::command::take_released_handlers() {
+        // Registry::take releases its lock before the capture's destructor can run.
+        if suggestion {
+            drop(COMMAND_SUGGESTION_HANDLERS.take(id));
+        } else {
+            drop(COMMAND_HANDLERS.take(id));
+        }
+    }
+}
+
+fn register_handler(handler: impl CommandHandler) -> u32 {
+    HAS_COMMANDS.store(true, Ordering::Relaxed);
+    collect_released_handlers();
+    COMMAND_HANDLERS.register(Arc::new(handler))
+}
 
 /// Handles the execution of a registered command
 ///
@@ -72,6 +122,31 @@ pub trait CommandHandler: Send + Sync + 'static {
     ) -> Result<i32, CommandError>;
 }
 
+/// A dynamic visibility and execution requirement.
+///
+/// Input is empty when building the command
+/// tree and listing commands, and contains the actual command when parsing. Checks can run during completion
+/// and tree serialization, so avoid side effects and use `require_permission` for named permissions.
+#[allow(async_fn_in_trait, reason = "guest futures are intentionally not Send")]
+pub trait CommandRequirement: Send + Sync + 'static {
+    async fn allows(&self, sender: CommandSender, server: Server, context: CommandContext) -> bool;
+}
+
+struct RequirementHandler<R>(R);
+
+impl<R: CommandRequirement> CommandHandler for RequirementHandler<R> {
+    async fn handle(
+        &self,
+        sender: CommandSender,
+        server: Server,
+        args: ConsumedArgs,
+    ) -> Result<i32, CommandError> {
+        Ok(i32::from(
+            self.0.allows(sender, server, args.context()).await,
+        ))
+    }
+}
+
 /// Handles server-side suggestions for a command argument
 ///
 /// Attach an implementation with [`CommandNode::suggest`]
@@ -79,14 +154,39 @@ pub trait CommandHandler: Send + Sync + 'static {
 pub trait CommandSuggestionHandler: Send + Sync + 'static {
     /// Computes the suggestions for the current command input
     ///
-    /// The returned `start` and `length` say which part of the input the suggestions replace, so a
-    /// handler can narrow the range when only part of an argument should change
+    /// `start` is a UTF-8 byte offset in the full request input. The span of `length` bytes
+    /// must fit between the request's start and cursor, on character boundaries.
     async fn suggest(
         &self,
         sender: CommandSender,
         server: Server,
         request: SuggestionRequest,
     ) -> CommandSuggestions;
+}
+
+impl SuggestionRequest {
+    /// Replace the current argument, preserving tooltips and the input's UTF-8 byte offsets.
+    #[must_use]
+    pub fn suggestions(
+        &self,
+        values: impl IntoIterator<Item = CommandSuggestion>,
+    ) -> CommandSuggestions {
+        CommandSuggestions {
+            start: self.start,
+            length: self.cursor.saturating_sub(self.start),
+            values: values.into_iter().collect(),
+        }
+    }
+}
+
+impl CommandFailure {
+    /// Reconstructs the original message, including translation arguments and styling.
+    ///
+    /// # Errors
+    /// Returns the component parser's error for malformed JSON.
+    pub fn message(&self) -> Result<TextComponent, String> {
+        TextComponent::from_json(&self.message_json)
+    }
 }
 
 trait ErasedCommandHandler: Send + Sync {
@@ -177,28 +277,46 @@ impl Command {
     /// ```
     #[must_use]
     pub fn execute<H: CommandHandler>(self, handler: H) -> Self {
-        let id = COMMAND_HANDLERS.register(Arc::new(handler));
+        let id = register_handler(handler);
         self.execute_with_handler_id(id)
     }
 }
 
 impl CommandNode {
+    /// Requires every attached predicate to pass, including named permissions.
+    #[must_use]
+    pub fn require<R: CommandRequirement>(self, requirement: R) -> Self {
+        let id = register_handler(RequirementHandler(requirement));
+        self.require_with_handler_id(id)
+    }
+
+    /// The validator receives the parsed string under `name`. Return a positive result
+    /// to accept it, or a localized `CommandFailed` error to explain a rejection.
+    #[must_use]
+    pub fn custom<H: CommandHandler>(name: &str, kind: StringType, validator: H) -> Self {
+        let id = register_handler(validator);
+        Self::custom_with_handler_id(name, kind, id)
+    }
+
     /// Attaches an execution handler to this node and returns the node for chaining
     ///
     /// The handler runs when this node is the last one matched during dispatch, which makes it
     /// the way to give a subcommand or an argument branch its own behaviour
     #[must_use]
     pub fn execute<H: CommandHandler>(self, handler: H) -> Self {
-        let id = COMMAND_HANDLERS.register(Arc::new(handler));
+        let id = register_handler(handler);
         self.execute_with_handler_id(id)
     }
 
-    /// Attaches a server-side suggestion handler to this argument node and returns the node
+    /// Attaches a suggestion handler to this literal or argument.
     ///
-    /// Java clients are told to ask the server for completions with `minecraft:ask_server`, and
-    /// the handler runs each time a client does
+    /// Java clients request argument completions via `minecraft:ask_server`.
+    /// Java usually completes literals locally, so literal handlers run only when
+    /// a request reaches the server. Use an argument for dynamic Java completions.
     #[must_use]
     pub fn suggest<H: CommandSuggestionHandler>(self, handler: H) -> Self {
+        HAS_COMMANDS.store(true, Ordering::Relaxed);
+        collect_released_handlers();
         let id = COMMAND_SUGGESTION_HANDLERS.register(Arc::new(handler));
         self.suggest_with_handler_id(id)
     }

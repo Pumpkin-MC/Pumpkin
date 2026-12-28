@@ -90,19 +90,20 @@ static ERROR_NOT_SUMMONABLE_ENTITY: CommandErrorType<1> = CommandErrorType::new(
 
 pub static ENTITY_TYPE_ARGUMENT: ResourceArgument =
     ResourceArgument(ENTITY_TYPE_REGISTRY, &|id: Identifier| {
-        EntityType::from_name(id.path()).map(|value| value as &'static (dyn Any + Send + Sync))
+        EntityType::from_name(id.is_vanilla_then()?)
+            .map(|value| value as &'static (dyn Any + Send + Sync))
     });
 
 pub static ENCHANTMENT_ARGUMENT: ResourceArgument =
     ResourceArgument(ENCHANTMENT_REGISTRY, &|id: Identifier| {
-        pumpkin_data::Enchantment::from_name(id.path())
+        pumpkin_data::Enchantment::from_name(id.is_vanilla_then()?)
             .or_else(|| pumpkin_data::Enchantment::from_name(&id.to_string()))
             .map(|value| value as &'static (dyn Any + Send + Sync))
     });
 
 pub static MOB_EFFECT_ARGUMENT: ResourceArgument =
     ResourceArgument(MOB_EFFECT_REGISTRY, &|id: Identifier| {
-        pumpkin_data::effect::StatusEffect::from_name(id.path())
+        pumpkin_data::effect::StatusEffect::from_name(id.is_vanilla_then()?)
             .or_else(|| pumpkin_data::effect::StatusEffect::from_minecraft_name(&id.to_string()))
             .map(|value| value as &'static (dyn Any + Send + Sync))
     });
@@ -130,13 +131,13 @@ pub static DAMAGE_TYPE_ARGUMENT: ResourceArgument =
             && let Some(resolver) = guard.as_ref()
         {
             let id_str = id.to_string();
-            let path_str = id.path();
-            if let Some(dt) = resolver(&id_str).or_else(|| resolver(path_str)) {
+            if let Some(dt) = resolver(&id_str).or_else(|| id.is_vanilla_then().and_then(resolver))
+            {
                 return Some(dt as &'static (dyn Any + Send + Sync));
             }
         }
 
-        let dt = pumpkin_data::damage::DamageType::from_name(id.path())
+        let dt = pumpkin_data::damage::DamageType::from_name(id.is_vanilla_then()?)
             .or_else(|| pumpkin_data::damage::DamageType::from_name(&id.to_string()))?;
         let idx = dt.id as usize;
         DAMAGE_TYPES
@@ -217,6 +218,18 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceArgument {
 }
 
 impl ResourceArgument {
+    #[must_use]
+    pub fn for_registry(id: &Identifier) -> Option<&'static Self> {
+        [
+            &ENTITY_TYPE_ARGUMENT,
+            &ENCHANTMENT_ARGUMENT,
+            &MOB_EFFECT_ARGUMENT,
+            &DAMAGE_TYPE_ARGUMENT,
+        ]
+        .into_iter()
+        .find(|argument| argument.0 == id)
+    }
+
     pub fn get_resource<T: 'static, S: crate::source::CommandSource>(
         context: &CommandContext<S>,
         name: &str,

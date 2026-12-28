@@ -47,7 +47,7 @@ const INVALID_CRITERION: CommandErrorType<1> = CommandErrorType::new(
     translation::java::ARGUMENT_CRITERIA_INVALID,
 );
 
-pub(crate) struct ObjectiveCriterionArgument;
+pub struct ObjectiveCriterionArgument;
 
 impl ArgumentType<CommandSource> for ObjectiveCriterionArgument {
     type Item = ObjectiveCriterion;
