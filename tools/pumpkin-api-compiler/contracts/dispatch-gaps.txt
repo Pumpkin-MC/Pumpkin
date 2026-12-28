@@ -31,8 +31,6 @@ PlayerNameEntityEvent
 PlayerPortalEvent
 PlayerPreLoginEvent
 PlayerShowEntityEvent
-SheepDyeWoolEvent
-SheepRegrowWoolEvent
 VillagerAcquireTradeEvent
 VillagerCareerChangeEvent
 VillagerReplenishTradeEvent
