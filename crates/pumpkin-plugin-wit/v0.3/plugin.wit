@@ -35,6 +35,7 @@ world plugin {
     import item-stack;
     import java-dialogs;
     import logging;
+    import login-admission;
     import permission;
     import player;
     import recipe;
