@@ -276,6 +276,221 @@ mod tests {
             .get_compound("event")
     }
 
+    fn install_sensor(world: &Arc<World>) -> Arc<SculkSensorBlockEntity> {
+        let pos = BlockPos::new(8, 64, 4);
+        world.set_block_state(
+            &pos,
+            Block::SCULK_SENSOR.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let sensor = Arc::new(SculkSensorBlockEntity::new(pos));
+        world.add_block_entity(sensor.clone());
+        sensor
+    }
+
+    fn take_candidate(sensor: &SculkSensorBlockEntity) -> Option<(GameEvent, Option<uuid::Uuid>)> {
+        sensor
+            .vibration
+            .lock()
+            .unwrap()
+            .candidate
+            .take()
+            .map(|(info, _)| (info.event, info.source))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sculk_sensor_distinguishes_manual_and_automatic_activation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::{BlockHitResult, blocks::redstone::lever::LeverBlock};
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        load_chunks(&world);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "LeverSource")?;
+        let pos = BlockPos::new(5, 64, 4);
+        world.set_block_state(&pos, Block::LEVER.default_state.id, BlockFlags::NOTIFY_ALL);
+        let sensor = install_sensor(&world);
+        server.block_registry.on_use(
+            &Block::LEVER,
+            &player,
+            &pos,
+            &BlockHitResult {
+                face: &BlockDirection::Up,
+                cursor_pos: &Vector3::new(0.5, 0.5, 0.5),
+            },
+            &server,
+            &world,
+        );
+        assert_eq!(
+            take_candidate(&sensor),
+            Some((
+                GameEvent::BlockActivate,
+                Some(player.get_entity().entity_uuid)
+            ))
+        );
+        LeverBlock::pull(&world, &pos, None);
+        assert_eq!(
+            take_candidate(&sensor),
+            Some((GameEvent::BlockDeactivate, None))
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sculk_sensor_hears_only_first_viewer_and_last_viewer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        load_chunks(&world);
+        let (first, _peer1) = test_support::java_sound_recipient(&server, &world, "FirstViewer")?;
+        let (last, _peer2) = test_support::java_sound_recipient(&server, &world, "LastViewer")?;
+        let chest = BlockPos::new(5, 64, 4);
+        world.set_block_state(
+            &chest,
+            Block::CHEST.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let sensor = install_sensor(&world);
+        let open = |player: &Arc<crate::entity::player::Player>| {
+            player.get_entity().set_pos(Vector3::new(4.5, 64.0, 4.5));
+            let factory = server
+                .block_registry
+                .get_screen_handler_factory(&Block::CHEST, player, &chest, &server, &world)
+                .ok_or("missing chest")?;
+            player
+                .open_handled_screen(factory.as_ref(), Some(chest))
+                .ok_or("failed to open")
+        };
+        open(&first)?;
+        assert_eq!(
+            take_candidate(&sensor),
+            Some((
+                GameEvent::ContainerOpen,
+                Some(first.get_entity().entity_uuid)
+            ))
+        );
+        open(&last)?;
+        assert_eq!(take_candidate(&sensor), None);
+        first.close_handled_screen();
+        assert_eq!(take_candidate(&sensor), None);
+        last.close_handled_screen();
+        assert_eq!(
+            take_candidate(&sensor),
+            Some((
+                GameEvent::ContainerClose,
+                Some(last.get_entity().entity_uuid)
+            ))
+        );
+        open(&first)?;
+        world.set_block_state(
+            &chest,
+            Block::BARREL.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        take_candidate(&sensor);
+        first.close_handled_screen();
+        assert_eq!(take_candidate(&sensor), None);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sculk_sensor_tracks_consumption_damage_and_riding_sources()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{item::Item, item_stack::ItemStack};
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        load_chunks(&world);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "SourcePlayer")?;
+        let origin = Vector3::new(4.5, 64.0, 4.5);
+        player.get_entity().set_pos(origin);
+        let source = Some(player.get_entity().entity_uuid);
+        let sensor = install_sensor(&world);
+        for (item, event) in [
+            (&Item::APPLE, GameEvent::Eat),
+            (&Item::POTION, GameEvent::Drink),
+        ] {
+            player
+                .living_entity
+                .consume_food_and_effects(player.as_ref(), &ItemStack::new(1, item));
+            assert_eq!(take_candidate(&sensor), Some((event, source)));
+        }
+        let cow = CowEntity::new(Entity::new(world.clone(), origin, &EntityType::COW));
+        world.spawn_entity(cow.clone());
+        assert!(cow.damage_with_context(
+            cow.as_ref(),
+            1.0,
+            DamageType::GENERIC,
+            None,
+            Some(player.as_ref()),
+            Some(player.as_ref())
+        ));
+        assert_eq!(
+            take_candidate(&sensor),
+            Some((GameEvent::EntityDamage, Some(cow.get_entity().entity_uuid)))
+        );
+        let boat = Arc::new(crate::entity::vehicle::boat::BoatEntity::new(Entity::new(
+            world.clone(),
+            origin,
+            &EntityType::OAK_BOAT,
+        )));
+        world.spawn_entity(boat.clone());
+        assert!(
+            boat.get_entity()
+                .add_passenger(boat.clone(), player.clone())
+        );
+        assert_eq!(
+            take_candidate(&sensor),
+            Some((GameEvent::EntityMount, source))
+        );
+        assert!(player.get_entity().stop_riding());
+        assert_eq!(
+            take_candidate(&sensor),
+            Some((GameEvent::EntityDismount, source))
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sculk_sensor_ignores_armor_wear_between_equip_and_unequip()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack};
+        use pumpkin_inventory::Inventory;
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        load_chunks(&world);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "ArmorSource")?;
+        player.get_entity().set_pos(Vector3::new(4.5, 64.0, 4.5));
+        player
+            .get_entity()
+            .first_tick
+            .store(false, Ordering::Relaxed);
+        let sensor = install_sensor(&world);
+        let slot = player
+            .inventory
+            .equipment_slot_index(&EquipmentSlot::CHEST)
+            .ok_or("missing chest slot")?;
+        let source = Some(player.get_entity().entity_uuid);
+        player
+            .inventory
+            .set_stack(slot, ItemStack::new(1, &Item::DIAMOND_CHESTPLATE));
+        player.tick(&server);
+        assert_eq!(take_candidate(&sensor), Some((GameEvent::Equip, source)));
+        assert!(player.damage_item_in_slot(&EquipmentSlot::CHEST, 1));
+        player.tick(&server);
+        assert_eq!(take_candidate(&sensor), None);
+        player.inventory.set_stack(slot, ItemStack::EMPTY.clone());
+        player.tick(&server);
+        assert_eq!(take_candidate(&sensor), Some((GameEvent::Unequip, source)));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn both_sensors_ignore_carpet_placement_but_hear_stone()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -305,6 +520,67 @@ mod tests {
             assert_eq!(phase, SculkSensorPhase::Active);
         }
         server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sculk_sensor_relays_thrown_item_landing_through_amethyst()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{item::Item, item_stack::ItemStack};
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        load_chunks(&world);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "SensorDrop")?;
+        player.get_entity().set_pos(Vector3::new(1.5, 64.0, 4.5));
+        player.get_entity().set_pitch(90.0);
+        // Only the amethyst can reach the second sensor, and only that sensor can reach the shrieker.
+        let first = BlockPos::new(5, 64, 4);
+        let second = BlockPos::new(11, 64, 4);
+        let shrieker = BlockPos::new(15, 64, 4);
+        for (pos, block) in [
+            (BlockPos::new(1, 63, 4), &Block::STONE),
+            (first, &Block::SCULK_SENSOR),
+            (first.east(), &Block::AMETHYST_BLOCK),
+            (second, &Block::SCULK_SENSOR),
+            (shrieker, &Block::SCULK_SHRIEKER),
+        ] {
+            world.set_block_state(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
+        }
+        let shrieking = || {
+            SculkShriekerLikeProperties::from_state_id(world.get_block_state_id(&shrieker))
+                .shrieking
+        };
+        // Inventory overflow lands like a hand throw but has no responsible player.
+        pumpkin_inventory::screen_handler::InventoryPlayer::drop_item(
+            player.as_ref(),
+            ItemStack::new(1, &Item::DIRT),
+            false,
+        );
+        for _ in 0..28 {
+            world.tick(&server);
+        }
+        for pos in [first, second] {
+            let saved = world.get_block_entity_nbt(&pos).ok_or("missing sensor")?;
+            assert_eq!(
+                saved.get_int("last_vibration_frequency"),
+                Some(2),
+                "sensor at {pos:?}"
+            );
+        }
+        assert!(!shrieking());
+        for _ in 0..32 {
+            world.tick(&server);
+        }
+        player
+            .inventory()
+            .set_held_item(ItemStack::new(2, &Item::STONE));
+        player.drop_held_item(false);
+        for _ in 0..28 {
+            world.tick(&server);
+        }
+        assert!(shrieking());
+        world.level.shutdown().await;
         Ok(())
     }
 
@@ -536,7 +812,12 @@ mod tests {
         hit_target_or_deflect_self(
             projectile.as_ref(),
             ProjectileHit::Entity {
-                entity: CowEntity::new(Entity::new(world.clone(), origin, &EntityType::COW)),
+                // A hit closer than the cow's center wins over the damage vibration.
+                entity: CowEntity::new(Entity::new(
+                    world.clone(),
+                    origin.add_raw(0.4, 0.0, 0.0),
+                    &EntityType::COW,
+                )),
                 hit_pos: origin,
                 normal: Vector3::new(1.0, 0.0, 0.0),
             },

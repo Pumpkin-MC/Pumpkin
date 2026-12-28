@@ -6,7 +6,9 @@ use crate::block::entities::BlockEntity;
 use crate::block::entities::chest::ChestBlockEntity;
 use crate::block::entities::jukebox::JukeboxBlockEntity;
 use pumpkin_data::BlockStateId;
-use pumpkin_data::block_properties::{ChestLikeProperties, ChestType, HorizontalFacing};
+use pumpkin_data::block_properties::{
+    BlockProperties, ChestLikeProperties, ChestType, HorizontalFacing,
+};
 use pumpkin_data::block_transformer::{get_unwaxed, get_waxed};
 use pumpkin_data::entity::EntityPose;
 use pumpkin_data::item_stack::ItemStack;
@@ -502,8 +504,8 @@ impl CopperChestBlock {
             return state_id;
         };
         let connected = world.get_block(&position.offset(direction.to_offset()));
-        if !block.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
-            || !connected.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
+        if !block.has_built_in_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
+            || !connected.has_built_in_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
         {
             return state_id;
         }
@@ -680,7 +682,7 @@ impl BlockBehaviour for CopperChestBlock {
         let neighbor = Block::from_state_id(args.neighbor_state_id);
         if let Some(direction) = connected_direction(props)
             && args.position.offset(direction.to_offset()) == *args.neighbor_position
-            && neighbor.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
+            && copper_chest_can_connect_to(neighbor)
             && {
                 let neighbor_props = ChestLikeProperties::from_state_id(args.neighbor_state_id);
                 neighbor_props.facing == props.facing
@@ -884,9 +886,17 @@ fn compute_chest_props(
 
 /// Copper chests connect to copper chests of any age or wax.
 fn chest_can_connect_to(block: &Block, neighbor: &Block) -> bool {
-    neighbor == block
-        || (block.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
-            && neighbor.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS))
+    if block.has_built_in_tag(&tag::Block::MINECRAFT_COPPER_CHESTS) {
+        copper_chest_can_connect_to(neighbor)
+    } else {
+        neighbor == block
+    }
+}
+
+/// Vanilla `CopperChestBlock.chestCanConnectTo`.
+fn copper_chest_can_connect_to(neighbor: &Block) -> bool {
+    neighbor.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
+        && ChestLikeProperties::handles_block_id(neighbor.id)
 }
 
 fn get_chest_properties_if_can_connect(

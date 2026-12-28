@@ -59,5 +59,5 @@ fn can_place_at(world: &dyn BlockAccessor, block_pos: &BlockPos) -> bool {
     !state.is_solid()
         || world
             .get_block(&above_pos)
-            .has_tag(&tag::Block::MINECRAFT_FENCE_GATES)
+            .has_built_in_tag(&tag::Block::MINECRAFT_FENCE_GATES)
 }

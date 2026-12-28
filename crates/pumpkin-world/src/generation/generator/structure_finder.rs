@@ -178,6 +178,36 @@ fn search_structure_starts(
 }
 
 impl<'a> super::StructureContext<'a> {
+    /// Whether the ring position `pos` holds a stronghold: only its biome can reject it.
+    /// Caches nothing, so chunks generated after a reload check the tags of that time.
+    fn has_stronghold(
+        &self,
+        pos: BlockPos,
+        biome_sampler: &mut Option<
+            crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler<'a>,
+        >,
+    ) -> bool {
+        use crate::generation::{
+            biome_coords, noise::router::multi_noise_sampler::MultiNoiseSampler,
+            proto_chunk::ProtoChunk,
+        };
+        let key = StructureKeys::Stronghold;
+        self.starts
+            .is_start(key, pos.0.x >> 4, pos.0.z >> 4)
+            .unwrap_or_else(|| {
+                let sampler = biome_sampler.get_or_insert_with(|| {
+                    MultiNoiseSampler::generate(&self.generator.base_router.multi_noise)
+                });
+                let biome = self.biome_supplier.biome(
+                    biome_coords::from_block(pos.0.x),
+                    biome_coords::from_block(pos.0.y),
+                    biome_coords::from_block(pos.0.z),
+                    sampler,
+                );
+                ProtoChunk::structure_biomes(key).contains(&u16::from(biome.id))
+            })
+    }
+
     fn has_start(
         &mut self,
         key: StructureKeys,
@@ -197,35 +227,34 @@ impl<'a> super::StructureContext<'a> {
         use pumpkin_data::structures::Structure;
         let noise_generator = self.generator;
         let world_seed = noise_generator.random_config.seed as i64;
-        self.starts
-            .get_or_compute(key, chunk_x, chunk_z, || {
-                let settings = noise_generator.settings;
-                let biome_sampler = biome_sampler.get_or_insert_with(|| {
-                    MultiNoiseSampler::generate(&noise_generator.base_router.multi_noise)
-                });
-                let context = StructureGeneratorContext {
-                    seed: world_seed,
-                    chunk_x,
-                    chunk_z,
-                    random: create_chunk_random(world_seed, chunk_x, chunk_z),
-                    sea_level: settings.sea_level,
-                    min_y: (settings.shape.min_y as i32).max(noise_generator.dimension.min_y),
-                    height: settings
-                        .shape
-                        .height
-                        .min(noise_generator.dimension.height as u16),
-                    height_sampler: Some(&mut *self.height_sampler),
-                    structure_key: Some(key),
-                };
-                lazily_generate_structure(
-                    &key,
-                    Structure::get(&key),
-                    context,
-                    self.biome_supplier,
-                    biome_sampler,
-                )
-            })
+        self.starts.can_start(key, chunk_x, chunk_z, || {
+            let settings = noise_generator.settings;
+            let biome_sampler = biome_sampler.get_or_insert_with(|| {
+                MultiNoiseSampler::generate(&noise_generator.base_router.multi_noise)
+            });
+            let context = StructureGeneratorContext {
+                seed: world_seed,
+                chunk_x,
+                chunk_z,
+                random: create_chunk_random(world_seed, chunk_x, chunk_z),
+                sea_level: settings.sea_level,
+                min_y: (settings.shape.min_y as i32).max(noise_generator.dimension.min_y),
+                height: settings
+                    .shape
+                    .height
+                    .min(noise_generator.dimension.height as u16),
+                height_sampler: Some(&mut *self.height_sampler),
+                structure_key: Some(key),
+            };
+            lazily_generate_structure(
+                &key,
+                Structure::get(&key),
+                context,
+                self.biome_supplier,
+                biome_sampler,
+            )
             .is_some()
+        })
     }
 }
 
@@ -362,19 +391,25 @@ fn find_nearest_concentric(
         }
     });
     let compare = |a: &FoundStructure, b: &FoundStructure| a.distance_sq.total_cmp(&b.distance_sq);
-    if !matches!(generator, WorldGenerator::Hybrid(h) if h.biome_base().is_some() || h.terrain_base().is_some())
-    {
+    // Vanilla skips rings whose start is rejected: a data pack can narrow the stronghold's biomes.
+    let unchecked = match generator {
+        WorldGenerator::Noise(_) => false,
+        WorldGenerator::Hybrid(h) => {
+            !h.uses_vanilla_structures() && h.biome_base().is_none() && h.terrain_base().is_none()
+        }
+        WorldGenerator::Flat(_) | WorldGenerator::Custom(_) => true,
+    };
+    if unchecked {
         return ConcentricSearch::Done(candidates.min_by(compare));
     }
     let mut candidates: Vec<_> = candidates.collect();
     candidates.sort_by(compare);
     let found = generator
-        .with_structure_context(|mut ctx| {
+        .with_structure_context(|ctx| {
             let mut sampler = None;
-            candidates.into_iter().find(|candidate| {
-                let pos = candidate.pos.chunk_position();
-                ctx.has_start(StructureKeys::Stronghold, pos.x, pos.y, &mut sampler)
-            })
+            candidates
+                .into_iter()
+                .find(|candidate| ctx.has_stronghold(candidate.pos, &mut sampler))
         })
         .flatten();
     ConcentricSearch::Done(found)

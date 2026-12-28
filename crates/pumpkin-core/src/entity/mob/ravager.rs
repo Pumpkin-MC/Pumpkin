@@ -153,10 +153,7 @@ impl RavagerEntity {
             if !mob_griefing && *cand_entity.entity_type == EntityType::ARMOR_STAND {
                 continue;
             }
-            if !cand_entity
-                .entity_type
-                .has_tag(&tag::EntityType::MINECRAFT_ILLAGER)
-            {
+            if !TargetMatch::ILLAGER.matches(cand_entity.entity_type) {
                 cand.damage_with_context(
                     cand.as_ref(),
                     ROAR_DAMAGE,
@@ -312,7 +309,7 @@ impl Mob for RavagerEntity {
             if world.has_chunks_at(min.0.x, min.0.z, max.0.x, max.0.z) {
                 for pos in BlockPos::iterate(min, max) {
                     let block = world.get_block(&pos);
-                    if block.has_tag(&tag::Block::MINECRAFT_LEAVES)
+                    if block.has_built_in_tag(&tag::Block::MINECRAFT_LEAVES)
                         && world
                             .break_block(&pos, None, BlockFlags::NOTIFY_ALL)
                             .is_some()

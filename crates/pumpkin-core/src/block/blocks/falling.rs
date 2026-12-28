@@ -74,7 +74,7 @@ impl FallingBlock {
     /// Vanilla `ConcretePowderBlock.concrete`: the block a powder hardens into.
     #[must_use]
     pub fn concrete_of(block: &Block) -> Option<&'static Block> {
-        if !block.has_tag(&tag::Block::MINECRAFT_CONCRETE_POWDERS) {
+        if !block.has_built_in_tag(&tag::Block::MINECRAFT_CONCRETE_POWDERS) {
             return None;
         }
         Block::from_name(block.name.strip_suffix("_powder")?)

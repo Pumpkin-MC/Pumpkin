@@ -5,7 +5,6 @@ use crate::server::Server;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::block_transformer::DropStrategy;
 use pumpkin_data::data_component_impl::BlockTransformerImpl;
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::SoundCategory;
 use pumpkin_data::{Block, tag};
@@ -18,7 +17,7 @@ pub struct HoeItem;
 
 impl ItemMetadata for HoeItem {
     fn ids() -> Box<[u16]> {
-        tag::Item::MINECRAFT_HOES.1.into()
+        tag::Item::MINECRAFT_HOES.built_in_ids().into()
     }
 }
 
@@ -57,7 +56,7 @@ impl ItemBehaviour for HoeItem {
             }
 
             world.set_block_state(&location, result.new_state_id, BlockFlags::NOTIFY_ALL);
-            world.emit_game_event(GameEvent::BlockChange.name(), location.to_f64());
+            world.block_change_event(Some(player), &location, result.new_state_id.to_state());
 
             if let Some(loot_key) = result.entry.loot
                 && let Some(loot_table) = world.get_loot_table(loot_key)
