@@ -82,7 +82,20 @@ pub mod tick_rate_manager;
 pub mod ticker;
 
 pub use pumpkin_gametest::{GameTestOutcome, GameTestOutcomeStatus, GameTestReporter};
-pub use recipe::RecipeManager;
+pub use recipe::{RecipeManager, ResolvedCookingRecipe};
+
+/// RAII guard that defers dynamic recipe sync broadcasts until dropped.
+pub struct RecipeSyncBatchGuard<'a> {
+    server: &'a Server,
+}
+
+impl Drop for RecipeSyncBatchGuard<'_> {
+    fn drop(&mut self) {
+        if self.server.recipe_manager.leave_sync_batch() {
+            self.server.sync_dynamic_recipes_to_players();
+        }
+    }
+}
 pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTestRunRequest};
 
 use crate::data::advancement_data::AdvancementManager;
@@ -1093,8 +1106,18 @@ impl Server {
         self.sync_dynamic_recipes_to_players();
     }
 
-    /// Broadcasts the current dynamic recipe book to all connected Java players.
+    /// Begins a recipe sync batch scope so multiple recipe registrations flush once on drop.
+    #[must_use]
+    pub fn begin_recipe_sync_batch(&self) -> RecipeSyncBatchGuard<'_> {
+        self.recipe_manager.enter_sync_batch();
+        RecipeSyncBatchGuard { server: self }
+    }
+
+    /// Broadcasts the current dynamic recipe book and workstation recipes to all connected Java players.
     pub fn sync_dynamic_recipes_to_players(&self) {
+        if self.recipe_manager.defer_sync_if_batched() {
+            return;
+        }
         let players = self.get_all_players();
         if players.is_empty() {
             return;
@@ -1103,10 +1126,26 @@ impl Server {
         let add_packet =
             pumpkin_protocol::java::client::play::CRecipeBookAdd::new(true, &dynamic_recipes);
         for player in players {
-            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
-                && let Ok(data) = java_client.serialize_packet(&add_packet)
-            {
-                java_client.try_enqueue_packet(data);
+            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
+                let version = java_client.version.load();
+                if version < pumpkin_util::version::JavaMinecraftVersion::V_1_21_2 {
+                    continue;
+                }
+                if let Ok(payload) =
+                    pumpkin_protocol::java::client::play::CUpdateRecipes::encode_payload(
+                        &dynamic_recipes,
+                        version,
+                    )
+                {
+                    let update_packet =
+                        pumpkin_protocol::java::client::play::CUpdateRecipes::new(&payload);
+                    if let Ok(data) = java_client.serialize_packet(&update_packet) {
+                        java_client.try_enqueue_packet(data);
+                    }
+                }
+                if let Ok(data) = java_client.serialize_packet(&add_packet) {
+                    java_client.try_enqueue_packet(data);
+                }
             }
         }
     }

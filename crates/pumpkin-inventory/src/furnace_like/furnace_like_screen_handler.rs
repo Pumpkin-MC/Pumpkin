@@ -2,6 +2,7 @@ use std::any::Any;
 use std::sync::Arc;
 
 use crate::{
+    crafting::recipe_provider::RecipeProvider,
     inventory::Inventory,
     window_property::{ExperienceContainer, PropertyDelegate},
 };
@@ -9,6 +10,7 @@ use pumpkin_data::data_component_impl::CookingFuelImpl;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::recipes::{CookingRecipeKind, CookingRecipeType};
 use pumpkin_data::screen::WindowType;
+use pumpkin_protocol::codec::recipe::{DynamicRecipe, OwnedCookingRecipeType};
 
 use crate::{
     player::player_inventory::PlayerInventory,
@@ -44,6 +46,7 @@ pub struct FurnaceLikeScreenHandler {
     pub experience_container: Arc<dyn ExperienceContainer>,
     pub window_type: WindowType,
     pub behaviour: ScreenHandlerBehaviour,
+    pub recipe_provider: Option<Arc<dyn RecipeProvider>>,
 }
 
 impl FurnaceLikeScreenHandler {
@@ -65,12 +68,33 @@ impl FurnaceLikeScreenHandler {
         experience_container: Arc<dyn ExperienceContainer>,
         window_type: WindowType,
     ) -> Self {
+        Self::with_recipe_provider(
+            sync_id,
+            player_inventory,
+            inventory,
+            property_delegate,
+            experience_container,
+            window_type,
+            None,
+        )
+    }
+
+    pub fn with_recipe_provider(
+        sync_id: u8,
+        player_inventory: &Arc<PlayerInventory>,
+        inventory: Arc<dyn Inventory>,
+        property_delegate: &Arc<dyn PropertyDelegate>,
+        experience_container: Arc<dyn ExperienceContainer>,
+        window_type: WindowType,
+        recipe_provider: Option<Arc<dyn RecipeProvider>>,
+    ) -> Self {
         let mut handler = Self {
             inventory,
             property_delegate: property_delegate.clone(),
             experience_container,
             window_type,
             behaviour: ScreenHandlerBehaviour::new(sync_id, Some(window_type)),
+            recipe_provider,
         };
 
         for i in 0..4 {
@@ -85,13 +109,15 @@ impl FurnaceLikeScreenHandler {
     }
 
     fn add_inventory_slots(&mut self) {
-        self.add_slot(Arc::new(FurnaceLikeSlot::new(
+        self.add_slot(Arc::new(FurnaceLikeSlot::with_recipe_provider(
             self.inventory.clone(),
             FurnaceLikeSlotType::Top,
+            self.recipe_provider.clone(),
         )));
-        self.add_slot(Arc::new(FurnaceLikeSlot::new(
+        self.add_slot(Arc::new(FurnaceLikeSlot::with_recipe_provider(
             self.inventory.clone(),
             FurnaceLikeSlotType::Bottom,
+            self.recipe_provider.clone(),
         )));
         self.add_slot(Arc::new(FurnaceOutputSlot::new(
             self.inventory.clone(),
@@ -101,12 +127,45 @@ impl FurnaceLikeScreenHandler {
 
     #[must_use]
     pub fn can_smelt(&self, item_stack: &ItemStack) -> bool {
-        can_smelt_item(item_stack.item, self.window_type)
+        if can_smelt_item(item_stack.item, self.window_type) {
+            return true;
+        }
+        let Some(provider) = &self.recipe_provider else {
+            return false;
+        };
+        let kind = match self.window_type {
+            WindowType::Furnace => CookingRecipeKind::Smelting,
+            WindowType::BlastFurnace => CookingRecipeKind::Blasting,
+            WindowType::Smoker => CookingRecipeKind::Smoking,
+            _ => return false,
+        };
+        provider
+            .get_dynamic_recipes()
+            .iter()
+            .any(|recipe| match (recipe, &kind) {
+                (
+                    DynamicRecipe::Cooking(OwnedCookingRecipeType::Smelting(r)),
+                    CookingRecipeKind::Smelting,
+                )
+                | (
+                    DynamicRecipe::Cooking(OwnedCookingRecipeType::Blasting(r)),
+                    CookingRecipeKind::Blasting,
+                )
+                | (
+                    DynamicRecipe::Cooking(OwnedCookingRecipeType::Smoking(r)),
+                    CookingRecipeKind::Smoking,
+                ) => r.ingredient.match_item(item_stack.item),
+                _ => false,
+            })
     }
 
     #[must_use]
     pub fn is_fuel(&self, item_stack: &ItemStack) -> bool {
         item_stack.get_data_component::<CookingFuelImpl>().is_some()
+            || self
+                .recipe_provider
+                .as_ref()
+                .is_some_and(|p| p.get_fuel_burn_ticks(item_stack.item).is_some())
     }
 
     #[must_use]

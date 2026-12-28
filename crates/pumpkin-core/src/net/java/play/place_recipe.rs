@@ -235,6 +235,16 @@ impl JavaClient {
                         ingredient_slots[i] = Some(GenericIngredient::Dynamic(ing));
                     }
                 }
+                pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Transmute {
+                    input,
+                    material,
+                    ..
+                } => {
+                    if grid_size >= 2 {
+                        ingredient_slots[0] = Some(GenericIngredient::Dynamic(input));
+                        ingredient_slots[1] = Some(GenericIngredient::Dynamic(material));
+                    }
+                }
             }
         }
 

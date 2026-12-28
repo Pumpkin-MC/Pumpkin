@@ -116,8 +116,10 @@ pub use mobs::{
 pub use persistent_data::PersistentDataHolder;
 pub use potions_wit::PotionType;
 pub use recipe::{
-    CookingRecipeBuilder, Ingredient, RecipeCategory, RecipeError, RecipeManager,
-    RegistrableRecipe, ShapedRecipeBuilder, ShapelessRecipeBuilder, StonecuttingRecipeBuilder,
+    BrewingRecipeBuilder, CookingRecipeBuilder, Ingredient, RecipeCategory, RecipeError,
+    RecipeManager, RegistrableRecipe, ShapedRecipeBuilder, ShapelessRecipeBuilder,
+    SmithingTransformRecipeBuilder, SmithingTrimRecipeBuilder, StonecuttingRecipeBuilder,
+    TransmuteRecipeBuilder,
 };
 pub use screens_wit::Screen;
 pub use statistics_wit::{CustomStatistic, StatisticCategory};

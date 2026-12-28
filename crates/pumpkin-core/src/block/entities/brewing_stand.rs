@@ -147,7 +147,7 @@ impl BrewingStandBlockEntity {
                 let dynamic_recipes = server.recipe_manager.get_dynamic_recipes_internal();
                 let slot_key = format!("minecraft:{}", slot.get_item().registry_key);
                 let ing_key = format!("minecraft:{}", ingredient.get_item().registry_key);
-                for dyn_recipe in &dynamic_recipes {
+                for dyn_recipe in dynamic_recipes.iter() {
                     if let DynamicRecipe::Brewing(r) = dyn_recipe
                         && r.input_item == slot_key
                         && r.reagent == ing_key
@@ -244,7 +244,7 @@ impl BrewingStandBlockEntity {
                     let dynamic_recipes = server.recipe_manager.get_dynamic_recipes_internal();
                     let slot_key = format!("minecraft:{}", slot.get_item().registry_key);
                     let ing_key = format!("minecraft:{}", ingredient.get_item().registry_key);
-                    for dyn_recipe in &dynamic_recipes {
+                    for dyn_recipe in dynamic_recipes.iter() {
                         if let DynamicRecipe::Brewing(r) = dyn_recipe
                             && r.input_item == slot_key
                             && r.reagent == ing_key

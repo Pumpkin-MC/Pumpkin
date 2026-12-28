@@ -51,6 +51,21 @@ interface recipe {
         category: option<recipe-category>,
     }
 
+    /// Represents a shapeless crafting recipe with v0.3 options (`show-notification`).
+    @since(version = 0.3.0)
+    record shapeless-crafting-recipe {
+        /// The list of ingredients required.
+        ingredients: list<ingredient>,
+        /// The resulting item stack.
+        output: item-stack,
+        /// The recipe group (optional).
+        group: option<string>,
+        /// The recipe category in the recipe book.
+        category: option<recipe-category>,
+        /// Whether to show a toast notification when the recipe is unlocked.
+        show-notification: option<bool>,
+    }
+
     /// Represents a cooking recipe (Smelting, Blasting, Smoking, Campfire).
     record cooking-recipe {
         /// The ingredient to cook.
@@ -67,6 +82,15 @@ interface recipe {
         category: option<recipe-category>,
     }
 
+    /// Cooking recipe paired with its station type for the unified `recipe` variant.
+    @since(version = 0.3.0)
+    record cooking-recipe-entry {
+        /// The cooking station type.
+        station: cooking-type,
+        /// The cooking recipe definition.
+        recipe: cooking-recipe,
+    }
+
     /// Represents a stonecutting recipe.
     @since(version = 0.3.0)
     record stonecutting-recipe {
@@ -78,6 +102,101 @@ interface recipe {
         group: option<string>,
     }
 
+    /// Represents a smithing transform recipe (e.g. upgrading diamond gear to netherite).
+    @since(version = 0.3.0)
+    record smithing-transform-recipe {
+        /// The smithing template ingredient.
+        template: ingredient,
+        /// The base item ingredient whose components are preserved onto the output.
+        base: ingredient,
+        /// The addition material ingredient.
+        addition: ingredient,
+        /// The resulting item stack.
+        output: item-stack,
+    }
+
+    /// Represents a smithing armor trim recipe.
+    @since(version = 0.3.0)
+    record smithing-trim-recipe {
+        /// The trim template ingredient.
+        template: ingredient,
+        /// The trimmable base item ingredient.
+        base: ingredient,
+        /// The trim material ingredient.
+        addition: ingredient,
+        /// The trim pattern resource key (e.g., `"minecraft:coast"`).
+        pattern: string,
+    }
+
+    /// Represents a brewing stand recipe.
+    @since(version = 0.3.0)
+    record brewing-recipe {
+        /// Input bottle/item registry key (e.g., `"minecraft:potion"`).
+        input-item: string,
+        /// Optional required input potion type (e.g., `"minecraft:awkward"`).
+        input-potion: option<string>,
+        /// Reagent item registry key (e.g., `"minecraft:sugar"`).
+        reagent: string,
+        /// Output item registry key (e.g., `"minecraft:potion"`).
+        output-item: string,
+        /// Optional output potion type (e.g., `"minecraft:swiftness"`).
+        output-potion: option<string>,
+    }
+
+    /// Represents a crafting transmute recipe that preserves the input stack's data components
+    /// while transforming its item type (e.g. dyeing a shulker box or bundle).
+    @since(version = 0.3.0)
+    record transmute-recipe {
+        /// The primary input item whose data components are preserved.
+        input: ingredient,
+        /// The catalyst/material ingredient.
+        material: ingredient,
+        /// The resulting item stack (item type, count, and optional extra component patches).
+        output: item-stack,
+        /// The recipe group (optional).
+        group: option<string>,
+        /// The recipe category in the recipe book.
+        category: option<recipe-category>,
+    }
+
+    /// Unified recipe variant for v0.3 registration.
+    @since(version = 0.3.0)
+    variant recipe {
+        /// Shaped crafting table recipe.
+        shaped(shaped-recipe),
+        /// Shapeless crafting table recipe.
+        shapeless(shapeless-crafting-recipe),
+        /// Furnace, blast furnace, smoker, or campfire cooking recipe.
+        cooking(cooking-recipe-entry),
+        /// Stonecutter recipe.
+        stonecutting(stonecutting-recipe),
+        /// Smithing table transform recipe.
+        smithing-transform(smithing-transform-recipe),
+        /// Smithing table armor trim recipe.
+        smithing-trim(smithing-trim-recipe),
+        /// Brewing stand recipe.
+        brewing(brewing-recipe),
+        /// Crafting table transmute recipe.
+        transmute(transmute-recipe),
+    }
+
+    /// Validation errors returned when registering a recipe or custom fuel.
+    @since(version = 0.3.0)
+    variant recipe-error {
+        /// The recipe or fuel identifier is empty or malformed.
+        invalid-id(string),
+        /// A shaped recipe pattern has invalid dimensions, inconsistent rows, or missing keys.
+        invalid-pattern(string),
+        /// An ingredient is empty or references an unknown item or malformed tag key.
+        invalid-ingredient(string),
+        /// The output item stack is empty or invalid.
+        invalid-output(string),
+        /// The recipe book category is incompatible with the recipe type.
+        invalid-category(string),
+        /// Another recipe parameter (such as burn ticks, cooking time, experience, or trim pattern) is invalid.
+        invalid-parameter(string),
+    }
+
     /// Types of cooking stations.
     enum cooking-type {
         smelting,
@@ -87,6 +206,9 @@ interface recipe {
     }
 
     resource recipe-manager {
+        /// Registers any supported recipe type with host-side validation.
+        @since(version = 0.3.0)
+        register: async func(id: string, recipe: recipe) -> result<_, recipe-error>;
         /// Registers a shaped crafting recipe.
         register-shaped: async func(id: string, recipe: shaped-recipe);
         /// Registers a shapeless crafting recipe.
@@ -99,5 +221,11 @@ interface recipe {
         /// Removes a dynamic recipe registered by this plugin.
         @since(version = 0.3.0)
         remove-recipe: func(id: string) -> bool;
+        /// Registers a custom furnace fuel owned by this plugin.
+        @since(version = 0.3.0)
+        register-fuel: func(id: string, ingredient: ingredient, burn-ticks: u32) -> result<_, recipe-error>;
+        /// Removes a custom furnace fuel registered by this plugin.
+        @since(version = 0.3.0)
+        remove-fuel: func(id: string) -> bool;
     }
 }

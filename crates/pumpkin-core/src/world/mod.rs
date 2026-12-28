@@ -3461,11 +3461,24 @@ impl World {
             && server.advanced_config.recipe.send_recipes
             && java_client.version.load() >= JavaMinecraftVersion::V_1_21_2
         {
+            let version = java_client.version.load();
+            let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
+            if let Ok(payload) =
+                pumpkin_protocol::java::client::play::CUpdateRecipes::encode_payload(
+                    &dynamic_recipes,
+                    version,
+                )
+            {
+                let update_packet =
+                    pumpkin_protocol::java::client::play::CUpdateRecipes::new(&payload);
+                if let Ok(data) = java_client.serialize_packet(&update_packet) {
+                    java_client.send_packet_now(data).await;
+                }
+            }
             let settings_packet = CRecipeBookSettings::default_closed();
             if let Ok(data) = java_client.serialize_packet(&settings_packet) {
                 java_client.send_packet_now(data).await;
             }
-            let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
             let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes);
             if let Ok(data) = java_client.serialize_packet(&add_packet) {
                 java_client.send_packet_now(data).await;

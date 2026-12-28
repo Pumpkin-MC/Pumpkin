@@ -72,13 +72,13 @@ pub fn get_stonecutter_recipes(
         }
     }
     if let Some(provider) = provider {
-        for dynamic in provider.get_dynamic_recipes() {
+        for dynamic in provider.get_dynamic_recipes().iter() {
             if let DynamicRecipe::Stonecutting(r) = dynamic
                 && r.ingredient.match_item(item)
             {
                 let assembled_stack = Some(r.result.to_item_stack());
                 results.push(StonecutterRecipeChoice {
-                    result_id: r.result.item_id,
+                    result_id: r.result.item_id.clone(),
                     count: r.result.count,
                     components: &[],
                     assembled_stack,
@@ -465,8 +465,8 @@ mod tests {
     struct Recipes(Mutex<Vec<DynamicRecipe>>);
 
     impl RecipeProvider for Recipes {
-        fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
-            self.0.lock().unwrap().clone()
+        fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
+            Arc::from(self.0.lock().unwrap().as_slice())
         }
     }
 

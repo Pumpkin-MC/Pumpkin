@@ -84,6 +84,13 @@ impl OwnedRecipeResult {
 }
 
 #[derive(Clone, Debug)]
+pub struct DynamicFuel {
+    pub id: String,
+    pub ingredient: OwnedRecipeIngredient,
+    pub burn_ticks: u32,
+}
+
+#[derive(Clone, Debug)]
 pub enum OwnedCraftingRecipe {
     Shaped {
         recipe_id: Option<String>,
@@ -98,7 +105,16 @@ pub enum OwnedCraftingRecipe {
         recipe_id: Option<String>,
         category: RecipeCategoryTypes,
         group: Option<String>,
+        show_notification: bool,
         ingredients: Vec<OwnedRecipeIngredient>,
+        result: OwnedRecipeResult,
+    },
+    Transmute {
+        recipe_id: Option<String>,
+        category: RecipeCategoryTypes,
+        group: Option<String>,
+        input: OwnedRecipeIngredient,
+        material: OwnedRecipeIngredient,
         result: OwnedRecipeResult,
     },
 }
@@ -181,7 +197,8 @@ impl DynamicRecipe {
         match self {
             Self::Crafting(
                 OwnedCraftingRecipe::Shaped { recipe_id, .. }
-                | OwnedCraftingRecipe::Shapeless { recipe_id, .. },
+                | OwnedCraftingRecipe::Shapeless { recipe_id, .. }
+                | OwnedCraftingRecipe::Transmute { recipe_id, .. },
             ) => recipe_id.as_deref(),
             Self::Cooking(
                 OwnedCookingRecipeType::Blasting(r)

@@ -1,7 +1,20 @@
-use pumpkin_protocol::codec::recipe::DynamicRecipe;
+use std::sync::Arc;
+
+use pumpkin_protocol::codec::recipe::{DynamicFuel, DynamicRecipe};
 
 pub trait RecipeProvider: Send + Sync {
-    fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe>;
+    fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]>;
+
+    fn get_dynamic_fuels(&self) -> Arc<[DynamicFuel]> {
+        Arc::from([])
+    }
+
+    fn get_fuel_burn_ticks(&self, item: &pumpkin_data::item::Item) -> Option<u32> {
+        self.get_dynamic_fuels()
+            .iter()
+            .find(|fuel| fuel.ingredient.match_item(item))
+            .map(|fuel| fuel.burn_ticks)
+    }
 }
 
 #[derive(Clone, Copy)]

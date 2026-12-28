@@ -209,6 +209,7 @@ fn parse_shapeless(recipe_id: String, value: &Value) -> Option<OwnedCraftingReci
         recipe_id: Some(recipe_id),
         category,
         group,
+        show_notification: true,
         ingredients,
         result,
     })
@@ -286,11 +287,12 @@ fn parse_transmute(recipe_id: String, value: &Value) -> Option<OwnedCraftingReci
     let material = parse_ingredient(value.get("material")?)?;
     let result = parse_result(value.get("result")?)
         .unwrap_or_else(|| OwnedRecipeResult::from_id_count("minecraft:filled_map".to_string(), 1));
-    Some(OwnedCraftingRecipe::Shapeless {
+    Some(OwnedCraftingRecipe::Transmute {
         recipe_id: Some(recipe_id),
         category,
         group,
-        ingredients: vec![input, material],
+        input,
+        material,
         result,
     })
 }
@@ -308,6 +310,7 @@ fn parse_dye(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> {
         recipe_id: Some(recipe_id),
         category,
         group,
+        show_notification: true,
         ingredients: vec![target, dye],
         result,
     })

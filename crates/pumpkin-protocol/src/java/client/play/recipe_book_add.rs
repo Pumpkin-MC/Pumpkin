@@ -125,8 +125,19 @@ fn write_any_fuel_slot_display(
     Ok(())
 }
 
-fn resolve_item_tag(tag: &str) -> Option<Vec<&'static Item>> {
-    let item_names = pumpkin_data::tag::get_tag_values(pumpkin_data::tag::RegistryKey::Item, tag)?;
+pub(super) fn resolve_item_tag(
+    tag: &str,
+    _version: JavaMinecraftVersion,
+) -> Option<Vec<&'static Item>> {
+    let tag = tag.strip_prefix('#').unwrap_or(tag);
+    let full_tag = if tag.contains(':') {
+        Cow::Borrowed(tag)
+    } else {
+        Cow::Owned(format!("minecraft:{tag}"))
+    };
+
+    let item_names =
+        pumpkin_data::tag::get_tag_values(pumpkin_data::tag::RegistryKey::Item, full_tag.as_ref())?;
 
     let mut items = Vec::new();
     for name in item_names.iter() {
@@ -196,7 +207,7 @@ fn write_ingredient_slot_display(
 /// Vanilla wire format for `ByteBufCodecs.holderSet(Registries.ITEM)`:
 ///   VarInt(0)     -> named tag reference (followed by `ResourceLocation`)
 ///   VarInt(n + 1) -> direct list of n item IDs
-fn write_ingredient_holderset(
+pub(super) fn write_ingredient_holderset(
     write: &mut impl Write,
     ingredient: &RecipeIngredientTypes,
 ) -> Result<(), WritingError> {
@@ -264,7 +275,7 @@ fn write_crafting_requirements(
     Ok(())
 }
 
-fn write_result_slot_display(
+pub(super) fn write_result_slot_display(
     write: &mut impl Write,
     result: &RecipeResultStruct,
     version: JavaMinecraftVersion,
@@ -615,11 +626,16 @@ impl ClientPacket for CRecipeBookAdd<'_> {
                             group,
                             show_notification,
                             ..
+                        }
+                        | crate::codec::recipe::OwnedCraftingRecipe::Shapeless {
+                            group,
+                            show_notification,
+                            ..
                         } => (
                             group.as_deref().map(Cow::Borrowed),
                             entry_flags(self.replace, *show_notification, highlight),
                         ),
-                        crate::codec::recipe::OwnedCraftingRecipe::Shapeless { group, .. } => (
+                        crate::codec::recipe::OwnedCraftingRecipe::Transmute { group, .. } => (
                             group.as_deref().map(Cow::Borrowed),
                             entry_flags(self.replace, true, highlight),
                         ),
@@ -772,7 +788,7 @@ fn write_dynamic_ingredient_slot_display(
     Ok(())
 }
 
-fn write_dynamic_ingredient_holderset(
+pub(super) fn write_dynamic_ingredient_holderset(
     write: &mut impl Write,
     ingredient: &crate::codec::recipe::OwnedRecipeIngredient,
 ) -> Result<(), WritingError> {
@@ -825,7 +841,7 @@ fn write_dynamic_ingredient_holderset(
     Ok(())
 }
 
-fn write_dynamic_result_slot_display(
+pub(super) fn write_dynamic_result_slot_display(
     write: &mut impl Write,
     result: &crate::codec::recipe::OwnedRecipeResult,
     version: JavaMinecraftVersion,
@@ -920,6 +936,29 @@ fn write_dynamic_crafting_entry(
             }
             write.write_u8(flags)?;
         }
+        crate::codec::recipe::OwnedCraftingRecipe::Transmute {
+            category,
+            input,
+            material,
+            result,
+            ..
+        } => {
+            write.write_var_int(&VarInt(display_id))?;
+            write.write_var_int(&VarInt(RECIPE_DISPLAY_SHAPELESS))?;
+            write.write_var_int(&VarInt(2))?;
+            write_dynamic_ingredient_slot_display(write, input, version)?;
+            write_dynamic_ingredient_slot_display(write, material, version)?;
+            write_dynamic_result_slot_display(write, result, version)?;
+            write_item_slot_display(write, crafting_table, version)?;
+            write_optional_var_int(write, group_id)?;
+            write.write_var_int(&VarInt(crafting_category(category)))?;
+
+            write.write_bool(true)?;
+            write.write_var_int(&VarInt(2))?;
+            write_dynamic_ingredient_holderset(write, input, version)?;
+            write_dynamic_ingredient_holderset(write, material, version)?;
+            write.write_u8(flags)?;
+        }
     }
     Ok(())
 }
@@ -997,6 +1036,7 @@ mod tests {
                 recipe_id: Some("test:craft_first".to_string()),
                 category: RecipeCategoryTypes::Misc,
                 group: None,
+                show_notification: true,
                 ingredients: vec![OwnedRecipeIngredient::Simple("minecraft:stick".to_string())],
                 result: result.clone(),
             }),
@@ -1021,6 +1061,7 @@ mod tests {
                 recipe_id: Some("test:craft_third".to_string()),
                 category: RecipeCategoryTypes::Misc,
                 group: None,
+                show_notification: true,
                 ingredients: vec![OwnedRecipeIngredient::Simple("minecraft:dirt".to_string())],
                 result,
             }),

@@ -24,7 +24,8 @@ fn dynamic_recipe_id(recipe: &DynamicRecipe) -> &str {
     recipe.recipe_id().unwrap_or_else(|| match recipe {
         DynamicRecipe::Crafting(
             pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shaped { result, .. }
-            | pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shapeless { result, .. },
+            | pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shapeless { result, .. }
+            | pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Transmute { result, .. },
         ) => &result.item_id,
         _ => "",
     })

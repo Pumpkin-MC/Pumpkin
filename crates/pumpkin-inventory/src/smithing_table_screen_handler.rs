@@ -247,7 +247,7 @@ impl SmithingTableScreenHandler {
         }
 
         if let Some(provider) = &self.recipe_provider {
-            for dynamic in provider.get_dynamic_recipes() {
+            for dynamic in provider.get_dynamic_recipes().iter() {
                 if let DynamicRecipe::SmithingTransform(recipe) = dynamic
                     && recipe.template.match_item(template.item)
                     && recipe.base.match_item(base.item)

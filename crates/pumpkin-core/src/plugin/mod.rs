@@ -1130,6 +1130,8 @@ impl PluginManager {
         let loader_clone = loader.clone();
 
         let task = server.spawn_task(async move {
+            // Batch recipe syncs during on_load so registering N recipes flushes once.
+            let recipe_batch = context.server.begin_recipe_sync_batch();
             // A panic must still reach the failure path, or the plugin stays Loading forever
             let result = INITIALIZING_PLUGIN
                 .scope(
@@ -1140,6 +1142,10 @@ impl PluginManager {
                 )
                 .await
                 .unwrap_or_else(|_| Err("on_load panicked".to_string()));
+            if result.is_err() {
+                context.server.recipe_manager.clear_pending_sync();
+            }
+            drop(recipe_batch);
             match result {
                 Ok(()) => {
                     // Update plugin state to loaded

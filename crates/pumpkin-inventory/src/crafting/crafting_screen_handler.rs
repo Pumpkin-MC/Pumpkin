@@ -991,6 +991,54 @@ fn recipe_matches(
             }
             Some(RecipeResult::from_stack(result.to_item_stack(), None))
         }
+        GenericRecipe::Dynamic(OwnedCraftingRecipe::Transmute {
+            input,
+            material,
+            result,
+            ..
+        }) => {
+            if count != 2 {
+                return None;
+            }
+            let mut found_input: Option<ItemStack> = None;
+            let mut found_material = false;
+            for i in 0..inventory.size() {
+                let slot = inventory.get_stack(i);
+                if slot.is_empty() {
+                    continue;
+                }
+                if found_input.is_none() && input.match_item(slot.item) {
+                    found_input = Some(slot);
+                } else if !found_material && material.match_item(slot.item) {
+                    found_material = true;
+                } else {
+                    return None;
+                }
+            }
+            let found_input = found_input?;
+            if !found_material {
+                return None;
+            }
+            let template = result.to_item_stack();
+            if template.is_empty() {
+                return None;
+            }
+            let mut out = found_input.transmute_copy(template.item, template.item_count);
+            for (component, value) in &template.patch {
+                let cloned = value.as_ref().map(|v| v.clone_dyn());
+                if let Some((_, existing)) = out.patch.iter_mut().find(|(id, _)| id == component) {
+                    *existing = cloned;
+                } else {
+                    out.patch.push((*component, cloned));
+                }
+            }
+            if out.is_empty()
+                || (out.item_count == 1 && found_input.are_items_and_components_equal(&out))
+            {
+                return None;
+            }
+            Some(RecipeResult::from_stack(out, None))
+        }
     }
 }
 
@@ -1039,7 +1087,7 @@ pub fn match_crafting_recipe(
 
     if let Some(provider) = provider {
         let dynamic = provider.get_dynamic_recipes();
-        for recipe in &dynamic {
+        for recipe in dynamic.iter() {
             if let DynamicRecipe::Crafting(crafting) = recipe
                 && let Some(result) = recipe_matches(
                     GenericRecipe::Dynamic(crafting),
@@ -1869,8 +1917,8 @@ mod tests {
 
         struct StaticProvider(Vec<DynamicRecipe>);
         impl RecipeProvider for StaticProvider {
-            fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
-                self.0.clone()
+            fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
+                Arc::from(self.0.as_slice())
             }
         }
 
@@ -1909,5 +1957,56 @@ mod tests {
         let output = grid_stack(&handler, 0);
         assert!(output.are_items_and_components_equal(&expected));
         assert_eq!(output.item_count, 1);
+    }
+
+    #[test]
+    fn dynamic_transmute_preserves_input_components_while_changing_item() {
+        use pumpkin_data::data_component_impl::CustomNameImpl;
+        use pumpkin_protocol::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
+
+        struct StaticProvider(Vec<DynamicRecipe>);
+        impl RecipeProvider for StaticProvider {
+            fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
+                Arc::from(self.0.as_slice())
+            }
+        }
+
+        let provider: Arc<dyn RecipeProvider> =
+            Arc::new(StaticProvider(vec![DynamicRecipe::Crafting(
+                OwnedCraftingRecipe::Transmute {
+                    recipe_id: Some("test:upgrade_sword".to_string()),
+                    category: pumpkin_data::recipes::RecipeCategoryTypes::Equipment,
+                    group: None,
+                    input: OwnedRecipeIngredient::Simple("minecraft:iron_sword".to_string()),
+                    material: OwnedRecipeIngredient::Simple("minecraft:diamond".to_string()),
+                    result: OwnedRecipeResult::from_id_count(
+                        "minecraft:diamond_sword".to_string(),
+                        1,
+                    ),
+                },
+            )]));
+
+        let (_, player_inventory, _) = test_handler();
+        let handler = CraftingTableScreenHandler::new(1, &player_inventory, Some(provider));
+
+        let mut named_iron_sword = ItemStack::new(1, &Item::IRON_SWORD);
+        let custom_name = CustomNameImpl {
+            name: pumpkin_util::text::TextComponent::text("Heirloom Blade"),
+        };
+        named_iron_sword.set_data_component(custom_name.clone());
+
+        set_slot(&handler, 1, named_iron_sword);
+        set_slot(&handler, 2, ItemStack::new(1, &Item::DIAMOND));
+        refresh_result(&handler);
+
+        let output = grid_stack(&handler, 0);
+        assert_eq!(output.item.id, Item::DIAMOND_SWORD.id);
+        assert_eq!(output.item_count, 1);
+        assert_eq!(
+            output
+                .get_data_component::<CustomNameImpl>()
+                .map(|c| c.name.clone()),
+            Some(custom_name.name)
+        );
     }
 }
