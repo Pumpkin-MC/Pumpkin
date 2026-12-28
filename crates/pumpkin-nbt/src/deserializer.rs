@@ -592,13 +592,98 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperBedrock<D> {
     }
 }
 
+/// Reads fixed-width little-endian NBT primitives, the counterpart of
+/// [`NbtWriteHelperLittleEndian`](crate::serializer::NbtWriteHelperLittleEndian).
+pub struct NbtReadHelperLittleEndian<D> {
+    reader: D,
+}
+
+impl<D> NbtReadHelperLittleEndian<D> {
+    /// Creates a fixed-width little-endian reader over `r`.
+    pub const fn new(r: D) -> Self {
+        Self { reader: r }
+    }
+}
+
+impl<'a, D: NbtDataSource<'a>> NbtReadHelperLittleEndian<D> {
+    fn read_array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let mut buf = [0; N];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(buf)
+    }
+
+    fn get_string_len(&mut self) -> Result<u16> {
+        Ok(u16::from_le_bytes(self.read_array()?))
+    }
+}
+
+impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperLittleEndian<D> {
+    type Reader = D;
+
+    fn reader(&mut self) -> &mut D {
+        &mut self.reader
+    }
+
+    fn skip_string(&mut self) -> Result<()> {
+        let len = i64::from(self.get_string_len()?);
+        self.skip_bytes(len)
+    }
+
+    fn get_u8(&mut self) -> Result<u8> {
+        self.reader.read_u8()
+    }
+    fn get_i8(&mut self) -> Result<i8> {
+        Ok(self.reader.read_u8()? as i8)
+    }
+    fn get_i16(&mut self) -> Result<i16> {
+        Ok(i16::from_le_bytes(self.read_array()?))
+    }
+    fn get_i32(&mut self) -> Result<i32> {
+        Ok(i32::from_le_bytes(self.read_array()?))
+    }
+    fn get_i64(&mut self) -> Result<i64> {
+        Ok(i64::from_le_bytes(self.read_array()?))
+    }
+    // The length comes from the client, so the arrays grow as data arrives instead of being
+    // allocated up front.
+    fn get_i32_array(&mut self, len: usize) -> Result<Vec<i32>> {
+        (0..len).try_fold(Vec::new(), |mut values, _| {
+            values.push(self.get_i32()?);
+            Ok(values)
+        })
+    }
+    fn get_i64_array(&mut self, len: usize) -> Result<Vec<i64>> {
+        (0..len).try_fold(Vec::new(), |mut values, _| {
+            values.push(self.get_i64()?);
+            Ok(values)
+        })
+    }
+    fn get_f32(&mut self) -> Result<f32> {
+        Ok(f32::from_le_bytes(self.read_array()?))
+    }
+    fn get_f64(&mut self) -> Result<f64> {
+        Ok(f64::from_le_bytes(self.read_array()?))
+    }
+
+    fn get_string(&mut self) -> Result<Cow<'a, str>> {
+        let len = usize::from(self.get_string_len()?);
+        self.reader.read_string(len)
+    }
+
+    fn get_byte_array(&mut self, len: usize) -> Result<Cow<'a, [i8]>> {
+        self.reader.read_byte_array(len)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
 
-    use crate::serializer::{NbtWriteHelper, NbtWriteHelperBedrock};
+    use crate::serializer::{NbtWriteHelper, NbtWriteHelperBedrock, NbtWriteHelperLittleEndian};
 
-    use super::{NbtReadHelper, NbtReadHelperBedrock, NbtReadHelperJava};
+    use super::{
+        NbtReadHelper, NbtReadHelperBedrock, NbtReadHelperJava, NbtReadHelperLittleEndian,
+    };
 
     #[test]
     fn java_numeric_arrays_decode_big_endian_values() {
@@ -631,5 +716,30 @@ mod tests {
         assert_eq!(reader.get_i32_array(ints.len()).unwrap(), ints);
         assert_eq!(reader.get_i64_array(longs.len()).unwrap(), longs);
         assert_eq!(reader.get_u8().unwrap(), 123);
+    }
+
+    #[test]
+    fn little_endian_primitives_round_trip() {
+        let mut bytes = Vec::new();
+        let mut writer = NbtWriteHelperLittleEndian::new(&mut bytes);
+        writer.write_i16(-2).unwrap();
+        writer.write_i32(0x0102_0304).unwrap();
+        writer.write_i64(i64::MIN).unwrap();
+        writer.write_f32(1.5).unwrap();
+        writer.write_f64(-2.5).unwrap();
+        writer.write_string("Damage").unwrap();
+        writer.write_i32(-1).unwrap();
+        writer.write_i32(7).unwrap();
+        assert_eq!(bytes[..6], [0xfe, 0xff, 4, 3, 2, 1]);
+
+        let mut reader = NbtReadHelperLittleEndian::new(Cursor::new(bytes.as_slice()));
+        assert_eq!(reader.get_i16().unwrap(), -2);
+        assert_eq!(reader.get_i32().unwrap(), 0x0102_0304);
+        assert_eq!(reader.get_i64().unwrap(), i64::MIN);
+        assert_eq!(reader.get_f32().unwrap().to_bits(), 1.5f32.to_bits());
+        assert_eq!(reader.get_f64().unwrap().to_bits(), (-2.5f64).to_bits());
+        assert_eq!(reader.get_string().unwrap(), "Damage");
+        assert_eq!(reader.get_i32_array(2).unwrap(), [-1, 7]);
+        assert!(reader.get_i32_array(usize::MAX).is_err());
     }
 }
