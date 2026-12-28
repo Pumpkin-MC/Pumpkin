@@ -116,9 +116,10 @@ impl ScreenHandler for GUIScreenHandler {
         &mut self.behaviour
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
+        let items = self.take_cursor_items();
         self.inventory.on_close();
+        items
     }
 
     fn quick_move(&mut self, _player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {

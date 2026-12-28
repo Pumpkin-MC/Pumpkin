@@ -530,7 +530,18 @@ fn try_place_powder_snow(
         1.0,
         1.0,
     );
-    world.emit_game_event(GameEvent::FluidPlace.name(), target_pos.to_f64());
+    if let Some(player) = player {
+        world.emit_game_event_with_context(
+            GameEvent::BlockPlace.name(),
+            target_pos.to_centered_f64(),
+            &crate::world::game_event::GameEventContext::new(
+                Some(player),
+                Some(Block::POWDER_SNOW.default_state),
+            ),
+        );
+    } else {
+        world.game_event(None, GameEvent::FluidPlace, target_pos.to_centered_f64());
+    }
     Some(target_pos)
 }
 
@@ -659,7 +670,7 @@ fn finish_empty_filled_bucket(
 ) {
     let item = bucket_stack.item;
     let evaporated = bucket_evaporates(item, world, &place_pos);
-    if item.id == Item::SULFUR_CUBE_BUCKET.id {
+    if let Some((entity_type, _)) = get_mob_for_bucket(item) {
         play_bucket_sound(
             world,
             player,
@@ -669,26 +680,6 @@ fn finish_empty_filled_bucket(
             1.0,
             1.0,
         );
-    } else if item.id != Item::POWDER_SNOW_BUCKET.id && !evaporated {
-        let sound_category = if get_mob_for_bucket(item).is_some() {
-            SoundCategory::Neutral
-        } else {
-            SoundCategory::Blocks
-        };
-
-        play_bucket_sound(
-            world,
-            player,
-            get_empty_sound(item),
-            sound_category,
-            &place_pos,
-            1.0,
-            1.0,
-        );
-        world.emit_game_event(GameEvent::FluidPlace.name(), place_pos.to_f64());
-    }
-
-    if let Some((entity_type, _)) = get_mob_for_bucket(item) {
         let spawn_coord = Vector3::new(
             f64::from(place_pos.0.x) + 0.5,
             f64::from(place_pos.0.y),
@@ -704,19 +695,42 @@ fn finish_empty_filled_bucket(
             );
             apply_mob_bucket_components(bucket_stack, mob.as_ref(), player);
             let player_arc = player.and_then(|p| world.get_player_by_uuid(p.gameprofile.id));
-            if world.spawn_creature(
+            if !world.spawn_creature(
                 mob.clone(),
                 crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason::Bucket,
                 player_arc,
-            ) && let Some(fish) = mob.get_mob().and_then(|mob| mob.as_fish())
-            {
+            ) {
+                return;
+            }
+            if let Some(fish) = mob.get_mob().and_then(|mob| mob.as_fish()) {
                 fish.play_ambient_sound();
             }
         } else {
             apply_mob_bucket_components(bucket_stack, mob.as_ref(), player);
-            world.spawn_entity(mob);
+            if !world.spawn_entity(mob) {
+                return;
+            }
         }
-        world.emit_game_event(GameEvent::EntityPlace.name(), place_pos.to_f64());
+        world.game_event(
+            player.map(|p| p as &dyn EntityBase),
+            GameEvent::EntityPlace,
+            place_pos.to_centered_f64(),
+        );
+    } else if item.id != Item::POWDER_SNOW_BUCKET.id && !evaporated {
+        play_bucket_sound(
+            world,
+            player,
+            get_empty_sound(item),
+            SoundCategory::Blocks,
+            &place_pos,
+            1.0,
+            1.0,
+        );
+        world.game_event(
+            player.map(|p| p as &dyn EntityBase),
+            GameEvent::FluidPlace,
+            place_pos.to_centered_f64(),
+        );
     }
 }
 
@@ -805,7 +819,11 @@ impl ItemBehaviour for EmptyBucketItem {
             SoundCategory::Players,
             &player.position(),
         );
-        world.emit_game_event(GameEvent::FluidPickup.name(), block_pos.to_f64());
+        world.game_event(
+            Some(player),
+            GameEvent::FluidPickup,
+            block_pos.to_centered_f64(),
+        );
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
 
         give_player_bucket_item(player, hand, filled_item);
