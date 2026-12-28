@@ -7,6 +7,7 @@ use crate::entity::player::Player;
 /// An event that occurs when a player's statistic is incremented.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerStatisticIncrementEvent {
     /// The player whose statistic changed.
     pub player: Arc<Player>,
@@ -15,6 +16,7 @@ pub struct PlayerStatisticIncrementEvent {
     pub statistic_id: String,
 
     /// The amount incremented.
+    #[event(writable)]
     pub amount: i32,
 }
 

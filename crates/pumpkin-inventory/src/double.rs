@@ -89,14 +89,9 @@ impl Inventory for DoubleInventory {
         }
     }
 
-    fn on_open(&self) {
-        self.first.on_open();
-        self.second.on_open();
-    }
-
-    fn on_close(&self) {
-        self.first.on_close();
-        self.second.on_close();
+    fn change_viewers(&self, opening: bool, notify: &mut dyn FnMut(&crate::ViewerCountTracker)) {
+        self.first.change_viewers(opening, notify);
+        self.second.change_viewers(opening, notify);
     }
 
     fn get_max_count_per_stack(&self) -> u8 {

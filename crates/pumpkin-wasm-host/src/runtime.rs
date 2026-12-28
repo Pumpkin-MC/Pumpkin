@@ -549,7 +549,7 @@ pub async fn on_load(
                 });
 
                 let plugin = guest_exports::<crate::Plugin>(&plugin_instance)?;
-                let context_res = guest.with(|mut store| store.data_mut().add(context))?;
+                let context_res = guest.with(|mut store| store.data_mut().add_context(context))?;
 
                 plugin.call_on_load(&mut guest, context_res).await
             })
@@ -576,7 +576,7 @@ pub async fn on_unload(
         .shutdown(move |mut guest| {
             Box::pin(async move {
                 let plugin = guest_exports::<crate::Plugin>(&plugin_instance)?;
-                let context_res = guest.with(|mut store| store.data_mut().add(context))?;
+                let context_res = guest.with(|mut store| store.data_mut().add_context(context))?;
                 // The guest owns the context once lowered, including its destruction.
                 plugin.call_on_unload(&mut guest, context_res).await
             })

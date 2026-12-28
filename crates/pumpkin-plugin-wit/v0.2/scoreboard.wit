@@ -1,18 +1,24 @@
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface scoreboard {
-    use text.{text-component};
     use common.{named-color};
+    use text.{text-component};
 
+    /// How the client draws an objective score.
     enum render-type {
         integer,
-        hearts
+        hearts,
     }
 
+    /// Overrides the displayed score without changing its numeric value.
     variant number-format {
+        /// Hide the numeric value.
         blank,
+        /// Show the supplied text instead of the value.
         fixed(text-component),
     }
 
+    /// Display location, including sidebars visible only to a team color.
     enum display-slot {
         player-list,
         sidebar,
@@ -35,20 +41,23 @@ interface scoreboard {
         sidebar-team-white,
     }
 
+    /// Which players see team members' name tags.
     enum nametag-visibility {
         always,
         never,
         hide-for-other-teams,
-        hide-for-own-team
+        hide-for-own-team,
     }
 
+    /// Which players team members can push.
     enum collision-rule {
         always,
         never,
         push-other-teams,
-        push-own-team
+        push-own-team,
     }
 
+    /// Team presentation and interaction rules. Membership is managed separately.
     record team-settings {
         display-name: text-component,
         friendly-fire: bool,
@@ -57,67 +66,103 @@ interface scoreboard {
         collision-rule: collision-rule,
         color: named-color,
         prefix: text-component,
-        suffix: text-component
+        suffix: text-component,
     }
 
-    resource scoreboard {
-        add-objective: func(name: string, display-name: text-component, render-type: render-type, number-format: option<number-format>);
-        update-objective: func(name: string, display-name: text-component, render-type: render-type, number-format: option<number-format>);
-        remove-objective: func(name: string);
-        set-display-slot: func(slot: display-slot, objective-name: string);
-        clear-display-slot: func(slot: display-slot);
-
-        update-score: func(entity-name: string, objective-name: string, value: s32, number-format: option<number-format>);
-        add-score: func(entity-name: string, objective-name: string, delta: s32) -> s32;
-        get-score: func(entity-name: string, objective-name: string) -> option<s32>;
-        get-scores: func(entity-name: string) -> list<tuple<string, s32>>;
-        get-objective-scores: func(objective-name: string) -> list<tuple<string, s32>>;
-        remove-score: func(entity-name: string, objective-name: string);
-        reset-entity-scores: func(entity-name: string);
-        get-objectives: func() -> list<string>;
-        has-objective: func(name: string) -> bool;
-        get-objective-at-slot: func(slot: display-slot) -> option<string>;
-
-        create-team: func(name: string, settings: team-settings);
-        remove-team: func(name: string);
-        update-team: func(name: string, settings: team-settings);
-
-        add-player-to-team: func(team-name: string, player-name: string);
-        remove-player-from-team: func(team-name: string, player-name: string);
-        clear-team-players: func(team-name: string);
-
-        get-teams: func() -> list<string>;
-        get-team: func(name: string) -> option<team-settings>;
-        get-team-players: func(team-name: string) -> list<string>;
-        get-player-team: func(player-name: string) -> option<string>;
-    }
-
+    /// Ordering of scores on a Bedrock objective.
     enum bedrock-sort-order {
         ascending,
-        descending
+        descending,
     }
 
+    /// Display locations supported by Bedrock.
     enum bedrock-display-slot {
         player-list,
         sidebar,
-        below-name
+        below-name,
     }
 
     resource bedrock-scoreboard {
+        /// Creates a private objective with the specified score ordering.
         add-objective: func(name: string, display-name: string, sort-order: bedrock-sort-order);
+        /// Updates the objective title and score ordering.
         update-objective: func(name: string, display-name: string, sort-order: bedrock-sort-order);
+        /// Removes the objective and its scores.
         remove-objective: func(name: string);
+        /// Shows an objective in a Bedrock display slot.
         set-display-slot: func(slot: bedrock-display-slot, objective-name: string);
+        /// Hides the objective in this slot without deleting it.
         clear-display-slot: func(slot: bedrock-display-slot);
-
+        /// Sets an entry's score, activating the private board if needed.
         update-score: func(entity-name: string, objective-name: string, value: s32);
+        /// Adds a delta and returns the new score.
         add-score: func(entity-name: string, objective-name: string, delta: s32) -> s32;
+        /// Returns none for a missing score.
         get-score: func(entity-name: string, objective-name: string) -> option<s32>;
+        /// Lists objective names and scores for one entry.
         get-scores: func(entity-name: string) -> list<tuple<string, s32>>;
+        /// Lists entry names and scores for one objective.
         get-objective-scores: func(objective-name: string) -> list<tuple<string, s32>>;
+        /// Removes a single score from this player's private board.
         remove-score: func(entity-name: string, objective-name: string);
+        /// Removes this entry from every objective.
         reset-entity-scores: func(entity-name: string);
+        /// Lists objective names without creating a private board.
         get-objectives: func() -> list<string>;
+        /// Checks whether an objective exists on this player's private board.
         has-objective: func(name: string) -> bool;
+    }
+
+    resource scoreboard {
+        /// Creates a manually scored (dummy) objective. A player handle activates a private board.
+        add-objective: func(name: string, display-name: text-component, render-type: render-type, number-format: option<number-format>);
+        /// Updates an objective's display settings.
+        update-objective: func(name: string, display-name: text-component, render-type: render-type, number-format: option<number-format>);
+        /// Removes an objective and its scores.
+        remove-objective: func(name: string);
+        /// Shows an objective in the requested display slot.
+        set-display-slot: func(slot: display-slot, objective-name: string);
+        /// Hides the objective in this slot without deleting it.
+        clear-display-slot: func(slot: display-slot);
+        /// Sets a score and its optional display override on an existing board.
+        update-score: func(entity-name: string, objective-name: string, value: s32, number-format: option<number-format>);
+        /// Adds a delta and returns the new score. A player handle without a private board returns the delta unchanged.
+        add-score: func(entity-name: string, objective-name: string, delta: s32) -> s32;
+        /// Returns none if the entry has no score for this objective.
+        get-score: func(entity-name: string, objective-name: string) -> option<s32>;
+        /// Lists objective names and scores for one entry.
+        get-scores: func(entity-name: string) -> list<tuple<string, s32>>;
+        /// Lists entry names and scores for one objective.
+        get-objective-scores: func(objective-name: string) -> list<tuple<string, s32>>;
+        /// Removes one score without affecting the other objectives.
+        remove-score: func(entity-name: string, objective-name: string);
+        /// Removes this entry from every objective.
+        reset-entity-scores: func(entity-name: string);
+        /// Lists all objective names, including hidden objectives.
+        get-objectives: func() -> list<string>;
+        /// Checks whether an objective exists, regardless of its visibility.
+        has-objective: func(name: string) -> bool;
+        /// Returns the name currently assigned to this display slot.
+        get-objective-at-slot: func(slot: display-slot) -> option<string>;
+        /// Creates an empty team and activates the private board on a player handle.
+        create-team: func(name: string, settings: team-settings);
+        /// Removes the team and its membership.
+        remove-team: func(name: string);
+        /// Updates a team's presentation and interaction settings.
+        update-team: func(name: string, settings: team-settings);
+        /// Adds a player by name to an existing team.
+        add-player-to-team: func(team-name: string, player-name: string);
+        /// Removes one player from the named team.
+        remove-player-from-team: func(team-name: string, player-name: string);
+        /// Removes all members while keeping the team.
+        clear-team-players: func(team-name: string);
+        /// Lists team names on this board.
+        get-teams: func() -> list<string>;
+        /// Copies settings, including independent display name, prefix and suffix handles.
+        get-team: func(name: string) -> option<team-settings>;
+        /// Lists team members or returns an empty list for an unknown team.
+        get-team-players: func(team-name: string) -> list<string>;
+        /// Returns the team name for a player, if assigned.
+        get-player-team: func(player-name: string) -> option<string>;
     }
 }

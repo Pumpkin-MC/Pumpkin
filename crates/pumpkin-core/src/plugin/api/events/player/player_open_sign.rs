@@ -8,6 +8,7 @@ use crate::entity::player::Player;
 /// An event that occurs when a sign editor is opened for a player.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PlayerOpenSignEvent {
     /// The player opening the sign.
     pub player: Arc<Player>,
