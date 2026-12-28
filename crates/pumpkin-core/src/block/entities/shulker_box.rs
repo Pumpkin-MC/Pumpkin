@@ -590,6 +590,48 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn drop_listener_can_remove_the_stored_name() -> Result<(), Box<dyn std::error::Error>> {
+        let drops = drops_with_listener(Box::new(|_, items| {
+            if name(&items[0]).as_deref() == Some("Box") {
+                items[0].remove_custom_name();
+            }
+        }))
+        .await?;
+        let drop = drops.first().ok_or("missing shulker drop")?;
+        assert_eq!(name(drop), None);
+        assert_eq!(contents(drop), [Item::DIAMOND.id, Item::EMERALD.id]);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn drop_listener_can_remove_the_stored_name_on_a_copy()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let drops = drops_with_listener(Box::new(|_, items| {
+            let mut copy = items[0].copy_with_count(1);
+            copy.remove_custom_name();
+            *items = vec![copy];
+        }))
+        .await?;
+        let drop = drops.first().ok_or("missing shulker drop")?;
+        assert_eq!(name(drop), None);
+        assert_eq!(contents(drop), [Item::DIAMOND.id, Item::EMERALD.id]);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn drop_replacement_inherits_block_entity_data() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let drops = drops_with_listener(Box::new(|_, items| {
+            *items = vec![ItemStack::new(1, &Item::SHULKER_BOX)];
+        }))
+        .await?;
+        let drop = drops.first().ok_or("missing shulker drop")?;
+        assert_eq!(name(drop).as_deref(), Some("Box"));
+        assert_eq!(contents(drop), [Item::DIAMOND.id, Item::EMERALD.id]);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn drop_listener_edits_survive_the_component_copy()
     -> Result<(), Box<dyn std::error::Error>> {
         let drops = drops_with_listener(Box::new(|_, items| {

@@ -1007,9 +1007,10 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn drop_listener_cannot_multiply_creative_hive_bees()
-    -> Result<(), Box<dyn std::error::Error>> {
+    /// Drops a creative player's beehive, holding one bee, while `edit` listens.
+    async fn creative_drops_with_listener(
+        edit: fn(&mut Vec<ItemStack>),
+    ) -> Result<Vec<ItemStack>, Box<dyn std::error::Error>> {
         use crate::plugin::{
             BoxFuture, EventRwHandler,
             api::events::{EventPriority, block::block_drop_item::BlockDropItemEvent},
@@ -1017,18 +1018,14 @@ mod tests {
         use crate::server::Server;
         use pumpkin_data::dimension::Dimension;
 
-        struct CopyHive;
-        impl EventRwHandler<BlockDropItemEvent> for CopyHive {
+        struct Listener(fn(&mut Vec<ItemStack>));
+        impl EventRwHandler<BlockDropItemEvent> for Listener {
             fn handle<'a>(
                 &'a self,
                 _: &'a Arc<Server>,
                 event: &'a mut BlockDropItemEvent,
             ) -> BoxFuture<'a, ()> {
-                if let Some(hive) = event.items.first_mut() {
-                    hive.item_count = 2;
-                    let copy = hive.copy_with_count(3);
-                    event.items.push(copy);
-                }
+                (self.0)(&mut event.items);
                 Box::pin(std::future::ready(()))
             }
         }
@@ -1036,28 +1033,68 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let server = crate::entity::ai::test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        server
-            .plugin_manager
-            .register_blocking(Arc::new(CopyHive), EventPriority::Normal, None);
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(edit)),
+            EventPriority::Normal,
+            None,
+        );
         let mut stack = ItemStack::new(1, &pumpkin_data::item::Item::BEEHIVE);
         stack.set_data_component(BeesImpl {
             bees: vec![NbtTag::Compound(NbtCompound::new())],
         });
 
         let drops = crate::block::finish_creative_hive_drop(&world, &BlockPos::ZERO, None, stack);
+        server.shutdown().await;
+        Ok(drops)
+    }
 
-        let dropped: u32 = drops.iter().map(|drop| u32::from(drop.item_count)).sum();
-        let with_bees: u32 = drops
+    fn bee_count(stack: &ItemStack) -> usize {
+        stack
+            .get_data_component::<BeesImpl>()
+            .map_or(0, |hive| hive.bees.len())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn drop_listener_cannot_multiply_creative_hive_bees()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let drops = creative_drops_with_listener(|items| {
+            let copy = items[0].copy_with_count(3);
+            items[0].item_count = 2;
+            items.push(copy);
+        })
+        .await?;
+        let dropped: u8 = drops.iter().map(|drop| drop.item_count).sum();
+        let with_bees: u8 = drops
             .iter()
-            .filter(|drop| {
-                drop.get_data_component::<BeesImpl>()
-                    .is_some_and(|hive| !hive.bees.is_empty())
-            })
-            .map(|drop| u32::from(drop.item_count))
+            .filter(|drop| bee_count(drop) > 0)
+            .map(|drop| drop.item_count)
             .sum();
         assert_eq!((dropped, with_bees), (5, 1));
+        Ok(())
+    }
 
-        server.shutdown().await;
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn drop_listener_sees_bees_and_keeps_them_across_a_hive_conversion()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let drops = creative_drops_with_listener(|items| {
+            if bee_count(&items[0]) == 1 {
+                items[0] = items[0].transmute_copy(&pumpkin_data::item::Item::BEE_NEST, 1);
+            }
+        })
+        .await?;
+        let drop = drops.first().ok_or("missing hive drop")?;
+        assert_eq!(drop.item, &pumpkin_data::item::Item::BEE_NEST);
+        assert_eq!(bee_count(drop), 1);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn drop_listener_can_empty_the_hive() -> Result<(), Box<dyn std::error::Error>> {
+        let drops = creative_drops_with_listener(|items| {
+            items[0].set_data_component(BeesImpl { bees: Vec::new() });
+        })
+        .await?;
+        assert_eq!(drops.first().map(bee_count), Some(0));
         Ok(())
     }
 
