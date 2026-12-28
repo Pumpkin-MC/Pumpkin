@@ -418,6 +418,11 @@ fn install_sdk_host(linker: &mut Linker<Arc<State>>) {
     let mut command = interface!("command", "command" => CommandResource, "command-node" => NodeResource,
         "command-sender" => SenderResource, "consumed-args" => ArgsResource);
     command
+        .func_wrap("take-released-handlers", |_, (): ()| {
+            Ok((Vec::<(u32, bool)>::new(),))
+        })
+        .expect("command cleanup");
+    command
         .func_wrap(
             "[constructor]command",
             |_, (_names, _description): (Vec<String>, String)| {

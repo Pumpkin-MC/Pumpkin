@@ -16,7 +16,7 @@ pub mod test_loader;
 pub mod trade_loader;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::Read;
@@ -102,6 +102,7 @@ pub struct DatapackManager {
     predicates: RwLock<HashMap<String, serde_json::Value>>,
     item_modifiers: RwLock<HashMap<String, serde_json::Value>>,
     slot_sources: RwLock<HashMap<String, serde_json::Value>>,
+    unresolved_tags: RwLock<HashMap<String, HashSet<String>>>,
 }
 
 fn share_function_bodies(
@@ -240,6 +241,7 @@ impl DatapackManager {
             predicates: RwLock::new(HashMap::new()),
             item_modifiers: RwLock::new(HashMap::new()),
             slot_sources: RwLock::new(HashMap::new()),
+            unresolved_tags: RwLock::new(HashMap::new()),
         }
     }
 
@@ -390,6 +392,10 @@ impl DatapackManager {
         ) {
             tracing::error!("Failed to load dynamic registries (biome limit is 256): {err:?}");
         }
+        *self
+            .unresolved_tags
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = pack_tags.unresolved_names();
         pumpkin_data::loaded_tags::load(pack_tags.resolve(&self.dynamic_registry_manager));
 
         *self
@@ -883,6 +889,13 @@ impl DatapackManager {
             .register_entry(registry_id, entry_id, data, max_raw_id)
     }
 
+    /// Returns None when the registry is unavailable for validation.
+    #[must_use]
+    pub fn dynamic_registry_entry_status(&self, registry_id: &str, entry_id: &str) -> Option<bool> {
+        self.dynamic_registry_manager
+            .entry_status(registry_id, entry_id)
+    }
+
     #[must_use]
     pub fn has_dynamic_registry_entry(&self, registry_id: &str, entry_id: &str) -> bool {
         self.dynamic_registry_manager
@@ -901,6 +914,18 @@ impl DatapackManager {
             test_instances.registry_entries = self.get_test_instance_registry_entries();
         }
         registries
+    }
+
+    /// Whether a pack defines the tag, for registries whose tags `loaded_tags` does not hold.
+    /// Returns None when no pack has tags for the registry.
+    #[must_use]
+    pub(crate) fn tag_status(&self, category: &str, tag_id: &str) -> Option<bool> {
+        let guard = self
+            .unresolved_tags
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let category = category.strip_prefix("minecraft:").unwrap_or(category);
+        Some(guard.get(category)?.contains(tag_id))
     }
 
     #[must_use]

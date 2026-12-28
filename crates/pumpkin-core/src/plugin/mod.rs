@@ -64,7 +64,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 18;
+pub const PLUGIN_API_VERSION: u32 = 19;
 
 const PLUGIN_DIR: &str = "./plugins";
 // Older decisions were keyed by a declared name or a separate read of the path.
@@ -1114,6 +1114,7 @@ impl PluginManager {
             )));
         }
 
+        context.begin_command_registration();
         // Spawn async task for plugin initialization
         let self_ref_clone = Arc::clone(self);
         let state_notify = Arc::clone(&self.state_notify);
@@ -1176,6 +1177,7 @@ impl PluginManager {
                         .remove(&plugin_path);
                     state_notify.notify_waiters();
 
+                    context.finish_command_registration();
                     info!("Loaded {} ({})", metadata.name, metadata.version);
 
                     if !metadata.permissions.is_empty() {

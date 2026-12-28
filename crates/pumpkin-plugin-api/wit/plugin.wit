@@ -3570,10 +3570,10 @@ interface command {
     use item-stack.{item-stack};
     use server.{difficulty};
     use server.{server};
-    use %world.{entity};
     use block-entity.{command-block-entity};
     use player.{player};
     use text.{text-component};
+    use %world.{entity};
     use %world.{%world};
 
     variant command-error {
@@ -3770,6 +3770,19 @@ interface command {
         upper-bound(tuple<number, number>),
     }
 
+    /// The effective execution context after redirects such as /execute as and at.
+    /// The command sender remains the original output recipient.
+    @since(version = 0.3.0)
+    record command-context {
+        input: string,
+        executor: option<entity>,
+        %world: option<%world>,
+        position: position,
+        rotation: tuple<f32, f32>,
+        anchor: entity-anchor,
+        silent: bool,
+    }
+
     resource command {
         /// First name is primary, rest are aliases
         constructor(names: list<string>, description: string);
@@ -3780,10 +3793,25 @@ interface command {
     resource command-node {
         literal: static func(name: string) -> command-node;
         argument: static func(name: string, %type: argument-type) -> command-node;
+        /// Validates a string argument with handle-command before execution. The handler receives
+        /// the parsed string under name and returns a positive value to accept it or an error.
+        @since(version = 0.3.0)
+        custom-with-handler-id: static func(name: string, kind: string-type, handler-id: u32) -> command-node;
+        /// A single-word argument validated and suggested by the host.
+        @since(version = 0.3.0)
+        choices: static func(name: string, values: list<string>) -> result<command-node, string>;
         then: func(node: command-node);
         execute-with-handler-id: func(handler-id: u32);
+        /// Java handles literal completion locally. Literal providers run only when the
+        /// request reaches the server. For dynamic Java completions use an argument.
         suggest-with-handler-id: func(handler-id: u32);
+        /// Calls handle-command with no arguments. A positive result permits use.
+        /// The context includes the input during parsing and an empty input when listing commands.
+        /// Keep predicates side-effect free. Prefer require-permission for permission checks.
         require-with-handler-id: func(handler-id: u32);
+        /// Requires the given permission to use this node or see it in command suggestions.
+        @since(version = 0.3.0)
+        require-permission: func(permission: string);
     }
 
     resource command-sender {
@@ -3810,7 +3838,23 @@ interface command {
 
     resource consumed-args {
         get-value: func(key: string) -> arg;
+        /// Distinguishes a missing argument from an empty string.
+        @since(version = 0.3.0)
+        try-get-value: func(key: string) -> option<arg>;
+        /// Returns the resolved targets of an entity or entities argument, including non-players.
+        @since(version = 0.3.0)
+        get-entities: func(key: string) -> option<list<entity>>;
+        @since(version = 0.3.0)
+        context: func() -> command-context;
     }
+
+    /// Opt into handler cleanup before registering callbacks.
+    ///
+    /// Each pair contains the ID and a flag indicating a suggestion handler.
+    /// Use a fresh ID for each attachment.
+    /// Collection waits until every dispatcher snapshot has released the handler.
+    @since(version = 0.3.0)
+    take-released-handlers: func() -> list<tuple<u32, bool>>;
 }
 
 // common.wit
@@ -4163,6 +4207,12 @@ interface context {
         /// * `command`: The command definition.
         /// * `permission`: The required permission node to execute this command.
         register-command: async func(command: command, permission: string);
+        /// Returns a conflict instead of replacing an existing command or alias.
+        @since(version = 0.3.0)
+        try-register-command: async func(command: command, permission: string) -> result<_, string>;
+        /// Removes a command belonging to this plugin. Its aliases are removed too.
+        @since(version = 0.3.0)
+        unregister-command: async func(name: string) -> bool;
         /// Resends the command tree to all currently connected players.
         reload-commands-for-everyone: async func();
         /// Registers a permission node with the server.
@@ -14187,6 +14237,16 @@ interface player {
         server-listing: bool,
     }
 
+    /// Command failure with the original localized component and, when available,
+    /// the command input and UTF-8 byte offset where parsing failed.
+    @since(version = 0.3.0)
+    record command-failure {
+        kind: string,
+        message-json: string,
+        input: option<string>,
+        cursor: option<u32>,
+    }
+
     /// Why the server rejected a player message or slash command.
     enum chat-error {
         /// The handle no longer refers to an online session.
@@ -14712,6 +14772,14 @@ interface player {
         set-tab-list-name: func(name: option<text-component>);
         /// Executes a command as this player, checking permissions and returning true if parsed successfully.
         perform-command: async func(command: string) -> bool;
+        /// Executes with normal sender feedback. A successful result may be zero.
+        /// Forked commands return the number of successful branches. Zero can mean
+        /// no targets or all branches failed. The result does not identify failed targets.
+        @since(version = 0.3.0)
+        try-perform-command: async func(command: string) -> result<s32, command-failure>;
+        /// Resends the visible command tree after changing this player's permissions.
+        @since(version = 0.3.0)
+        refresh-commands: async func();
         /// Makes the player send a chat message, or executes a command if it begins with '/'.
         chat: async func(message: string);
         /// Like chat, but reports why a message or slash command was rejected.
@@ -15638,6 +15706,7 @@ interface server {
     use permission.{permission-level};
     use player.{ban-ip-options};
     use player.{ban-player-options};
+    use player.{command-failure};
     use player.{known-server-link};
     use player.{server-link};
     use player.{server-link-label};
@@ -15755,6 +15824,16 @@ interface server {
         player(player),
     }
 
+    /// A visible command and its usage for a specific sender.
+    @since(version = 0.3.0)
+    record command-info {
+        name: string,
+        description: string,
+        usage: string,
+        owner: option<string>,
+        aliases: list<string>,
+    }
+
     resource ban-manager {
         /// Checks if a player UUID is currently banned.
         is-player-banned: func(id: uuid) -> bool;
@@ -15826,6 +15905,18 @@ interface server {
         /// Checks if a world exists by name or dimension.
         has-world: func(name: string) -> bool;
         execute-command: async func(command: string, sender: command-sender);
+        /// Executes with normal sender feedback. A successful result may be zero.
+        /// Forked commands return the number of successful branches. Zero can mean
+        /// no targets or all branches failed. The result does not identify failed targets.
+        @since(version = 0.3.0)
+        try-execute-command: async func(command: string, sender: command-sender) -> result<s32, command-failure>;
+        /// Checks syntax and requirements without running the command or sending feedback.
+        /// Execution-time errors such as missing targets are not checked.
+        @since(version = 0.3.0)
+        validate-command: async func(command: string, sender: command-sender) -> result<_, command-failure>;
+        /// Lists only commands and aliases available to this sender.
+        @since(version = 0.3.0)
+        commands: async func(sender: command-sender) -> list<command-info>;
         /// Creates or loads a world by its name and dimension.
         /// If a world with the given name already exists, it will be returned.
         create-world: async func(name: string, dimension: dimension) -> %world;

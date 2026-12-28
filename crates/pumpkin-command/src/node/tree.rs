@@ -41,6 +41,12 @@ pub enum NodeIdClassification {
     Argument(ArgumentNodeId),
 }
 
+#[derive(Clone)]
+struct CommandEntry {
+    id: CommandNodeId,
+    allow_slash_fallback: bool,
+}
+
 /// Represents an entire tree of nodes.
 /// It all starts from the root node, which arise
 /// to children nodes, which arise to their children,
@@ -88,7 +94,7 @@ pub struct Tree<S: CommandSource = DummySource> {
     ids_map: FxHashMap<GlobalNodeId, NodeId>,
 
     /// Cached mappings for each command.
-    command_node_mappings: FxHashMap<String, CommandNodeId>,
+    command_node_mappings: FxHashMap<String, CommandEntry>,
 }
 
 impl<S: CommandSource> Default for Tree<S> {
@@ -187,7 +193,13 @@ impl<S: CommandSource> Tree<S> {
         // This is safe as the node ID now points to a `CommandAttachedNode`.
         let node = CommandNodeId(node.0);
 
-        self.command_node_mappings.insert(name, node);
+        self.command_node_mappings.insert(
+            name,
+            CommandEntry {
+                id: node,
+                allow_slash_fallback: true,
+            },
+        );
         node
     }
 
@@ -246,6 +258,66 @@ impl<S: CommandSource> Tree<S> {
             self[parent].children_mut_ref().insert(node_name, node);
             node
         }
+    }
+
+    /// Drops command subtrees and redirects into them. Reindex only the new
+    /// snapshot, so dispatches still holding the previous tree can finish.
+    pub(super) fn remove_commands(&mut self, commands: impl IntoIterator<Item = CommandNodeId>) {
+        let mut pending: Vec<_> = commands.into_iter().map(NodeId::from).collect();
+        if pending.is_empty() {
+            return;
+        }
+        let mut redirects: FxHashMap<NodeId, Vec<NodeId>> = FxHashMap::default();
+        let ids = || (1..).filter_map(NonZero::new).map(NodeId);
+        for (id, node) in ids().zip(&self.nodes) {
+            if let Some(target) = node.redirect().and_then(|redirect| self.resolve(redirect)) {
+                redirects.entry(target).or_default().push(id);
+            }
+        }
+        let mut removed = FxHashSet::default();
+        while let Some(id) = pending.pop() {
+            if removed.insert(id) {
+                pending.extend(self[id].children_ref().values().copied());
+                if let Some(links) = redirects.remove(&id) {
+                    pending.extend(links);
+                }
+            }
+        }
+        let mut remap = FxHashMap::default();
+        let old = std::mem::take(&mut self.nodes);
+        for (id, node) in ids().zip(old) {
+            if !removed.contains(&id) {
+                remap.insert(id, self.alloc());
+                self.nodes.push(node);
+            } else if let AttachedNode::Command(command) = node
+                && let Some(bare) = command.meta.literal.strip_prefix('/')
+                && let Some(entry) = self.command_node_mappings.get_mut(bare)
+            {
+                // Removing /foo must not reroute its callers to a surviving foo.
+                entry.allow_slash_fallback = false;
+            }
+        }
+        let remap_id = |id: &mut NodeId| {
+            let Some(new) = remap.get(id) else {
+                return false;
+            };
+            *id = *new;
+            true
+        };
+        for node in &mut self.nodes {
+            node.children_mut_ref().retain(|_, id| remap_id(id));
+            if let Some(Redirection::Local(id)) = node.redirect_mut_ref() {
+                remap_id(id);
+            }
+        }
+        self.ids_map.retain(|_, id| remap_id(id));
+        self.command_node_mappings.retain(|_, entry| {
+            let Some(new) = remap.get(&NodeId::from(entry.id)) else {
+                return false;
+            };
+            entry.id = CommandNodeId(new.0);
+            true
+        });
     }
 
     /// Gets the children of a given node in the tree.
@@ -408,14 +480,20 @@ impl<S: CommandSource> Tree<S> {
         match redirect {
             Redirection::Root => Some(ROOT_NODE_ID),
             Redirection::Global(id) => self.ids_map.get(&id).copied(),
-            Redirection::Local(id) => (id.0 < self.size_nonzero()).then_some(id),
+            Redirection::Local(id) => (id.0 <= self.size_nonzero()).then_some(id),
         }
     }
 
     /// Gets the command node by ID, given its literal.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<CommandNodeId> {
-        self.command_node_mappings.get(name).copied()
+        self.command_node_mappings.get(name).map(|entry| entry.id)
+    }
+
+    pub(super) fn allows_slash_fallback(&self, name: &str) -> bool {
+        self.command_node_mappings
+            .get(name)
+            .is_none_or(|entry| entry.allow_slash_fallback)
     }
 
     /// Returns an iterator to all the nodes of this tree.

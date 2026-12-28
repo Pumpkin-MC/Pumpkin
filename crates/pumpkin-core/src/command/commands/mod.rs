@@ -71,6 +71,7 @@ mod saveon;
 mod say;
 mod schedule;
 mod scoreboard;
+pub use scoreboard::ScoreboardSlotArgument;
 mod seed;
 mod setblock;
 mod setidletimeout;
