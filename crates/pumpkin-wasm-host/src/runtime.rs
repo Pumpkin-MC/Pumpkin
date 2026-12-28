@@ -14,6 +14,10 @@ use crate::{
 use pumpkin_core::plugin::{Context, PluginMetadata, cache::calculate_hash_for_bytes, permissions};
 use pumpkin_plugin_runtime::RuntimeSpawner;
 
+mod migrations;
+
+include!(concat!(env!("OUT_DIR"), "/runtime_tracks.rs"));
+
 #[derive(Clone, Copy, Default)]
 struct SocketPolicy {
     tcp_connect: bool,

@@ -61,9 +61,10 @@ pub trait ChunkSaveHook: Send + Sync {
     fn before_world_save(&self) {}
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum LoadedChunkChange {
-    Loaded(Vector2<i32>),
+    // Retain the chunk even if it unloads before the world tick consumes this change.
+    Loaded(SyncChunk),
     Unloaded(Vector2<i32>),
 }
 
@@ -1078,16 +1079,15 @@ impl Level {
             return Some(res);
         }
         let chunk = self.fetch_chunk(pos).await?;
-        self.insert_loaded_chunk(pos, chunk.clone());
         Some(f(&chunk))
     }
 
     /// Adds a loaded chunk and, if it wasn't loaded yet, announces it through
     /// `loaded_chunk_changes`, which also registers its saved ticks.
     pub fn insert_loaded_chunk(&self, pos: Vector2<i32>, chunk: SyncChunk) {
-        if self.loaded_chunks.insert(pos, chunk).is_none() {
+        if self.loaded_chunks.insert(pos, chunk.clone()).is_none() {
             self.loaded_chunk_changes
-                .push(LoadedChunkChange::Loaded(pos));
+                .push(LoadedChunkChange::Loaded(chunk));
         }
     }
 
@@ -1120,14 +1120,16 @@ impl Level {
     pub fn loaded_chunk_changes(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
         std::iter::from_fn(|| {
             let change = self.loaded_chunk_changes.pop()?;
-            if let LoadedChunkChange::Loaded(pos) = change
-                && self
+            if let LoadedChunkChange::Loaded(chunk) = &change {
+                let pos = Vector2::new(chunk.x, chunk.z);
+                if self
                     .read_chunk_sync(&pos, |chunk| {
                         chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks()
                     })
                     .unwrap_or(false)
-            {
-                self.track_scheduled_chunk(pos);
+                {
+                    self.track_scheduled_chunk(pos);
+                }
             }
             Some(change)
         })
@@ -1870,10 +1872,7 @@ mod tests {
             0,
         );
         let loaded = ChunkData::from_bytes(&saved.to_pump_bytes().unwrap(), pos).unwrap();
-        level.loaded_chunks.insert(pos, Arc::new(loaded));
-        level
-            .loaded_chunk_changes
-            .push(LoadedChunkChange::Loaded(pos));
+        level.insert_loaded_chunk(pos, Arc::new(loaded));
         level.loaded_chunk_changes().for_each(drop);
         set_entities_live(&level, pos, true);
 
@@ -1999,10 +1998,7 @@ mod tests {
             0,
         );
         let loaded = ChunkData::from_bytes(&saved.to_pump_bytes().unwrap(), pos).unwrap();
-        level.loaded_chunks.insert(pos, Arc::new(loaded));
-        level
-            .loaded_chunk_changes
-            .push(LoadedChunkChange::Loaded(pos));
+        level.insert_loaded_chunk(pos, Arc::new(loaded));
         level.loaded_chunk_changes().for_each(drop);
     }
 

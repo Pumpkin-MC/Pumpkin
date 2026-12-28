@@ -428,6 +428,7 @@ pub struct World {
     /// Entities spawned by ticking entities, with their sequential order.
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
+    active_chunk_update_lock: std::sync::Mutex<()>,
     pending_forced_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pending_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
@@ -630,6 +631,7 @@ impl World {
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
+            active_chunk_update_lock: std::sync::Mutex::new(()),
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             pending_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             forced_chunks: std::sync::Mutex::new(forced_chunks),
@@ -916,11 +918,42 @@ impl World {
         }
         true
     }
+
+    pub fn update_active_chunks(self: &Arc<Self>) {
+        // Callbacks may request another update; leave its changes queued for the next tick.
+        let _update_guard = match self.active_chunk_update_lock.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+        };
+        let changes: Vec<_> = self.level.loaded_chunk_changes().collect();
+        self.update_active_chunk_tracker(&changes);
+        if let Some(server) = self.server.upgrade() {
+            for change in changes {
+                match change {
+                    pumpkin_world::level::LoadedChunkChange::Loaded(chunk) => {
+                        let event = crate::plugin::api::events::world::ChunkLoad {
+                            world: self.clone(),
+                            chunk,
+                        };
+                        server.plugin_manager.fire_blocking(&server, event);
+                    }
+                    pumpkin_world::level::LoadedChunkChange::Unloaded(pos) => {
+                        self.unload_chunk(pos);
+                    }
+                }
+            }
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "active chunk tracking combines players and force tickets"
     )]
-    pub fn update_active_chunks(self: &Arc<Self>) {
+    fn update_active_chunk_tracker(
+        self: &Arc<Self>,
+        changes: &[pumpkin_world::level::LoadedChunkChange],
+    ) {
         let sim_dist = self.server.upgrade().map_or(16, |s| {
             s.advanced_config.networking.java.simulation_distance.get()
         }) as i32;
@@ -995,8 +1028,9 @@ impl World {
 
         // An active position can unload and reload between drains. Deduplicate only
         // within this pass so the replacement chunk gets its own migration.
-        for change in self.level.loaded_chunk_changes() {
-            if let pumpkin_world::level::LoadedChunkChange::Loaded(pos) = change {
+        for change in changes {
+            if let pumpkin_world::level::LoadedChunkChange::Loaded(chunk) = change {
+                let pos = Vector2::new(chunk.x, chunk.z);
                 newly_active.push(pos);
             }
         }

@@ -3,7 +3,12 @@
   "rules": {
     "renames": {},
     "defaults": {},
-    "adapters": {},
+    "adapters": {
+      "pumpkin:plugin/event/[method]event.get-chunk-load": "get_legacy_chunk_load",
+      "pumpkin:plugin/event/[method]event.set-chunk-load": "set_legacy_chunk_load",
+      "pumpkin:plugin/event/[method]event.get-chunk-unload": "get_legacy_chunk_unload",
+      "pumpkin:plugin/event/[method]event.set-chunk-unload": "set_legacy_chunk_unload"
+    },
     "semantics": {},
     "removed": [
       "pumpkin:plugin/world/[method]chunk-buffer.fill-biome",

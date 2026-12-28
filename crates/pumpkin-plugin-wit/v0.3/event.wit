@@ -855,15 +855,13 @@ interface event {
         cancelled: bool
     }
 
-    /// An event that occurs when a chunk is loaded in a world.
+    /// A notification that a chunk became available in a world.
     ///
-    /// This event contains information about the world and the chunk being loaded.
+    /// Delivered on the world tick after publication. This event cannot be cancelled.
     record chunk-load-event {
-        /// The world in which the chunk is being loaded.
         target-world: %world,
         chunk-x: s32,
-        chunk-z: s32,
-        cancelled: bool
+        chunk-z: s32
     }
 
     /// An event that occurs when a chunk is saved in a world.
@@ -1363,11 +1361,12 @@ interface event {
         cancelled: bool
     }
 
-    /// An event that occurs when a chunk is unloaded.
+    /// A notification that a chunk was removed from the loaded chunk map.
+    ///
+    /// Delivered on the world tick after removal. This event cannot be cancelled.
     record chunk-unload-event {
         chunk-x: s32,
-        chunk-z: s32,
-        cancelled: bool
+        chunk-z: s32
     }
 
     /// An event that occurs when entities in a chunk are loaded.

@@ -76,6 +76,9 @@ fn projections_and_writeback() {
     );
     assert_eq!(field("chunk-load", "chunk-x").sources, ["chunk"]);
     assert_eq!(field("chunk-load", "chunk-z").sources, ["chunk"]);
+    for name in ["chunk-load", "chunk-unload"] {
+        assert!(event(name).fields.iter().all(|field| !field.writable));
+    }
     assert!(!field("chunk-unload", "chunk-z").writable);
     assert_eq!(
         field("packet-received", "packet").sources,

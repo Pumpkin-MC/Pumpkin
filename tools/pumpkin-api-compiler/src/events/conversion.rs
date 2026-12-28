@@ -294,7 +294,7 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
             }
             Conversion::ChunkX => {
                 let (position, chunk) = match event.case.as_str() {
-                    "chunk-load" | "chunk-save" => (
+                    "chunk-save" => (
                         quote!(
                             self.chunk
                                 .try_read()
@@ -302,7 +302,7 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
                         ),
                         quote!(chunk: Arc::new(tokio::sync::RwLock::new(world::chunk(data.chunk_x, data.chunk_z)))),
                     ),
-                    "chunk-send" => (
+                    "chunk-load" | "chunk-send" => (
                         quote!((self.chunk.x, self.chunk.z)),
                         quote!(chunk: Arc::new(world::chunk(data.chunk_x, data.chunk_z))),
                     ),
@@ -501,8 +501,13 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
         } else {
             quote!(state)
         };
+        let data = if updates.is_empty() && names.is_empty() && retarget.is_none() {
+            quote!(_data)
+        } else {
+            quote!(data)
+        };
         quote! {
-            fn apply_wasm_event(&mut self, data: Self::Wit, #state: &mut PluginHostState) -> wasmtime::Result<()> {
+            fn apply_wasm_event(&mut self, #data: Self::Wit, #state: &mut PluginHostState) -> wasmtime::Result<()> {
                 #(#updates)*
                 (#(self.#names,)*) = (#(#values,)*);
                 #retarget

@@ -3503,6 +3503,7 @@ dependencies = [
  "hyper",
  "pumpkin-api-compiler",
  "pumpkin-auth",
+ "pumpkin-config",
  "pumpkin-core",
  "pumpkin-data",
  "pumpkin-inventory",

@@ -1157,9 +1157,8 @@ impl WorldHandle {
             } else {
                 loading.remove_force_ticket(pos);
             }
+            // Leave lifecycle callbacks to the world tick.
             loading.send_change();
-            drop(loading);
-            self.0.update_active_chunks();
         }
     }
 

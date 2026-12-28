@@ -102,6 +102,84 @@ impl GeneratorBackend for WasmPlugin {
 mod tests {
     use super::*;
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn force_load_host_calls_leave_lifecycle_callbacks_for_the_world_tick()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+        use pumpkin_core::{
+            data::VanillaData,
+            plugin::{BoxFuture, EventPriority, EventRwHandler, world::ChunkLoad},
+            server::Server,
+        };
+        use pumpkin_plugin_host::{world::WorldHandle, world_chunks::ChunkHandle};
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::chunk::ChunkData;
+        use std::sync::atomic::{AtomicU8, Ordering};
+
+        #[derive(Default)]
+        struct Loaded(AtomicU8);
+        impl EventRwHandler<ChunkLoad> for Loaded {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut ChunkLoad,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.chunk.z == 0 && (0..2).contains(&event.chunk.x) {
+                        self.0.fetch_or(1 << event.chunk.x, Ordering::Relaxed);
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = Server::new(
+            BasicConfiguration {
+                default_level_name: folder.path().join("world").to_string_lossy().into_owned(),
+                allow_nether: false,
+                allow_end: false,
+                ..Default::default()
+            },
+            AdvancedConfiguration::default(),
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            vec![],
+        )
+        .await?;
+        let world = server.worlds.load().first().cloned().ok_or("No world")?;
+        let loaded = Arc::new(Loaded::default());
+        server.plugin_manager.register_blocking::<ChunkLoad, _>(
+            loaded.clone(),
+            EventPriority::Normal,
+            None,
+        );
+        world
+            .level
+            .insert_loaded_chunk(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        WorldHandle(world.clone()).set_chunk_force_loaded(0, 0, true);
+
+        let chunk = ChunkData::empty_sync(1, 0);
+        world
+            .level
+            .insert_loaded_chunk(Vector2::new(1, 0), chunk.clone());
+        let force = ChunkHandle((world.clone(), Arc::downgrade(&chunk))).set_force_loaded(true);
+        let before_tick = loaded.0.load(Ordering::Relaxed);
+        world.update_active_chunks();
+        let after_tick = loaded.0.load(Ordering::Relaxed);
+        server.shutdown().await;
+
+        force?;
+        assert_eq!(
+            before_tick, 0,
+            "A force-load host call dispatched lifecycle callbacks"
+        );
+        assert_eq!(
+            after_tick, 0b11,
+            "The world tick missed a queued chunk load"
+        );
+        Ok(())
+    }
+
     #[test]
     fn wit_particle_ids_match_internal_particle_ids() {
         let cases = [
