@@ -256,12 +256,59 @@ pub struct AdvancementProgressMap {
     pub map: IndexMap<Identifier, AdvancementProgress>,
 }
 
-#[derive(Deserialize)]
 struct SavedAdvancements {
-    #[serde(default, rename = "DataVersion")]
     data_version: Option<i32>,
-    #[serde(flatten)]
     progress: HashMap<String, AdvancementProgress>,
+}
+
+impl<'de> Deserialize<'de> for SavedAdvancements {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let mut records = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
+        let data_version = records
+            .remove("DataVersion")
+            .filter(|value| !value.is_null())
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(serde::de::Error::custom)?;
+        let progress = records
+            .into_iter()
+            .map(|(id, mut record)| {
+                if data_version.is_some()
+                    && let Some(object) = record.as_object_mut()
+                    && !object.contains_key("criteria")
+                {
+                    object.insert("criteria".to_owned(), serde_json::json!({}));
+                }
+                serde_json::from_value(record)
+                    .map(|progress| (id, progress))
+                    .map_err(serde::de::Error::custom)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            data_version,
+            progress,
+        })
+    }
+}
+
+fn merge_saved_record(
+    records: &mut HashMap<String, disk::Progress>,
+    id: String,
+    record: disk::Progress,
+) {
+    let canonical = Identifier::parse(&id).map_or(id, |parsed| parsed.to_string());
+    match records.entry(canonical) {
+        std::collections::hash_map::Entry::Occupied(mut entry) => {
+            entry.get_mut().criteria.extend(record.criteria);
+            entry.get_mut().done |= record.done;
+        }
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            entry.insert(record);
+        }
+    }
 }
 
 impl AdvancementProgressMap {
@@ -581,28 +628,28 @@ impl PlayerAdvancement {
         {
             return Err(AdvancementDataError::Version(version));
         }
-        let records = loaded_data
-            .progress
-            .into_iter()
-            .map(|(id, progress)| {
-                let done = saved[&id]
-                    .get("done")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(true);
-                let criteria = progress
-                    .criteria
-                    .into_iter()
-                    .filter_map(|(name, progress)| progress.0.map(|date| (name, disk::Date(date))))
-                    .collect();
-                (id, disk::Progress { criteria, done })
-            })
-            .collect();
+        let mut records: HashMap<String, disk::Progress> = HashMap::new();
+        for (id, progress) in loaded_data.progress {
+            let done = saved[&id]
+                .get("done")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true);
+            let criteria = progress
+                .criteria
+                .into_iter()
+                .filter_map(|(name, progress)| progress.0.map(|date| (name, disk::Date(date))))
+                .collect();
+            merge_saved_record(&mut records, id, disk::Progress { criteria, done });
+        }
         self.apply_progress(records);
         Ok(())
     }
 
     fn saved_progress(&self) -> HashMap<String, disk::Progress> {
-        let mut records = self.unloaded_progress.clone();
+        let mut records = HashMap::new();
+        for (id, record) in &self.unloaded_progress {
+            merge_saved_record(&mut records, id.clone(), record.clone());
+        }
         for (id, progress) in &self.progress.map {
             if !progress.has_progress() && !records.contains_key(&id.to_string()) {
                 continue;
@@ -621,7 +668,11 @@ impl PlayerAdvancement {
     fn apply_progress(&mut self, records: HashMap<String, disk::Progress>) {
         self.progress.clear();
         self.unloaded_progress.clear();
-        for (id, mut record) in records {
+        let mut canonical_records = HashMap::new();
+        for (id, record) in records {
+            merge_saved_record(&mut canonical_records, id, record);
+        }
+        for (id, mut record) in canonical_records {
             let advancement = Identifier::parse(&id)
                 .ok()
                 .and_then(|id| self.definitions.definitions.get(&id).cloned());
@@ -1062,6 +1113,43 @@ mod tests {
             "2026-01-01 00:00:00 +0000"
         );
         assert_eq!(saved["custom:unknown"]["done"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn sparse_unknown_record_survives_completed_progress_roundtrip()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let world = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), true, true)?);
+        let mut player = PlayerAdvancement::new(manager, Uuid::new_v4());
+        std::fs::write(
+            &player.path,
+            format!(
+                r#"{{
+            "DataVersion":{WORLD_VERSION},
+            "story/root":{{"criteria":{{"crafting_table":"2026-01-01 00:00:00 +0000"}},"done":true}},
+            "minecraft:story/root":{{"done":false}},
+            "custom:retired":{{"done":false}},
+            "bad id":{{"done":false}}
+        }}"#
+            ),
+        )?;
+        player.load()?;
+        let root = Identifier::parse("minecraft:story/root")?;
+        assert!(player.progress.map[&root].is_done());
+        player.save()?;
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&player.path)?)?;
+        assert!(saved.get("story/root").is_none());
+        assert_eq!(saved["custom:retired"]["done"], false);
+        assert!(saved["custom:retired"].get("criteria").is_none());
+        player.reload()?;
+        assert!(player.progress.map[&root].is_done());
+        assert!(player.unloaded_progress.contains_key("custom:retired"));
+        assert!(player.unloaded_progress.contains_key("bad id"));
+        assert!(
+            serde_json::from_str::<SavedAdvancements>(r#"{"minecraft:story/root":{"done":true}}"#)
+                .is_err()
+        );
         Ok(())
     }
 
