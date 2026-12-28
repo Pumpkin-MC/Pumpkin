@@ -993,9 +993,14 @@ impl EnchantmentHelper {
                 }
                 let modifier = Self::attribute_modifier(id, amount, operation, level, slot);
                 let cause = AttributeCause::Item(AttributeItemCause::Enchantment);
+                let seen = living.modifier_revision(attribute.id, &modifier.id);
                 let Some(modifier) = living.approve_modifier_add(attribute, modifier, cause) else {
                     return;
                 };
+                // One a listener set itself meanwhile wins over the item's.
+                if living.modifier_set_since(attribute.id, &modifier.id, seen) {
+                    return;
+                }
                 // A listener may have ended the effect meanwhile, nothing would take the
                 // modifier off again.
                 let active = living
@@ -1380,6 +1385,31 @@ mod location_effect_tests {
         stop(&living);
         assert!(speed(&living).is_some());
         assert_eq!(asked.load(Ordering::Relaxed), 1);
+        stop(&living);
+        assert_eq!(speed(&living), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_modifier_a_listener_sets_while_asked_wins_over_the_effect() {
+        let server = TestServer::new();
+        let living = player(&server);
+        let inner = living.clone();
+        listen(&server, move |event| {
+            if event.cause == AttributeCause::Plugin
+                || event.attribute.id != Attributes::MOVEMENT_SPEED.id
+                || !matches!(event.action, AttributeAction::AddModifier)
+            {
+                return;
+            }
+            let modifier = Modifier {
+                id: event.modifier_id.clone().unwrap_or_default().into(),
+                amount: 0.5,
+                operation: Operation::AddValue,
+            };
+            inner.add_attribute_modifier(event.attribute, modifier, AttributeCause::Plugin);
+        });
+        start(&living, 3);
+        assert_eq!(speed(&living), Some(0.5));
         stop(&living);
         assert_eq!(speed(&living), None);
     }

@@ -8,8 +8,12 @@ use super::{Modifier, ModifierId, ModifierOperation, modifier_value};
 #[derive(Debug)]
 pub struct AttributeInstance {
     pub base_value: f64,
+    /// Changed only through the methods below, which also keep `revisions`.
     pub modifiers: Vec<Modifier>,
     pub permanent_modifiers: Vec<ModifierId>,
+    /// When each modifier was last set, see [`Self::modifier_revision`].
+    revisions: Vec<(ModifierId, u64)>,
+    last_revision: u64,
     pub cached_value: AtomicU64,
     pub dirty: AtomicBool,
     /// Vanilla `AttributeMap.attributesToUpdate` membership, drained by the owner's tick.
@@ -25,6 +29,8 @@ impl AttributeInstance {
             base_value,
             modifiers: Vec::new(),
             permanent_modifiers: Vec::new(),
+            revisions: Vec::new(),
+            last_revision: 0,
             cached_value: AtomicU64::new(base_value.to_bits()),
             dirty: AtomicBool::new(true),
             updated: AtomicBool::new(false),
@@ -81,6 +87,13 @@ impl AttributeInstance {
     /// Adds a modifier or updates the one with its id, which stays saved if it was, like
     /// vanilla `addOrUpdateTransientModifier`.
     pub fn add_or_update_modifier(&mut self, modifier: Modifier) {
+        self.last_revision += 1;
+        match self.revisions.iter_mut().find(|(id, _)| *id == modifier.id) {
+            Some((_, revision)) => *revision = self.last_revision,
+            None => self
+                .revisions
+                .push((modifier.id.clone(), self.last_revision)),
+        }
         if let Some(pos) = self.modifiers.iter().position(|m| m.id == modifier.id) {
             let old = &self.modifiers[pos];
             // Unchanged modifiers do not resync.
@@ -102,9 +115,30 @@ impl AttributeInstance {
         self.add_or_update_modifier(modifier);
     }
 
+    /// Changes each time the modifier `id` is set, also to an equal value. `None` without it.
+    #[must_use]
+    pub fn modifier_revision(&self, id: &str) -> Option<u64> {
+        self.revisions
+            .iter()
+            .find(|(modifier, _)| &**modifier == id)
+            .map(|(_, revision)| *revision)
+    }
+
+    /// Drops every modifier whose id `keep` rejects.
+    pub fn retain_modifiers(&mut self, keep: impl Fn(&str) -> bool) {
+        self.permanent_modifiers.retain(|id| keep(id));
+        self.revisions.retain(|(id, _)| keep(id));
+        let before = self.modifiers.len();
+        self.modifiers.retain(|modifier| keep(&modifier.id));
+        if self.modifiers.len() != before {
+            self.mark_dirty();
+        }
+    }
+
     pub fn remove_modifier(&mut self, id: &str) {
         self.permanent_modifiers
             .retain(|permanent| &**permanent != id);
+        self.revisions.retain(|(modifier, _)| &**modifier != id);
         if let Some(pos) = self.modifiers.iter().position(|m| &*m.id == id) {
             self.modifiers.swap_remove(pos);
             self.mark_dirty();
@@ -118,6 +152,8 @@ impl Clone for AttributeInstance {
             base_value: self.base_value,
             modifiers: self.modifiers.clone(),
             permanent_modifiers: self.permanent_modifiers.clone(),
+            revisions: self.revisions.clone(),
+            last_revision: self.last_revision,
             cached_value: AtomicU64::new(self.cached_value.load(Ordering::Relaxed)),
             dirty: AtomicBool::new(self.dirty.load(Ordering::Relaxed)),
             updated: AtomicBool::new(self.updated.load(Ordering::Relaxed)),

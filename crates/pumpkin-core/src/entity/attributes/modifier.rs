@@ -16,20 +16,19 @@ pub(super) const fn modifier_value(
     (amount.to_bits(), operation)
 }
 
-/// A modifier removal plugins approved, with the modifier as they saw it (`None`: absent).
+/// A modifier removal plugins approved, with the modifier's revision they were asked about
+/// (`None`: absent).
 #[must_use]
-pub struct ApprovedRemoval(pub(super) Option<(u64, ModifierOperation)>);
+pub struct ApprovedRemoval(pub(super) Option<u64>);
 
 impl ApprovedRemoval {
     /// Removes the modifier `id` from `instance` if it is still the one approved. `false` when
-    /// it changed since the approval; an approval with nothing to remove counts as done.
+    /// it was set since then, also to an equal value; with nothing to remove it counts as done.
     pub(super) fn commit(&self, instance: &mut AttributeInstance, id: &str) -> bool {
         let Some(approved) = self.0 else {
             return true;
         };
-        let unchanged = instance.modifiers.iter().any(|modifier| {
-            &*modifier.id == id && modifier_value(modifier.amount, modifier.operation) == approved
-        });
+        let unchanged = instance.modifier_revision(id) == Some(approved);
         if unchanged {
             instance.remove_modifier(id);
         }
