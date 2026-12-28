@@ -460,6 +460,16 @@ pub fn build_shulker_box_actor(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        plugin::{
+            BoxFuture, EventRwHandler,
+            api::events::{EventPriority, block::block_drop_item::BlockDropItemEvent},
+        },
+        server::Server,
+    };
+    use pumpkin_data::{Block, dimension::Dimension, item::Item};
+    use pumpkin_world::world::BlockFlags;
+    use std::sync::Arc;
 
     #[test]
     fn shulker_box_actor_builder() {
@@ -469,5 +479,59 @@ mod tests {
         assert_eq!(nbt.get_byte("facing"), Some(1));
         assert_eq!(nbt.get_bool("isMovable"), Some(false));
         assert_eq!(nbt.get_string("CustomName"), Some("Box"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn drop_reflects_inventory_changes_made_during_block_drop_event()
+    -> Result<(), Box<dyn std::error::Error>> {
+        struct Withdraw(Arc<ShulkerBoxBlockEntity>);
+        impl EventRwHandler<BlockDropItemEvent> for Withdraw {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                _: &'a mut BlockDropItemEvent,
+            ) -> BoxFuture<'a, ()> {
+                self.0.set_stack(0, ItemStack::EMPTY.clone());
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(4, 64, 4);
+        world.level.loaded_chunks.insert(
+            pos.chunk_position(),
+            pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        world.set_block_state(
+            &pos,
+            Block::SHULKER_BOX.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let shulker = Arc::new(ShulkerBoxBlockEntity::new(pos));
+        shulker.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+        world.add_block_entity(shulker.clone());
+        server.plugin_manager.register_blocking(
+            Arc::new(Withdraw(shulker)),
+            EventPriority::Normal,
+            None,
+        );
+
+        let drops = crate::block::finish_loot(
+            &world,
+            &Block::SHULKER_BOX,
+            &pos,
+            None,
+            vec![ItemStack::new(1, &Item::SHULKER_BOX)],
+            None,
+        );
+        let drop = drops.first().ok_or("missing shulker drop")?;
+        // The item has an empty container by default.
+        assert!(
+            drop.get_data_component::<ContainerImpl>()
+                .is_none_or(|container| container.items.is_empty())
+        );
+        Ok(())
     }
 }
