@@ -3226,6 +3226,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "webrtc",
+ "windows-sys 0.61.2",
  "x25519-dalek",
  "xxhash-rust",
 ]

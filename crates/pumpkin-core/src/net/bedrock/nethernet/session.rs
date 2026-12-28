@@ -5,7 +5,7 @@ use std::{
         Arc, Mutex as StdMutex,
         atomic::{AtomicBool, AtomicU8, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bytes::{BufMut, Bytes, BytesMut};
@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 use webrtc::{
     data_channel::{DataChannel, DataChannelEvent},
-    peer_connection::PeerConnection,
+    peer_connection::{PeerConnection, RTCStatsReportEntry, StatsSelector},
 };
 
 use super::ice_router::Registration;
@@ -302,6 +302,25 @@ impl NetherNetSession {
         .await
     }
 
+    /// Returns the active ICE connection's measured round-trip time in milliseconds.
+    pub(in crate::net::bedrock) async fn latency(&self) -> Option<u32> {
+        let report = self
+            .peer
+            .get_stats(Instant::now(), StatsSelector::None)
+            .await;
+        let transport = report.transport()?;
+        let RTCStatsReportEntry::IceCandidatePair(pair) =
+            report.get(&transport.selected_candidate_pair_id)?
+        else {
+            return None;
+        };
+        if pair.responses_received == 0 {
+            return None;
+        }
+        let rtt = Duration::try_from_secs_f64(pair.current_round_trip_time).ok()?;
+        Some(rtt.as_millis().min(u128::from(u32::MAX)) as u32)
+    }
+
     pub const fn client_public_key(&self) -> Option<&PublicKey> {
         self.client_public_key.as_ref()
     }
@@ -368,6 +387,188 @@ impl FragmentBuffer {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    const LATENCY_TIMEOUT: Duration = Duration::from_secs(10);
+
+    async fn check_closed_client_latency(
+        session: Arc<NetherNetSession>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            data::VanillaData,
+            entity::player::Player,
+            net::{
+                ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig,
+                bedrock::BedrockClient,
+            },
+            server::Server,
+        };
+        use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+        use pumpkin_protocol::bedrock::SubClient;
+        use pumpkin_util::GameMode;
+
+        let folder = tempfile::tempdir()?;
+        let mut advanced = AdvancedConfiguration::default();
+        advanced.networking.bedrock.online_mode = false;
+        let server = Server::new(
+            BasicConfiguration {
+                default_level_name: folder.path().to_string_lossy().into_owned(),
+                allow_nether: false,
+                allow_end: false,
+                ..Default::default()
+            },
+            advanced,
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            vec![],
+        )
+        .await?;
+        let world = server.worlds.load().first().cloned().ok_or("No world")?;
+        let primary = Arc::new(BedrockClient::new(
+            1,
+            session.clone(),
+            session.address,
+            Arc::default(),
+            PacketRateLimiter::new(false, 0.0, 0.0),
+            Arc::downgrade(&server),
+        ));
+        let closed = primary.new_sub_client(SubClient::SubClient0, &server);
+        let sibling = primary.new_sub_client(SubClient::SubClient1, &server);
+        let make_player = |client: &Arc<BedrockClient>| {
+            Player::new(
+                Arc::new(ClientPlatform::Bedrock(client.clone())),
+                GameProfile {
+                    id: uuid::Uuid::new_v4(),
+                    name: format!("Latency{}", client.id),
+                    properties: arc_swap::ArcSwap::default(),
+                    profile_actions: None,
+                },
+                PlayerConfig::default(),
+                &world,
+                GameMode::Survival,
+            )
+        };
+        let primary_player = make_player(&primary);
+        let closed_player = make_player(&closed);
+        let sibling_player = make_player(&sibling);
+        primary.start_latency_task();
+        let observed = tokio::time::timeout(LATENCY_TIMEOUT, async {
+            while primary_player.get_latency().is_none() {
+                tokio::task::yield_now().await;
+            }
+            closed.close().await;
+            let closed_latency = closed_player.get_latency();
+            let primary_latency = primary_player.get_latency();
+            let sibling_latency = sibling_player.get_latency();
+            primary.close().await;
+            (
+                closed_latency,
+                primary_latency,
+                sibling_latency,
+                primary_player.get_latency(),
+                sibling_player.get_latency(),
+            )
+        })
+        .await;
+        primary.close().await;
+        primary.await_tasks().await;
+        server.stop();
+        server.shutdown().await;
+        let (closed_latency, primary_latency, sibling_latency, closed_primary, closed_sibling) =
+            observed?;
+        assert_eq!(closed_latency, None);
+        assert!(primary_latency.is_some());
+        assert!(sibling_latency.is_some());
+        assert_eq!(closed_primary, None);
+        assert_eq!(closed_sibling, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn latency_is_measured_only_for_open_clients() {
+        use futures::FutureExt;
+        use std::panic::AssertUnwindSafe;
+        use webrtc::peer_connection::{
+            PeerConnectionBuilder, PeerConnectionEventHandler, RTCIceGatheringState,
+        };
+
+        struct GatherHandler(mpsc::Sender<()>);
+
+        #[async_trait::async_trait]
+        impl PeerConnectionEventHandler for GatherHandler {
+            async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
+                if state == RTCIceGatheringState::Complete {
+                    let _ = self.0.send(()).await;
+                }
+            }
+        }
+
+        let (gathered, mut gathering) = mpsc::channel(2);
+        let offerer = Box::pin(
+            PeerConnectionBuilder::new()
+                .with_handler(Arc::new(GatherHandler(gathered.clone())))
+                .with_udp_addrs(vec!["127.0.0.1:0"])
+                .build(),
+        )
+        .await
+        .unwrap();
+        let answerer = Arc::new(
+            Box::pin(
+                PeerConnectionBuilder::new()
+                    .with_handler(Arc::new(GatherHandler(gathered)))
+                    .with_udp_addrs(vec!["127.0.0.1:0"])
+                    .build(),
+            )
+            .await
+            .unwrap(),
+        );
+        let (incoming, _sessions) = mpsc::channel(1);
+        let session = Arc::new(NetherNetSession::new(
+            answerer.clone(),
+            None,
+            "127.0.0.1:19132".parse().unwrap(),
+            incoming,
+        ));
+        assert_eq!(session.latency().await, None);
+
+        let result = tokio::time::timeout(LATENCY_TIMEOUT, async {
+            let _channel = offerer
+                .create_data_channel(RELIABLE_CHANNEL, None)
+                .await
+                .unwrap();
+            let offer = offerer.create_offer(None).await.unwrap();
+            offerer.set_local_description(offer).await.unwrap();
+            gathering.recv().await.unwrap();
+            answerer
+                .set_remote_description(offerer.local_description().await.unwrap())
+                .await
+                .unwrap();
+            let answer = answerer.create_answer(None).await.unwrap();
+            answerer.set_local_description(answer).await.unwrap();
+            gathering.recv().await.unwrap();
+            offerer
+                .set_remote_description(answerer.local_description().await.unwrap())
+                .await
+                .unwrap();
+            loop {
+                if let Some(ping) = session.latency().await {
+                    return ping;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+
+        let lifecycle = AssertUnwindSafe(Box::pin(check_closed_client_latency(session)))
+            .catch_unwind()
+            .await;
+        offerer.close().await.unwrap();
+        answerer.close().await.unwrap();
+        assert!(
+            result.is_ok(),
+            "connected ICE transport did not report a ping"
+        );
+        lifecycle.unwrap().unwrap();
+    }
 
     #[tokio::test]
     async fn reliable_delivery_waits_until_no_bytes_are_outstanding() {
