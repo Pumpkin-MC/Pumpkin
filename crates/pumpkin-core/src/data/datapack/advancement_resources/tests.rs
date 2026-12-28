@@ -423,17 +423,17 @@ fn zip_registry_references_follow_frozen_runtime_ids() -> Result<(), Box<dyn std
     use crate::data::datapack::DatapackManager;
     use crate::server::recipe::RecipeManager;
     let world = tempfile::tempdir()?;
-    let biome = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/datapack/data/minecraft/worldgen/biome/plains.json"),
-    )?;
+    let biome = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/datapack/data/minecraft/worldgen/biome/plains.json"
+    ));
     pack(
         world.path(),
         "registry.zip",
         META,
         &[
             ("data/example/advancement/test.json", DEFINITION),
-            ("data/example/worldgen/biome/kept.json", &biome),
+            ("data/example/worldgen/biome/kept.json", biome),
         ],
     )?;
     let datapacks = DatapackManager::new();
@@ -454,7 +454,7 @@ fn zip_registry_references_follow_frozen_runtime_ids() -> Result<(), Box<dyn std
         META,
         &[
             ("data/example/advancement/test.json", new_reference),
-            ("data/example/worldgen/biome/new.json", &biome),
+            ("data/example/worldgen/biome/new.json", biome),
         ],
     )?;
     assert!(
