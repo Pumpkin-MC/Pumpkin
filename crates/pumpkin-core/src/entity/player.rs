@@ -10892,7 +10892,7 @@ impl InventoryPlayer for Player {
         if retain_ownership {
             self.throw_item(item);
         } else {
-            self.drop_item(item);
+            self.drop_item_with_ownership(item, false);
         }
     }
 
