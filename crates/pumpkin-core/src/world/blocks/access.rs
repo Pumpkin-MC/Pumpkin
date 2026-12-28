@@ -6,7 +6,7 @@ use crate::world::World;
 use pumpkin_data::block_properties::is_air;
 use pumpkin_data::chunk::Biome;
 use pumpkin_data::fluid::{Fluid, FluidState};
-use pumpkin_data::{Block, BlockState, BlockStateId};
+use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId};
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
@@ -281,6 +281,10 @@ impl World {
 impl BlockAccessor for World {
     fn moving_piston_collision_shapes(&self, pos: &BlockPos) -> Vec<BoundingBox> {
         Self::moving_piston_collision_shapes(self, pos)
+    }
+
+    fn open_shulker_box_lid(&self, pos: &BlockPos) -> Option<(BlockDirection, BoundingBox)> {
+        self.open_shulker_box_lid(pos)
     }
 
     fn get_block(&self, position: &BlockPos) -> &'static Block {

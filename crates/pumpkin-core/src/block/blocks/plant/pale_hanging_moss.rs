@@ -10,7 +10,7 @@ use pumpkin_world::{
 
 use crate::block::{
     BlockBehaviour, BonemealArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs,
-    OnScheduledTickArgs,
+    OnScheduledTickArgs, is_open_shulker_box_side,
 };
 
 #[pumpkin_block("minecraft:pale_hanging_moss")]
@@ -21,7 +21,9 @@ impl PaleHangingMossBlock {
     pub fn can_stay_at_position(accessor: &dyn BlockAccessor, pos: &BlockPos) -> bool {
         let above_pos = pos.up();
         let (above_block, above_state) = accessor.get_block_and_state(&above_pos);
-        above_state.is_side_solid(BlockDirection::Down) || above_block == &Block::PALE_HANGING_MOSS
+        above_state.is_side_solid(BlockDirection::Down)
+            && !is_open_shulker_box_side(accessor, &above_pos, BlockDirection::Down)
+            || above_block == &Block::PALE_HANGING_MOSS
     }
 
     #[must_use]

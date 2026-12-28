@@ -1,5 +1,6 @@
 use crate::block::{
     BlockBehaviour, BlockIsReplacing, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs,
+    is_face_sturdy,
 };
 use crate::entity::EntityBase;
 use pumpkin_data::BlockStateId;
@@ -129,7 +130,9 @@ fn can_place_ladder_at(
     block_pos: &BlockPos,
     facing: BlockDirection,
 ) -> bool {
-    block_accessor
-        .get_block_state(&block_pos.offset(facing.to_offset()))
-        .is_side_solid(facing.opposite())
+    is_face_sturdy(
+        block_accessor,
+        &block_pos.offset(facing.to_offset()),
+        facing.opposite(),
+    )
 }

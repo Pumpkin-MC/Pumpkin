@@ -82,7 +82,7 @@ fn clear_recent_toggles(world: &World, pos: BlockPos) {
 type RWallTorchProps = pumpkin_data::block_properties::FurnaceLikeProperties;
 type RTorchProps = pumpkin_data::block_properties::RedstoneOreLikeProperties;
 
-use crate::block::{BlockBehaviour, BlockMetadata};
+use crate::block::{BlockBehaviour, BlockMetadata, can_support_center, is_face_sturdy};
 use crate::world::World;
 
 use super::get_redstone_power;
@@ -101,11 +101,10 @@ impl BlockBehaviour for RedstoneTorchBlock {
         let block = args.block;
         let location = args.position;
 
-        if args.direction == BlockDirection::Down {
-            let support_block = world.get_block_state(&location.down());
-            if support_block.is_center_solid(BlockDirection::Up) {
-                return block.default_state.id;
-            }
+        if args.direction == BlockDirection::Down
+            && can_support_center(world, &location.down(), BlockDirection::Up)
+        {
+            return block.default_state.id;
         }
         let mut directions = args.player.get_entity().get_entity_facing_order();
 
@@ -120,11 +119,10 @@ impl BlockBehaviour for RedstoneTorchBlock {
                 directions.copy_within(0..i, 1);
                 directions[0] = face;
             }
-        } else if directions[0] == Facing::Down {
-            let support_block = world.get_block_state(&location.down());
-            if support_block.is_center_solid(BlockDirection::Up) {
-                return block.default_state.id;
-            }
+        } else if directions[0] == Facing::Down
+            && can_support_center(world, &location.down(), BlockDirection::Up)
+        {
+            return block.default_state.id;
         }
 
         for dir in directions {
@@ -140,8 +138,7 @@ impl BlockBehaviour for RedstoneTorchBlock {
             }
         }
 
-        let support_block = world.get_block_state(&location.down());
-        if support_block.is_center_solid(BlockDirection::Up) {
+        if can_support_center(world, &location.down(), BlockDirection::Up) {
             block.default_state.id
         } else {
             BlockStateId::AIR
@@ -149,8 +146,11 @@ impl BlockBehaviour for RedstoneTorchBlock {
     }
 
     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
-        let support_block = args.block_accessor.get_block_state(&args.position.down());
-        if support_block.is_center_solid(BlockDirection::Up) {
+        if can_support_center(
+            args.block_accessor,
+            &args.position.down(),
+            BlockDirection::Up,
+        ) {
             return true;
         }
         for dir in BlockDirection::horizontal() {
@@ -176,11 +176,10 @@ impl BlockBehaviour for RedstoneTorchBlock {
             {
                 return BlockStateId::AIR;
             }
-        } else if args.direction == BlockDirection::Down {
-            let support_block = args.world.get_block_state(&args.position.down());
-            if !support_block.is_center_solid(BlockDirection::Up) {
-                return BlockStateId::AIR;
-            }
+        } else if args.direction == BlockDirection::Down
+            && !can_support_center(args.world, &args.position.down(), BlockDirection::Up)
+        {
+            return BlockStateId::AIR;
         }
         args.state_id
     }
@@ -371,9 +370,11 @@ pub fn update_neighbors(world: &Arc<World>, pos: &BlockPos) {
 }
 
 fn can_place_at(world: &dyn BlockAccessor, block_pos: &BlockPos, facing: BlockDirection) -> bool {
-    world
-        .get_block_state(&block_pos.offset(facing.to_offset()))
-        .is_side_solid(facing.opposite())
+    is_face_sturdy(
+        world,
+        &block_pos.offset(facing.to_offset()),
+        facing.opposite(),
+    )
 }
 
 #[cfg(test)]

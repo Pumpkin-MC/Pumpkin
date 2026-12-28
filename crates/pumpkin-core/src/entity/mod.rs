@@ -3568,7 +3568,11 @@ impl Entity {
                 continue;
             }
 
-            if can_suffocate && !suffocating && state.is_suffocating() {
+            if can_suffocate
+                && !suffocating
+                && state.is_suffocating()
+                && world.open_shulker_box_lid(&pos).is_none()
+            {
                 World::check_collision(
                     &bounding_box,
                     pos,

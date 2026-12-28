@@ -1,6 +1,8 @@
 use crate::generation::proto_chunk::GenerationCache;
 use bitflags::bitflags;
-use pumpkin_data::{Block, BlockState, BlockStateId, Mirror, Rotation, chunk::Biome};
+use pumpkin_data::{
+    Block, BlockDirection, BlockState, BlockStateId, Mirror, Rotation, chunk::Biome,
+};
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos};
 use thiserror::Error;
 
@@ -96,6 +98,12 @@ pub trait BlockAccessor: Send + Sync {
         Vec::new()
     }
 
+    /// Where the lid of the shulker box at `pos` points while it isn't closed, and the block-local
+    /// shape of the box. The live block entity knows them, the block state doesn't.
+    fn open_shulker_box_lid(&self, _pos: &BlockPos) -> Option<(BlockDirection, BoundingBox)> {
+        None
+    }
+
     /// Clips a ray segment against the block and fluid shapes in this accessor.
     fn clip(&self, context: &crate::clip::ClipContext) -> crate::clip::BlockHitResult {
         crate::clip::clip(self, context)
@@ -121,6 +129,10 @@ impl<T: BlockAccessor + ?Sized> BlockAccessor for std::sync::Arc<T> {
 
     fn moving_piston_collision_shapes(&self, pos: &BlockPos) -> Vec<BoundingBox> {
         (**self).moving_piston_collision_shapes(pos)
+    }
+
+    fn open_shulker_box_lid(&self, pos: &BlockPos) -> Option<(BlockDirection, BoundingBox)> {
+        (**self).open_shulker_box_lid(pos)
     }
 
     fn clip(&self, context: &crate::clip::ClipContext) -> crate::clip::BlockHitResult {

@@ -230,7 +230,7 @@ impl RedstoneGateBlock<ComparatorLikeProperties> for ComparatorBlock {
                     })
                 })
                 .unwrap_or(0);
-        } else if result_signal < 15 && target_state.is_solid_block() {
+        } else if result_signal < 15 && world.is_redstone_conductor(&target_pos, target_state) {
             target_pos = target_pos.offset(facing.to_offset());
             let (target_block, target_state) = world.get_block_and_state(&target_pos);
 

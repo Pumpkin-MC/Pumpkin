@@ -29,6 +29,7 @@ use crate::block::PlacedArgs;
 use crate::block::RandomTickArgs;
 use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::blocks::weathering_copper::change_over_time;
+use crate::block::is_face_sturdy;
 use crate::block::registry::BlockActionResult;
 use crate::entity::player::Player;
 
@@ -472,9 +473,7 @@ impl BlockBehaviour for DoorBlock {
 }
 
 fn has_support(world: &dyn BlockAccessor, block_pos: &BlockPos) -> bool {
-    world
-        .get_block_state(&block_pos.down())
-        .is_side_solid(BlockDirection::Up)
+    is_face_sturdy(world, &block_pos.down(), BlockDirection::Up)
 }
 
 #[cfg(test)]

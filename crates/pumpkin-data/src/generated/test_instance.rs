@@ -780,8 +780,23 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:shrieker_vibration_and_duration" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shrieker_vibration_and_duration.json"
         )),
+        "pumpkin:shulker_box_closes_when_broken" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shulker_box_closes_when_broken.json"
+        )),
+        "pumpkin:shulker_box_dispensed_into_entity" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shulker_box_dispensed_into_entity.json"
+        )),
+        "pumpkin:shulker_box_loot_table" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shulker_box_loot_table.json"
+        )),
         "pumpkin:shulker_box_open_blocked" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shulker_box_open_blocked.json"
+        )),
+        "pumpkin:shulker_box_open_lid" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shulker_box_open_lid.json"
+        )),
+        "pumpkin:shulker_box_refuses_shulker_boxes" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shulker_box_refuses_shulker_boxes.json"
         )),
         "pumpkin:shulker_bullet_damage_and_levitation" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shulker_bullet_damage_and_levitation.json"
@@ -1300,7 +1315,12 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:shelf_swaps_hotbar",
         "pumpkin:shrieker_preserves_placed_state",
         "pumpkin:shrieker_vibration_and_duration",
+        "pumpkin:shulker_box_closes_when_broken",
+        "pumpkin:shulker_box_dispensed_into_entity",
+        "pumpkin:shulker_box_loot_table",
         "pumpkin:shulker_box_open_blocked",
+        "pumpkin:shulker_box_open_lid",
+        "pumpkin:shulker_box_refuses_shulker_boxes",
         "pumpkin:shulker_bullet_damage_and_levitation",
         "pumpkin:sign_authorization_click_commands_and_applicators",
         "pumpkin:silverfish_merges_with_deepslate",

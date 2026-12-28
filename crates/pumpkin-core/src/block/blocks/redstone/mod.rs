@@ -52,7 +52,7 @@ pub fn get_redstone_power(
     pos: &BlockPos,
     facing: BlockDirection,
 ) -> u8 {
-    if state.is_solid_block() {
+    if world.is_redstone_conductor(pos, state) {
         return std::cmp::max(
             get_max_strong_power(world, pos, true),
             get_weak_power(block, state, world, pos, facing, true),
@@ -68,7 +68,7 @@ pub fn get_redstone_power_no_dust(
     pos: BlockPos,
     facing: BlockDirection,
 ) -> u8 {
-    if state.is_solid_block() {
+    if world.is_redstone_conductor(&pos, state) {
         return std::cmp::max(
             get_max_strong_power(world, &pos, false),
             get_weak_power(block, state, world, &pos, facing, false),

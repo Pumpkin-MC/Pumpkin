@@ -47,6 +47,7 @@ mod scaffolding;
 mod sculk_catalyst;
 mod sculk_shrieker;
 mod sheep_shearing;
+mod shulker_box;
 mod sign_authorization;
 mod silverfish;
 mod simulated_player;
@@ -341,6 +342,13 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:crafter_crafts_iron_ingot_from_nuggets", containers_and_hoppers_extended::test_crafter_crafts_iron_ingot_from_nuggets);
         register_test_function("pumpkin:crafter_crafts_sticks_from_two_planks", containers_and_hoppers_extended::test_crafter_disabled_slots_skip_items);
         register_test_function("pumpkin:block_entity_replacement", containers_and_hoppers_extended::test_block_entity_replacement);
+
+        // shulker_box
+        register_test_function("pumpkin:shulker_box_refuses_shulker_boxes", shulker_box::test_shulker_box_refuses_shulker_boxes);
+        register_test_function("pumpkin:shulker_box_closes_when_broken", shulker_box::test_shulker_box_closes_when_broken);
+        register_test_function("pumpkin:shulker_box_loot_table", shulker_box::test_shulker_box_loot_table);
+        register_test_function("pumpkin:shulker_box_open_lid", shulker_box::test_shulker_box_open_lid);
+        register_test_function("pumpkin:shulker_box_dispensed_into_entity", shulker_box::test_shulker_box_dispensed_into_entity);
 
         // block_placement_parity
         register_test_function("pumpkin:potent_sulfur", block_placement_parity::test_potent_sulfur);

@@ -4,6 +4,7 @@ use pumpkin_macros::pumpkin_block;
 
 use crate::block::{
     BlockBehaviour, CanPlaceAtArgs, CanUpdateAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs,
+    is_face_sturdy,
 };
 
 use super::segmented::Segmented;
@@ -15,8 +16,11 @@ pub struct LeafLitterBlock;
 
 impl BlockBehaviour for LeafLitterBlock {
     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
-        let block_below = args.block_accessor.get_block_state(&args.position.down());
-        block_below.is_side_solid(BlockDirection::Up)
+        is_face_sturdy(
+            args.block_accessor,
+            &args.position.down(),
+            BlockDirection::Up,
+        )
     }
 
     fn can_update_at(&self, args: CanUpdateAtArgs<'_>) -> bool {
@@ -31,11 +35,10 @@ impl BlockBehaviour for LeafLitterBlock {
         &self,
         args: GetStateForNeighborUpdateArgs<'_>,
     ) -> BlockStateId {
-        if args.direction == BlockDirection::Down {
-            let block_below_state = args.world.get_block_state(&args.position.down());
-            if !block_below_state.is_side_solid(BlockDirection::Up) {
-                return Block::AIR.default_state.id;
-            }
+        if args.direction == BlockDirection::Down
+            && !is_face_sturdy(args.world, &args.position.down(), BlockDirection::Up)
+        {
+            return Block::AIR.default_state.id;
         }
         args.state_id
     }

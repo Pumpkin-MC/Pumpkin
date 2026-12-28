@@ -19,6 +19,7 @@
 
 use crate::block::entities::changes::ChangeQueues;
 use crate::block::entities::piston::PistonBlockEntity;
+use crate::block::entities::shulker_box::ShulkerBoxBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
@@ -91,12 +92,13 @@ pub use explosion::{
     BlockInteraction, DefaultExplosionDamageCalculator, Explosion, ExplosionDamageCalculator,
     ExplosionInteraction, SimpleExplosionDamageCalculator,
 };
+use pumpkin_data::block_properties::ShulkerBoxProperties;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::entity::MobCategory;
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::noise_settings::NoiseSettings;
-use pumpkin_data::{Block, BlockStateId};
+use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId, FacingExt};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::{CBlockEntityData, CGameEvent};
@@ -525,6 +527,8 @@ pub struct World {
     waiting_for_terrain: DashMap<ChunkPos, FxHashMap<Uuid, Weak<Player>>>,
     /// Moving blocks, for their tick order and collisions.
     pub(crate) moving_blocks: redstone::moving_blocks::MovingBlocks,
+    /// Shulker boxes that aren't closed, for their collisions and support.
+    pub(crate) open_shulker_boxes: redstone::moving_blocks::MovingBlocks,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
     generation_retries: crossbeam::queue::SegQueue<ChunkPos>,
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
@@ -699,6 +703,7 @@ impl World {
             pending_activation: crossbeam::queue::SegQueue::new(),
             waiting_for_terrain: DashMap::new(),
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
+            open_shulker_boxes: redstone::moving_blocks::MovingBlocks::default(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             generation_retries: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
@@ -3443,6 +3448,37 @@ impl World {
             .unwrap_or_default()
     }
 
+    /// Vanilla `ShulkerBoxBlock.getShape` while the box isn't closed, block-local, and where the
+    /// lid points.
+    pub(crate) fn open_shulker_box_lid(
+        &self,
+        pos: &BlockPos,
+    ) -> Option<(BlockDirection, BoundingBox)> {
+        use pumpkin_data::tag::{self, Taggable};
+        if self.open_shulker_boxes.is_empty() {
+            return None;
+        }
+        let (block, state) = self.get_block_and_state(pos);
+        if !block.has_built_in_tag(&tag::Block::MINECRAFT_SHULKER_BOXES) {
+            return None;
+        }
+        let entity = self.get_live_block_entity(pos)?;
+        let shulker_box = entity.as_any().downcast_ref::<ShulkerBoxBlockEntity>()?;
+        if shulker_box.is_closed() {
+            return None;
+        }
+        let facing = ShulkerBoxProperties::from_state_id(state.id)
+            .facing
+            .to_block_direction();
+        Some((facing, shulker_box.bounding_box(facing)))
+    }
+
+    /// Vanilla `isRedstoneConductor`, which an open shulker box isn't.
+    #[must_use]
+    pub fn is_redstone_conductor(&self, pos: &BlockPos, state: &BlockState) -> bool {
+        state.is_solid_block() && self.open_shulker_box_lid(pos).is_none()
+    }
+
     /// The block entity at `block_pos` if it is live, without restoring it from the chunk.
     #[must_use]
     pub fn get_live_block_entity(&self, block_pos: &BlockPos) -> Option<Arc<dyn BlockEntity>> {
@@ -3625,6 +3661,9 @@ impl World {
         if !heart {
             self.track_ticking_block_entity(chunk_pos, block_pos, &block_entity);
         }
+        let replaced = live
+            .get(&block_pos)
+            .is_some_and(|old| !Arc::ptr_eq(old, &block_entity));
         // Attached under the shard lock, so the flush finds the entity it queues.
         if let Some(changes) = block_entity.changes() {
             self.changed_block_entities.attach(changes, block_pos);
@@ -3635,6 +3674,9 @@ impl World {
             self.moving_blocks.track(block_pos);
         }
         drop(live);
+        if replaced {
+            self.open_shulker_boxes.untrack(&block_pos);
+        }
         if heart {
             self.level.read_chunk_sync(&chunk_pos, |chunk| {
                 self.refresh_heart_ticker(chunk, block_pos);

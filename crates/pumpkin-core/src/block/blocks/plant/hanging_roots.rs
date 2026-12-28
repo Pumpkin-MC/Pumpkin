@@ -6,7 +6,9 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockAccessor;
 
-use crate::block::{BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs};
+use crate::block::{
+    BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs, is_face_sturdy,
+};
 
 #[pumpkin_block("minecraft:hanging_roots")]
 pub struct HangingRootsBlock;
@@ -14,9 +16,7 @@ pub struct HangingRootsBlock;
 impl HangingRootsBlock {
     #[must_use]
     pub fn can_survive(world: &dyn BlockAccessor, pos: &BlockPos) -> bool {
-        let above_pos = pos.up();
-        let above_state = world.get_block_state(&above_pos);
-        above_state.is_side_solid(BlockDirection::Down)
+        is_face_sturdy(world, &pos.up(), BlockDirection::Down)
     }
 }
 

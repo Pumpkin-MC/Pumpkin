@@ -8,7 +8,7 @@ use pumpkin_world::world::{BlockAccessor, BlockFlags};
 
 use crate::block::{
     BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs,
-    OnScheduledTickArgs, PlacedArgs,
+    OnScheduledTickArgs, PlacedArgs, is_open_shulker_box_face,
 };
 use crate::entity::falling::FallingEntity;
 
@@ -22,7 +22,9 @@ impl ScaffoldingBlock {
         let (below_block, below_state) = world.get_block_and_state(&below_pos);
         if below_block == &Block::SCAFFOLDING {
             return ScaffoldingLikeProperties::from_state_id(below_state.id).distance;
-        } else if below_state.is_side_solid(BlockDirection::Up) {
+        } else if below_state.is_side_solid(BlockDirection::Up)
+            && !is_open_shulker_box_face(world, &below_pos, BlockDirection::Up)
+        {
             return 0;
         }
 

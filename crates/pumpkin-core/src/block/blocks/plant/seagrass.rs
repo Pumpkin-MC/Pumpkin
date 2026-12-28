@@ -1,5 +1,5 @@
 use pumpkin_data::{
-    Block, BlockDirection, BlockState, BlockStateId,
+    Block, BlockDirection, BlockStateId,
     block_properties::{DoubleBlockHalf, TallSeagrassLikeProperties, WaterLikeProperties},
     fluid::Fluid,
     tag::{self, Taggable},
@@ -13,7 +13,7 @@ use pumpkin_world::{
 
 use crate::block::{
     BlockBehaviour, BonemealArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
-    blocks::plant::PlantBlockBase,
+    blocks::plant::PlantBlockBase, is_open_shulker_box_face,
 };
 #[pumpkin_block("minecraft:seagrass")]
 pub struct SeaGrassBlock;
@@ -63,7 +63,6 @@ impl BlockBehaviour for SeaGrassBlock {
 
 impl PlantBlockBase for SeaGrassBlock {
     fn can_plant_on_top(&self, block_accessor: &dyn BlockAccessor, pos: &BlockPos) -> bool {
-        let (support_block, support_block_state) = block_accessor.get_block_and_state(pos);
         let (replacing_block, replacing_state) = block_accessor.get_block_and_state(&pos.up());
         if replacing_block == &Block::WATER {
             let water_props = WaterLikeProperties::from_state_id(replacing_state.id);
@@ -73,11 +72,13 @@ impl PlantBlockBase for SeaGrassBlock {
         } else if replacing_block != &Block::SEAGRASS {
             return false;
         }
-        supports_seagrass(support_block, support_block_state)
+        supports_seagrass(block_accessor, pos)
     }
 }
 #[must_use]
-pub fn supports_seagrass(support_block: &Block, support_block_state: &BlockState) -> bool {
-    support_block_state.is_side_solid(BlockDirection::Up)
-        && !support_block.has_tag(&tag::Block::MINECRAFT_CANNOT_SUPPORT_SEAGRASS)
+pub fn supports_seagrass(block_accessor: &dyn BlockAccessor, pos: &BlockPos) -> bool {
+    let (block, state) = block_accessor.get_block_and_state(pos);
+    state.is_side_solid(BlockDirection::Up)
+        && !is_open_shulker_box_face(block_accessor, pos, BlockDirection::Up)
+        && !block.has_tag(&tag::Block::MINECRAFT_CANNOT_SUPPORT_SEAGRASS)
 }

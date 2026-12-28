@@ -211,8 +211,12 @@ impl Drop for LootEventDispatch {
     }
 }
 
-/// Vanilla `RandomizableContainer.unpackLootTable`: fills the chest from its pending loot table once.
-fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: Option<&Player>) {
+/// Vanilla `RandomizableContainer.unpackLootTable`: fills the container from its pending loot table once.
+pub(crate) fn unpack_loot_table(
+    world: &World,
+    entity: &Arc<dyn BlockEntity>,
+    player: Option<&Player>,
+) {
     // Fired before the loot lock -> a handler reading this chest would unpack it again.
     // A cancel still clears the key, the chest just stays empty.
     // TODO let `LootGenerateEvent` carry the container, context and generated items so a plugin can edit the loot.
@@ -940,8 +944,7 @@ pub(crate) fn is_chest_open(block_entity: &dyn BlockEntity) -> bool {
 }
 fn has_block_on_top(world: &World, block_pos: &BlockPos) -> bool {
     let above_pos = block_pos.up();
-    let above_state = world.get_block_state(&above_pos);
-    above_state.is_solid_block()
+    world.is_redstone_conductor(&above_pos, world.get_block_state(&above_pos))
 }
 
 fn is_cat_sitting_on_chest(world: &World, block_pos: &BlockPos) -> bool {

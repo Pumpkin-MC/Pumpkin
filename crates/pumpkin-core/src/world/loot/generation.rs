@@ -7,9 +7,14 @@ use super::{
     LootTable, LootTableHandle, RandomImpl, Taggable, Xoroshiro, add_stew_effect,
     apply_bonus_formula, check_condition, check_dynamic_condition, get_loot_table, smelt,
 };
+use crate::block::blocks::chests::unpack_loot_table;
+use crate::block::entities::{
+    decorated_pot::DecoratedPotBlockEntity, shulker_box::ShulkerBoxBlockEntity,
+};
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::DataComponentImpl;
 use pumpkin_data::effect::StatusEffect;
+use pumpkin_inventory::Inventory;
 
 #[derive(Clone, Copy)]
 pub(super) enum Table<'a> {
@@ -446,6 +451,45 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
         }
         true
     }
+    fn dynamic_stacks(&self, name: &str) -> Vec<ItemStack> {
+        let Some(world) = self.params.world else {
+            return Vec::new();
+        };
+        let Some(entity) = self.params.position.and_then(|pos| {
+            world.get_block_entity(&pumpkin_util::math::position::BlockPos::floored_v(pos))
+        }) else {
+            return Vec::new();
+        };
+        match name.trim_start_matches("minecraft:") {
+            "sherds" => entity
+                .as_any()
+                .downcast_ref::<DecoratedPotBlockEntity>()
+                .map(|pot| {
+                    let decorations = pot.get_decorations();
+                    [
+                        decorations.left,
+                        decorations.back,
+                        decorations.front,
+                        decorations.right,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+                })
+                .unwrap_or_default(),
+            "contents" => entity
+                .as_any()
+                .downcast_ref::<ShulkerBoxBlockEntity>()
+                .map(|shulker_box| {
+                    unpack_loot_table(world, &entity, None);
+                    (0..shulker_box.size())
+                        .map(|slot| shulker_box.get_stack(slot))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
     fn create(
         &mut self,
         candidate: &Candidate<'_>,
@@ -479,37 +523,16 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
                 }
             }
             Kind::Dynamic(name) => {
-                if matches!(name, "minecraft:sherds" | "sherds")
-                    && let Some(world) = self.params.world
-                    && let Some(pos) = self.params.position
-                    && let Some(entity) =
-                        world.get_block_entity(&pumpkin_util::math::position::BlockPos::floored_v(
-                            pos,
-                        ))
-                    && let Some(pot) = entity
-                        .as_any()
-                        .downcast_ref::<crate::block::entities::decorated_pot::DecoratedPotBlockEntity>()
-                {
-                    let decorations = pot.get_decorations();
-                    for side in [
-                        decorations.left,
-                        decorations.back,
-                        decorations.front,
-                        decorations.right,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        self.emit(
-                            Stack {
-                                item: side.item,
-                                count: i32::from(side.item_count),
-                                patch: side.patch,
-                            },
-                            functions,
-                            output,
-                        );
-                    }
+                for stack in self.dynamic_stacks(name) {
+                    self.emit(
+                        Stack {
+                            item: stack.item,
+                            count: i32::from(stack.item_count),
+                            patch: stack.patch,
+                        },
+                        functions,
+                        output,
+                    );
                 }
             }
             Kind::Tag(name, _) => {

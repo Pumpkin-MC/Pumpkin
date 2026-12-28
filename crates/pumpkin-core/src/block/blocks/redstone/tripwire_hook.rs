@@ -17,7 +17,7 @@ use crate::{
     block::{
         BlockBehaviour, CanPlaceAtArgs, EmitsRedstonePowerArgs, GetRedstonePowerArgs,
         GetStateForNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs, OnStateReplacedArgs,
-        PlayerPlacedArgs,
+        PlayerPlacedArgs, is_face_sturdy,
     },
     world::World,
 };
@@ -144,8 +144,7 @@ impl TripwireHookBlock {
         }
         let wall_dir = facing.opposite();
         let wall_pos = block_pos.offset(wall_dir.to_offset());
-        let wall_state = world.get_block_state(&wall_pos);
-        wall_state.is_side_solid(facing)
+        is_face_sturdy(world, &wall_pos, facing)
     }
 
     #[expect(clippy::too_many_lines)]

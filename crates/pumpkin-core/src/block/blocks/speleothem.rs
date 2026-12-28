@@ -23,6 +23,7 @@ use crate::{
     block::{
         BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnLandedUponArgs,
         OnPlaceArgs, OnProjectileHitArgs, OnScheduledTickArgs, PathComputationType, RandomTickArgs,
+        is_open_shulker_box_face,
     },
     entity::{
         EntityBase,
@@ -195,6 +196,7 @@ fn is_valid_speleothem_placement(
     let behind_pos = relative(pos, opposite(tip));
     let (behind_block, behind_state) = world.get_block_and_state(&behind_pos);
     behind_state.is_side_solid(to_block_direction(tip))
+        && !is_open_shulker_box_face(world, &behind_pos, to_block_direction(tip))
         || is_speleothem_with_direction(behind_block, behind_state.id, tip) && behind_block == block
 }
 

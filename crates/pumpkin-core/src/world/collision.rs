@@ -280,7 +280,25 @@ impl World {
             }
         }
 
+        for (pos, lid) in self.open_shulker_box_lids(&bounding_box) {
+            collisions.push(lid);
+            positions.push((collisions.len(), pos));
+        }
+
         (collisions, positions)
+    }
+
+    /// Lids of open shulker boxes that touch `bounding_box`. They reach out of their block, whose
+    /// state only has the closed shape.
+    pub(super) fn open_shulker_box_lids(
+        &self,
+        bounding_box: &BoundingBox,
+    ) -> impl Iterator<Item = (BlockPos, BoundingBox)> {
+        self.open_shulker_boxes
+            .near(bounding_box)
+            .into_iter()
+            .filter_map(|pos| Some((pos, self.open_shulker_box_lid(&pos)?.1.at_pos(pos))))
+            .filter(|(_, lid)| lid.intersects(bounding_box))
     }
 
     fn liquid_collision_shape_for_entity(
@@ -353,7 +371,7 @@ impl World {
                 return false;
             }
         }
-        true
+        self.open_shulker_box_lids(&bounding_box).next().is_none()
     }
 
     /// Vanilla `CollisionGetter.noBlockCollision` for `bounding_box`.
@@ -367,7 +385,7 @@ impl World {
             self.get_block_state(&position)
                 .get_block_collision_shapes_at(&position)
                 .all(|shape| !shape.at_pos(position).intersects(&bounding_box))
-        })
+        }) && self.open_shulker_box_lids(&bounding_box).next().is_none()
     }
 
     /// No other entity that blocks building overlaps `entity`, ignoring its own vehicle group.

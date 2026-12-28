@@ -223,8 +223,8 @@ impl AbstractMinecart {
         if rail.powered_rail() != Some(true) {
             return Vector3::new(0.0, 0.0, 0.0);
         }
-        // Vanilla `isRedstoneConductor`.
-        let conductor = |pos: BlockPos| world.get_block_state(&pos).is_solid_block();
+        let conductor =
+            |pos: BlockPos| world.is_redstone_conductor(&pos, world.get_block_state(&pos));
         let pos = rail.pos;
         match rail.shape {
             RailShape::EastWest if conductor(pos.west()) => Vector3::new(1.0, 0.0, 0.0),

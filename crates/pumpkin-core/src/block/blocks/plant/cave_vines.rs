@@ -12,7 +12,7 @@ use rand::RngExt;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, BlockMetadata, BonemealArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
-    NormalUseArgs, OnPlaceArgs, OnScheduledTickArgs, RandomTickArgs,
+    NormalUseArgs, OnPlaceArgs, OnScheduledTickArgs, RandomTickArgs, is_open_shulker_box_face,
 };
 use crate::entity::EntityBase;
 use crate::world::game_event::GameEventContext;
@@ -34,6 +34,7 @@ impl CaveVinesBlock {
             return true;
         }
         support_state.is_side_solid(BlockDirection::Down)
+            && !is_open_shulker_box_face(world, &support_pos, BlockDirection::Down)
     }
 
     #[must_use]

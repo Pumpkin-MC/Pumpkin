@@ -10,6 +10,7 @@ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::hover::HoverEvent;
 
+use crate::block::blocks::chests::unpack_loot_table;
 use crate::command::argument_builder::{
     ArgumentBuilder, RequiredArgumentBuilder, argument, command, literal,
 };
@@ -63,7 +64,7 @@ impl CommandExecutor for BlockReplaceExecutor {
             )
         })?;
 
-        let inventory = block_entity.get_inventory().ok_or_else(|| {
+        let inventory = block_entity.clone().get_inventory().ok_or_else(|| {
             ERROR_NOT_CONTAINER.create_without_context(
                 TextComponent::text(pos.0.x.to_string()),
                 TextComponent::text(pos.0.y.to_string()),
@@ -79,6 +80,7 @@ impl CommandExecutor for BlockReplaceExecutor {
 
         let mut item_stack = parsed_stack.clone();
         item_stack.item_count = count as u8;
+        unpack_loot_table(world, &block_entity, None);
         inventory.set_stack(slot, item_stack);
 
         let item_name = item.registry_key;

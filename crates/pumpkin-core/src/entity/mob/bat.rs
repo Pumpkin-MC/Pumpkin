@@ -92,7 +92,7 @@ impl BatEntity {
         let entity = &self.mob_entity.living_entity.entity;
         let is_silent = entity.is_silent();
         let above_state = world.get_block_state(above_pos);
-        if above_state.is_solid_block() {
+        if world.is_redstone_conductor(above_pos, above_state) {
             let rotate_head = {
                 let mut rng = rand::rng();
                 (rng.random_range(0u32..200) == 0).then(|| rng.random_range(0i32..360) as f32)
@@ -193,7 +193,9 @@ impl BatEntity {
 
         entity.yaw.store(old_yaw + yaw_diff);
 
-        if rng.random_range(0u32..100) == 0 && world.get_block_state(above_pos).is_solid_block() {
+        if rng.random_range(0u32..100) == 0
+            && world.is_redstone_conductor(above_pos, world.get_block_state(above_pos))
+        {
             self.set_roosting(true);
         }
     }

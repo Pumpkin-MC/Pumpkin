@@ -17,9 +17,11 @@ use pumpkin_data::{item_stack::ItemStack, screen::WindowType};
 use crate::{
     player::player_inventory::PlayerInventory,
     screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenProperty},
-    slot::NormalSlot,
+    slot::{NormalSlot, Slot},
     window_property::PropertyDelegate,
 };
+
+pub type ContainerValidityCheck = Box<dyn Fn(&dyn InventoryPlayer) -> bool + Send + Sync>;
 
 /// Creates a generic 9x3 container (single chest).
 ///
@@ -32,6 +34,24 @@ pub fn create_generic_9x3(
 ) -> GenericContainerScreenHandler {
     GenericContainerScreenHandler::new(
         WindowType::Generic9x3,
+        sync_id,
+        player_inventory,
+        inventory,
+        3,
+        9,
+        player.is_spectator(),
+    )
+}
+
+/// Creates a shulker box container.
+pub fn create_shulker_box(
+    sync_id: u8,
+    player_inventory: &Arc<PlayerInventory>,
+    inventory: Arc<dyn Inventory>,
+    player: &dyn InventoryPlayer,
+) -> GenericContainerScreenHandler {
+    GenericContainerScreenHandler::new(
+        WindowType::ShulkerBox,
         sync_id,
         player_inventory,
         inventory,
@@ -135,6 +155,7 @@ pub struct GenericContainerScreenHandler {
     /// Whether the opener is in spectator mode.
     pub is_spectator: bool,
     viewer_registered: bool,
+    pub validity_check: Option<ContainerValidityCheck>,
     /// Core screen handler behavior (slots, sync ID, listeners).
     behaviour: ScreenHandlerBehaviour,
 }
@@ -165,6 +186,7 @@ impl GenericContainerScreenHandler {
             columns,
             is_spectator,
             viewer_registered: false,
+            validity_check: None,
             behaviour: ScreenHandlerBehaviour::new(sync_id, Some(screen_type)),
         };
 
@@ -190,14 +212,42 @@ impl GenericContainerScreenHandler {
 
     /// Adds slots for the container's inventory grid.
     fn add_inventory_slots(&mut self) {
+        let is_shulker_box = self.window_type() == Some(WindowType::ShulkerBox);
         for i in 0..self.rows {
             for j in 0..self.columns {
-                self.add_slot(Arc::new(NormalSlot::new(
-                    self.inventory.clone(),
-                    (j + i * self.columns) as usize,
-                )));
+                let slot = NormalSlot::new(self.inventory.clone(), (j + i * self.columns) as usize);
+                if is_shulker_box {
+                    self.add_slot(Arc::new(ShulkerBoxSlot(slot)));
+                } else {
+                    self.add_slot(Arc::new(slot));
+                }
             }
         }
+    }
+}
+
+/// Vanilla `ShulkerBoxSlot`: refuses what the box itself refuses, other shulker boxes.
+struct ShulkerBoxSlot(NormalSlot);
+
+impl Slot for ShulkerBoxSlot {
+    fn get_inventory(&self) -> Arc<dyn Inventory> {
+        self.0.get_inventory()
+    }
+
+    fn get_index(&self) -> usize {
+        self.0.get_index()
+    }
+
+    fn set_id(&self, id: usize) {
+        self.0.set_id(id);
+    }
+
+    fn can_insert(&self, stack: &ItemStack) -> bool {
+        self.0.inventory.is_valid_slot_for(self.0.index, stack)
+    }
+
+    fn mark_dirty(&self) {
+        self.0.mark_dirty();
     }
 }
 
@@ -208,6 +258,12 @@ impl ScreenHandler for GenericContainerScreenHandler {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+
+    fn can_use(&self, player: &dyn InventoryPlayer) -> bool {
+        self.validity_check
+            .as_ref()
+            .is_none_or(|check| check(player))
     }
 
     fn get_behaviour(&self) -> &ScreenHandlerBehaviour {

@@ -10,7 +10,7 @@ use pumpkin_world::{
 };
 
 use crate::{
-    block::{OnEntityCollisionArgs, OnStateReplacedArgs},
+    block::{OnEntityCollisionArgs, OnStateReplacedArgs, can_support_center, is_face_sturdy},
     world::World,
 };
 
@@ -110,9 +110,8 @@ pub(crate) trait PressurePlate {
 
     fn can_pressure_plate_place_at(world: &dyn BlockAccessor, block_pos: &BlockPos) -> bool {
         let down_pos = block_pos.down();
-        let floor = world.get_block_state(&down_pos);
-        floor.is_side_solid(BlockDirection::Up)
-            || crate::block::can_support_center(world, &down_pos, BlockDirection::Up)
+        is_face_sturdy(world, &down_pos, BlockDirection::Up)
+            || can_support_center(world, &down_pos, BlockDirection::Up)
     }
 
     fn get_redstone_output(&self, block: &Block, state: BlockStateId) -> u8;

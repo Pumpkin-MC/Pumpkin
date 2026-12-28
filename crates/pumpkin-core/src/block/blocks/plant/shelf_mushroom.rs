@@ -11,7 +11,7 @@ use pumpkin_world::world::{BlockAccessor, BlockFlags};
 
 use crate::block::{
     BlockBehaviour, BlockIsReplacing, BonemealArgs, BounceOnArgs, CanPlaceAtArgs,
-    GetStateForNeighborUpdateArgs, OnPlaceArgs, PathComputationType,
+    GetStateForNeighborUpdateArgs, OnPlaceArgs, PathComputationType, is_face_sturdy,
 };
 use crate::entity::EntityBase;
 
@@ -25,9 +25,7 @@ pub struct ShelfMushroomBlock;
 impl ShelfMushroomBlock {
     fn can_survive(world: &dyn BlockAccessor, pos: &BlockPos, facing: HorizontalFacing) -> bool {
         let support_pos = pos.offset(facing.opposite().to_offset());
-        world
-            .get_block_state(&support_pos)
-            .is_side_solid(facing.to_block_direction())
+        is_face_sturdy(world, &support_pos, facing.to_block_direction())
     }
 }
 

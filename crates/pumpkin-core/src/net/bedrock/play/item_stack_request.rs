@@ -98,6 +98,11 @@ impl BedrockClient {
                     result = 1;
                     request.actions.clear();
                 }
+                if !screen_handler.can_use(player.as_ref()) {
+                    tracing::debug!("Item stack request targets a screen that is no longer valid");
+                    result = 1;
+                    request.actions.clear();
+                }
 
                 for action in request.actions {
                     match action {

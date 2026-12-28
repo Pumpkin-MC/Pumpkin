@@ -51,8 +51,7 @@ impl TallSeaGrassBlock {
         if !Self::is_full_water(block_accessor, pos) {
             return false;
         }
-        let (support_block, support_block_state) = block_accessor.get_block_and_state(&pos.down());
-        supports_seagrass(support_block, support_block_state)
+        supports_seagrass(block_accessor, &pos.down())
     }
 }
 
@@ -152,7 +151,6 @@ impl BlockBehaviour for TallSeaGrassBlock {
 
 impl PlantBlockBase for TallSeaGrassBlock {
     fn can_plant_on_top(&self, block_accessor: &dyn BlockAccessor, pos: &BlockPos) -> bool {
-        let (support_block, support_block_state) = block_accessor.get_block_and_state(pos);
-        supports_seagrass(support_block, support_block_state)
+        supports_seagrass(block_accessor, pos)
     }
 }

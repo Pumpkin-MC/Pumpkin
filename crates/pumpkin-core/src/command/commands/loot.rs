@@ -13,6 +13,7 @@ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::hover::HoverEvent;
 
+use crate::block::blocks::chests::unpack_loot_table;
 use crate::command::argument_builder::{
     ArgumentBuilder, LiteralArgumentBuilder, argument, command, literal,
 };
@@ -557,7 +558,7 @@ impl CommandExecutor for LootExecutor {
                         TextComponent::text(pos.0.z.to_string()),
                     )
                 })?;
-                let inventory = block_entity.get_inventory().ok_or_else(|| {
+                let inventory = block_entity.clone().get_inventory().ok_or_else(|| {
                     ERROR_NOT_CONTAINER.create_without_context(
                         TextComponent::text(pos.0.x.to_string()),
                         TextComponent::text(pos.0.y.to_string()),
@@ -565,6 +566,7 @@ impl CommandExecutor for LootExecutor {
                     )
                 })?;
 
+                unpack_loot_table(&world, &block_entity, None);
                 let mut used_items = Vec::new();
                 for stack in &drops {
                     if distribute_to_container(inventory.as_ref(), stack.clone()) {
@@ -591,7 +593,7 @@ impl CommandExecutor for LootExecutor {
                         TextComponent::text(pos.0.z.to_string()),
                     )
                 })?;
-                let inventory = block_entity.get_inventory().ok_or_else(|| {
+                let inventory = block_entity.clone().get_inventory().ok_or_else(|| {
                     ERROR_NOT_CONTAINER.create_without_context(
                         TextComponent::text(pos.0.x.to_string()),
                         TextComponent::text(pos.0.y.to_string()),
@@ -604,6 +606,7 @@ impl CommandExecutor for LootExecutor {
                         .create_without_context(TextComponent::text(slot.to_string())));
                 }
 
+                unpack_loot_table(&world, &block_entity, None);
                 let mut used_items = Vec::new();
                 for i in 0..count {
                     let s = slot + i;

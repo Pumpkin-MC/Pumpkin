@@ -15,7 +15,7 @@ use std::sync::Arc;
 use crate::block::blocks::tnt::TNTBlock;
 use crate::block::{
     BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnEntityCollisionArgs,
-    OnScheduledTickArgs, PlacedArgs,
+    OnScheduledTickArgs, PlacedArgs, is_face_sturdy, is_open_shulker_box_face,
 };
 use crate::world::World;
 
@@ -61,7 +61,10 @@ impl FireBlock {
     ) -> BlockStateId {
         let down_pos = pos.down();
         let down_state = world.get_block_state(&down_pos);
-        if Self::is_flammable(down_state.id) || down_state.is_side_solid(BlockDirection::Up) {
+        if Self::is_flammable(down_state.id)
+            || down_state.is_side_solid(BlockDirection::Up)
+                && !is_open_shulker_box_face(world, &down_pos, BlockDirection::Up)
+        {
             return block.default_state.id;
         }
         let mut fire_props = FireProperties::from_state_id(block.default_state.id);
@@ -211,8 +214,11 @@ impl BlockBehaviour for FireBlock {
     }
 
     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
-        let state = args.block_accessor.get_block_state(&args.position.down());
-        if state.is_side_solid(BlockDirection::Up) {
+        if is_face_sturdy(
+            args.block_accessor,
+            &args.position.down(),
+            BlockDirection::Up,
+        ) {
             return true;
         }
         Self::are_blocks_around_flammable(args.block_accessor, args.position)
@@ -294,12 +300,11 @@ impl BlockBehaviour for FireBlock {
 
         if !infiniburn {
             // Check if fire should extinguish due to lack of fuel
-            if !Self::are_blocks_around_flammable(world.as_ref(), pos) {
-                let block_below_state = world.get_block_state(&pos.down());
-                if !block_below_state.is_side_solid(BlockDirection::Up) || new_age > 3 {
-                    world.set_block_state(pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
-                    return;
-                }
+            if !Self::are_blocks_around_flammable(world.as_ref(), pos)
+                && (!is_face_sturdy(&**world, &pos.down(), BlockDirection::Up) || new_age > 3)
+            {
+                world.set_block_state(pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+                return;
             }
 
             // At max age, fire has a chance to extinguish if not on flammable block

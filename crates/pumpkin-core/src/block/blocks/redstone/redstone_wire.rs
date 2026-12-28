@@ -16,7 +16,7 @@ use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, CanPlaceAtArgs, EmitsRedstonePowerArgs, GetRedstonePowerArgs,
     GetStateForNeighborUpdateArgs, NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs,
-    OnStateReplacedArgs, PlacedArgs, PrepareArgs,
+    OnStateReplacedArgs, PlacedArgs, PrepareArgs, is_open_shulker_box_face,
 };
 use crate::world::World;
 
@@ -67,7 +67,7 @@ impl BlockBehaviour for RedstoneWireBlock {
     ) -> BlockStateId {
         if args.direction == BlockDirection::Down {
             let (below_block, below_state) = args.world.get_block_and_state(args.neighbor_position);
-            if !can_survive_on(below_block, below_state) {
+            if !can_survive_on(args.world, args.neighbor_position, below_block, below_state) {
                 return Block::AIR.default_state.id;
             }
             return args.state_id;
@@ -80,10 +80,10 @@ impl BlockBehaviour for RedstoneWireBlock {
             return new_wire.to_state_id(args.block);
         }
 
+        let above = args.position.up();
         let can_connect_up = !args
             .world
-            .get_block_state(&args.position.up())
-            .is_solid_block();
+            .is_redstone_conductor(&above, args.world.get_block_state(&above));
         let side_connection =
             get_connecting_side(args.world, args.position, args.direction, can_connect_up);
 
@@ -164,7 +164,10 @@ impl BlockBehaviour for RedstoneWireBlock {
                     let new_connected = is_side_connected_prop(new_wire, direction);
 
                     if old_connected != new_connected
-                        && args.world.get_block_state(&relative_pos).is_solid_block()
+                        && args.world.is_redstone_conductor(
+                            &relative_pos,
+                            args.world.get_block_state(&relative_pos),
+                        )
                     {
                         args.world.update_neighbors(
                             &relative_pos,
@@ -325,7 +328,7 @@ fn get_block_signal(world: &World, pos: &BlockPos) -> u8 {
 fn get_incoming_wire_signal(world: &World, pos: &BlockPos) -> u8 {
     let mut max_wire_signal = 0;
     let up_pos = pos.up();
-    let is_up_conductor = world.get_block_state(&up_pos).is_solid_block();
+    let is_up_conductor = world.is_redstone_conductor(&up_pos, world.get_block_state(&up_pos));
 
     for direction in BlockDirection::horizontal() {
         let neighbor_pos = pos.offset(direction.to_offset());
@@ -337,15 +340,16 @@ fn get_incoming_wire_signal(world: &World, pos: &BlockPos) -> u8 {
             max_wire_signal = max_wire_signal.max(wire.power);
         }
 
+        let is_neighbor_conductor = world.is_redstone_conductor(&neighbor_pos, neighbor_state);
         // Wire UP: if pos.up() is not a solid conductor, and neighbor is a solid conductor
-        if !is_up_conductor && neighbor_state.is_solid_block() {
+        if !is_up_conductor && is_neighbor_conductor {
             let neighbor_up_pos = neighbor_pos.up();
             let (up_block, up_state) = world.get_block_and_state(&neighbor_up_pos);
             if up_block == &Block::REDSTONE_WIRE {
                 let wire = RedstoneWireProperties::from_state_id(up_state.id);
                 max_wire_signal = max_wire_signal.max(wire.power);
             }
-        } else if !neighbor_state.is_solid_block() {
+        } else if !is_neighbor_conductor {
             // Wire DOWN: if neighbor is not a solid conductor
             let neighbor_down_pos = neighbor_pos.down();
             let (down_block, down_state) = world.get_block_and_state(&neighbor_down_pos);
@@ -384,7 +388,7 @@ fn update_neighbors_of_neighboring_wires(world: &Arc<World>, pos: &BlockPos) {
 
     for direction in BlockDirection::horizontal() {
         let target = pos.offset(direction.to_offset());
-        if world.get_block_state(&target).is_solid_block() {
+        if world.is_redstone_conductor(&target, world.get_block_state(&target)) {
             check_corner_change_at(world, &target.up());
         } else {
             check_corner_change_at(world, &target.down());
@@ -435,7 +439,7 @@ fn get_missing_connections(
     mut state: RedstoneWireProperties,
     pos: &BlockPos,
 ) -> RedstoneWireProperties {
-    let can_connect_up = !world.get_block_state(&pos.up()).is_solid_block();
+    let can_connect_up = !world.is_redstone_conductor(&pos.up(), world.get_block_state(&pos.up()));
 
     for direction in BlockDirection::horizontal() {
         if !is_side_connected_prop(state, direction) {
@@ -458,11 +462,13 @@ fn get_connecting_side(
     let (relative_block, relative_state) = world.get_block_and_state(&relative_pos);
 
     if can_connect_up {
-        let is_placeable_above =
-            is_trapdoor(relative_block) || can_survive_on(relative_block, relative_state);
+        let is_placeable_above = is_trapdoor(relative_block)
+            || can_survive_on(world, &relative_pos, relative_block, relative_state);
         let (above_block, above_state) = world.get_block_and_state(&relative_pos.up());
         if is_placeable_above && should_connect_to(world, above_block, above_state, None) {
-            if relative_state.is_side_solid(direction.opposite()) {
+            if relative_state.is_side_solid(direction.opposite())
+                && !is_open_shulker_box_face(world, &relative_pos, direction.opposite())
+            {
                 return WireConnection::Up;
             }
             return WireConnection::Side;
@@ -474,7 +480,9 @@ fn get_connecting_side(
     let (below_block, below_state) = world.get_block_and_state(&relative_pos.down());
     let connects_to_below = should_connect_to(world, below_block, below_state, None);
 
-    if !connects_to_relative && (relative_state.is_solid_block() || !connects_to_below) {
+    if !connects_to_relative
+        && (world.is_redstone_conductor(&relative_pos, relative_state) || !connects_to_below)
+    {
         WireConnection::None
     } else {
         WireConnection::Side
@@ -511,11 +519,18 @@ fn is_trapdoor(block: &Block) -> bool {
 fn can_survive(world: &dyn BlockAccessor, pos: &BlockPos) -> bool {
     let below = pos.down();
     let (below_block, below_state) = world.get_block_and_state(&below);
-    can_survive_on(below_block, below_state)
+    can_survive_on(world, &below, below_block, below_state)
 }
 
-fn can_survive_on(relative_block: &Block, relative_state: &BlockState) -> bool {
-    relative_state.is_side_solid(BlockDirection::Up) || relative_block == &Block::HOPPER
+fn can_survive_on(
+    world: &dyn BlockAccessor,
+    relative_pos: &BlockPos,
+    relative_block: &Block,
+    relative_state: &BlockState,
+) -> bool {
+    (relative_state.is_side_solid(BlockDirection::Up)
+        && !is_open_shulker_box_face(world, relative_pos, BlockDirection::Up))
+        || relative_block == &Block::HOPPER
 }
 
 #[must_use]

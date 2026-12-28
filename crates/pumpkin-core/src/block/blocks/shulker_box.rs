@@ -9,14 +9,19 @@ use crate::block::{
     {BlockBehaviour, NormalUseArgs},
 };
 
+use super::chests::unpack_loot_table;
+use crate::block::entities::BlockEntity;
 use crate::block::entities::shulker_box::ShulkerBoxBlockEntity;
 use crate::entity::mob::shulker::ShulkerEntity;
+use crate::entity::player::Player;
 use crate::world::World;
 use pumpkin_data::block_properties::ShulkerBoxProperties;
+use pumpkin_data::item::Item;
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::translation;
-use pumpkin_data::{BlockDirection, BlockStateId, FacingExt};
-use pumpkin_inventory::Inventory;
-use pumpkin_inventory::generic_container_screen_handler::create_generic_9x3;
+use pumpkin_data::{Block, BlockDirection, BlockStateId, FacingExt};
+use pumpkin_inventory::generic_container_screen_handler::create_shulker_box;
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_inventory::screen_handler::{
     InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler,
@@ -26,7 +31,10 @@ use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::text::TextComponent;
 
-struct ShulkerBoxScreenFactory(Arc<dyn Inventory>);
+struct ShulkerBoxScreenFactory {
+    world: Arc<World>,
+    entity: Arc<dyn BlockEntity>,
+}
 
 impl ScreenHandlerFactory for ShulkerBoxScreenFactory {
     fn create_screen_handler(
@@ -35,7 +43,24 @@ impl ScreenHandlerFactory for ShulkerBoxScreenFactory {
         player_inventory: &Arc<PlayerInventory>,
         player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
-        let handler = create_generic_9x3(sync_id, player_inventory, self.0.clone(), player);
+        if player.is_spectator() && self.entity.has_loot_table() {
+            return None;
+        }
+        // A locked box never gets here, so it stays packed like in vanilla.
+        unpack_loot_table(
+            &self.world,
+            &self.entity,
+            player.as_any().downcast_ref::<Player>(),
+        );
+        let inventory = self.entity.clone().get_inventory()?;
+        let mut handler = create_shulker_box(sync_id, player_inventory, inventory, player);
+        let entity = self.entity.clone();
+        handler.validity_check = Some(Box::new(move |player| {
+            player
+                .as_any()
+                .downcast_ref::<Player>()
+                .is_some_and(|player| entity.still_valid_for(player))
+        }));
         let screen_handler_arc = Arc::new(Mutex::new(handler));
 
         Some(screen_handler_arc as SharedScreenHandler)
@@ -66,7 +91,7 @@ impl BlockBehaviour for ShulkerBoxBlock {
             && let Some(entity) = args.world.get_block_entity(args.position)
             && let Some(shulker_box) = entity.as_any().downcast_ref::<ShulkerBoxBlockEntity>()
         {
-            shulker_box.trigger_event(args.data);
+            shulker_box.trigger_event(args.world, args.data);
             return true;
         }
         false
@@ -107,12 +132,15 @@ impl BlockBehaviour for ShulkerBoxBlock {
         &self,
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
-        let block_entity = args.world.get_block_entity(args.position)?;
-        let inventory = block_entity.get_inventory()?;
-        Some(Box::new(ShulkerBoxScreenFactory(inventory)))
+        Some(Box::new(ShulkerBoxScreenFactory {
+            world: args.world.clone(),
+            entity: args.world.get_block_entity(args.position)?,
+        }))
     }
 
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {
+        let entity = args.world.get_block_entity(args.position)?;
+        unpack_loot_table(args.world, &entity, None);
         crate::block::container_comparator_output(&args)
     }
 }
@@ -120,6 +148,53 @@ impl BlockBehaviour for ShulkerBoxBlock {
 impl ShulkerBoxBlock {
     const LID_OPEN_PROGRESS: f32 = 0.5;
     const LID_OPEN_INSET: f64 = 1.0E-6;
+
+    /// Whether a creative player gets a drop, asked before the break event so it doesn't roll loot yet.
+    pub(crate) fn has_creative_drop(world: &World, position: &BlockPos, block: &Block) -> bool {
+        block.has_built_in_tag(&tag::Block::MINECRAFT_SHULKER_BOXES)
+            && world.get_block_entity(position).is_some_and(|entity| {
+                entity.has_loot_table()
+                    || entity
+                        .get_inventory()
+                        .is_some_and(|inventory| !inventory.is_empty())
+            })
+    }
+
+    /// Vanilla `playerWillDestroy`: a creative player gets the box with its contents, unless it is empty.
+    /// The stack is empty when the loot rolled nothing, so the block loot doesn't drop a box either.
+    pub(crate) fn creative_drop_stack(
+        world: &World,
+        position: &BlockPos,
+        block: &Block,
+    ) -> Option<ItemStack> {
+        if !block.has_built_in_tag(&tag::Block::MINECRAFT_SHULKER_BOXES) {
+            return None;
+        }
+        let entity = world.get_block_entity(position)?;
+        let packed = entity.has_loot_table();
+        unpack_loot_table(world, &entity, None);
+        if entity.clone().get_inventory()?.is_empty() {
+            return packed.then(|| ItemStack::EMPTY.clone());
+        }
+        let mut stack = ItemStack::new(1, Item::from_id(block.item_id)?);
+        entity.collect_item_components(&mut stack);
+        Some(stack)
+    }
+
+    /// Vanilla `playerWillDestroy`: everyone else gets the loot rolled with their luck.
+    pub(crate) fn player_will_destroy(
+        world: &World,
+        position: &BlockPos,
+        block: &Block,
+        player: &Player,
+    ) {
+        if !player.is_creative()
+            && block.has_built_in_tag(&tag::Block::MINECRAFT_SHULKER_BOXES)
+            && let Some(entity) = world.get_block_entity(position)
+        {
+            unpack_loot_table(world, &entity, Some(player));
+        }
+    }
 
     fn can_open(world: &World, position: &BlockPos) -> bool {
         if let Some(block_entity) = world.get_block_entity(position)

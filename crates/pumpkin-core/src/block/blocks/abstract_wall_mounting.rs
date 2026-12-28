@@ -7,7 +7,10 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::BlockAccessor;
 
 use crate::{
-    block::{BlockIsReplacing, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs},
+    block::{
+        BlockIsReplacing, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs,
+        is_face_sturdy,
+    },
     entity::player::Player,
 };
 
@@ -99,8 +102,7 @@ pub trait WallMountedBlock: Send + Sync {
         direction: BlockDirection,
     ) -> bool {
         let block_pos = pos.offset(direction.to_offset());
-        let block_state = world.get_block_state(&block_pos);
-        block_state.is_side_solid(direction.opposite())
+        is_face_sturdy(world, &block_pos, direction.opposite())
     }
 
     fn get_state_for_neighbor_update(

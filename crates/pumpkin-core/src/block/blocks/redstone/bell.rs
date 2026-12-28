@@ -6,7 +6,8 @@ use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, BlockHitResult, BrokenArgs, CanPlaceAtArgs, ExplodeArgs,
     GetStateForNeighborUpdateArgs, NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs,
-    OnProjectileHitArgs, OnSyncedBlockEventArgs, PathComputationType,
+    OnProjectileHitArgs, OnSyncedBlockEventArgs, PathComputationType, is_face_sturdy,
+    is_open_shulker_box_face,
 };
 use crate::entity::EntityBase;
 use crate::world::World;
@@ -200,23 +201,11 @@ impl BlockBehaviour for BellBlock {
             props.facing = args.player.get_entity().get_horizontal_facing();
         } else {
             let double_attached = (axis == Axis::X
-                && args
-                    .world
-                    .get_block_state(&args.position.west())
-                    .is_side_solid(BlockDirection::East)
-                && args
-                    .world
-                    .get_block_state(&args.position.east())
-                    .is_side_solid(BlockDirection::West))
+                && is_face_sturdy(args.world, &args.position.west(), BlockDirection::East)
+                && is_face_sturdy(args.world, &args.position.east(), BlockDirection::West))
                 || (axis == Axis::Z
-                    && args
-                        .world
-                        .get_block_state(&args.position.north())
-                        .is_side_solid(BlockDirection::South)
-                    && args
-                        .world
-                        .get_block_state(&args.position.south())
-                        .is_side_solid(BlockDirection::North));
+                    && is_face_sturdy(args.world, &args.position.north(), BlockDirection::South)
+                    && is_face_sturdy(args.world, &args.position.south(), BlockDirection::North));
             props.facing = args.direction.to_cardinal_direction();
             props.attachment = if double_attached {
                 BellAttachment::DoubleWall
@@ -232,10 +221,8 @@ impl BlockBehaviour for BellBlock {
                 return state_id;
             }
 
-            let can_attach_below = args
-                .world
-                .get_block_state(&args.position.down())
-                .is_side_solid(BlockDirection::Up);
+            let can_attach_below =
+                is_face_sturdy(args.world, &args.position.down(), BlockDirection::Up);
             props.attachment = if can_attach_below {
                 BellAttachment::Floor
             } else {
@@ -268,17 +255,17 @@ impl BlockBehaviour for BellBlock {
             return Block::AIR.default_state.id;
         }
         if args.direction.to_axis() == props.facing.to_block_direction().to_axis() {
-            let neighbor_state = BlockState::from_id(args.neighbor_state_id);
-            if props.attachment == BellAttachment::DoubleWall
-                && !neighbor_state.is_side_solid(args.direction.opposite())
-            {
+            let face = args.direction.opposite();
+            let is_sturdy = BlockState::from_id(args.neighbor_state_id).is_side_solid(face)
+                && !is_open_shulker_box_face(args.world, args.neighbor_position, face);
+            if props.attachment == BellAttachment::DoubleWall && !is_sturdy {
                 props.attachment = BellAttachment::SingleWall;
                 props.facing = args.direction.opposite().to_cardinal_direction();
                 return props.to_state_id(args.block);
             }
             if props.attachment == BellAttachment::SingleWall
                 && connected_dir.opposite() == args.direction
-                && neighbor_state.is_side_solid(props.facing.to_block_direction())
+                && is_sturdy
             {
                 props.attachment = BellAttachment::DoubleWall;
                 return props.to_state_id(args.block);
