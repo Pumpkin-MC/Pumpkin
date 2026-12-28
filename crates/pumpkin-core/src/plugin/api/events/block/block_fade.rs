@@ -9,13 +9,17 @@ use crate::world::World;
 /// An event that occurs when a block fades or melts away (e.g. ice, snow).
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct BlockFadeEvent {
+    #[event(writable)]
     pub world: Arc<World>,
 
     /// The position of the fading block.
+    #[event(writable)]
     pub block_pos: BlockPos,
 
     /// The block fading.
+    #[event(hidden = "ice")]
     pub block: &'static Block,
 }
 

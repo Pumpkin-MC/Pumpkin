@@ -4,6 +4,7 @@ use pumpkin_util::math::vector3::Vector3;
 /// An event that occurs when a generic game event is triggered in a world.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct GenericGameEvent {
     /// The key or type of the game event.
     pub event_key: String,

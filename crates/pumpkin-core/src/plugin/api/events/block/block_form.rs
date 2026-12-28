@@ -9,13 +9,17 @@ use crate::world::World;
 /// An event that occurs when a block forms naturally (e.g. ice, snow, cobblestone).
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct BlockFormEvent {
+    #[event(writable)]
     pub world: Arc<World>,
 
     /// The position where the block forms.
+    #[event(writable)]
     pub block_pos: BlockPos,
 
     /// The formed block type.
+    #[event(hidden = "snow")]
     pub block: &'static Block,
 }
 

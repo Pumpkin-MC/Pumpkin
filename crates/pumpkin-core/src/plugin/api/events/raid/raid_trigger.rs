@@ -4,6 +4,7 @@ use pumpkin_util::math::position::BlockPos;
 /// An event that occurs when a raid is triggered.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct RaidTriggerEvent {
     /// Raid center block position.
     pub pos: BlockPos,

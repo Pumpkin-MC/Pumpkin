@@ -4,6 +4,7 @@ use pumpkin_util::math::vector3::Vector3;
 /// An event that occurs when a projectile hits an entity or block.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct ProjectileHitEvent {
     /// The ID of the projectile entity.
     pub entity_id: i32,

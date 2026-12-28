@@ -7,6 +7,7 @@ use crate::entity::player::Player;
 /// An event that occurs when a player changes/registers a plugin messaging channel.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PlayerChannelEvent {
     /// The player involved.
     pub player: Arc<Player>,

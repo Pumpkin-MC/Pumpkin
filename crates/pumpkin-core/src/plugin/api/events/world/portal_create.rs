@@ -12,6 +12,7 @@ pub enum PortalType {
 /// An event that occurs when a nether or end portal frame/block is created.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PortalCreateEvent {
     /// The block position of the portal creation.
     pub block_pos: BlockPos,

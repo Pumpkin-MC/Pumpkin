@@ -1,69 +1,84 @@
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface text {
-    use common.{named-color, rgb-color, argb-color};
+    use common.{argb-color};
+    use common.{named-color};
+    use common.{rgb-color};
 
     resource text-component {
-        /// Creates a plain text component.
+        /// Creates literal text without interpreting formatting codes.
         text: static func(plain: string) -> text-component;
-        /// Creates a translation component.
+        /// Creates a translation and consumes its substitution components in order.
         translate: static func(key: string, %with: list<text-component>) -> text-component;
-        /// Creates a translation component with a Bedrock-specific fallback key.
+        /// Uses separate Java and Bedrock translation keys with the same owned arguments.
         translate-cross: static func(java-key: string, bedrock-key: string, %with: list<text-component>) -> text-component;
-        /// Creates an entity names / selector text component.
+        /// Displays the entity names selected by the selector with an optional separator.
         entity-names: static func(selector: string, separator: option<string>) -> text-component;
-        /// Creates a keybind text component (e.g., "key.jump").
+        /// Displays the client's binding for a key such as `key.jump`.
         keybind: static func(keybind: string) -> text-component;
-        /// Creates a custom translation component.
+        /// Consumes the arguments for a plugin translation. Unknown locales fall back to US English.
         custom: static func(namespace: string, key: string, locale: string, %with: list<text-component>) -> text-component;
-
-        /// Parses a legacy Minecraft formatted string (using section signs '§' by default) into a text component.
+        /// Parses legacy formatting codes prefixed with §.
         from-legacy-string: static func(input: string) -> text-component;
-        /// Parses a legacy formatted string using a custom color code symbol (e.g. '&' or '§').
+        /// Parses legacy formatting codes with an explicit prefix character.
         from-legacy-string-with-code: static func(input: string, code-symbol: char) -> text-component;
-
-        /// Parses a standard Minecraft JSON text component.
+        /// Parses Minecraft component JSON and reports invalid input or a full handle table.
         from-json: static func(json: string) -> result<text-component, string>;
-        /// Serializes the text component to JSON format.
+        /// Serializes the component including its styles and children.
         to-json: func() -> string;
-
+        /// Appends a child, taking ownership of its entire subtree.
         add-child: func(child: text-component);
+        /// Appends literal text as a new child.
         add-text: func(text: string);
+        /// Returns plain text with translations resolved in US English.
         get-text: func() -> string;
+        /// Encodes the component as network NBT for the server's Java protocol version.
         encode: func() -> list<u8>;
+        /// Renders the component for console output.
         to-pretty-console: func() -> string;
-
-        // Style
-
+        /// Sets a Minecraft palette color.
         color-named: func(color: named-color);
+        /// Sets a custom RGB color.
         color-rgb: func(color: rgb-color);
+        /// Colors successive characters using at least two palette colors.
         gradient-named: func(colors: list<named-color>);
+        /// Colors successive characters using at least two RGB colors.
         gradient: func(colors: list<rgb-color>);
+        /// Applies a rainbow across the characters.
         rainbow: func();
+        /// Overrides the inherited bold style.
         bold: func(value: bool);
+        /// Overrides the inherited italic style.
         italic: func(value: bool);
+        /// Overrides the inherited underlined style.
         underlined: func(value: bool);
+        /// Overrides the inherited strikethrough style.
         strikethrough: func(value: bool);
+        /// Overrides the inherited obfuscated style.
         obfuscated: func(value: bool);
-        /// Text inserted into chat when shift-clicked
+        /// Sets the text inserted into chat on shift-click.
         insertion: func(text: string);
+        /// Selects a font by resource location. Custom glyphs require the matching client resource pack.
         font: func(font: string);
+        /// Sets the shadow color including its alpha channel.
         shadow-color: func(color: argb-color);
-
-        // Click events
-
+        /// Requests that the client open a URL on click.
         click-open-url: func(url: string);
+        /// Requests a local file on click. Clients can reject this action for server text.
         click-open-file: func(path: string);
+        /// Requests that the player run a command on click.
         click-run-command: func(command: string);
+        /// Fills the chat input without sending the command on click.
         click-suggest-command: func(command: string);
+        /// Changes the current book page on click.
         click-change-page: func(page: u32);
+        /// Copies text to the clipboard on click.
         click-copy-to-clipboard: func(text: string);
-
-        // Hover events
-
+        /// Takes ownership of the text displayed in the tooltip.
         hover-show-text: func(text: text-component);
-        /// Item data as SNBT string
+        /// Displays an item tooltip for a registry ID such as `minecraft:stone`.
         hover-show-item: func(item: string);
+        /// Displays an entity tooltip and consumes its optional name.
         hover-show-entity: func(entity-type: string, id: string, name: option<text-component>);
     }
 }
-
