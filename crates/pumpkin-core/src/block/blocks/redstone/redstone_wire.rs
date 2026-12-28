@@ -505,7 +505,7 @@ fn should_connect_to(
 }
 
 fn is_trapdoor(block: &Block) -> bool {
-    block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_TRAPDOORS)
+    block.has_built_in_tag(&pumpkin_data::tag::Block::MINECRAFT_TRAPDOORS)
 }
 
 fn can_survive(world: &dyn BlockAccessor, pos: &BlockPos) -> bool {

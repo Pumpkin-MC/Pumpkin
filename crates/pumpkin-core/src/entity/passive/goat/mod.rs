@@ -8,7 +8,6 @@ use pumpkin_data::BlockState;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::data_component_impl::InstrumentImpl;
 use pumpkin_data::entity::EntityType;
-use pumpkin_data::instrument::Instrument;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
@@ -122,20 +121,24 @@ impl GoatEntity {
     #[must_use]
     pub fn create_horn(&self) -> ItemStack {
         let mut stack = ItemStack::new(1, &Item::GOAT_HORN);
-        let instrument_ids = if self.is_screaming() {
-            tag::Instrument::MINECRAFT_SCREAMING_GOAT_HORNS.1
+        let instruments = if self.is_screaming() {
+            tag::Instrument::MINECRAFT_SCREAMING_GOAT_HORNS.values()
         } else {
-            tag::Instrument::MINECRAFT_REGULAR_GOAT_HORNS.1
+            tag::Instrument::MINECRAFT_REGULAR_GOAT_HORNS.values()
         };
-        if instrument_ids.is_empty() {
+        if instruments.is_empty() {
             return stack;
         }
         let seed = java_uuid_hash_code(self.get_entity().entity_uuid) as i64 as u64;
         let mut rng = LegacyRand::from_seed(seed);
-        let idx = rng.next_bounded_i32(instrument_ids.len() as i32) as usize;
-        if let Some(instrument) = Instrument::all().get(usize::from(instrument_ids[idx])) {
+        let idx = rng.next_bounded_i32(instruments.len() as i32) as usize;
+        if let Some(instrument) = instruments.get(idx) {
             stack.set_data_component(InstrumentImpl {
-                instrument: Cow::Borrowed(instrument.asset_id()),
+                instrument: Cow::Owned(if instrument.contains(':') {
+                    instrument.to_owned()
+                } else {
+                    format!("minecraft:{instrument}")
+                }),
             });
         }
         stack
