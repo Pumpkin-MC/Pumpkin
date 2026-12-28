@@ -10,8 +10,10 @@ use super::PlayerEvent;
 /// Blocking handlers may remove entries from `commands` to hide them from the
 /// client's command graph; added entries are ignored.
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerCommandSendEvent {
     pub player: Arc<Player>,
+    #[event(writable)]
     pub commands: Vec<String>,
 }
 

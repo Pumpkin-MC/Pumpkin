@@ -3,7 +3,7 @@ use pumpkin_data::data_component_impl::DispenseBehaviorImpl;
 use pumpkin_data::dispense_behavior::{
     DEFAULT_PROJECTILE, DispenseBehaviorKind, ShootProjectile, behavior_kinds, shoot_projectile,
 };
-use pumpkin_util::random::{RandomGenerator, get_seed, xoroshiro128::Xoroshiro};
+use pumpkin_util::random::{RandomGenerator, RandomImpl, get_seed, xoroshiro128::Xoroshiro};
 use rand::{Rng, RngExt, rng};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -164,6 +164,12 @@ fn is_allowed_entity(
         Some(IDSet::Tag(tag)) => entity_type.is_tagged_with(tag).unwrap_or(false),
         Some(IDSet::IDs(types)) => types.contains(&entity_type),
     }
+}
+
+/// Vanilla wants both the tag and a `BeehiveBlock`.
+fn is_beehive(block: &Block) -> bool {
+    block.has_tag(&tag::Block::MINECRAFT_BEEHIVES)
+        && block.has_built_in_tag(&tag::Block::MINECRAFT_BEEHIVES)
 }
 
 fn water_bottle() -> ItemStack {
@@ -752,6 +758,8 @@ impl DispenserBlock {
             return false;
         }
         item.decrement(1);
+        ctx.world
+            .game_event(None, GameEvent::EntityPlace, ctx.position.to_centered_f64());
         true
     }
 
@@ -1112,7 +1120,7 @@ impl DispenserBlock {
 
         let target = Self::target_position(ctx);
         let (block, state_id) = ctx.world.get_block_and_state_id(&target);
-        if !block.has_tag(&tag::Block::MINECRAFT_BEEHIVES) {
+        if !is_beehive(block) {
             return false;
         }
 
@@ -1142,6 +1150,8 @@ impl DispenserBlock {
         ctx.world
             .set_block_state(&target, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
 
+        ctx.world
+            .game_event(None, GameEvent::Shear, target.to_centered_f64());
         true
     }
 
@@ -1212,7 +1222,7 @@ impl DispenserBlock {
         let target = Self::target_position(ctx);
         let (block, state_id) = ctx.world.get_block_and_state_id(&target);
 
-        if block.has_tag(&tag::Block::MINECRAFT_BEEHIVES) {
+        let filled = if is_beehive(block) {
             let mut props = BeeNestLikeProperties::from_state_id(state_id);
             if props.honey_level < FULL_HONEY_LEVEL {
                 return false;
@@ -1221,22 +1231,16 @@ impl DispenserBlock {
             props.honey_level = 0;
             ctx.world
                 .set_block_state(&target, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
-            Self::consume_with_remainder(
-                ctx,
-                dispenser,
-                item,
-                ItemStack::new(1, &Item::HONEY_BOTTLE),
-            );
-            return true;
-        }
-
-        let fluid = ctx.world.get_fluid(&target);
-        if fluid.matches_type(&Fluid::WATER) {
-            Self::consume_with_remainder(ctx, dispenser, item, water_bottle());
-            return true;
-        }
-
-        false
+            ItemStack::new(1, &Item::HONEY_BOTTLE)
+        } else if ctx.world.get_fluid(&target).matches_type(&Fluid::WATER) {
+            water_bottle()
+        } else {
+            return false;
+        };
+        ctx.world
+            .game_event(None, GameEvent::FluidPickup, ctx.position.to_centered_f64());
+        Self::consume_with_remainder(ctx, dispenser, item, filled);
+        true
     }
 
     fn play_fill_bottle_success(ctx: &DispenseContext<'_>) {
@@ -1354,9 +1358,9 @@ impl DispenserBlock {
 
         ctx.world
             .set_block_state(&target, state_id, BlockFlags::NOTIFY_ALL);
+        ctx.world
+            .game_event(None, GameEvent::BlockPlace, target.to_centered_f64());
         if block == &Block::WITHER_SKELETON_SKULL {
-            ctx.world
-                .emit_game_event(GameEvent::BlockPlace.name(), target.to_centered_f64());
             wither_skull::check_spawn(ctx.world, &target);
         }
         let _ = item.split(1);
@@ -1445,7 +1449,6 @@ impl DispenserBlock {
 
             living.send_equipment_changes(&[(slot.clone(), stack)]);
             let pos = entity.get_entity().pos.load();
-            ctx.world.emit_game_event(GameEvent::Equip.name(), pos);
             if let Some(mob) = entity.get_mob() {
                 let mob_entity = mob.get_mob_entity();
                 mob_entity.set_guaranteed_drop(slot);
@@ -1522,13 +1525,18 @@ impl DispenserBlock {
         if !can_spawn(&entity, &stack) {
             return false;
         }
-        let rd = rng().random::<f64>().mul_add(0.1, 0.2);
-
-        let velocity = Vector3::new(
-            triangle(&mut rng(), facing.x * rd, deviation),
-            triangle(&mut rng(), 0.2, deviation),
-            triangle(&mut rng(), facing.z * rd, deviation),
-        );
+        let velocity = {
+            let mut random = world
+                .random
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let power = random.next_f64() * 0.1 + 0.2;
+            Vector3::new(
+                random.next_triangular(facing.x * power, deviation),
+                random.next_triangular(0.2, deviation),
+                random.next_triangular(facing.z * power, deviation),
+            )
+        };
 
         let item_entity = Arc::new(ItemEntity::new_with_velocity(
             entity,

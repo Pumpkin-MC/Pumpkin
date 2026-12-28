@@ -802,7 +802,7 @@ impl EntityBase for ItemEntity {
             }
         };
 
-        world.emit_game_event(GameEvent::EntityDamage.name(), entity.pos.load());
+        world.game_event(cause, GameEvent::EntityDamage, entity.pos.load());
         if destroyed {
             self.on_destroyed(&world);
             entity.remove();

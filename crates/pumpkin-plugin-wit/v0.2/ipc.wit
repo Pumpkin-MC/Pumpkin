@@ -1,3 +1,4 @@
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface ipc {
     type plugin-id = string;

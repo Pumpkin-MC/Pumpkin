@@ -1,4 +1,4 @@
-use pumpkin_data::block_properties::WhiteBedLikeProperties as BedProperties;
+use crate::block::blocks::bed::BedBlock;
 use pumpkin_data::environment_attribute::Activity;
 use pumpkin_data::tag::{Block as BlockTag, Taggable};
 
@@ -73,7 +73,7 @@ impl Behavior for SleepInBed {
             .dist_to_center_sqr(body_pos.x, body_pos.y, body_pos.z)
             < 2.0 * 2.0
             && block.has_tag(&BlockTag::MINECRAFT_VILLAGERS_CAN_SLEEP_ON_BED)
-            && !BedProperties::from_state_id(state.id).occupied
+            && !BedBlock::is_occupied(block, state.id)
     }
 
     fn can_still_use(&mut self, tick: &mut BrainTick<'_>) -> bool {

@@ -40,8 +40,15 @@ pub trait Inventory: Send + Sync + Clearable {
         changed
     }
 
-    fn on_open(&self) {}
-    fn on_close(&self) {}
+    fn on_open(&self) {
+        self.change_viewers(true, &mut |_| {});
+    }
+    fn on_close(&self) {
+        self.change_viewers(false, &mut |_| {});
+    }
+
+    /// Reports first-open and last-close transitions for each half of a container.
+    fn change_viewers(&self, _opening: bool, _notify: &mut dyn FnMut(&crate::ViewerCountTracker)) {}
 
     fn count(&self, item: &Item) -> u8 {
         let mut count = 0;

@@ -466,7 +466,7 @@ impl TreeFeature {
                     let block = rstate.to_block_id();
                     let can_grow_through = match &self.trunk_placer.r#type {
                         trunk::TrunkType::UpwardsBranching(upwards) => {
-                            upwards.can_grow_through.contains(&block.as_u16())
+                            upwards.can_grow_through.contains(block.as_u16())
                         }
                         _ => false,
                     };

@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::{cos, position::BlockPos};
 use pumpkin_world::world::BlockFlags;
@@ -31,6 +30,7 @@ impl BlockBehaviour for DaylightDetectorBlock {
             return BlockActionResult::Pass;
         }
 
+        drop(player_abilities);
         let state = args.world.get_block_state(args.position);
         let mut props = DaylightDetectorProperties::from_state_id(state.id);
         props.inverted = !props.inverted;
@@ -38,9 +38,10 @@ impl BlockBehaviour for DaylightDetectorBlock {
         let new_state = props.to_state_id(args.block);
         args.world
             .set_block_state(args.position, new_state, BlockFlags::NOTIFY_LISTENERS);
-        args.world.emit_game_event(
-            GameEvent::BlockChange.name(),
-            args.position.to_centered_f64(),
+        args.world.block_change_event(
+            Some(args.player.as_ref()),
+            args.position,
+            new_state.to_state(),
         );
 
         Self::update_signal_strength(args.world, args.position);

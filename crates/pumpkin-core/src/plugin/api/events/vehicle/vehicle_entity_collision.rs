@@ -3,6 +3,7 @@ use pumpkin_macros::{Event, cancellable};
 /// An event that occurs when a vehicle collides with another entity.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct VehicleEntityCollisionEvent {
     /// The ID of the vehicle entity.
     pub vehicle_id: i32,

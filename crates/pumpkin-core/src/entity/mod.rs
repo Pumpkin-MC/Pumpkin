@@ -3834,7 +3834,7 @@ impl Entity {
             let below = self.world.load().get_block(&supporting);
             if (offset <= 0.5 && below.has_tag(&tag::Block::MINECRAFT_FENCES))
                 || below.has_tag(&tag::Block::MINECRAFT_WALLS)
-                || below.has_tag(&tag::Block::MINECRAFT_FENCE_GATES)
+                || below.has_built_in_tag(&tag::Block::MINECRAFT_FENCE_GATES)
             {
                 return supporting;
             }
@@ -4283,11 +4283,9 @@ impl Entity {
 
     /// Vanilla `gameEvent(event)`: at the entity, with itself as the source.
     pub(crate) fn emit_own_game_event(&self, caller: &dyn EntityBase, event: GameEvent) {
-        self.world.load().emit_game_event_with_context(
-            event.name(),
-            self.pos.load(),
-            &crate::world::game_event::GameEventContext::new(Some(caller), None),
-        );
+        self.world
+            .load()
+            .game_event(Some(caller), event, self.pos.load());
     }
 
     pub fn push_out_of_blocks(&self, center_pos: Vector3<f64>) {
@@ -7661,11 +7659,7 @@ impl Entity {
         if !still_boarded() {
             return false;
         }
-        world.emit_game_event_with_context(
-            GameEvent::EntityMount.name(),
-            self.pos.load(),
-            &crate::world::game_event::GameEventContext::new(Some(passenger), None),
-        );
+        world.game_event(Some(passenger), GameEvent::EntityMount, self.pos.load());
         if still_boarded() {
             self.notify_started_riding(passenger);
         }
@@ -8143,11 +8137,7 @@ impl Entity {
                 .load()
                 .is_none_or(|reason| reason.should_destroy())
         {
-            world.emit_game_event_with_context(
-                GameEvent::EntityDismount.name(),
-                self.pos.load(),
-                &crate::world::game_event::GameEventContext::new(Some(rider), None),
-            );
+            world.game_event(Some(rider), GameEvent::EntityDismount, self.pos.load());
         }
 
         self.send_passenger_exit(world, rider.get_player(), rider.get_entity().entity_id);
@@ -8278,14 +8268,7 @@ impl Entity {
                     .load()
                     .is_none_or(|reason| reason.should_destroy())
             {
-                world.emit_game_event_with_context(
-                    GameEvent::EntityDismount.name(),
-                    exit_position,
-                    &crate::world::game_event::GameEventContext::new(
-                        Some(passenger.as_ref()),
-                        None,
-                    ),
-                );
+                world.game_event(Some(passenger.as_ref()), GameEvent::EntityDismount, exit_position);
             }
 
             passenger_entity.send_bedrock_riding_flags(riding_revision);

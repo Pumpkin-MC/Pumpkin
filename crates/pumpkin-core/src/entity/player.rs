@@ -311,6 +311,7 @@ use pumpkin_data::{
     Block, BlockId, BlockState, BlockStateId, screen::WindowType, tag, translation,
 };
 use pumpkin_inventory::beacon_screen_handler::BeaconScreenHandler;
+use pumpkin_inventory::generic_container_screen_handler::GenericContainerScreenHandler;
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_inventory::player::{
     player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler,
@@ -385,7 +386,7 @@ use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::world::chunk_send::ChunkSend;
 use crate::server::Server;
-use crate::world::{BlockBreakingProgress, World};
+use crate::world::{BlockBreakingProgress, World, chunker};
 use bytes::Bytes;
 
 use super::breath::BreathManager;
@@ -737,6 +738,8 @@ pub struct Player {
     pub open_container: AtomicCell<Option<u64>>,
     /// The block position of the currently open container screen (if any).
     pub open_container_pos: AtomicCell<Option<BlockPos>>,
+    pending_equipment_events: SegQueue<pumpkin_data::game_event::GameEvent>,
+    pub(crate) open_container_vehicle: AtomicCell<Option<Arc<dyn EntityBase>>>,
     /// Sync id and Bedrock equipment slot of an open mount screen.
     bedrock_mount_screen: AtomicCell<Option<(u8, usize)>>,
     /// The village position where Raid Omen was triggered.
@@ -1108,6 +1111,8 @@ impl Player {
             fall_fly_ticks: AtomicI32::new(0),
             open_container: AtomicCell::new(None),
             open_container_pos: AtomicCell::new(None),
+            pending_equipment_events: SegQueue::new(),
+            open_container_vehicle: AtomicCell::new(None),
             bedrock_mount_screen: AtomicCell::new(None),
             raid_omen_position: AtomicCell::new(None),
             entered_lava_pos: AtomicCell::new(None),
@@ -1686,7 +1691,7 @@ impl Player {
                     .advancements
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                player.award_kill(adv, trigger);
+                Self::award_kill(adv, trigger);
             }
             storage.player_data_storage.handle_player_leave(&player)
         });
@@ -1704,15 +1709,7 @@ impl Player {
 
     /// Removes the [`Player`] out of the current [`World`].
     pub async fn remove(self: &Arc<Self>) {
-        if !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
-        {
+        if self.has_open_handled_screen() {
             self.on_handled_screen_closed();
         }
 
@@ -1748,10 +1745,14 @@ impl Player {
             return;
         }
 
-        let cylindrical = self.watched_section.load();
-        if let Ok(mut sender) = self.chunk_sender.lock() {
+        let cylindrical = {
+            let mut sender = self
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             sender.reset();
-        }
+            self.watched_section.load()
+        };
 
         // Radial chunks are all of the chunks the player is theoretically viewing.
         // Given enough time, all of these chunks will be in memory.
@@ -1770,20 +1771,10 @@ impl Player {
         self.clean_up_chunk_tickets(&world.level);
 
         // Decrement the value of watched chunks
-        let mut chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
-        world.retain_active_raid_entity_chunks(&mut chunks_to_clean);
-        // Remove chunks with no watchers from the cache
-        if !chunks_to_clean.is_empty() {
-            world.remove_entities_in_chunks(&chunks_to_clean).await;
-            level.clean_entity_chunks(&chunks_to_clean);
-        }
-        // Remove left over entries from all possiblily loaded chunks
-        let mut cleaned_chunks = world.entity_chunks_to_clean();
-        world.retain_active_raid_entity_chunks(&mut cleaned_chunks);
-        if !cleaned_chunks.is_empty() {
-            world.remove_entities_in_chunks(&cleaned_chunks).await;
-            level.clean_entity_chunks(&cleaned_chunks);
-        }
+        let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
+        self.clean_unwatched_chunks(&world, chunks_to_clean).await;
+        self.clean_unwatched_chunks(&world, world.entity_chunks_to_clean())
+            .await;
 
         debug!(
             "Removed player id {} from world {} ({} chunks remain cached)",
@@ -2272,6 +2263,17 @@ impl Player {
         }
     }
 
+    pub(crate) fn queue_equipment_event(&self, event: pumpkin_data::game_event::GameEvent) {
+        self.pending_equipment_events.push(event);
+    }
+
+    // A game event callback can close the menu that changed the armor.
+    fn flush_equipment_events(&self) {
+        while let Some(event) = self.pending_equipment_events.pop() {
+            self.get_entity().emit_own_game_event(self, event);
+        }
+    }
+
     /// Broadcasts the equipment behind a changed player screen slot (armor, offhand, held hotbar slot)
     pub fn sync_screen_slot_equipment(&self, screen_slot: usize, stack: &ItemStack) {
         if let Some(slot) =
@@ -2511,7 +2513,7 @@ impl Player {
 
             if self.inventory.equipment_slot_index(slot) == Some(slot_index) {
                 self.living_entity
-                    .send_equipment_changes(&[(slot.clone(), updated_stack)]);
+                    .sync_equipment_mutation(slot, updated_stack);
             }
 
             return true;
@@ -2684,7 +2686,7 @@ impl Player {
                 super::dismount_helper::look_at_yaw(position, pos),
                 0.0,
             )
-        } else if block.has_tag(&tag::Block::MINECRAFT_BEDS)
+        } else if block.has_built_in_tag(&tag::Block::MINECRAFT_BEDS)
             && world
                 .dimension
                 .bed_rule
@@ -2708,12 +2710,16 @@ impl Player {
         } else if respawn_point.force
             && [*pos, pos.up()].into_iter().all(|at| {
                 let state = world.get_block_state(&at);
+                // Vanilla `SignBlock` and `AbstractBannerBlock` override
+                // `isPossibleToRespawnInThis`.
+                let block_id = state.id.to_block().id.as_u16();
                 (!state.is_solid() && !state.is_liquid())
-                    || state
-                        .id
-                        .to_block()
-                        .has_tag(&tag::Block::MINECRAFT_ALL_SIGNS)
-                    || state.id.to_block().has_tag(&tag::Block::MINECRAFT_BANNERS)
+                    || tag::Block::MINECRAFT_ALL_SIGNS
+                        .built_in_ids()
+                        .contains(&block_id)
+                    || tag::Block::MINECRAFT_BANNERS
+                        .built_in_ids()
+                        .contains(&block_id)
             })
         {
             (
@@ -2991,7 +2997,7 @@ impl Player {
         {
             let bed = Block::from_state_id(bed_state);
             let is_straw_bed = bed == &Block::STRAW_BED;
-            if is_straw_bed || bed.has_tag(&tag::Block::MINECRAFT_BEDS) {
+            if is_straw_bed || bed.has_built_in_tag(&tag::Block::MINECRAFT_BEDS) {
                 if is_straw_bed {
                     StrawBedBlock::destroy_after_use(&world, bed_pos);
                 } else {
@@ -3034,7 +3040,7 @@ impl Player {
     fn check_bed_exists(&self) -> bool {
         self.sleeping_bed_pos.load().is_some_and(|bed_pos| {
             let (bed, state) = self.world().get_block_and_state(&bed_pos);
-            (bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS))
+            (bed == &Block::STRAW_BED || bed.has_built_in_tag(&tag::Block::MINECRAFT_BEDS))
                 && BedBlock::get_sleep_height(state).is_some()
         })
     }
@@ -3604,6 +3610,7 @@ impl Player {
                 ClientPlatform::SimulatedPlayer(_) => {}
             }
 
+            self.flush_equipment_events();
             count += 1;
             if count >= MAX_PACKETS_PER_TICK {
                 break;
@@ -3628,11 +3635,16 @@ impl Player {
     pub fn tick<'a>(&'a self, server: &'a Server) {
         use statistics::CustomStatistic;
 
+        if self.client.spawn_pending() {
+            return;
+        }
+
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
         }
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);
+        self.flush_equipment_events();
 
         // Vanilla ServerGamePacketListenerImpl#tick: floating player and vehicle kicks.
         if let ClientPlatform::Java(client) = self.client.as_ref() {
@@ -3966,7 +3978,7 @@ impl Player {
                 // Vanilla `Player.tick` rechecks the bed rule before `LivingEntity.tick`.
                 let pos = BlockPos::floored_v(self.position());
                 let bed = world.get_block(&pos);
-                if (bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS))
+                if (bed == &Block::STRAW_BED || bed.has_built_in_tag(&tag::Block::MINECRAFT_BEDS))
                     && !world
                         .environment_attributes()
                         .get_value_bed_rule(&pos)
@@ -4392,10 +4404,7 @@ impl Player {
                     self.damage_item_in_slot(&slots[rand::random_range(0..slots.len())], 1);
                 }
             }
-            self.world().emit_game_event(
-                pumpkin_data::game_event::GameEvent::ElytraGlide.name(),
-                entity.pos.load(),
-            );
+            entity.emit_own_game_event(self, pumpkin_data::game_event::GameEvent::ElytraGlide);
         }
     }
 
@@ -4928,40 +4937,10 @@ impl Player {
         let entity = self.get_entity();
         if let Some(vehicle) = entity.get_vehicle() {
             let entity_type = vehicle.get_entity().entity_type;
-            if entity_type.has_tag(&pumpkin_data::tag::EntityType::MINECRAFT_BOAT)
-                || entity_type.has_tag(&pumpkin_data::tag::EntityType::C_BOATS)
-                || entity_type == &EntityType::OAK_BOAT
-                || entity_type == &EntityType::SPRUCE_BOAT
-                || entity_type == &EntityType::BIRCH_BOAT
-                || entity_type == &EntityType::JUNGLE_BOAT
-                || entity_type == &EntityType::ACACIA_BOAT
-                || entity_type == &EntityType::DARK_OAK_BOAT
-                || entity_type == &EntityType::MANGROVE_BOAT
-                || entity_type == &EntityType::CHERRY_BOAT
-                || entity_type == &EntityType::PALE_OAK_BOAT
-                || entity_type == &EntityType::BAMBOO_RAFT
-                || entity_type == &EntityType::OAK_CHEST_BOAT
-                || entity_type == &EntityType::SPRUCE_CHEST_BOAT
-                || entity_type == &EntityType::BIRCH_CHEST_BOAT
-                || entity_type == &EntityType::JUNGLE_CHEST_BOAT
-                || entity_type == &EntityType::ACACIA_CHEST_BOAT
-                || entity_type == &EntityType::DARK_OAK_CHEST_BOAT
-                || entity_type == &EntityType::MANGROVE_CHEST_BOAT
-                || entity_type == &EntityType::CHERRY_CHEST_BOAT
-                || entity_type == &EntityType::PALE_OAK_CHEST_BOAT
-                || entity_type == &EntityType::BAMBOO_CHEST_RAFT
-            {
+            if entity_type.boat.is_some() {
                 return statistics::CustomStatistic::BoatOneCm;
             }
-            if entity_type.has_tag(&pumpkin_data::tag::EntityType::C_MINECARTS)
-                || entity_type == &EntityType::MINECART
-                || entity_type == &EntityType::CHEST_MINECART
-                || entity_type == &EntityType::FURNACE_MINECART
-                || entity_type == &EntityType::TNT_MINECART
-                || entity_type == &EntityType::HOPPER_MINECART
-                || entity_type == &EntityType::COMMAND_BLOCK_MINECART
-                || entity_type == &EntityType::SPAWNER_MINECART
-            {
+            if entity_type.has_built_in_tag(&pumpkin_data::tag::EntityType::C_MINECARTS) {
                 return statistics::CustomStatistic::MinecartOneCm;
             }
             if entity_type == &EntityType::HORSE
@@ -5631,27 +5610,36 @@ impl Player {
         closest_entity
     }
 
+    async fn clean_unwatched_chunks(&self, world: &Arc<World>, chunks: Vec<Vector2<i32>>) {
+        // Cancelling a join must not interrupt an entity save after removal from the registry.
+        if self.client.spawn_pending() {
+            chunker::schedule_chunk_cleanup(world, chunks);
+        } else {
+            chunker::clean_unwatched_chunks(world, chunks).await;
+        }
+    }
+
     pub async fn unload_watched_chunks(&self, world: &Arc<World>) {
-        let radial_chunks = self.watched_section.load().all_chunks_within();
+        let radial_chunks = {
+            let _sender = self
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.watched_section
+                .swap(Cylindrical::new(
+                    Vector2::new(0, 0),
+                    NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
+                ))
+                .all_chunks_within()
+        };
         let level = &world.level;
         let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
-        let mut entity_chunks_to_clean = chunks_to_clean.clone();
-        world.retain_active_raid_entity_chunks(&mut entity_chunks_to_clean);
-        if !entity_chunks_to_clean.is_empty() {
-            world
-                .remove_entities_in_chunks(&entity_chunks_to_clean)
-                .await;
-            level.clean_entity_chunks(&entity_chunks_to_clean);
-        }
+        self.clean_unwatched_chunks(world, chunks_to_clean.clone())
+            .await;
         for chunk in &chunks_to_clean {
             self.send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y))
                 .await;
         }
-
-        self.watched_section.store(Cylindrical::new(
-            Vector2::new(0, 0),
-            NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
-        ));
     }
 
     /// Moves the player to another world with an unknown teleport cause. A `None`
@@ -5985,6 +5973,7 @@ impl Player {
                 if confirms_teleport {
                     self.is_changing_dimension.store(true, Ordering::Relaxed);
                 }
+                let transfer = self.client.java().map(|client| client.world_transfers.token());
                 new_world.players.rcu(|current_list| {
                     let mut new_list = (**current_list).clone();
                     new_list.push(player.clone());
@@ -6032,7 +6021,12 @@ impl Player {
                             CRespawn::KEEP_ALL_DATA,
                         );
                         if let Ok(data) = java.serialize_packet(&packet) {
-                            java.send_packet_now(data).await;
+                            // Keep membership changes synchronous while the join can be cancelled.
+                            if self.client.spawn_pending() {
+                                java.try_enqueue_packet(data);
+                            } else {
+                                java.send_packet_now(data).await;
+                            }
                         }
                     }
                     ClientPlatform::Bedrock(bedrock) => {
@@ -6069,6 +6063,7 @@ impl Player {
 
                 // Registered after positioning, so spawns carry the new position.
                 new_world.add_arriving_player(&player);
+                drop(transfer);
 
                 self.send_abilities_update();
 
@@ -6783,6 +6778,9 @@ impl Player {
         source: Option<&dyn crate::entity::EntityBase>,
         cause: Option<&dyn crate::entity::EntityBase>,
     ) -> bool {
+        if self.client.spawn_pending() {
+            return false;
+        }
         if self
             .abilities
             .lock()
@@ -7636,17 +7634,22 @@ impl Player {
     }
 
     pub fn drop_item(&self, item_stack: ItemStack) {
-        self.increment_stat(
-            statistics::StatisticCategory::Dropped,
-            item_stack.item.id as i32,
-            item_stack.item_count as i32,
-        );
-        self.increment_custom_stat(
-            statistics::CustomStatistic::Drop,
-            item_stack.item_count as i32,
-        );
         let item = self.create_dropped_item(item_stack);
         self.world().spawn_entity(Arc::new(item));
+    }
+
+    pub(crate) fn throw_item(&self, item_stack: ItemStack) {
+        if item_stack.is_empty() {
+            return;
+        }
+        let id = i32::from(item_stack.item.id);
+        let count = i32::from(item_stack.item_count);
+        let item = self.create_dropped_item(item_stack);
+        item.set_thrower(self.get_entity().entity_uuid);
+        if self.world().spawn_entity(Arc::new(item)) {
+            self.increment_stat(statistics::StatisticCategory::Dropped, id, count);
+            self.increment_custom_stat(statistics::CustomStatistic::Drop, 1);
+        }
     }
 
     fn create_dropped_item(&self, item_stack: ItemStack) -> ItemEntity {
@@ -7724,7 +7727,7 @@ impl Player {
         let updated_stack = item_stack.clone();
         self.inventory().set_held_item(updated_stack.clone());
 
-        self.drop_item(dropped_stack);
+        self.throw_item(dropped_stack);
 
         let inv: Arc<dyn Inventory> = self.inventory.clone();
         let screen_binding = self
@@ -7908,16 +7911,13 @@ impl Player {
 
     pub fn tick_maps(&self, server: &Server) {
         use pumpkin_data::data_component_impl::MapIdImpl;
-        use pumpkin_data::tag::{self, Taggable};
 
         self.tick_inventory_item_components(server);
 
         for hand in Hand::all() {
             let stack = self.inventory().get_stack_in_hand(hand);
 
-            if stack.item.has_tag(&tag::Item::MINECRAFT_CLONABLE_MAPS)
-                && let Some(map_id_comp) = stack.get_data_component::<MapIdImpl>()
-            {
+            if let Some(map_id_comp) = stack.get_data_component::<MapIdImpl>() {
                 let map_id = map_id_comp.id;
                 let packet_payload = server.map_manager.get_map(map_id).and_then(|map_data_arc| {
                     let mut map_data = map_data_arc.try_lock().ok()?;
@@ -7941,9 +7941,10 @@ impl Player {
                         let icon_x = (fx * 2.0 + 0.5).floor().clamp(-128.0, 127.0) as i8;
                         let icon_z = (fz * 2.0 + 0.5).floor().clamp(-128.0, 127.0) as i8;
 
-                        let yaw = self.living_entity.entity.yaw.load();
-                        let icon_direction =
-                            ((((yaw * 16.0 / 360.0).round() as i32 + 8) % 16 + 16) % 16) as i8;
+                        let yaw = f64::from(self.living_entity.entity.yaw.load());
+                        let icon_direction = ((if yaw < 0.0 { yaw - 8.0 } else { yaw + 8.0 } * 16.0
+                            / 360.0) as i32)
+                            .rem_euclid(16) as i8;
 
                         let decoration_type = if (-63.0..=63.0).contains(&fx)
                             && (-63.0..=63.0).contains(&fz)
@@ -8319,7 +8320,7 @@ impl Player {
             self.sync_inventory_to_client();
 
             self.living_entity
-                .send_equipment_changes(&[(equipment_slot, updated_stack)]);
+                .sync_equipment_mutation(&equipment_slot, updated_stack);
 
             xp = remaining;
         }
@@ -8375,33 +8376,26 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
-        let (window_type, payment) = {
+        let vehicle = self.open_container_vehicle.take();
+        let (window_type, payment, viewer, items) = {
             let mut handler = current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let wt = handler.window_type();
-            handler.on_closed(self);
+            let viewer = handler
+                .as_any_mut()
+                .downcast_mut::<GenericContainerScreenHandler>()
+                .and_then(GenericContainerScreenHandler::take_viewer);
+            let items = handler.on_closed(self);
             let payment = handler
                 .as_any()
                 .downcast_ref::<BeaconScreenHandler>()
                 .map(BeaconScreenHandler::take_payment)
                 .filter(|stack| !stack.is_empty());
-            (wt, payment)
+            (wt, payment, viewer, items)
         };
 
-        let world = self.living_entity.entity.world.load();
-        let server = world.server.upgrade();
-        if let Some(server) = server
-            && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
-        {
-            let event =
-                crate::plugin::api::events::player::inventory_close::InventoryCloseEvent::new(
-                    &player_arc,
-                    window_type,
-                );
-            server.plugin_manager.fire_blocking(&server, event);
-        }
-
+        // Close callbacks can open a replacement menu.
         let player_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> =
             self.player_screen_handler.clone();
 
@@ -8419,6 +8413,31 @@ impl Player {
             self.player_screen_handler.clone();
         self.open_container_pos.store(None);
         self.bedrock_mount_screen.store(None);
+
+        let world = self.living_entity.entity.world.load();
+        if let Some(inventory) = viewer {
+            crate::block::viewer::change_viewers(self, inventory.as_ref(), false);
+        }
+        if let Some(vehicle) = vehicle {
+            vehicle.get_entity().world.load().game_event(
+                Some(self),
+                pumpkin_data::game_event::GameEvent::ContainerClose,
+                vehicle.get_entity().pos.load(),
+            );
+        }
+
+        self.return_screen_items(items);
+        let server = world.server.upgrade();
+        if let Some(server) = server
+            && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
+        {
+            let event =
+                crate::plugin::api::events::player::inventory_close::InventoryCloseEvent::new(
+                    &player_arc,
+                    window_type,
+                );
+            server.plugin_manager.fire_blocking(&server, event);
+        }
 
         // Spawn callbacks can close the player's current menu.
         if let Some(payment) = payment {
@@ -8468,6 +8487,39 @@ impl Player {
         }
     }
 
+    pub(crate) fn return_screen_items(&self, items: Vec<ItemStack>) {
+        for item in items {
+            self.inventory.offer_or_drop_stack(item, self);
+        }
+    }
+
+    fn close_unopened_screen(&self, handler: &SharedScreenHandler) {
+        let items = handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .on_closed(self);
+        self.return_screen_items(items);
+    }
+
+    fn close_previous_screen(&self) -> bool {
+        if !self.has_open_handled_screen() {
+            return true;
+        }
+        self.close_handled_screen();
+        !self.has_open_handled_screen()
+    }
+
+    fn has_open_handled_screen(&self) -> bool {
+        !self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_any()
+            .is::<PlayerScreenHandler>()
+    }
+
     pub fn open_handled_screen(
         &self,
         screen_handler_factory: &dyn ScreenHandlerFactory,
@@ -8496,16 +8548,8 @@ impl Player {
             return None;
         }
 
-        if !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
-        {
-            self.close_handled_screen();
+        if !self.close_previous_screen() {
+            return None;
         }
 
         let world = self.world();
@@ -8518,11 +8562,12 @@ impl Player {
             self,
         ) {
             let (sync_id, window_type) = {
-                let mut screen_handler_temp = screen_handler
+                let screen_handler_temp = screen_handler
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let Some(window_type) = screen_handler_temp.window_type() else {
-                    screen_handler_temp.on_closed(self);
+                    drop(screen_handler_temp);
+                    self.close_unopened_screen(&screen_handler);
                     return None;
                 };
                 (screen_handler_temp.sync_id(), window_type)
@@ -8540,10 +8585,7 @@ impl Player {
                     );
                 event = server.plugin_manager.fire_blocking(&server, event);
                 if event.cancelled {
-                    screen_handler
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .on_closed(self);
+                    self.close_unopened_screen(&screen_handler);
                     return None;
                 }
             }
@@ -8563,12 +8605,22 @@ impl Player {
 
             self.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);
 
+            let viewer = screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_any_mut()
+                .downcast_mut::<GenericContainerScreenHandler>()
+                .and_then(GenericContainerScreenHandler::register_viewer);
             self.on_screen_handler_opened(&screen_handler);
             *self
                 .current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
             self.open_container_pos.store(block_pos);
+            if let Some(inventory) = viewer {
+                screen_handler_factory.on_opened();
+                crate::block::viewer::change_viewers(self, inventory.as_ref(), true);
+            }
             Some(self.screen_handler_sync_id.load(Ordering::Relaxed))
         } else {
             if self.is_spectator() {
@@ -8633,16 +8685,8 @@ impl Player {
         bedrock_slots: NbtCompound,
         create_handler: impl FnOnce(u8, &Arc<PlayerInventory>) -> SharedScreenHandler,
     ) -> bool {
-        if !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
-        {
-            self.close_handled_screen();
+        if !self.close_previous_screen() {
+            return false;
         }
 
         let world = self.world();
@@ -8699,16 +8743,8 @@ impl Player {
         screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>>,
         title: &TextComponent,
     ) {
-        if !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
-        {
-            self.close_handled_screen();
+        if !self.close_previous_screen() {
+            return;
         }
 
         let screen_handler_temp = screen_handler
@@ -9817,7 +9853,9 @@ impl EntityBase for Player {
 
     fn is_pushable(&self) -> bool {
         // Creative players get pushed too.
-        !self.is_spectator() && self.living_entity.can_be_pushed(self.on_climbable())
+        !self.client.spawn_pending()
+            && !self.is_spectator()
+            && self.living_entity.can_be_pushed(self.on_climbable())
     }
 
     fn get_name(&self) -> TextComponent {
@@ -10191,7 +10229,9 @@ impl EntityBase for Player {
     }
 
     fn get_experience_reward(&self, _killer: Option<&dyn EntityBase>) -> u32 {
-        // vanilla: min(level * 7, 100)
+        if self.is_spectator() || self.world().level_info.load().game_rules.keep_inventory {
+            return 0;
+        }
         let level = self.experience_level.load(Ordering::Relaxed);
         level.saturating_mul(7).clamp(0, 100) as u32
     }
@@ -10602,8 +10642,12 @@ impl InventoryPlayer for Player {
         self
     }
 
-    fn drop_item(&self, item: ItemStack, _retain_ownership: bool) {
-        self.drop_item(item);
+    fn drop_item(&self, item: ItemStack, retain_ownership: bool) {
+        if retain_ownership {
+            self.throw_item(item);
+        } else {
+            self.drop_item(item);
+        }
     }
 
     fn has_infinite_materials(&self) -> bool {
@@ -11280,6 +11324,66 @@ mod tests {
     };
     use tokio::sync::Notify;
     use uuid::Uuid;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn screen_handler_spills_cursor_after_unlocking() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::{
+            entity::ai::test_support, plugin::api::events::entity::entity_spawn::EntitySpawnEvent,
+        };
+        use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+        use pumpkin_inventory::screen_handler::ScreenHandler;
+
+        struct CheckLocks(std::sync::Weak<Player>, AtomicBool);
+        impl EventRwHandler<EntitySpawnEvent> for CheckLocks {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut EntitySpawnEvent,
+            ) -> BoxFuture<'a, ()> {
+                if let Some(player) = self.0.upgrade() {
+                    let handler = player.player_screen_handler.try_lock().unwrap();
+                    assert!(
+                        handler
+                            .get_behaviour()
+                            .cursor_stack
+                            .try_lock()
+                            .unwrap()
+                            .is_empty()
+                    );
+                    assert!(!self.1.swap(true, Ordering::Relaxed));
+                }
+                event.cancelled = true;
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Cursor")?;
+        player
+            .inventory()
+            .main_inventory
+            .write()
+            .unwrap()
+            .fill(ItemStack::new(64, &Item::STONE));
+        *player
+            .player_screen_handler
+            .lock()
+            .unwrap()
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap() = ItemStack::new(1, &Item::EMERALD);
+        let listener = Arc::new(CheckLocks(Arc::downgrade(&player), AtomicBool::new(false)));
+        server
+            .plugin_manager
+            .register_blocking(listener.clone(), EventPriority::Normal, None);
+        player.on_handled_screen_closed();
+        assert!(listener.1.load(Ordering::Relaxed));
+        player.on_handled_screen_closed();
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn teleport_on_bed_leave_finishes_the_wake_once() -> Result<(), Box<dyn std::error::Error>>

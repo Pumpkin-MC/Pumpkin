@@ -7,6 +7,7 @@ use crate::entity::player::Player;
 /// An event that occurs when a player shears an entity.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PlayerShearEntityEvent {
     /// The shearing player.
     pub player: Arc<Player>,

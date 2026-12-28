@@ -49,7 +49,7 @@ impl CakeBlock {
             1,
         );
         player.hunger_manager.eat(player, 2, 0.4);
-        world.emit_game_event(GameEvent::Eat.name(), location.to_centered_f64());
+        world.game_event(Some(player), GameEvent::Eat, location.to_centered_f64());
 
         let mut properties = CakeLikeProperties::from_state_id(state_id);
         if properties.bites < 6 {
@@ -65,7 +65,11 @@ impl CakeBlock {
                 Block::AIR.default_state.id,
                 BlockFlags::NOTIFY_ALL,
             );
-            world.emit_game_event(GameEvent::BlockDestroy.name(), location.to_centered_f64());
+            world.game_event(
+                Some(player),
+                GameEvent::BlockDestroy,
+                location.to_centered_f64(),
+            );
         }
         BlockActionResult::Success
     }
@@ -96,8 +100,9 @@ impl BlockBehaviour for CakeBlock {
                     candle_cake.default_state.id,
                     BlockFlags::NOTIFY_ALL,
                 );
-                args.world.emit_game_event(
-                    GameEvent::BlockChange.name(),
+                args.world.game_event(
+                    Some(args.player.as_ref()),
+                    GameEvent::BlockChange,
                     args.position.to_centered_f64(),
                 );
                 args.player.increment_stat(

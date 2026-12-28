@@ -1,0 +1,12 @@
+{
+    "commands.pumpkin.version": "Pumpkin %s\n",
+    "commands.pumpkin.description": "Възможността всеки да хоства бърз \nи ефективен Майнкрафт сървър\n",
+    "commands.pumpkin.minecraft_version": "(Майнкрафт версия %s, Майнкрафт Протокол версия %s)\n",
+    "commands.pumpkin.github": "[Прегледай кода в GitHub]",
+    "commands.pumpkin.website": "[Уебсайт]",
+    "commands.pumpkin.version.hover": "Натисни тук, за да копираш версията",
+    "commands.pumpkin.description.hover": "Натисни тук, за да копираш описанието",
+    "commands.pumpkin.minecraft_version.hover": "Натисни тук, за да копираш Майнкрафт версията",
+    "commands.pumpkin.github.hover": "Натисни тук, за да прегледаш кода в GitHub",
+    "commands.pumpkin.website.hover": "Натисни тук, за да отвориш нашия сайт."
+}
