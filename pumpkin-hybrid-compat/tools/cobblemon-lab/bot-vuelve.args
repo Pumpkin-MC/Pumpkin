@@ -1,0 +1,1 @@
+110 '!wait 40' '/data get block ~2 ~ ~' '/data get block ~-2 ~ ~' '!slot 8' '!wait 1' '!useon 2 0 0' '!wait 5' '!close' '!wait 2' '!useon -2 0 0' '!wait 5' '!close' '!wait 2' '!useon 1 0 2' '!wait 4' '!close' '!wait 2' '!useon 0 0 2' '!wait 8'

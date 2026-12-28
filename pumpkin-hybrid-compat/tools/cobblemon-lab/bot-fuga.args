@@ -1,0 +1,1 @@
+560 '!wait 40' '/time set day' '/gamerule doMobSpawning false' '!wait 60' '/tp Bot 300 120 -200' '!wait 52' '/tp Bot 600 120 200' '!wait 52' '/tp Bot 900 120 -200' '!wait 52' '/tp Bot 1200 120 200' '!wait 52' '/tp Bot 1500 120 -200' '!wait 52' '/tp Bot 1800 120 200' '!wait 52' '/tp Bot 2100 120 -200' '!wait 52' '/tp Bot 2400 120 200' '!wait 52' '/tp Bot 2700 120 -200' '!wait 52'

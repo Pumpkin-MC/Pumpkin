@@ -1,6 +1,6 @@
 # Pumpkin Hybrid Compat
 
-Workspace independiente de Pumpkin Hybrid. Su objetivo es compilar los JAR originales de mods y plugins a módulos nativos que ejecute Pumpkin sin JVM. El perfil de Minecraft Java 26.3 ya arranca cuatro mods Fabric y dos plugins Bukkit en el mismo servidor y reabre el mundo con los once módulos en caché. [Matriz de compatibilidad](docs/hybrid/COMPATIBILITY.md) · [Evidencia AOT](docs/hybrid/AOT.md)
+Workspace independiente de Pumpkin Hybrid. Su objetivo es compilar los JAR originales de mods y plugins a módulos nativos que ejecute Pumpkin sin JVM. El perfil de Minecraft Java 26.3 ya arranca cuatro mods Fabric y dos plugins Bukkit en el mismo servidor y reabre el mundo con los once módulos en caché. [Matriz de compatibilidad](docs/hybrid/COMPATIBILITY.md) · [Evidencia AOT](docs/hybrid/AOT.md) · [Seguir el desarrollo](docs/hybrid/CONTINUAR.md)
 
 ## Paquete Linux
 

@@ -1,0 +1,1 @@
+260 '/gamemode spectator Bot' '!wait 5' '/tp Bot -480 110 160' '!wait 90' '/tp Bot 608 110 640' '!wait 90'

@@ -1,0 +1,1 @@
+150 '!wait 45' '/gamerule doPokemonSpawning false' '/fill ~-3 ~-1 ~-3 ~9 ~-1 ~3 stone' '/fill ~-3 ~ ~-3 ~9 ~4 ~3 air' '/givepokemon squirtle level=20' '/give Bot cobblemon:poke_ball 16' '!slot 0' '!wait 5' '/pokespawnat ~5 ~ ~ pidgey level=3' '!wait 2' '!throw -1' '!wait 20' '/pokespawnat ~5 ~ ~ caterpie level=3' '!wait 2' '!throw -1' '!wait 20'

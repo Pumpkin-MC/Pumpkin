@@ -1,0 +1,1 @@
+120 '!wait 36' '/time set day' '/gamerule doMobSpawning false' '!wait 60'

@@ -1,0 +1,1 @@
+150 '!wait 45' '/givepokemon squirtle level=20' '/give Bot cobblemon:pc 1' '/give Bot cobblemon:healing_machine 1' '!slot 0' '!wait 3' '!place 2 -1 0' '!wait 4' '!slot 1' '!wait 1' '!place 0 -1 2' '!wait 4' '!slot 5' '!wait 1' '!useon 2 0 0' '!wait 5' '!useon 2 1 0' '!wait 5' '!useon 0 0 2' '!wait 12' '/data get block ~2 ~ ~' '!wait 3'

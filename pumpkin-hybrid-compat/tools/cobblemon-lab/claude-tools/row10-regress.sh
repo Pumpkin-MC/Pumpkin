@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# row10-regress.sh: the row 10 and corpus harnesses on Pumpkin, one at a time, capped.
+L=@LOCAL@; B=@BASE@/Pumpkin-Hybrid-Feature/pumpkin-hybrid-compat/benchmarks; cd $B
+for t in ft:fallingtree neoev:neoforge_events vn:villager_names sk:starter_kit cd:crate_delight el:elevator; do n=${t%%:*}; s=${t##*:}; T=$L/claude-$n.trial; rm -rf "${T:?}/pumpkin"; bash $L/claude-tools/memguard.sh 6 && MODS=$T/mods HOST_BIN=$L/work-a49-target/debug/cooking-pot-world-test COMPAT_BIN=$L/compat-a49-target/iter/pumpkin-hybrid-compat systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0 nice python3 $s.py pumpkin $T $L > $T/run.out 2>&1; echo "== $s"; python3 $s.py compare $T $L | cut -c1-300; done
+T=$L/claude-tr.trial; rm -rf "${T:?}/pumpkin-forge"; bash $L/claude-tools/memguard.sh 6 && PUMPKIN_LOADER=forge MODS=$T/mods HOST_BIN=$L/work-a49-target/debug/cooking-pot-world-test COMPAT_BIN=$L/compat-a49-target/iter/pumpkin-hybrid-compat systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0 nice python3 trapdoors.py pumpkin $T $L > $T/run.out 2>&1; echo "== trapdoors (forge)"; REF=forge SIDE=pumpkin-forge python3 trapdoors.py compare $T $L | cut -c1-300
+W=$L/claude-fjm.work; bash $L/claude-tools/memguard.sh 7 && bash $W/run.sh pumpkin; echo "== fjm"; bash $W/run.sh compare | head -4
+W=$L/claude-ac.work/wire; bash $L/claude-tools/memguard.sh 6 && bash $W/run.sh pumpkin; echo "== ac"; cd $W && PYTHONPATH=$B:$L/pot-engine-registry.hIZ9ZA/worldgen-contract.LCq3Ic/python python3 wire.py compare $W $L 2>&1 | tail -2

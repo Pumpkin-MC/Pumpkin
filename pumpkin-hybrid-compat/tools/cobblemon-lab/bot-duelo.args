@@ -1,0 +1,1 @@
+250 '!wait 45' '/gamerule doPokemonSpawning false' '/givepokemon squirtle level=20' '!rival 190' '!wait 30' '/tp Rival Bot' '/givepokemonother Rival pidgey level=5' '!wait 4' '!challenge' '!wait 18' '!move 0 foe' '!wait 16' '!move 0 foe' '!wait 16' '!move 0 foe' '!wait 16' '/healpokemon Rival' '!challenge' '!wait 18' '!forfeit' '!wait 12'

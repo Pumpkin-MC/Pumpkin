@@ -1,0 +1,1 @@
+90 '!wait 20' '/locate structure #minecraft:village' '/locate structure cobblemon:habitats/berry_patch' '/locate structure cobblemon:habitats/oak_wildfire_scar' '/locate structure cobblemon:ruins/mossy_oubliette_ruins' '!wait 30'

@@ -1,0 +1,14 @@
+[
+  {
+    "uuid": "bb19ef2f-2f95-39a8-8bad-bda3ed373847",
+    "name": "Bot",
+    "level": 4,
+    "bypassesPlayerLimit": false
+  },
+  {
+    "uuid": "1b8419ba-47da-3467-a92b-802c73b64b23",
+    "name": "Rival",
+    "level": 4,
+    "bypassesPlayerLimit": false
+  }
+]

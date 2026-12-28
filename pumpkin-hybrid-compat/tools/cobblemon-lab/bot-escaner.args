@@ -1,0 +1,1 @@
+150 '!wait 40' '/time set day' '/gamerule doMobSpawning false' '/gamerule doPokemonSpawning false' '/fill ~-3 ~-1 ~-3 ~3 ~-1 ~3 stone' '/fill ~-3 ~ ~-3 ~3 ~3 ~3 air' '!wait 1' '/spawnpokemonat ~2 ~ ~2 bulbasaur level=5 no_ai=true' '!wait 2' '!scan bulbasaur' '!wait 2' '!scanned bulbasaur' '!wait 2' '!scan bulbasaur' '!wait 2' '!scanned bulbasaur' '!wait 3'
