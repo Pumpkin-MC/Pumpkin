@@ -638,6 +638,7 @@ mod tests {
     };
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
+    // TODO: under load this rarely fails with "No placement below stone" (about 1 in 400 runs).
     #[tokio::test]
     async fn hanging_sign_placement_and_support() -> Result<(), Box<dyn std::error::Error>> {
         let server = TestServer::new();
