@@ -152,7 +152,7 @@ impl LecternBlock {
     }
 
     /// Sets `has_book`, dropping any pending pulse like vanilla `resetBookState`.
-    fn set_has_book(
+    pub(crate) fn set_has_book(
         world: &Arc<World>,
         position: &BlockPos,
         has_book: bool,

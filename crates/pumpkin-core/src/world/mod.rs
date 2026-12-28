@@ -327,6 +327,16 @@ enum BlockEntityMode<'a> {
 }
 
 impl BlockEntityMode<'_> {
+    const fn is_template(&self) -> bool {
+        matches!(
+            self,
+            Self::Activate {
+                from_template: true,
+                ..
+            }
+        )
+    }
+
     fn record_rebuilt_input(
         self,
         state: BlockStateId,
@@ -592,6 +602,7 @@ pub struct World {
     /// active chunks instead of scanning every loaded block entity each tick.
     pub block_entities:
         DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
+    deferred_chests: std::sync::Mutex<block_update::updater::DeferredChests>,
     /// Only inputs with outstanding comparator callbacks have an entry.
     comparator_updates:
         DashMap<BlockPos, Weak<block_update::updater::ComparatorUpdate>, FxBuildHasher>,
@@ -774,6 +785,7 @@ impl World {
             server,
             command_block_edit_lock: std::sync::Mutex::new(()),
             block_entities: DashMap::default(),
+            deferred_chests: std::sync::Mutex::default(),
             comparator_updates: DashMap::default(),
             ticking_block_entities: DashMap::default(),
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
@@ -1650,6 +1662,7 @@ impl World {
         }
         if remove_from_world {
             if let Some(mut live) = self.block_entities.get_mut(&chunk_pos) {
+                self.deferred_chests().unloading(&live);
                 // A clean unload also makes saved listeners eligible for promotion again.
                 chunk
                     .block_entity_snapshot_revision
@@ -6868,13 +6881,7 @@ impl World {
         mode: BlockEntityMode<'_>,
     ) -> Option<Arc<dyn BlockEntity>> {
         let expected_name = block_entity_type_name(block_state)?;
-        let from_template = matches!(
-            mode,
-            BlockEntityMode::Activate {
-                from_template: true,
-                ..
-            }
-        );
+        let from_template = mode.is_template();
         let create_if_missing = !matches!(mode, BlockEntityMode::Existing);
         let matches_state = |entity: &Arc<dyn BlockEntity>| {
             block_entity_path(entity.resource_location()) == Some(expected_name)
@@ -6907,6 +6914,7 @@ impl World {
             if !matches!(mode, BlockEntityMode::Activate { .. }) {
                 return None;
             }
+            self.deferred_chests().invalidate(*block_pos);
             entries.get_mut().remove(block_pos);
             self.untrack_ticking_block_entity(chunk_pos, block_pos);
             self.custom_block_entity_data.remove(block_pos);
@@ -6935,6 +6943,7 @@ impl World {
                 return None;
             }
             None if create_if_missing => {
+                self.deferred_chests().invalidate(*block_pos);
                 if matches!(mode, BlockEntityMode::Activate { .. })
                     && pending.remove(block_pos).is_some()
                 {
@@ -7309,6 +7318,9 @@ impl World {
                             }
                             notify_comparators =
                                 registration.notifies_comparators(current, &entity);
+                            if current.is_none_or(|old| !Arc::ptr_eq(old, &entity)) {
+                                self.deferred_chests().invalidate(position);
+                            }
                             let mut live = entries.or_default();
                             live.insert(position, entity.clone());
                             self.track_ticking_block_entity(chunk_pos, position, &entity, state);
@@ -7367,6 +7379,7 @@ impl World {
         }
         let removed_pending = pending.remove(position).is_some();
         if removed_live.is_some() || removed_pending {
+            self.deferred_chests().invalidate(*position);
             self.custom_block_entity_data.remove(position);
             chunk.mark_dirty(true);
         }
@@ -7401,7 +7414,7 @@ impl World {
         if world.is_none() && self.server.upgrade().is_some() {
             return;
         }
-        let mut readers = Vec::new();
+        let mut inputs = Vec::new();
         for (entity, has_tag) in entities {
             let pos = entity.get_position();
             let Some(state) = self
@@ -7415,31 +7428,27 @@ impl World {
             let partner = self
                 .connected_chest(&pos, state)
                 .filter(|other| !tagged.contains(other));
-            let update = std::cell::OnceCell::new();
+            let mut readers = Vec::new();
             for source in std::iter::once(pos).chain(partner) {
                 let supplemental = !has_tag || source != pos;
                 self.for_each_comparator(&source, |target| {
-                    if let Some(world) = &world {
-                        use block_update::updater::{ComparatorOwner, ComparatorUpdate};
-                        if let Some(update) = update.get_or_init(|| {
-                            ComparatorUpdate::begin(
-                                world,
-                                pos,
-                                pos,
-                                state.to_block().id,
-                                ComparatorOwner::Present(entity.clone()),
-                            )
-                        }) {
-                            readers.push((*target, update.clone(), supplemental));
-                        }
+                    if world.is_some() {
+                        readers.push((*target, supplemental));
                     } else if !supplemental || !self.template_reader_has_loot(*target) {
                         self.refresh_comparator(target);
                     }
                 });
             }
+            if !readers.is_empty() {
+                inputs.push(block_update::updater::TemplateInput {
+                    entity,
+                    block: state.to_block().id,
+                    readers,
+                });
+            }
         }
         if let Some(world) = world {
-            block_update::updater::refresh_template_readers(&world, readers);
+            block_update::updater::refresh_template_readers(&world, inputs);
         }
     }
 
@@ -7518,6 +7527,7 @@ impl World {
                 self.block_entities.remove_if_mut(&chunk_pos, |_, entries| {
                     removed = entries.remove(position);
                     if removed.is_some() {
+                        self.deferred_chests().invalidate(*position);
                         self.untrack_ticking_block_entity(chunk_pos, position);
                         self.custom_block_entity_data.remove(position);
                     }
@@ -7595,7 +7605,6 @@ impl World {
     }
 
     fn migrate_pending_block_entities(&self, chunk_pos: Vector2<i32>) {
-        let mut saved_circuit = Vec::new();
         let mut detached = Vec::new();
         let Some(migrated) = self.level.read_chunk_sync(&chunk_pos, |chunk| {
             let is_valid_position =
@@ -7629,17 +7638,6 @@ impl World {
                         rebuilt_input: &mut rebuilt_input,
                     },
                 );
-                // A signal lookup can promote a saved owner before activation.
-                // Restore its deferred reads even when no broadcast is needed.
-                if rebuilt_input.is_none()
-                    && let Some(entity) = &current
-                    && matches!(
-                        block_entity_path(entity.resource_location()),
-                        Some("comparator" | "chest" | "trapped_chest")
-                    )
-                {
-                    saved_circuit.push(pos);
-                }
                 if let Some(old) = previous {
                     if current.as_ref().is_some_and(|new| Arc::ptr_eq(new, &old)) {
                         continue;
@@ -7668,27 +7666,14 @@ impl World {
             }
             self.broadcast_block_entity(&entity);
         }
-        let mut readers = FxHashSet::default();
-        for pos in saved_circuit {
-            let Some(state) = self.get_block_state_id_if_loaded(&pos) else {
-                continue;
-            };
-            if state.to_block() == &Block::COMPARATOR {
-                readers.insert(pos);
-            } else if let Some(other) = self.connected_chest(&pos, state) {
-                // Either half or the comparator can be activated last.
-                for input in [pos, other] {
-                    self.for_each_comparator(&input, |reader| {
-                        readers.insert(*reader);
-                    });
-                }
-            }
-        }
+        // A saved output can intentionally differ from its input after a
+        // physics veto. Only resume unfinished template work from this world.
+        let readers = self.deferred_chests().in_chunk(chunk_pos);
         if !readers.is_empty()
             && let Some(world) = self.registered_world()
         {
-            for reader in readers {
-                world.restore_chest_reader(reader);
+            for target in readers {
+                world.restore_chest_reader(target);
             }
         }
     }

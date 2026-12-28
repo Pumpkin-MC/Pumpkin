@@ -217,11 +217,11 @@ mod tests {
             block_state: Some(state.to_state()),
             ..Default::default()
         };
-        assert!(roll_loot(&world, vein, &params).is_empty());
+        assert!(roll_loot(&world, vein, &pos, &params).items.is_empty());
         let mut tool = ItemStack::new(1, &Item::DIAMOND_HOE);
         tool.add_enchantment(&Enchantment::SILK_TOUCH, 1);
         params.tool = Some(tool);
-        let drops = roll_loot(&world, vein, &params);
+        let drops = roll_loot(&world, vein, &pos, &params).items;
         assert_eq!(drops.len(), 1);
         assert_eq!(drops[0].item_count, 2);
         world.set_block_state(&pos.north(), BlockStateId::AIR, BlockFlags::NOTIFY_ALL);

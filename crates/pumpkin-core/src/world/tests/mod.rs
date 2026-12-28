@@ -1930,6 +1930,14 @@ async fn restore_populated_chest_does_not_repeat_cancelled_update_on_flush()
     assert_eq!(ComparatorBlock.get_output_level(&world, west), 9);
     assert_eq!(ComparatorBlock.get_output_level(&world, east), 8);
 
+    // A saved mismatch alone does not authorize a retry of the vetoed update.
+    world.sync_block_entities_to_chunk(&chunk, true);
+    world.migrate_pending_block_entities(pos.chunk_position());
+    assert!(comparator_batch(&world, &chunk).is_empty());
+    assert_eq!(handler.1.load(Ordering::Relaxed), 1);
+    assert_eq!(ComparatorBlock.get_output_level(&world, east), 8);
+    let new = world.get_live_block_entity(&pos.east()).unwrap();
+    let inventory = new.clone().get_inventory().unwrap();
     inventory.set_stack(4, ItemStack::new(64, &Item::DIAMOND));
     world.flush_block_entities(vec![new]);
     assert_eq!(handler.1.load(Ordering::Relaxed), 2);
@@ -3674,7 +3682,7 @@ async fn detached_lectern_cannot_give_away_the_book() -> Result<(), Box<dyn std:
             .book_inventory()
     };
     book_slot(old.clone()).set_stack(0, ItemStack::new(1, &Item::WRITABLE_BOOK));
-    crate::block::blocks::lectern::LecternBlock::set_has_book(&world, &pos, true);
+    crate::block::blocks::lectern::LecternBlock::set_has_book(&world, &pos, true, None);
     let viewer = server
         .spawn_simulated_player(
             &world,
@@ -8414,8 +8422,39 @@ async fn hive_cleanup_unload_during_admission_counts_bee_once()
     world.level.shutdown().await;
     Ok(())
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChestReadPoint {
+    Source,
+    Batch,
+    Initial,
+    Capture,
+    Validation,
+    Publication,
+    Resume,
+}
+
+type DeferredReadHook = Box<dyn FnOnce() + Send>;
+thread_local! {
+    static CHEST_INTERRUPTION: std::cell::RefCell<Vec<(ChestReadPoint, DeferredReadHook)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(super) fn interrupt_chest_read(point: ChestReadPoint) {
+    let hook = CHEST_INTERRUPTION.with_borrow_mut(|hooks| {
+        if hooks.last().is_some_and(|(next, _)| *next == point) {
+            hooks.pop()
+        } else {
+            None
+        }
+    });
+    if let Some((_, interrupt)) = hook {
+        std::thread::spawn(interrupt).join().unwrap();
+    }
+}
+
 mod template_loot {
     use super::super::block_placer::WorldBlockPlacer;
+    use super::ChestReadPoint::{Batch, Capture, Initial, Publication, Resume, Source, Validation};
     use super::*;
     use crate::plugin::api::events::{EventPriority, world::loot_generate::LootGenerateEvent};
     use pumpkin_world::generation::structure::template::BlockPlacer;
@@ -8430,6 +8469,21 @@ mod template_loot {
             placer.place_without_data(&pos.0, state);
         }
         placer.finalize();
+    }
+
+    fn partner_notification(
+        world: &Arc<crate::world::World>,
+        pos: BlockPos,
+    ) -> Arc<crate::world::block_update::updater::ComparatorUpdate> {
+        use crate::world::block_update::updater::{ComparatorOwner, ComparatorUpdate};
+        ComparatorUpdate::begin(
+            world,
+            pos,
+            pos.east(),
+            Block::CHEST.id,
+            ComparatorOwner::Present(world.get_live_block_entity(&pos).unwrap()),
+        )
+        .unwrap()
     }
 
     #[tokio::test]
@@ -8482,6 +8536,8 @@ mod template_loot {
                 assert!(pending.has_loot_table());
                 assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
             }
+            // Hold a partner notification across activation, as during physics dispatch.
+            let held = matches!(x, 62 | 88).then(|| partner_notification(&world, pos));
             // Reload after registration, before the first empty roll.
             // At x=62 only the reader reloads. At x=88 both halves reload too.
             if matches!(x, 62 | 88 | 110 | 142) {
@@ -8495,6 +8551,16 @@ mod template_loot {
             if (saved_reader || x == 88) && x != 142 {
                 world.migrate_pending_block_entities(reader.chunk_position());
                 assert!(world.get_live_block_entity(&reader).is_some());
+            }
+            if let Some(update) = held {
+                let current = world
+                    .comparator_updates
+                    .get(&pos.east())
+                    .and_then(|entry| entry.upgrade());
+                assert_eq!(
+                    current.is_some_and(|entry| Arc::ptr_eq(&entry, &update)),
+                    x == 62
+                );
             }
             let pending = world.get_live_block_entity(&pos.east()).unwrap();
             assert!(pending.has_loot_table());
@@ -8511,6 +8577,109 @@ mod template_loot {
             }
             assert_eq!(comparator_batch(&world, &chunk), [reader]);
             assert!(!tick_comparator(&world, &reader));
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    fn interrupt_at(point: ChestReadPoint, hook: impl FnOnce() + Send + 'static) {
+        CHEST_INTERRUPTION.with_borrow_mut(|hooks| hooks.push((point, Box::new(hook))));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deferred_chest_read_follows_unload_but_not_replacement()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        for (x, point, replace) in [
+            (8, Publication, true),
+            (24, Publication, false),
+            (40, Resume, false),
+            (56, Validation, false),
+            (72, Capture, false),
+            (88, Capture, true),
+            (104, Initial, false),
+            (120, Initial, true),
+            (136, Batch, false),
+            (152, Batch, true),
+            (168, Source, false),
+            (184, Source, true),
+            (200, Batch, false),
+            (216, Batch, true),
+        ] {
+            let resume = point == Resume;
+            let pos = BlockPos::new(x, 64, 8);
+            let chunk = load_ticking_test_chunk(&world, pos).await;
+            pair_reloaded_chest(&world, pos)?;
+            let reader = pos.east().east();
+            add_comparator_reader(&world, reader, HorizontalFacing::West);
+            let sibling = pos.east().north();
+            if matches!(point, Source | Batch | Initial) {
+                add_comparator_reader(&world, sibling, HorizontalFacing::South);
+            }
+            world
+                .get_block_entity(&pos)
+                .unwrap()
+                .get_inventory()
+                .unwrap()
+                .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+            assert!(tick_comparator(&world, &reader));
+            if matches!(point, Source | Batch | Initial) {
+                assert!(tick_comparator(&world, &sibling));
+            }
+            pack_chest_for_read(&world, pos.east());
+            let other_world = world.clone();
+            let saved = chunk.clone();
+            if resume {
+                reset(&world, pos, true);
+            }
+            interrupt_at(point, move || {
+                if replace {
+                    pack_chest_for_read(&other_world, pos.east());
+                } else {
+                    other_world.sync_block_entities_to_chunk(&saved, true);
+                    if !resume && !matches!(point, Source | Batch) {
+                        other_world.migrate_pending_block_entities(pos.chunk_position());
+                        // A replacement in the previous circuit must not cancel this read.
+                        pack_chest_for_read(&other_world, BlockPos::new(9, 64, 8));
+                    }
+                }
+            });
+            if matches!(x, 200 | 216) {
+                // Capture the input from a second generation of live owners.
+                let world = world.clone();
+                let chunk = chunk.clone();
+                interrupt_at(Source, move || {
+                    world.sync_block_entities_to_chunk(&chunk, true);
+                    world.migrate_pending_block_entities(pos.chunk_position());
+                });
+            }
+            if resume {
+                world.restore_chest_reader(reader);
+                world.migrate_pending_block_entities(pos.chunk_position());
+            } else {
+                reset(&world, pos, true);
+            }
+            assert!(CHEST_INTERRUPTION.take().is_empty());
+            if replace {
+                world.sync_block_entities_to_chunk(&chunk, true);
+            }
+            if replace || matches!(point, Source | Batch) {
+                world.migrate_pending_block_entities(pos.chunk_position());
+            }
+            let pending = world.get_live_block_entity(&pos.east()).unwrap();
+            assert!(pending.has_loot_table());
+            assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+            assert!(!world.is_block_tick_scheduled(&sibling, &Block::COMPARATOR));
+            pending.unpack_loot_table_with(&mut |_, _| Vec::new());
+            for target in [reader, sibling] {
+                assert_eq!(
+                    world.is_block_tick_scheduled(&target, &Block::COMPARATOR),
+                    !replace && (target == reader || matches!(point, Source | Batch | Initial)),
+                    "reader {target:?}"
+                );
+            }
         }
         server.shutdown().await;
         Ok(())

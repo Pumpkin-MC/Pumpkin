@@ -678,6 +678,7 @@ static CHEST_ROLLS: LazyLock<Mutex<rustc_hash::FxHashMap<usize, ChestRoll>>> =
 pub(super) fn defer_chest_reader(
     chest: &Arc<dyn BlockEntity>,
     reader: Option<DeferredReader>,
+    publish: impl FnOnce(&mut DeferredReader) -> bool,
 ) -> bool {
     use crate::block::entities::{chest::ChestBlockEntity, trapped_chest::TrappedChestBlockEntity};
     let owner = chest.as_any();
@@ -698,7 +699,10 @@ pub(super) fn defer_chest_reader(
     if pending.is_none() && rolls.get(&id).is_none_or(|roll| roll.active == 0) {
         return false;
     }
-    if let Some(reader) = reader {
+    if let Some(mut reader) = reader {
+        if !publish(&mut reader) {
+            return true;
+        }
         // A replaced chest may never roll. Sweep dead weak registrations
         // before growing the table so they cannot accumulate across unloads.
         if rolls.len() == rolls.capacity() {
