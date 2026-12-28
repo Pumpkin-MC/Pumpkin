@@ -56,9 +56,6 @@ impl<'a> GameEventContext<'a> {
 }
 
 pub trait GameEventListener {
-    fn listens_by_distance(&self) -> bool {
-        false
-    }
     fn listener_position(&self) -> Vector3<f64>;
 
     fn listener_radius(&self) -> i32;
@@ -206,7 +203,7 @@ impl World {
                         && section.y <= section_max.y
                         && block.squared_distance(&center) <= listener.listener_radius().pow(2)
                     {
-                        if listener.listens_by_distance() {
+                        if listener.delivery_by_distance() {
                             let distance = listener
                                 .listener_position()
                                 .squared_distance_to_vec(&position);
