@@ -130,10 +130,12 @@ impl ScreenHandler for PlayerScreenHandler {
         &mut self.behaviour
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
         //TODO: this.craftingResultInventory.clear();
-        self.drop_inventory(player, self.crafting_inventory.clone());
+        self.take_close_items(
+            self.crafting_inventory.as_ref(),
+            self.crafting_inventory.size(),
+        )
     }
 
     /// Performs quick move (shift-click) for the given slot.

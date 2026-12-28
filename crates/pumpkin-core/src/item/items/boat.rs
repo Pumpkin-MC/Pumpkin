@@ -183,7 +183,7 @@ impl ItemBehaviour for BoatItem {
         if !world.spawn_entity(boat_entity) {
             return;
         }
-        world.emit_game_event(GameEvent::EntityPlace.name(), hit_vec);
+        world.game_event(Some(player), GameEvent::EntityPlace, hit_vec);
 
         if !stack.is_empty() && stack.item.id == item.id {
             stack.decrement_unless_creative(player.gamemode.load(), 1);

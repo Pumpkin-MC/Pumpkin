@@ -2315,7 +2315,6 @@ pub trait Mob: EntityBase + Send + Sync {
         {
             world.play_sound_event(&sound, self.sound_source(), &entity.pos.load());
         }
-        world.emit_game_event(GameEvent::Equip.name(), entity.pos.load());
     }
 
     fn is_saddled(&self) -> bool {
@@ -2395,7 +2394,6 @@ pub trait Mob: EntityBase + Send + Sync {
 
         let _ = player.damage_held_stack(shears, 1, hand);
         mob_entity.set_item_slot(&slot, ItemStack::EMPTY.clone());
-        world.emit_game_event(GameEvent::Unequip.name(), entity.pos.load());
         world.emit_game_event_with_context(
             GameEvent::Shear.name(),
             entity.pos.load(),
@@ -2923,11 +2921,6 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Number of death-animation ticks during which travel continues.
     fn mob_death_animation_ticks(&self) -> u8 {
         20
-    }
-
-    /// Emits the death vibration before loot, then broadcasts the death status.
-    fn emits_entity_die_game_event(&self) -> bool {
-        false
     }
 
     /// Lets a mob replace the default knockback; true when it applied its own.
