@@ -56,6 +56,24 @@ fn is_enabled_unshadowed_root_literal(
         && (!literal.starts_with("//") || dispatcher.tree.get(&literal[1..]).is_none())
 }
 
+fn is_shadowed_by_visible_root(
+    dispatcher: &CommandDispatcher,
+    id: NodeId,
+    visible_roots: &FxHashSet<NodeId>,
+) -> bool {
+    let literal = match &dispatcher.tree[id] {
+        AttachedNode::Literal(node) => node.meta.literal_lowercase.as_str(),
+        AttachedNode::Command(node) => node.meta.literal_lowercase.as_str(),
+        _ => return false,
+    };
+    literal.starts_with("//")
+        && !dispatcher.is_disabled(literal)
+        && dispatcher.tree[ROOT_NODE_ID]
+            .children_ref()
+            .get(&literal[1..])
+            .is_some_and(|id| visible_roots.contains(id))
+}
+
 fn visible_root_children<'a>(
     player: &Arc<Player>,
     server: &Arc<Server>,
@@ -113,10 +131,14 @@ fn build_java_commands_packet<'a>(
         .collect();
 
     // Keep hidden root commands hidden even when an advertised command redirects to them.
+    // `//set` stays reachable because the advertised `/set` redirects to it.
     let mut indices: FxHashMap<NodeId, Option<usize>> = tree[ROOT_NODE_ID]
         .children_ref()
         .values()
-        .filter(|id| !visible_roots.contains(*id))
+        .filter(|&&id| {
+            !visible_roots.contains(&id)
+                && !is_shadowed_by_visible_root(dispatcher, id, &visible_roots)
+        })
         .map(|&id| (id, None))
         .collect();
     let mut nodes: Vec<(NodeId, Option<usize>)> = Vec::new();
@@ -161,6 +183,7 @@ fn build_java_commands_packet<'a>(
             let children = node
                 .children_ref()
                 .values()
+                .filter(|child| id != ROOT_NODE_ID || visible_roots.contains(*child))
                 .filter_map(|id| indices.get(id).copied().flatten())
                 .map(|index| VarInt(index as i32))
                 .collect();
@@ -245,17 +268,17 @@ fn build_bedrock_commands_packet(
         }
         let node = &tree[child_id];
 
-        let (name, lowercase, is_executable, child_ids) = match node {
+        let (name, lowercase, has_bare_overload, child_ids) = match node {
             AttachedNode::Literal(lit) => (
                 lit.meta.literal.as_ref(),
                 lit.meta.literal_lowercase.as_str(),
-                lit.owned.command.is_some(),
+                lit.owned.command.is_some() || node.redirect().is_some(),
                 node.children_ref().values().copied().collect::<Vec<_>>(),
             ),
             AttachedNode::Command(cmd) => (
                 cmd.meta.literal.as_ref(),
                 cmd.meta.literal_lowercase.as_str(),
-                cmd.owned.command.is_some(),
+                cmd.owned.command.is_some() || node.redirect().is_some(),
                 node.children_ref().values().copied().collect::<Vec<_>>(),
             ),
             _ => continue,
@@ -265,7 +288,7 @@ fn build_bedrock_commands_packet(
             continue;
         }
 
-        usable_commands.push((name, is_executable, child_ids));
+        usable_commands.push((name, has_bare_overload, child_ids));
     }
 
     let allowed = filter_sent_commands(
@@ -274,7 +297,7 @@ fn build_bedrock_commands_packet(
         usable_commands.iter().map(|(name, _, _)| *name),
     );
 
-    for (name, is_executable, child_ids) in usable_commands {
+    for (name, has_bare_overload, child_ids) in usable_commands {
         if allowed.as_ref().is_some_and(|set| !set.contains(name)) {
             continue;
         }
@@ -286,7 +309,10 @@ fn build_bedrock_commands_packet(
         };
 
         let overloads =
-            build_overloads_from_attached_nodes(tree, &child_ids, is_executable, &mut ctx);
+            build_overloads_from_attached_nodes(tree, &child_ids, has_bare_overload, &mut ctx);
+        if overloads.is_empty() {
+            continue;
+        }
 
         commands.push(CommandData {
             name: name.to_string(),
@@ -314,23 +340,17 @@ fn build_bedrock_commands_packet(
 fn build_overloads_from_attached_nodes(
     tree: &Tree,
     child_ids: &[NodeId],
-    is_root_executable: bool,
+    has_bare_overload: bool,
     ctx: &mut BuilderContext,
 ) -> Vec<OverloadData> {
     let mut overloads = Vec::new();
-    if is_root_executable {
+    if has_bare_overload {
         overloads.push(OverloadData {
             is_chaining: false,
             parameter_data: Vec::new(),
         });
     }
     collect_overloads_from_attached(tree, child_ids, &[], &mut overloads, ctx);
-    if overloads.is_empty() {
-        overloads.push(OverloadData {
-            is_chaining: false,
-            parameter_data: Vec::new(),
-        });
-    }
     overloads
 }
 
@@ -873,6 +893,73 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn java_command_packet_keeps_redirects_to_shadowed_double_slash_commands()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (server, player, _peer) = test_server_and_player()?;
+        let mut dispatcher = CommandDispatcher::default();
+        dispatcher.register(
+            command("//set", "Set blocks")
+                .then(argument("block", StringArgumentType::SingleWord).executes(NoopExecutor)),
+        );
+
+        let packet = build_java_commands_packet(&player, &server, &dispatcher);
+        let root = usize::try_from(packet.root_node_index.0)?;
+        let [alias] = packet.nodes[root].children.as_ref() else {
+            return Err("Expected just one root command".into());
+        };
+        let ProtoNodeType::Literal {
+            name: "/set",
+            redirect_target: Some(target),
+            ..
+        } = packet.nodes[usize::try_from(alias.0)?].node_type
+        else {
+            return Err("Expected /set to redirect to //set".into());
+        };
+        let [block] = packet.nodes[usize::try_from(target)?].children.as_ref() else {
+            return Err("Expected the redirect target to keep its argument".into());
+        };
+        assert!(matches!(
+            packet.nodes[usize::try_from(block.0)?].node_type,
+            ProtoNodeType::Argument { name: "block", .. }
+        ));
+
+        let client = player.client.java().ok_or("No Java client")?;
+        client.close();
+        client.await_tasks().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bedrock_command_packet_omits_commands_without_permitted_overloads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (server, denied, _denied_peer) = test_server_and_player()?;
+        let (allowed, _allowed_peer) = test_player(&server)?;
+        server
+            .permission_manager
+            .set_permission(allowed.gameprofile.id, "test:manage", true);
+        let mut dispatcher = CommandDispatcher::default();
+        dispatcher.register(
+            command("warp", "Warp commands").then(
+                literal("set")
+                    .requires("test:manage")
+                    .executes(NoopExecutor),
+            ),
+        );
+
+        for (player, permitted) in [(&denied, false), (&allowed, true)] {
+            let packet = build_bedrock_commands_packet(player, &server, &dispatcher);
+            assert_eq!(
+                packet.commands.iter().any(|command| command.name == "warp"),
+                permitted
+            );
+
+            let client = player.client.java().ok_or("No Java client")?;
+            client.close();
+            client.await_tasks().await;
+        }
+        Ok(())
+    }
     #[tokio::test(flavor = "multi_thread")]
     async fn command_preprocess_event_can_cancel_or_rewrite_commands()
     -> Result<(), Box<dyn std::error::Error>> {
