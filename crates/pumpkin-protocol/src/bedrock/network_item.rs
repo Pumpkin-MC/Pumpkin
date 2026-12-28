@@ -104,6 +104,9 @@ impl NetworkItemDescriptor {
     /// crafting packets. Regular item fields use the stack descriptor instead.
     pub fn write_item_instance<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         self.id.write(writer)?;
+        if self.id.0 == 0 {
+            return Ok(());
+        }
         self.stack_size.write(writer)?;
         self.aux_value.write(writer)?;
         self.block_runtime_id.write(writer)?;

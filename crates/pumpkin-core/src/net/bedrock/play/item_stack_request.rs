@@ -787,16 +787,34 @@ fn execute_bedrock_request(
                         break;
                     }
                     let available = handler.recipes_for_input();
-                    let crate::net::ClientPlatform::Bedrock(bedrock) = player.client.as_ref()
-                    else {
-                        result = 1;
-                        break;
-                    };
-                    let Some(idx) = crate::net::bedrock::recipe::stonecutter_choice(
-                        &bedrock.stonecutter_recipes.load(),
+                    let server = player.world().server.upgrade();
+                    let recipe_idx = crate::net::bedrock::recipe::stonecutter_output_for_player(
+                        server.as_deref(),
+                        player.as_ref(),
                         recipe_id.0,
-                        &available,
-                    ) else {
+                    )
+                    .and_then(|(out_id, out_aux, out_count)| {
+                        available.iter().position(|r| {
+                            if r.count != out_count {
+                                return false;
+                            }
+                            let item_id = r
+                                .result_id
+                                .strip_prefix("minecraft:")
+                                .unwrap_or(&r.result_id);
+                            pumpkin_data::item::Item::from_registry_key(item_id)
+                                .and_then(|item| {
+                                    pumpkin_data::item::JavaToBedrockItemMapping::from_java_item_id(
+                                        item.id,
+                                    )
+                                })
+                                .is_some_and(|m| {
+                                    m.bedrock_item.id == out_id && m.bedrock_data == out_aux
+                                })
+                        })
+                    });
+
+                    let Some(idx) = recipe_idx else {
                         result = 1;
                         break;
                     };
@@ -875,6 +893,68 @@ fn execute_bedrock_request(
                     continue;
                 }
 
+                if screen_handler.window_type() == Some(pumpkin_data::screen::WindowType::Smithing)
+                {
+                    let Some(handler) = screen_handler
+                        .as_any_mut()
+                        .downcast_mut::<SmithingTableScreenHandler>()
+                    else {
+                        result = 1;
+                        break;
+                    };
+                    handler.update_output();
+                    let output_slot = handler.get_behaviour().slots[3].clone();
+                    let output_stack = output_slot.get_cloned_stack();
+                    if output_stack.is_empty() || !output_slot.can_take_items(player.as_ref()) {
+                        result = 1;
+                        break;
+                    }
+
+                    let max_crafts = repetitions
+                        .max(1)
+                        .min(output_stack.get_max_stack_size() / output_stack.item_count.max(1));
+                    let mut crafted = 0u8;
+                    for _ in 0..max_crafts {
+                        let current = output_slot.get_cloned_stack();
+                        if current.is_empty()
+                            || !current.are_items_and_components_equal(&output_stack)
+                            || !output_slot.can_take_items(player.as_ref())
+                        {
+                            break;
+                        }
+                        output_slot.on_take_item(player.as_ref(), &output_stack);
+                        handler.update_output();
+                        crafted += 1;
+                    }
+                    if crafted == 0 {
+                        result = 1;
+                        break;
+                    }
+                    let mut total_crafted = output_stack;
+                    total_crafted.item_count = total_crafted.item_count.saturating_mul(crafted);
+                    created_item = Some(total_crafted);
+                    crafting_inputs_consumed = true;
+
+                    let next_preview = handler.output_inventory.get_stack(0);
+                    record_specialized_container_input_updates(&*screen_handler, &mut updates);
+                    record_preview_update(
+                        &mut updates,
+                        ContainerName::SmithingTableResultPreview,
+                        3,
+                        &next_preview,
+                    );
+                    continue;
+                }
+
+                let is_crafting_screen = (screen_handler.window_type().is_none()
+                    || screen_handler.window_type()
+                        == Some(pumpkin_data::screen::WindowType::Crafting))
+                    && !screen_handler.as_any().is::<PluginScreenHandler>();
+                if !is_crafting_screen {
+                    result = 1;
+                    break;
+                }
+
                 if repetitions > 0 {
                     screen_handler.update_to_client();
 
@@ -886,7 +966,7 @@ fn execute_bedrock_request(
                         let grid_slot =
                             screen_handler.get_behaviour().slots[grid_slot_index].clone();
                         let grid_stack = grid_slot.get_cloned_stack();
-                        tracing::info!(
+                        tracing::debug!(
                             "Crafting Grid slot {i} (slot index {grid_slot_index}): Item ID: {}, Count: {}",
                             grid_stack.item.id,
                             grid_stack.item_count

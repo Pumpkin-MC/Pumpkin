@@ -17,7 +17,7 @@ use pumpkin_data::translation;
 use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::{
-    CRecipeBookRemove, resolve_recipe_book_display_id, vanilla_recipe_book_display_count,
+    CRecipeBookRemove, resolve_recipe_book_display_ids, vanilla_recipe_book_display_count,
 };
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::identifier::Identifier;
@@ -217,17 +217,26 @@ impl CommandExecutor for RecipeTakeExecutor {
             total_display_ids
         } else {
             let normalized = normalize_recipe_id(&recipe_str);
-            if !server.recipe_manager.recipe_exists(&normalized) {
+            let any_discovered = targets
+                .iter()
+                .any(|player| player.has_discovered_recipe(&normalized));
+            if !server.recipe_manager.recipe_exists(&normalized)
+                && !pumpkin_data::recipes::is_vanilla_recipe_id(&normalized)
+                && !any_discovered
+            {
                 return Err(
                     ERROR_RECIPE_NOT_FOUND.create_without_context(TextComponent::text(recipe_str))
                 );
             }
-            let display_id = resolve_recipe_book_display_id(&normalized, &all_recipes);
+            let display_ids: Vec<VarInt> =
+                resolve_recipe_book_display_ids(&normalized, &all_recipes)
+                    .into_iter()
+                    .map(VarInt)
+                    .collect();
             for player in &targets {
                 let removed = player.undiscover_recipe(server, &normalized);
-                if !removed && let Some(did) = display_id {
-                    let ids = [VarInt(did)];
-                    let packet = CRecipeBookRemove::new(&ids);
+                if !removed && !display_ids.is_empty() {
+                    let packet = CRecipeBookRemove::new(&display_ids);
                     player.try_send_client_packet(&packet);
                 }
             }

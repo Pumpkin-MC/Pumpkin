@@ -1,10 +1,13 @@
 use crate::{
     bedrock::network_item::NetworkItemDescriptor,
     codec::{var_int::VarInt, var_uint::VarUInt},
-    serial::PacketWrite,
+    serial::{PacketRead, PacketWrite},
 };
 use pumpkin_macros::packet;
-use std::io::{Error, Write};
+use std::{
+    io::{Cursor, Error, ErrorKind, Write},
+    sync::OnceLock,
+};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,6 +223,620 @@ impl PacketWrite for BedrockRecipe {
             }
         }
         Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct BedrockSmithingTransformRecipe {
+    pub recipe_id: String,
+    pub template: ItemDescriptorCount,
+    pub base: ItemDescriptorCount,
+    pub addition: ItemDescriptorCount,
+    pub output: NetworkItemDescriptor,
+    pub block: String,
+    pub recipe_network_id: VarUInt,
+}
+
+impl PacketWrite for BedrockSmithingTransformRecipe {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        self.recipe_id.write(writer)?;
+        self.template.write(writer)?;
+        self.base.write(writer)?;
+        self.addition.write(writer)?;
+        self.output.write_item_instance(writer)?;
+        self.block.write(writer)?;
+        self.recipe_network_id.write(writer)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct BedrockSmithingTrimRecipe {
+    pub recipe_id: String,
+    pub template: ItemDescriptorCount,
+    pub base: ItemDescriptorCount,
+    pub addition: ItemDescriptorCount,
+    pub block: String,
+    pub recipe_network_id: VarUInt,
+}
+
+impl PacketWrite for BedrockSmithingTrimRecipe {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        self.recipe_id.write(writer)?;
+        self.template.write(writer)?;
+        self.base.write(writer)?;
+        self.addition.write(writer)?;
+        self.block.write(writer)?;
+        self.recipe_network_id.write(writer)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BedrockPotionMix {
+    pub input_id: VarInt,
+    pub input_meta: VarInt,
+    pub reagent_id: VarInt,
+    pub reagent_meta: VarInt,
+    pub output_id: VarInt,
+    pub output_meta: VarInt,
+}
+
+impl PacketWrite for BedrockPotionMix {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        self.input_id.write(writer)?;
+        self.input_meta.write(writer)?;
+        self.reagent_id.write(writer)?;
+        self.reagent_meta.write(writer)?;
+        self.output_id.write(writer)?;
+        self.output_meta.write(writer)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BedrockContainerMix {
+    pub input_id: VarInt,
+    pub reagent_id: VarInt,
+    pub output_id: VarInt,
+}
+
+impl PacketWrite for BedrockContainerMix {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        self.input_id.write(writer)?;
+        self.reagent_id.write(writer)?;
+        self.output_id.write(writer)
+    }
+}
+
+/// Collection of dynamic Bedrock recipes across all `CCraftingData` sections.
+#[derive(Clone, Debug, Default)]
+pub struct BedrockDynamicRecipes {
+    pub shaped: Vec<BedrockShapedRecipe>,
+    pub shapeless: Vec<BedrockShapelessRecipe>,
+    pub smithing_transform: Vec<BedrockSmithingTransformRecipe>,
+    pub smithing_trim: Vec<BedrockSmithingTrimRecipe>,
+    pub potion_mixes: Vec<BedrockPotionMix>,
+    pub container_mixes: Vec<BedrockContainerMix>,
+}
+
+impl BedrockDynamicRecipes {
+    #[must_use]
+    pub const fn has_tail_entries(&self) -> bool {
+        !self.smithing_transform.is_empty()
+            || !self.smithing_trim.is_empty()
+            || !self.potion_mixes.is_empty()
+            || !self.container_mixes.is_empty()
+    }
+}
+
+struct StaticNamedEntry {
+    id: &'static str,
+    network_id: u32,
+    first_output_count: u8,
+    raw: &'static [u8],
+}
+
+struct StaticCraftingSections {
+    shaped: Vec<StaticNamedEntry>,
+    shapeless: Vec<StaticNamedEntry>,
+    multi_section: &'static [u8],
+    user_data_shapeless: Vec<StaticNamedEntry>,
+    smithing_transform: Vec<StaticNamedEntry>,
+    smithing_trim: Vec<StaticNamedEntry>,
+    potion_mixes_raw: &'static [u8],
+    container_mixes_raw: &'static [u8],
+}
+
+fn advance_cursor(bytes: &[u8], cursor: &mut Cursor<&[u8]>, len: usize) -> Result<usize, Error> {
+    let start = usize::try_from(cursor.position())
+        .map_err(|_| Error::new(ErrorKind::InvalidData, "cursor overflow"))?;
+    let end = start
+        .checked_add(len)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidData, "slice length overflow"))?;
+    if end > bytes.len() {
+        return Err(Error::new(
+            ErrorKind::UnexpectedEof,
+            "unexpected EOF in static bedrock recipe data",
+        ));
+    }
+    cursor.set_position(end as u64);
+    Ok(start)
+}
+
+fn read_static_str(
+    bytes: &'static [u8],
+    cursor: &mut Cursor<&'static [u8]>,
+) -> Result<&'static str, Error> {
+    let len = VarUInt::read(cursor)?.0 as usize;
+    let start = advance_cursor(bytes, cursor, len)?;
+    std::str::from_utf8(&bytes[start..start + len])
+        .map_err(|_| Error::new(ErrorKind::InvalidData, "invalid UTF-8 in recipe string"))
+}
+
+fn skip_ingredient(bytes: &'static [u8], cursor: &mut Cursor<&'static [u8]>) -> Result<(), Error> {
+    let internal_type = VarUInt::read(cursor)?.0;
+    match internal_type {
+        0 => {
+            let _ = VarInt::read(cursor)?;
+        }
+        1 => {
+            let _ = read_static_str(bytes, cursor)?;
+            let _ = read_static_str(bytes, cursor)?;
+            let _ = VarInt::read(cursor)?;
+        }
+        _ => {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "unexpected static bedrock ingredient type",
+            ));
+        }
+    }
+    let _ = VarInt::read(cursor)?;
+    Ok(())
+}
+
+fn skip_item_instance(
+    bytes: &'static [u8],
+    cursor: &mut Cursor<&'static [u8]>,
+) -> Result<Option<u8>, Error> {
+    let id = VarInt::read(cursor)?.0;
+    if id == 0 {
+        return Ok(None);
+    }
+    let stack_size = u16::read(cursor)?;
+    let _ = VarUInt::read(cursor)?;
+    let _ = VarInt::read(cursor)?;
+    let user_data_len = VarUInt::read(cursor)?.0 as usize;
+    let _ = advance_cursor(bytes, cursor, user_data_len)?;
+    Ok(u8::try_from(stack_size).ok())
+}
+
+fn skip_unlock_requirement(
+    bytes: &'static [u8],
+    cursor: &mut Cursor<&'static [u8]>,
+) -> Result<(), Error> {
+    if bool::read(cursor)? {
+        let _ = VarInt::read(cursor)?;
+        if bool::read(cursor)? {
+            let count = VarUInt::read(cursor)?.0;
+            for _ in 0..count {
+                skip_ingredient(bytes, cursor)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_shaped_entry(
+    bytes: &'static [u8],
+    cursor: &mut Cursor<&'static [u8]>,
+) -> Result<StaticNamedEntry, Error> {
+    let start = cursor.position() as usize;
+    let id = read_static_str(bytes, cursor)?;
+    let _ = VarInt::read(cursor)?;
+    let _ = VarInt::read(cursor)?;
+    let in_len = VarUInt::read(cursor)?.0;
+    for _ in 0..in_len {
+        skip_ingredient(bytes, cursor)?;
+    }
+    let out_len = VarUInt::read(cursor)?.0;
+    let mut first_output_count = 0u8;
+    for i in 0..out_len {
+        let count = skip_item_instance(bytes, cursor)?;
+        if i == 0 {
+            first_output_count = count.unwrap_or(0);
+        }
+    }
+    let _ = advance_cursor(bytes, cursor, 16)?;
+    let _ = read_static_str(bytes, cursor)?;
+    let _ = VarInt::read(cursor)?;
+    let _ = bool::read(cursor)?;
+    skip_unlock_requirement(bytes, cursor)?;
+    let network_id = VarUInt::read(cursor)?.0;
+    let end = cursor.position() as usize;
+    Ok(StaticNamedEntry {
+        id,
+        network_id,
+        first_output_count,
+        raw: &bytes[start..end],
+    })
+}
+
+fn parse_shapeless_entry(
+    bytes: &'static [u8],
+    cursor: &mut Cursor<&'static [u8]>,
+) -> Result<StaticNamedEntry, Error> {
+    let start = cursor.position() as usize;
+    let id = read_static_str(bytes, cursor)?;
+    let in_len = VarUInt::read(cursor)?.0;
+    for _ in 0..in_len {
+        skip_ingredient(bytes, cursor)?;
+    }
+    let out_len = VarUInt::read(cursor)?.0;
+    let mut first_output_count = 0u8;
+    for i in 0..out_len {
+        let count = skip_item_instance(bytes, cursor)?;
+        if i == 0 {
+            first_output_count = count.unwrap_or(0);
+        }
+    }
+    let _ = advance_cursor(bytes, cursor, 16)?;
+    let _ = read_static_str(bytes, cursor)?;
+    let _ = VarInt::read(cursor)?;
+    skip_unlock_requirement(bytes, cursor)?;
+    let network_id = VarUInt::read(cursor)?.0;
+    let end = cursor.position() as usize;
+    Ok(StaticNamedEntry {
+        id,
+        network_id,
+        first_output_count,
+        raw: &bytes[start..end],
+    })
+}
+
+fn parse_smithing_transform_entry(
+    bytes: &'static [u8],
+    cursor: &mut Cursor<&'static [u8]>,
+) -> Result<StaticNamedEntry, Error> {
+    let start = cursor.position() as usize;
+    let id = read_static_str(bytes, cursor)?;
+    skip_ingredient(bytes, cursor)?;
+    skip_ingredient(bytes, cursor)?;
+    skip_ingredient(bytes, cursor)?;
+    let first_output_count = skip_item_instance(bytes, cursor)?.unwrap_or(0);
+    let _ = read_static_str(bytes, cursor)?;
+    let network_id = VarUInt::read(cursor)?.0;
+    let end = cursor.position() as usize;
+    Ok(StaticNamedEntry {
+        id,
+        network_id,
+        first_output_count,
+        raw: &bytes[start..end],
+    })
+}
+
+fn parse_smithing_trim_entry(
+    bytes: &'static [u8],
+    cursor: &mut Cursor<&'static [u8]>,
+) -> Result<StaticNamedEntry, Error> {
+    let start = cursor.position() as usize;
+    let id = read_static_str(bytes, cursor)?;
+    skip_ingredient(bytes, cursor)?;
+    skip_ingredient(bytes, cursor)?;
+    skip_ingredient(bytes, cursor)?;
+    let _ = read_static_str(bytes, cursor)?;
+    let network_id = VarUInt::read(cursor)?.0;
+    let end = cursor.position() as usize;
+    Ok(StaticNamedEntry {
+        id,
+        network_id,
+        first_output_count: 0,
+        raw: &bytes[start..end],
+    })
+}
+
+impl StaticCraftingSections {
+    fn parse() -> Result<Self, Error> {
+        let shaped_bytes: &'static [u8] = pumpkin_data::bedrock_recipe::SHAPED_RECIPES;
+        let mut cursor = Cursor::new(shaped_bytes);
+        let mut shaped = Vec::with_capacity(pumpkin_data::bedrock_recipe::SHAPED_COUNT as usize);
+        for _ in 0..pumpkin_data::bedrock_recipe::SHAPED_COUNT {
+            shaped.push(parse_shaped_entry(shaped_bytes, &mut cursor)?);
+        }
+
+        let shapeless_bytes: &'static [u8] = pumpkin_data::bedrock_recipe::SHAPELESS_RECIPES;
+        let mut cursor = Cursor::new(shapeless_bytes);
+        let mut shapeless =
+            Vec::with_capacity(pumpkin_data::bedrock_recipe::SHAPELESS_COUNT as usize);
+        for _ in 0..pumpkin_data::bedrock_recipe::SHAPELESS_COUNT {
+            shapeless.push(parse_shapeless_entry(shapeless_bytes, &mut cursor)?);
+        }
+
+        let tail: &'static [u8] = pumpkin_data::bedrock_recipe::TAIL_SECTIONS;
+        let mut cursor = Cursor::new(tail);
+
+        // [2] multi_recipes (include count prefix in slice)
+        let multi_start = cursor.position() as usize;
+        let multi_len = VarUInt::read(&mut cursor)?.0;
+        for _ in 0..multi_len {
+            let _ = advance_cursor(tail, &mut cursor, 16)?;
+            let _ = VarUInt::read(&mut cursor)?;
+        }
+        let multi_end = cursor.position() as usize;
+        let multi_section = &tail[multi_start..multi_end];
+
+        // [3] user_data_shapeless_recipes
+        let user_data_len = VarUInt::read(&mut cursor)?.0;
+        let mut user_data_shapeless = Vec::with_capacity(user_data_len as usize);
+        for _ in 0..user_data_len {
+            user_data_shapeless.push(parse_shapeless_entry(tail, &mut cursor)?);
+        }
+
+        // [4] shapeless_chemistry_recipes + [5] shaped_chemistry_recipes (both empty in static data)
+        if VarUInt::read(&mut cursor)?.0 != 0 || VarUInt::read(&mut cursor)?.0 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "unexpected chemistry recipes in static Bedrock crafting data",
+            ));
+        }
+
+        // [6] smithing_transform_recipes
+        let smithing_transform_len = VarUInt::read(&mut cursor)?.0;
+        let mut smithing_transform = Vec::with_capacity(smithing_transform_len as usize);
+        for _ in 0..smithing_transform_len {
+            smithing_transform.push(parse_smithing_transform_entry(tail, &mut cursor)?);
+        }
+
+        // [7] smithing_trim_recipes
+        let smithing_trim_len = VarUInt::read(&mut cursor)?.0;
+        let mut smithing_trim = Vec::with_capacity(smithing_trim_len as usize);
+        for _ in 0..smithing_trim_len {
+            smithing_trim.push(parse_smithing_trim_entry(tail, &mut cursor)?);
+        }
+
+        // [8] potion_mixes
+        let potion_mix_len = VarUInt::read(&mut cursor)?.0;
+        let potion_start = cursor.position() as usize;
+        for _ in 0..potion_mix_len {
+            for _ in 0..6 {
+                let _ = VarInt::read(&mut cursor)?;
+            }
+        }
+        let potion_end = cursor.position() as usize;
+        let potion_mixes_raw = &tail[potion_start..potion_end];
+
+        // [9] container_mixes
+        let container_mix_len = VarUInt::read(&mut cursor)?.0;
+        let container_start = cursor.position() as usize;
+        for _ in 0..container_mix_len {
+            for _ in 0..3 {
+                let _ = VarInt::read(&mut cursor)?;
+            }
+        }
+        let container_end = cursor.position() as usize;
+        let container_mixes_raw = &tail[container_start..container_end];
+
+        Ok(Self {
+            shaped,
+            shapeless,
+            multi_section,
+            user_data_shapeless,
+            smithing_transform,
+            smithing_trim,
+            potion_mixes_raw,
+            container_mixes_raw,
+        })
+    }
+}
+
+fn static_crafting_sections() -> Option<&'static StaticCraftingSections> {
+    static SECTIONS: OnceLock<Option<StaticCraftingSections>> = OnceLock::new();
+    SECTIONS
+        .get_or_init(|| StaticCraftingSections::parse().ok())
+        .as_ref()
+}
+
+/// Resolves the Bedrock recipe ID and primary output count of a static shapeless/stonecutter
+/// recipe by its network ID.
+#[must_use]
+pub fn static_stonecutter_recipe_info(network_id: u32) -> Option<(&'static str, u8)> {
+    let sections = static_crafting_sections()?;
+    let idx = sections
+        .shapeless
+        .binary_search_by_key(&network_id, |entry| entry.network_id)
+        .ok()?;
+    let entry = &sections.shapeless[idx];
+    Some((entry.id, entry.first_output_count))
+}
+
+/// Resolves the Bedrock recipe ID of a static shapeless/stonecutter recipe by its network ID.
+#[must_use]
+pub fn static_stonecutter_recipe_id(network_id: u32) -> Option<&'static str> {
+    static_stonecutter_recipe_info(network_id).map(|(id, _)| id)
+}
+
+/// Full-featured variant of [`CCraftingData`] (packet ID 52) supporting dynamic smithing and
+/// brewing recipes as well as omitting disabled vanilla recipes.
+pub struct CCraftingDataFiltered<'a> {
+    pub dynamic: &'a BedrockDynamicRecipes,
+    pub clean_recipes: bool,
+    pub all_vanilla_disabled: bool,
+    pub is_vanilla_disabled: Option<&'a (dyn Fn(&str) -> bool + Sync)>,
+}
+
+impl crate::Packet for CCraftingDataFiltered<'_> {
+    const PACKET_ID: i32 = 52;
+}
+
+fn write_filtered_section<W: Write, T: PacketWrite>(
+    writer: &mut W,
+    static_entries: &[StaticNamedEntry],
+    dynamic_entries: &[T],
+    is_vanilla_disabled: Option<&(dyn Fn(&str) -> bool + Sync)>,
+) -> Result<(), Error> {
+    if let Some(is_disabled) = is_vanilla_disabled {
+        let kept_static = static_entries
+            .iter()
+            .filter(|entry| !is_disabled(entry.id))
+            .count();
+        VarUInt((kept_static + dynamic_entries.len()) as u32).write(writer)?;
+        for entry in static_entries {
+            if !is_disabled(entry.id) {
+                writer.write_all(entry.raw)?;
+            }
+        }
+    } else {
+        VarUInt((static_entries.len() + dynamic_entries.len()) as u32).write(writer)?;
+        for entry in static_entries {
+            writer.write_all(entry.raw)?;
+        }
+    }
+    for entry in dynamic_entries {
+        entry.write(writer)?;
+    }
+    Ok(())
+}
+
+fn write_dynamic_only<W: Write>(
+    writer: &mut W,
+    dynamic: &BedrockDynamicRecipes,
+    clean_recipes: bool,
+) -> Result<(), Error> {
+    // [0] shaped
+    VarUInt(dynamic.shaped.len() as u32).write(writer)?;
+    for recipe in &dynamic.shaped {
+        recipe.write(writer)?;
+    }
+    // [1] shapeless
+    VarUInt(dynamic.shapeless.len() as u32).write(writer)?;
+    for recipe in &dynamic.shapeless {
+        recipe.write(writer)?;
+    }
+    // [2] multi, [3] user_data_shapeless, [4] shapeless_chem, [5] shaped_chem
+    for _ in 0..4 {
+        VarUInt(0).write(writer)?;
+    }
+    // [6] smithing_transform
+    VarUInt(dynamic.smithing_transform.len() as u32).write(writer)?;
+    for recipe in &dynamic.smithing_transform {
+        recipe.write(writer)?;
+    }
+    // [7] smithing_trim
+    VarUInt(dynamic.smithing_trim.len() as u32).write(writer)?;
+    for recipe in &dynamic.smithing_trim {
+        recipe.write(writer)?;
+    }
+    // [8] potion_mixes
+    VarUInt(dynamic.potion_mixes.len() as u32).write(writer)?;
+    for mix in &dynamic.potion_mixes {
+        mix.write(writer)?;
+    }
+    // [9] container_mixes
+    VarUInt(dynamic.container_mixes.len() as u32).write(writer)?;
+    for mix in &dynamic.container_mixes {
+        mix.write(writer)?;
+    }
+    // [10] material_reducers
+    VarUInt(0).write(writer)?;
+    clean_recipes.write(writer)
+}
+
+impl PacketWrite for CCraftingDataFiltered<'_> {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        if !self.clean_recipes || self.all_vanilla_disabled {
+            return write_dynamic_only(writer, self.dynamic, self.clean_recipes);
+        }
+
+        // Fast path: no vanilla filtering and no dynamic tail-section recipes.
+        if self.is_vanilla_disabled.is_none() && !self.dynamic.has_tail_entries() {
+            VarUInt(pumpkin_data::bedrock_recipe::SHAPED_COUNT + self.dynamic.shaped.len() as u32)
+                .write(writer)?;
+            writer.write_all(pumpkin_data::bedrock_recipe::SHAPED_RECIPES)?;
+            for recipe in &self.dynamic.shaped {
+                recipe.write(writer)?;
+            }
+
+            VarUInt(
+                pumpkin_data::bedrock_recipe::SHAPELESS_COUNT + self.dynamic.shapeless.len() as u32,
+            )
+            .write(writer)?;
+            writer.write_all(pumpkin_data::bedrock_recipe::SHAPELESS_RECIPES)?;
+            for recipe in &self.dynamic.shapeless {
+                recipe.write(writer)?;
+            }
+
+            writer.write_all(pumpkin_data::bedrock_recipe::TAIL_SECTIONS)?;
+            return true.write(writer);
+        }
+
+        let sections = static_crafting_sections().ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidData,
+                "failed to index static bedrock crafting data",
+            )
+        })?;
+
+        // [0] shaped
+        write_filtered_section(
+            writer,
+            &sections.shaped,
+            &self.dynamic.shaped,
+            self.is_vanilla_disabled,
+        )?;
+        // [1] shapeless
+        write_filtered_section(
+            writer,
+            &sections.shapeless,
+            &self.dynamic.shapeless,
+            self.is_vanilla_disabled,
+        )?;
+        // [2] multi
+        writer.write_all(sections.multi_section)?;
+        // [3] user_data_shapeless
+        write_filtered_section::<_, BedrockShapelessRecipe>(
+            writer,
+            &sections.user_data_shapeless,
+            &[],
+            self.is_vanilla_disabled,
+        )?;
+        // [4] shapeless_chemistry, [5] shaped_chemistry
+        VarUInt(0).write(writer)?;
+        VarUInt(0).write(writer)?;
+        // [6] smithing_transform
+        write_filtered_section(
+            writer,
+            &sections.smithing_transform,
+            &self.dynamic.smithing_transform,
+            self.is_vanilla_disabled,
+        )?;
+        // [7] smithing_trim
+        write_filtered_section(
+            writer,
+            &sections.smithing_trim,
+            &self.dynamic.smithing_trim,
+            self.is_vanilla_disabled,
+        )?;
+        // [8] potion_mixes
+        VarUInt(
+            pumpkin_data::bedrock_recipe::POTION_MIX_COUNT + self.dynamic.potion_mixes.len() as u32,
+        )
+        .write(writer)?;
+        writer.write_all(sections.potion_mixes_raw)?;
+        for mix in &self.dynamic.potion_mixes {
+            mix.write(writer)?;
+        }
+        // [9] container_mixes
+        VarUInt(
+            pumpkin_data::bedrock_recipe::CONTAINER_MIX_COUNT
+                + self.dynamic.container_mixes.len() as u32,
+        )
+        .write(writer)?;
+        writer.write_all(sections.container_mixes_raw)?;
+        for mix in &self.dynamic.container_mixes {
+            mix.write(writer)?;
+        }
+        // [10] material_reducers
+        VarUInt(0).write(writer)?;
+
+        true.write(writer)
     }
 }
 
@@ -567,5 +1184,196 @@ mod tests {
         assert_tail_sections(&mut cursor, dynamic_net_id);
         assert!(bool::read(&mut cursor).unwrap());
         assert_eq!(cursor.position() as usize, encoded.len());
+    }
+
+    fn sample_dynamic_bundle(base_id: u32) -> super::BedrockDynamicRecipes {
+        let output_item = NetworkItemDescriptor {
+            id: VarInt(323),
+            stack_size: 1,
+            aux_value: VarUInt(0),
+            block_runtime_id: VarInt(0),
+            nbt_data: pumpkin_nbt::Nbt::default(),
+            place_on_blocks: Vec::new(),
+            destroy_blocks: Vec::new(),
+            shield_blocking_tick: 0,
+        };
+        super::BedrockDynamicRecipes {
+            shaped: vec![BedrockShapedRecipe {
+                recipe_id: "pumpkin:dyn_shaped".to_string(),
+                width: VarInt(1),
+                height: VarInt(1),
+                input: vec![ItemDescriptorCount::item("minecraft:stick".to_string(), 0)],
+                output: vec![output_item.clone()],
+                uuid: Uuid::from_u128(10),
+                block: "crafting_table".to_string(),
+                priority: VarInt(1),
+                assume_symmetry: true,
+                unlock_requirement: RecipeUnlockRequirement { context: 1 },
+                recipe_network_id: VarUInt(base_id),
+            }],
+            shapeless: vec![],
+            smithing_transform: vec![super::BedrockSmithingTransformRecipe {
+                recipe_id: "pumpkin:dyn_smithing_transform".to_string(),
+                template: ItemDescriptorCount::item("minecraft:stick".to_string(), 0),
+                base: ItemDescriptorCount::item("minecraft:diamond_sword".to_string(), 0),
+                addition: ItemDescriptorCount::item("minecraft:diamond".to_string(), 0),
+                output: output_item,
+                block: "smithing_table".to_string(),
+                recipe_network_id: VarUInt(base_id + 1),
+            }],
+            smithing_trim: vec![super::BedrockSmithingTrimRecipe {
+                recipe_id: "pumpkin:dyn_smithing_trim".to_string(),
+                template: ItemDescriptorCount::item("minecraft:stick".to_string(), 0),
+                base: ItemDescriptorCount::item("minecraft:diamond_chestplate".to_string(), 0),
+                addition: ItemDescriptorCount::item("minecraft:diamond".to_string(), 0),
+                block: "smithing_table".to_string(),
+                recipe_network_id: VarUInt(base_id + 2),
+            }],
+            potion_mixes: vec![super::BedrockPotionMix {
+                input_id: VarInt(425),
+                input_meta: VarInt(0),
+                reagent_id: VarInt(306),
+                reagent_meta: VarInt(0),
+                output_id: VarInt(425),
+                output_meta: VarInt(4),
+            }],
+            container_mixes: vec![super::BedrockContainerMix {
+                input_id: VarInt(425),
+                reagent_id: VarInt(331),
+                output_id: VarInt(561),
+            }],
+        }
+    }
+
+    #[test]
+    fn filtered_crafting_data_omits_disabled_vanilla_and_appends_tail_sections() {
+        let base_id = pumpkin_data::bedrock_recipe::NEXT_RECIPE_NETWORK_ID;
+        let dynamic = sample_dynamic_bundle(base_id);
+        let disable_stick = |id: &str| id == "minecraft:stick";
+        let packet = super::CCraftingDataFiltered {
+            dynamic: &dynamic,
+            clean_recipes: true,
+            all_vanilla_disabled: false,
+            is_vanilla_disabled: Some(&disable_stick),
+        };
+        let mut encoded = Vec::new();
+        packet.write(&mut encoded).unwrap();
+
+        let mut cursor = Cursor::new(encoded.as_slice());
+        let shaped_len = VarUInt::read(&mut cursor).unwrap().0;
+        assert_eq!(shaped_len, pumpkin_data::bedrock_recipe::SHAPED_COUNT);
+        for _ in 0..shaped_len {
+            let _ = read_shaped(&mut cursor);
+        }
+        let shapeless_len = VarUInt::read(&mut cursor).unwrap().0;
+        assert_eq!(shapeless_len, pumpkin_data::bedrock_recipe::SHAPELESS_COUNT);
+        for _ in 0..shapeless_len {
+            let _ = read_shapeless(&mut cursor);
+        }
+        let multi_len = VarUInt::read(&mut cursor).unwrap().0;
+        for _ in 0..multi_len {
+            let _ = read_bedrock_uuid(&mut cursor);
+            let _ = VarUInt::read(&mut cursor).unwrap().0;
+        }
+        let user_data_len = VarUInt::read(&mut cursor).unwrap().0;
+        for _ in 0..user_data_len {
+            let _ = read_shapeless(&mut cursor);
+        }
+        assert_eq!(VarUInt::read(&mut cursor).unwrap().0, 0);
+        assert_eq!(VarUInt::read(&mut cursor).unwrap().0, 0);
+        let st_len = VarUInt::read(&mut cursor).unwrap().0;
+        assert_eq!(
+            st_len,
+            pumpkin_data::bedrock_recipe::SMITHING_TRANSFORM_COUNT + 1
+        );
+        for _ in 0..st_len {
+            let _ = read_str(&mut cursor);
+            read_ingredient(&mut cursor);
+            read_ingredient(&mut cursor);
+            read_ingredient(&mut cursor);
+            read_item_instance(&mut cursor);
+            assert_eq!(read_str(&mut cursor), "smithing_table");
+            let _ = VarUInt::read(&mut cursor).unwrap().0;
+        }
+        let trim_len = VarUInt::read(&mut cursor).unwrap().0;
+        assert_eq!(
+            trim_len,
+            pumpkin_data::bedrock_recipe::SMITHING_TRIM_COUNT + 1
+        );
+        for _ in 0..trim_len {
+            let _ = read_str(&mut cursor);
+            read_ingredient(&mut cursor);
+            read_ingredient(&mut cursor);
+            read_ingredient(&mut cursor);
+            assert_eq!(read_str(&mut cursor), "smithing_table");
+            let _ = VarUInt::read(&mut cursor).unwrap().0;
+        }
+        let potion_len = VarUInt::read(&mut cursor).unwrap().0;
+        assert_eq!(
+            potion_len,
+            pumpkin_data::bedrock_recipe::POTION_MIX_COUNT + 1
+        );
+        for _ in 0..(potion_len * 6) {
+            let _ = VarInt::read(&mut cursor).unwrap().0;
+        }
+        let container_len = VarUInt::read(&mut cursor).unwrap().0;
+        assert_eq!(
+            container_len,
+            pumpkin_data::bedrock_recipe::CONTAINER_MIX_COUNT + 1
+        );
+        for _ in 0..(container_len * 3) {
+            let _ = VarInt::read(&mut cursor).unwrap().0;
+        }
+        assert_eq!(VarUInt::read(&mut cursor).unwrap().0, 0);
+        assert!(bool::read(&mut cursor).unwrap());
+        assert_eq!(cursor.position() as usize, encoded.len());
+    }
+
+    #[test]
+    fn filtered_crafting_data_clears_all_vanilla_recipes() {
+        let base_id = pumpkin_data::bedrock_recipe::NEXT_RECIPE_NETWORK_ID;
+        let dynamic = sample_dynamic_bundle(base_id);
+        let cleared = super::CCraftingDataFiltered {
+            dynamic: &dynamic,
+            clean_recipes: true,
+            all_vanilla_disabled: true,
+            is_vanilla_disabled: None,
+        };
+        let mut cleared_bytes = Vec::new();
+        cleared.write(&mut cleared_bytes).unwrap();
+        let mut cursor = Cursor::new(cleared_bytes.as_slice());
+        assert_eq!(VarUInt::read(&mut cursor).unwrap().0, 1); // shaped
+        assert_eq!(read_shaped(&mut cursor), base_id);
+        assert_eq!(VarUInt::read(&mut cursor).unwrap().0, 0); // shapeless
+        assert_eq!(VarUInt::read(&mut cursor).unwrap().0, 0); // multi
+        assert_eq!(VarUInt::read(&mut cursor).unwrap().0, 0); // user_data
+        assert_eq!(VarUInt::read(&mut cursor).unwrap().0, 0); // shapeless_chem
+        assert_eq!(VarUInt::read(&mut cursor).unwrap().0, 0); // shaped_chem
+        assert_eq!(VarUInt::read(&mut cursor).unwrap().0, 1); // smithing_transform
+        let _ = read_str(&mut cursor);
+        read_ingredient(&mut cursor);
+        read_ingredient(&mut cursor);
+        read_ingredient(&mut cursor);
+        read_item_instance(&mut cursor);
+        assert_eq!(read_str(&mut cursor), "smithing_table");
+        assert_eq!(VarUInt::read(&mut cursor).unwrap().0, base_id + 1);
+        assert_eq!(VarUInt::read(&mut cursor).unwrap().0, 1); // smithing_trim
+        let _ = read_str(&mut cursor);
+        read_ingredient(&mut cursor);
+        read_ingredient(&mut cursor);
+        read_ingredient(&mut cursor);
+        assert_eq!(read_str(&mut cursor), "smithing_table");
+        assert_eq!(VarUInt::read(&mut cursor).unwrap().0, base_id + 2);
+        assert_eq!(VarUInt::read(&mut cursor).unwrap().0, 1); // potion_mixes
+        for _ in 0..6 {
+            let _ = VarInt::read(&mut cursor).unwrap().0;
+        }
+        assert_eq!(VarUInt::read(&mut cursor).unwrap().0, 1); // container_mixes
+        for _ in 0..3 {
+            let _ = VarInt::read(&mut cursor).unwrap().0;
+        }
+        assert_eq!(VarUInt::read(&mut cursor).unwrap().0, 0); // material_reducers
+        assert!(bool::read(&mut cursor).unwrap());
+        assert_eq!(cursor.position() as usize, cleared_bytes.len());
     }
 }

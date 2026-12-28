@@ -2095,7 +2095,11 @@ impl Player {
 
         let recipe_provider =
             pumpkin_core::server::recipe::PlayerRecipeProvider::for_player(&server, &self.0);
-        let (handler, default_title): (SharedScreenHandler, TextComponent) = match station {
+        let (handler, default_title, virtual_block): (
+            SharedScreenHandler,
+            TextComponent,
+            &'static pumpkin_data::Block,
+        ) = match station {
             Workstation::Crafting => (
                 Arc::new(Mutex::new(CraftingTableScreenHandler::new(
                     sync_id,
@@ -2106,6 +2110,7 @@ impl Player {
                     translation::java::CONTAINER_CRAFTING,
                     translation::bedrock::CONTAINER_CRAFTING
                 ),
+                &pumpkin_data::Block::CRAFTING_TABLE,
             ),
             Workstation::Stonecutter => (
                 Arc::new(Mutex::new(StonecutterScreenHandler::new(
@@ -2117,6 +2122,7 @@ impl Player {
                     translation::java::CONTAINER_STONECUTTER,
                     translation::bedrock::CONTAINER_STONECUTTER
                 ),
+                &pumpkin_data::Block::STONECUTTER,
             ),
             Workstation::Grindstone => (
                 Arc::new(Mutex::new(GrindstoneScreenHandler::new(
@@ -2128,6 +2134,7 @@ impl Player {
                     translation::java::CONTAINER_GRINDSTONE_TITLE,
                     translation::bedrock::TILE_GRINDSTONE_NAME
                 ),
+                &pumpkin_data::Block::GRINDSTONE,
             ),
             Workstation::Smithing => (
                 Arc::new(Mutex::new(SmithingTableScreenHandler::new(
@@ -2139,6 +2146,7 @@ impl Player {
                     translation::java::CONTAINER_UPGRADE,
                     translation::bedrock::TILE_SMITHING_TABLE_NAME
                 ),
+                &pumpkin_data::Block::SMITHING_TABLE,
             ),
             Workstation::Loom => (
                 Arc::new(Mutex::new(LoomScreenHandler::new(
@@ -2149,6 +2157,7 @@ impl Player {
                     translation::java::CONTAINER_LOOM,
                     translation::bedrock::TILE_LOOM_NAME
                 ),
+                &pumpkin_data::Block::LOOM,
             ),
             Workstation::Cartography => (
                 Arc::new(Mutex::new(CartographyTableScreenHandler::new(
@@ -2159,6 +2168,7 @@ impl Player {
                     translation::java::CONTAINER_CARTOGRAPHY_TABLE,
                     translation::bedrock::TILE_CARTOGRAPHY_TABLE_NAME
                 ),
+                &pumpkin_data::Block::CARTOGRAPHY_TABLE,
             ),
             Workstation::Anvil => (
                 Arc::new(Mutex::new(AnvilScreenHandler::new(
@@ -2170,11 +2180,17 @@ impl Player {
                     translation::java::CONTAINER_REPAIR,
                     translation::bedrock::CONTAINER_REPAIR
                 ),
+                &pumpkin_data::Block::ANVIL,
             ),
         };
 
         let display_title = title.unwrap_or(default_title);
-        InventoryView::open_checked(&self.0, &handler, &display_title)
+        InventoryView::open_virtual_workstation_checked(
+            &self.0,
+            &handler,
+            &display_title,
+            virtual_block,
+        )
     }
 
     /// Opens a virtual merchant trade screen with custom offers and no backing villager entity.
@@ -2201,6 +2217,10 @@ impl Player {
 
         if self.0.client.closed() {
             return Err(ViewError::Closed);
+        }
+
+        if matches!(self.0.client.as_ref(), ClientPlatform::Bedrock(_)) {
+            return Err(ViewError::Unsupported);
         }
 
         if offers.len() > MAX_MERCHANT_OFFERS {

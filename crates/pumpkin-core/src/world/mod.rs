@@ -2907,16 +2907,11 @@ impl World {
             client.send_game_packet(data).await;
         }
 
-        let recipes = server.bedrock_crafting_data();
-        let stonecutter_recipes = crate::net::bedrock::recipe::stonecutter_recipes(&recipes);
-        let crafting_data = pumpkin_protocol::bedrock::client::CCraftingData {
-            recipes,
-            clean_recipes: true,
-        };
-        if let Ok(data) = client.serialize_packet(&crafting_data) {
-            client
-                .stonecutter_recipes
-                .store(Arc::new(stonecutter_recipes));
+        if server.advanced_config.recipe.send_recipes
+            && let Some(data) = crate::net::bedrock::recipe::serialize_crafting_data_for_player(
+                client, server, &player,
+            )
+        {
             client.send_game_packet(data).await;
         }
 

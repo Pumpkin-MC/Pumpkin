@@ -325,6 +325,32 @@ impl InventoryViewState {
         Self::open(player, handler, title).map_err(|_| ViewError::Closed)
     }
 
+    pub(crate) fn open_virtual_workstation_checked(
+        player: &Arc<CorePlayer>,
+        handler: &SharedScreenHandler,
+        title: &TextComponent,
+        virtual_block: &'static pumpkin_data::Block,
+    ) -> Result<Self, ViewError> {
+        if player.client.closed() {
+            return Err(ViewError::Closed);
+        }
+        let id = handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_behaviour()
+            .view_id;
+        if !player.open_virtual_workstation_screen(handler, title, virtual_block) {
+            return Err(ViewError::Closed);
+        }
+        if player.active_view_id() != id {
+            return Err(ViewError::Closed);
+        }
+        Ok(Self {
+            player: Arc::downgrade(player),
+            id,
+        })
+    }
+
     pub(crate) fn current(player: &Arc<CorePlayer>) -> Option<Self> {
         let id = player.active_view_id();
         (id != 0).then(|| Self {

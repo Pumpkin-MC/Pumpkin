@@ -1119,39 +1119,13 @@ impl Server {
         self.reload_datapacks(server);
     }
 
-    /// Sends a `CRecipeBookRemove` for a newly disabled vanilla recipe (when not batched)
-    /// and broadcasts the updated recipe state to online Java players.
-    pub fn notify_vanilla_recipe_disabled(&self, id: &str) {
-        if !self.advanced_config.recipe.send_recipes {
-            return;
-        }
-        if self.recipe_manager.defer_sync_if_batched() {
-            return;
-        }
-        let normalized = crate::server::recipe::normalize_recipe_id(id);
-        let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
-        if let Some(display_id) =
-            pumpkin_protocol::java::client::play::resolve_recipe_book_display_id(
-                &normalized,
-                &dynamic_recipes,
-            )
-        {
-            let ids = [pumpkin_protocol::codec::var_int::VarInt(display_id)];
-            let remove_packet = pumpkin_protocol::java::client::play::CRecipeBookRemove::new(&ids);
-            for player in self.get_all_players() {
-                if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
-                    && java_client.version.load()
-                        >= pumpkin_util::version::JavaMinecraftVersion::V_1_21_2
-                    && let Ok(data) = java_client.serialize_packet(&remove_packet)
-                {
-                    java_client.try_enqueue_packet(data);
-                }
-            }
-        }
+    /// Broadcasts the updated recipe state to online Java (`replace = true`) and Bedrock
+    /// (`clean_recipes = true`) players after a vanilla recipe is disabled.
+    pub fn notify_vanilla_recipe_disabled(&self, _id: &str) {
         self.sync_dynamic_recipes_to_players();
     }
 
-    /// Broadcasts the current dynamic recipe book and workstation recipes to all connected Java players.
+    /// Broadcasts the current dynamic recipe book and workstation recipes to all connected players.
     pub fn sync_dynamic_recipes_to_players(&self) {
         if !self.advanced_config.recipe.send_recipes {
             return;
@@ -1171,65 +1145,83 @@ impl Server {
             })
         });
         for player in players {
-            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
-                let version = java_client.version.load();
-                if version < pumpkin_util::version::JavaMinecraftVersion::V_1_21_2 {
-                    continue;
-                }
-                let visible = crate::server::recipe::filter_dynamic_recipes_for_player(
-                    &dynamic_recipes,
-                    self,
-                    &player,
-                );
-                if let Ok(payload) =
-                    pumpkin_protocol::java::client::play::CUpdateRecipes::encode_payload_filtered(
-                        visible.as_ref(),
-                        |id| disabled_vanilla.is_disabled(id),
-                        version,
-                    )
-                {
-                    let update_packet =
-                        pumpkin_protocol::java::client::play::CUpdateRecipes::new(&payload);
-                    if let Ok(data) = java_client.serialize_packet(&update_packet) {
+            if player.client.closed() {
+                continue;
+            }
+            match player.client.as_ref() {
+                crate::net::ClientPlatform::Java(java_client) => {
+                    let version = java_client.version.load();
+                    if version < pumpkin_util::version::JavaMinecraftVersion::V_1_21_2 {
+                        continue;
+                    }
+                    let visible = crate::server::recipe::filter_dynamic_recipes_for_player(
+                        &dynamic_recipes,
+                        self,
+                        &player,
+                    );
+                    if let Ok(payload) =
+                        pumpkin_protocol::java::client::play::CUpdateRecipes::encode_payload_filtered(
+                            visible.as_ref(),
+                            |id| disabled_vanilla.is_disabled(id),
+                            version,
+                        )
+                    {
+                        let update_packet =
+                            pumpkin_protocol::java::client::play::CUpdateRecipes::new(&payload);
+                        if let Ok(data) = java_client.serialize_packet(&update_packet) {
+                            java_client.try_enqueue_packet(data);
+                        }
+                    }
+                    let visibility = crate::server::recipe::dynamic_recipe_visibility_for_player(
+                        &dynamic_recipes,
+                        self,
+                        &player,
+                    );
+                    let serialized = match (vanilla_mask.as_deref(), visibility.as_deref()) {
+                        (None, None) => {
+                            let add_packet =
+                                pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
+                                    true,
+                                    &dynamic_recipes,
+                                );
+                            java_client.serialize_packet(&add_packet)
+                        }
+                        (vanilla_vis, dyn_vis) => {
+                            let all_dynamic_visible;
+                            let dyn_mask = if let Some(mask) = dyn_vis {
+                                mask
+                            } else {
+                                all_dynamic_visible = vec![true; dynamic_recipes.len()];
+                                &all_dynamic_visible
+                            };
+                            let mut add_packet =
+                                pumpkin_protocol::java::client::play::CRecipeBookAddFiltered::new(
+                                    true,
+                                    &dynamic_recipes,
+                                    dyn_mask,
+                                );
+                            if let Some(v_mask) = vanilla_vis {
+                                add_packet = add_packet.with_vanilla_visibility(v_mask);
+                            }
+                            java_client.serialize_packet(&add_packet)
+                        }
+                    };
+                    if let Ok(data) = serialized {
                         java_client.try_enqueue_packet(data);
                     }
                 }
-                let visibility = crate::server::recipe::dynamic_recipe_visibility_for_player(
-                    &dynamic_recipes,
-                    self,
-                    &player,
-                );
-                let serialized = match (vanilla_mask.as_deref(), visibility.as_deref()) {
-                    (None, None) => {
-                        let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
-                            true,
-                            &dynamic_recipes,
-                        );
-                        java_client.serialize_packet(&add_packet)
+                crate::net::ClientPlatform::Bedrock(bedrock_client) => {
+                    if let Some(data) =
+                        crate::net::bedrock::recipe::serialize_crafting_data_for_player(
+                            bedrock_client,
+                            self,
+                            &player,
+                        )
+                    {
+                        bedrock_client.try_enqueue_packet(data);
                     }
-                    (vanilla_vis, dyn_vis) => {
-                        let all_dynamic_visible;
-                        let dyn_mask = if let Some(mask) = dyn_vis {
-                            mask
-                        } else {
-                            all_dynamic_visible = vec![true; dynamic_recipes.len()];
-                            &all_dynamic_visible
-                        };
-                        let mut add_packet =
-                            pumpkin_protocol::java::client::play::CRecipeBookAddFiltered::new(
-                                true,
-                                &dynamic_recipes,
-                                dyn_mask,
-                            );
-                        if let Some(v_mask) = vanilla_vis {
-                            add_packet = add_packet.with_vanilla_visibility(v_mask);
-                        }
-                        java_client.serialize_packet(&add_packet)
-                    }
-                };
-                if let Ok(data) = serialized {
-                    java_client.try_enqueue_packet(data);
                 }
+                crate::net::ClientPlatform::SimulatedPlayer(_) => {}
             }
         }
     }

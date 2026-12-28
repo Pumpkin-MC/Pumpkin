@@ -764,6 +764,8 @@ pub struct Player {
     pub(crate) open_container_vehicle: AtomicCell<Option<Arc<dyn EntityBase>>>,
     /// Sync id and Bedrock equipment slot of an open mount screen.
     bedrock_mount_screen: AtomicCell<Option<(u8, usize)>>,
+    /// Position of a client-only fake workstation block sent to Bedrock for virtual screens.
+    bedrock_virtual_block: AtomicCell<Option<BlockPos>>,
     /// The village position where Raid Omen was triggered.
     pub raid_omen_position: AtomicCell<Option<BlockPos>>,
     /// Starting position when riding a vehicle in lava (for advancement tracking).
@@ -1031,11 +1033,28 @@ impl Player {
         Some(skin)
     }
 
+    fn can_discover_recipe(&self, server: &Server, normalized_id: &str) -> bool {
+        if !server
+            .recipe_manager
+            .is_vanilla_recipe_disabled(normalized_id)
+            && pumpkin_data::recipes::is_vanilla_recipe_id(normalized_id)
+        {
+            return true;
+        }
+        let dynamic = server.recipe_manager.get_dynamic_recipes_internal();
+        dynamic.iter().any(|recipe| {
+            recipe
+                .recipe_id()
+                .is_some_and(|id| crate::server::recipe::normalize_recipe_id(id) == normalized_id)
+                && crate::server::recipe::can_player_use_dynamic_recipe(recipe, server, self)
+        })
+    }
+
     /// Unlocks a single recipe in this player's recipe book, firing `PlayerRecipeDiscoverEvent`
     /// and syncing `CRecipeBookAddFiltered` to Java clients when `send_recipes` is enabled.
     pub fn discover_recipe(self: &Arc<Self>, server: &Arc<Server>, id: &str) -> bool {
         let normalized = crate::server::recipe::normalize_recipe_id(id);
-        if !server.recipe_manager.recipe_exists(&normalized) {
+        if !self.can_discover_recipe(server, &normalized) {
             return false;
         }
         let already_discovered = self
@@ -1049,7 +1068,7 @@ impl Player {
 
         let event = crate::plugin::api::events::player::player_recipe_discover::PlayerRecipeDiscoverEvent::new(
             Arc::clone(self),
-            normalized.clone(),
+            normalized,
         );
         let event = server.plugin_manager.fire_blocking(server, event);
         if event.cancelled {
@@ -1057,7 +1076,7 @@ impl Player {
         }
 
         let final_id = crate::server::recipe::normalize_recipe_id(&event.recipe_id);
-        if final_id != normalized && !server.recipe_manager.recipe_exists(&final_id) {
+        if !self.can_discover_recipe(server, &final_id) {
             return false;
         }
 
@@ -1087,7 +1106,7 @@ impl Player {
             if !seen.insert(normalized.clone()) {
                 continue;
             }
-            if !server.recipe_manager.recipe_exists(&normalized) {
+            if !self.can_discover_recipe(server, &normalized) {
                 continue;
             }
             let already_discovered = self
@@ -1101,7 +1120,7 @@ impl Player {
 
             let event = crate::plugin::api::events::player::player_recipe_discover::PlayerRecipeDiscoverEvent::new(
                 Arc::clone(self),
-                normalized.clone(),
+                normalized,
             );
             let event = server.plugin_manager.fire_blocking(server, event);
             if event.cancelled {
@@ -1109,7 +1128,7 @@ impl Player {
             }
 
             let final_id = crate::server::recipe::normalize_recipe_id(&event.recipe_id);
-            if final_id != normalized && !server.recipe_manager.recipe_exists(&final_id) {
+            if !self.can_discover_recipe(server, &final_id) {
                 continue;
             }
             accepted.push(final_id);
@@ -1156,14 +1175,17 @@ impl Player {
 
         if server.advanced_config.recipe.send_recipes {
             let all_dynamic = server.recipe_manager.get_dynamic_recipes_internal();
-            if let Some(display_id) =
-                pumpkin_protocol::java::client::play::resolve_recipe_book_display_id(
+            let display_ids: Vec<pumpkin_protocol::codec::var_int::VarInt> =
+                pumpkin_protocol::java::client::play::resolve_recipe_book_display_ids(
                     &normalized,
                     &all_dynamic,
                 )
-            {
-                let ids = [pumpkin_protocol::codec::var_int::VarInt(display_id)];
-                let packet = pumpkin_protocol::java::client::play::CRecipeBookRemove::new(&ids);
+                .into_iter()
+                .map(pumpkin_protocol::codec::var_int::VarInt)
+                .collect();
+            if !display_ids.is_empty() {
+                let packet =
+                    pumpkin_protocol::java::client::play::CRecipeBookRemove::new(&display_ids);
                 self.try_send_client_packet(&packet);
             }
         }
@@ -1195,13 +1217,13 @@ impl Player {
             let all_dynamic = server.recipe_manager.get_dynamic_recipes_internal();
             let display_ids: Vec<pumpkin_protocol::codec::var_int::VarInt> = removed
                 .iter()
-                .filter_map(|id| {
-                    pumpkin_protocol::java::client::play::resolve_recipe_book_display_id(
+                .flat_map(|id| {
+                    pumpkin_protocol::java::client::play::resolve_recipe_book_display_ids(
                         id,
                         &all_dynamic,
                     )
-                    .map(pumpkin_protocol::codec::var_int::VarInt)
                 })
+                .map(pumpkin_protocol::codec::var_int::VarInt)
                 .collect();
             if !display_ids.is_empty() {
                 let packet =
@@ -1395,6 +1417,7 @@ impl Player {
             pending_equipment_events: SegQueue::new(),
             open_container_vehicle: AtomicCell::new(None),
             bedrock_mount_screen: AtomicCell::new(None),
+            bedrock_virtual_block: AtomicCell::new(None),
             raid_omen_position: AtomicCell::new(None),
             entered_lava_pos: AtomicCell::new(None),
             tick_counter: AtomicI32::new(0),
@@ -8873,6 +8896,18 @@ impl Player {
         }
     }
 
+    fn restore_bedrock_virtual_block(&self) {
+        if let Some(fake_pos) = self.bedrock_virtual_block.swap(None)
+            && let ClientPlatform::Bedrock(be) = self.client.as_ref()
+        {
+            let world = self.world();
+            be.try_enqueue_client_packet(&CUpdateBlock::new(
+                fake_pos,
+                BlockState::to_be_network_id(world.get_block_state_id(&fake_pos)),
+            ));
+        }
+    }
+
     fn close_current_screen(&self, reason: InventoryCloseReason, transition: ScreenTransition<'_>) {
         let current_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> = self
             .current_screen_handler
@@ -8931,6 +8966,7 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.open_container_pos.store(None);
         self.bedrock_mount_screen.store(None);
+        self.restore_bedrock_virtual_block();
         self.active_view_id.store(next_view_id, Ordering::Release);
 
         drop(transition);
@@ -9381,7 +9417,21 @@ impl Player {
         if self.client.closed() {
             return false;
         }
-        self.open_screen(screen_handler, title, None).is_some()
+        self.open_screen_inner(screen_handler, title, None, None)
+            .is_some()
+    }
+
+    pub fn open_virtual_workstation_screen(
+        &self,
+        screen_handler: &SharedScreenHandler,
+        title: &TextComponent,
+        virtual_block: &'static Block,
+    ) -> bool {
+        if self.client.closed() {
+            return false;
+        }
+        self.open_screen_inner(screen_handler, title, None, Some(virtual_block))
+            .is_some()
     }
 
     fn open_screen(
@@ -9389,6 +9439,16 @@ impl Player {
         screen_handler: &SharedScreenHandler,
         title: &TextComponent,
         block_pos: Option<BlockPos>,
+    ) -> Option<u8> {
+        self.open_screen_inner(screen_handler, title, block_pos, None)
+    }
+
+    fn open_screen_inner(
+        &self,
+        screen_handler: &SharedScreenHandler,
+        title: &TextComponent,
+        block_pos: Option<BlockPos>,
+        virtual_block: Option<&'static Block>,
     ) -> Option<u8> {
         let (sync_id, window_type, view_id) = {
             let mut handler = screen_handler
@@ -9412,6 +9472,7 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(title.clone());
         self.open_container_pos.store(block_pos);
         self.bedrock_mount_screen.store(None);
+        self.bedrock_virtual_block.store(None);
         *self
             .current_screen_handler
             .lock()
@@ -9419,11 +9480,30 @@ impl Player {
         self.active_view_id.store(view_id, Ordering::Release);
 
         let java_packet = COpenScreen::new(sync_id.into(), (window_type as i32).into(), title);
-        let block = block_pos.map(|pos| self.world().get_block(&pos));
+        let (bedrock_pos, bedrock_block) = if let Some(vblock) = virtual_block
+            && let ClientPlatform::Bedrock(be) = self.client.as_ref()
+        {
+            let world = self.world();
+            let pos = self.living_entity.entity.block_pos.load();
+            let min_y = world.dimension.min_y;
+            let max_y = min_y + world.dimension.height - 1;
+            let fake_pos = BlockPos::new(pos.0.x, (pos.0.y + 3).clamp(min_y, max_y), pos.0.z);
+            be.try_enqueue_client_packet(&CUpdateBlock::new(
+                fake_pos,
+                BlockState::to_be_network_id(vblock.default_state.id),
+            ));
+            self.bedrock_virtual_block.store(Some(fake_pos));
+            (fake_pos, Some(vblock))
+        } else {
+            (
+                block_pos.unwrap_or(BlockPos::ZERO),
+                block_pos.map(|pos| self.world().get_block(&pos)),
+            )
+        };
         let bedrock_packet = CContainerOpen {
             container_id: sync_id,
-            container_type: bedrock_container_type(Some(window_type), block),
-            position: block_pos.unwrap_or(BlockPos::ZERO),
+            container_type: bedrock_container_type(Some(window_type), bedrock_block),
+            position: bedrock_pos,
             target_entity_id: VarLong(-1),
         };
 

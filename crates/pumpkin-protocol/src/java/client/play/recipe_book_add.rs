@@ -108,26 +108,27 @@ pub fn build_vanilla_visibility_mask(is_visible: impl Fn(&str) -> bool) -> Vec<b
     mask
 }
 
-/// Resolves the stable Java recipe book display ID for a normalized recipe ID
-/// (`"minecraft:<path>"` or `"<ns>:<path>"`) across vanilla and dynamic recipes.
+/// Resolves all stable Java recipe book display IDs matching a normalized recipe ID
+/// (`"minecraft:<path>"` or `"<ns>:<path>"`) across both vanilla and dynamic recipes.
 #[must_use]
-pub fn resolve_recipe_book_display_id(
+pub fn resolve_recipe_book_display_ids(
     recipe_id: &str,
     dynamic_recipes: &[DynamicRecipe],
-) -> Option<i32> {
+) -> Vec<i32> {
+    let mut ids = Vec::new();
     let mut display_id: i32 = 0;
     for recipe in RECIPES_CRAFTING {
         if !recipe.is_recipe_book_displayable() {
             continue;
         }
         if recipe.recipe_id() == recipe_id {
-            return Some(display_id);
+            ids.push(display_id);
         }
         display_id += 1;
     }
     for recipe in RECIPES_COOKING {
         if recipe.recipe_id() == recipe_id {
-            return Some(display_id);
+            ids.push(display_id);
         }
         display_id += 1;
     }
@@ -142,11 +143,22 @@ pub fn resolve_recipe_book_display_id(
                         .strip_prefix("minecraft:")
                         .is_some_and(|stripped| stripped == id))
         }) {
-            return Some(display_id);
+            ids.push(display_id);
         }
         display_id += 1;
     }
-    None
+    ids
+}
+
+/// Resolves the first stable Java recipe book display ID for a normalized recipe ID.
+#[must_use]
+pub fn resolve_recipe_book_display_id(
+    recipe_id: &str,
+    dynamic_recipes: &[DynamicRecipe],
+) -> Option<i32> {
+    resolve_recipe_book_display_ids(recipe_id, dynamic_recipes)
+        .into_iter()
+        .next()
 }
 
 /// Variant of [`CRecipeBookAdd`] that skips recipes where their visibility flag is `false`

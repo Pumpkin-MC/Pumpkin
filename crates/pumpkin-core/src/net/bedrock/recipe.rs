@@ -1,26 +1,30 @@
-use pumpkin_data::bedrock_recipe::{STONECUTTER_RECIPES, StonecutterRecipe};
+use bytes::Bytes;
 use pumpkin_data::item::{Item, JavaToBedrockItemMapping};
 use pumpkin_data::loaded_tags;
 use pumpkin_data::tag::RegistryKey;
-use pumpkin_inventory::stonecutter_screen_handler::StonecutterRecipeChoice;
 use pumpkin_protocol::{
     bedrock::{
         client::{
-            BedrockRecipe, BedrockShapedRecipe, BedrockShapelessRecipe, ItemDescriptorCount,
-            RecipeUnlockRequirement,
+            BedrockContainerMix, BedrockDynamicRecipes, BedrockPotionMix, BedrockShapedRecipe,
+            BedrockShapelessRecipe, BedrockSmithingTransformRecipe, BedrockSmithingTrimRecipe,
+            CCraftingDataFiltered, ItemDescriptorCount, RecipeUnlockRequirement,
+            static_stonecutter_recipe_info,
         },
         network_item::NetworkItemDescriptor,
     },
     codec::{
         recipe::{
-            DynamicRecipe, OwnedCookingRecipe, OwnedCookingRecipeType, OwnedCraftingRecipe,
-            OwnedRecipeIngredient, OwnedRecipeResult, OwnedStonecutterRecipe,
+            DynamicRecipe, OwnedBrewingRecipe, OwnedCookingRecipe, OwnedCookingRecipeType,
+            OwnedCraftingRecipe, OwnedRecipeIngredient, OwnedRecipeResult,
+            OwnedSmithingTransformRecipe, OwnedSmithingTrimRecipe, OwnedStonecutterRecipe,
         },
         var_int::VarInt,
         var_uint::VarUInt,
     },
 };
 use uuid::Uuid;
+
+use crate::server::recipe::{DisabledVanillaRecipes, filter_dynamic_recipes_for_player};
 
 // Item tags present natively in Bedrock 1.26.60. Java-only tags are expanded into item descriptors.
 const NATIVE_BEDROCK_TAGS: &[&str] = &[
@@ -48,92 +52,158 @@ const NATIVE_BEDROCK_TAGS: &[&str] = &[
 /// tag, whose size data packs choose.
 const MAX_INGREDIENT_VARIANTS: usize = 4096;
 
-/// Builds dynamic Bedrock recipe entries registered at runtime via [`crate::server::RecipeManager`].
-///
-/// Vanilla Bedrock recipes are pre-encoded in [`pumpkin_data::bedrock_recipe`].
-// TODO: those keep Bedrock's own tags when a data pack changes them, so its clients miss added
-// items and are refused removed ones. The protocol has no documented packet for tag contents.
-pub fn crafting_data(recipe_manager: &crate::server::RecipeManager) -> Vec<BedrockRecipe> {
-    let dynamic = recipe_manager.get_dynamic_recipes_internal();
+/// Converts a slice of dynamic recipes into all Bedrock `CCraftingData` sections with unique
+/// network IDs starting at [`pumpkin_data::bedrock_recipe::NEXT_RECIPE_NETWORK_ID`].
+#[must_use]
+pub fn dynamic_recipes_from_slice(dynamic: &[DynamicRecipe]) -> BedrockDynamicRecipes {
+    let mut out = BedrockDynamicRecipes::default();
     if dynamic.is_empty() {
-        return Vec::new();
+        return out;
     }
 
-    let mut recipes = Vec::new();
     let mut network_id = pumpkin_data::bedrock_recipe::NEXT_RECIPE_NETWORK_ID;
-    for recipe in dynamic.iter() {
+    for recipe in dynamic {
         match recipe {
             DynamicRecipe::Crafting(crafting) => {
-                append_dynamic_crafting_recipe(&mut recipes, crafting, &mut network_id);
+                append_dynamic_crafting_recipe(&mut out, crafting, &mut network_id);
             }
             DynamicRecipe::Stonecutting(stonecutting) => {
-                append_dynamic_stonecutter_recipe(&mut recipes, stonecutting, &mut network_id);
+                append_dynamic_stonecutter_recipe(
+                    &mut out.shapeless,
+                    stonecutting,
+                    &mut network_id,
+                );
             }
             DynamicRecipe::Cooking(cooking) => {
-                append_dynamic_cooking_recipe(&mut recipes, cooking, &mut network_id);
+                append_dynamic_cooking_recipe(&mut out.shapeless, cooking, &mut network_id);
             }
-            DynamicRecipe::Brewing(_)
-            | DynamicRecipe::SmithingTransform(_)
-            | DynamicRecipe::SmithingTrim(_)
-            | DynamicRecipe::SpecialCrafting(_) => {}
+            DynamicRecipe::SmithingTransform(smithing) => {
+                append_dynamic_smithing_transform_recipe(
+                    &mut out.smithing_transform,
+                    smithing,
+                    &mut network_id,
+                );
+            }
+            DynamicRecipe::SmithingTrim(smithing) => {
+                append_dynamic_smithing_trim_recipe(
+                    &mut out.smithing_trim,
+                    smithing,
+                    &mut network_id,
+                );
+            }
+            DynamicRecipe::Brewing(brewing) => {
+                append_dynamic_brewing_recipe(&mut out, brewing);
+            }
+            DynamicRecipe::SpecialCrafting(_) => {}
         }
     }
-    recipes
+    out
 }
 
-/// The stonecutter recipes among `recipes`, for [`stonecutter_choice`].
-pub fn stonecutter_recipes(recipes: &[BedrockRecipe]) -> Box<[StonecutterRecipe]> {
-    recipes
-        .iter()
-        .filter_map(|recipe| match recipe {
-            BedrockRecipe::Shapeless(recipe) if recipe.block == "stonecutter" => {
-                let output = recipe.output.first()?;
-                Some(StonecutterRecipe {
-                    network_id: recipe.recipe_network_id.0,
-                    output_item_id: i16::try_from(output.id.0).ok()?,
-                    output_aux_value: output.aux_value.0,
-                    output_count: output.stack_size,
-                })
-            }
-            _ => None,
-        })
-        .collect()
+/// Builds the permission-filtered dynamic Bedrock recipes visible to `player`.
+#[must_use]
+pub fn dynamic_recipes_for_player(
+    server: &crate::server::Server,
+    player: &crate::entity::player::Player,
+) -> BedrockDynamicRecipes {
+    let dynamic = server.recipe_manager.get_dynamic_recipes_internal();
+    let visible = filter_dynamic_recipes_for_player(&dynamic, server, player);
+    dynamic_recipes_from_slice(visible.as_ref())
 }
 
-/// The index in `available` of the choice a Bedrock client made by its `recipe_network_id`,
-/// or none when `available` lacks that exact result.
-pub fn stonecutter_choice(
-    sent: &[StonecutterRecipe],
+fn is_bedrock_vanilla_recipe_disabled(disabled: &DisabledVanillaRecipes, id: &str) -> bool {
+    if disabled.all_disabled {
+        return true;
+    }
+    if !disabled.has_any_disabled() {
+        return false;
+    }
+    if disabled.is_disabled(id) {
+        return true;
+    }
+    !id.contains(':') && disabled.is_disabled(&format!("minecraft:{id}"))
+}
+
+/// Serializes a full `CCraftingData` packet (`clean_recipes = true`) tailored to `player`,
+/// omitting disabled vanilla recipes and permission-restricted dynamic recipes.
+#[must_use]
+pub fn serialize_crafting_data_for_player(
+    client: &crate::net::bedrock::BedrockClient,
+    server: &crate::server::Server,
+    player: &crate::entity::player::Player,
+) -> Option<Bytes> {
+    let dynamic = dynamic_recipes_for_player(server, player);
+    let disabled = server.recipe_manager.get_disabled_vanilla_recipes();
+    let filter = |id: &str| is_bedrock_vanilla_recipe_disabled(&disabled, id);
+    let packet = CCraftingDataFiltered {
+        dynamic: &dynamic,
+        clean_recipes: true,
+        all_vanilla_disabled: disabled.all_disabled,
+        is_vanilla_disabled: (!disabled.all_disabled && disabled.has_any_disabled())
+            .then_some(&filter as &(dyn Fn(&str) -> bool + Sync)),
+    };
+    client.serialize_packet(&packet).ok()
+}
+
+/// Resolves a Bedrock stonecutter `recipe_network_id` to `(bedrock_item_id, bedrock_aux_value, count)`,
+/// enforcing disabled vanilla recipes and the caller-supplied visible dynamic recipe slice.
+#[must_use]
+pub fn stonecutter_output_for_recipe_id_filtered(
+    dynamic: &[DynamicRecipe],
+    disabled_vanilla: Option<&DisabledVanillaRecipes>,
     recipe_id: u32,
-    available: &[StonecutterRecipeChoice],
-) -> Option<usize> {
-    let recipe = stonecutter_recipe(sent, recipe_id)?;
-    available.iter().position(|choice| {
-        let name = choice.result_id.strip_prefix("minecraft:");
-        // Choices can differ in their count alone.
-        u16::from(choice.count) == recipe.output_count
-            && Item::from_registry_key(name.unwrap_or(&choice.result_id))
-                .and_then(|item| JavaToBedrockItemMapping::from_java_item_id(item.id))
-                .is_some_and(|mapping| {
-                    mapping.bedrock_item.id == recipe.output_item_id
-                        && mapping.bedrock_data == recipe.output_aux_value
-                })
-    })
+) -> Option<(i16, u32, u8)> {
+    let static_recipes = pumpkin_data::bedrock_recipe::STONECUTTER_RECIPES;
+    if let Ok(index) = static_recipes.binary_search_by_key(&recipe_id, |entry| entry.network_id) {
+        let info = static_stonecutter_recipe_info(recipe_id);
+        if let Some(disabled) = disabled_vanilla {
+            if disabled.all_disabled {
+                return None;
+            }
+            if disabled.has_any_disabled()
+                && let Some((static_id, _)) = info
+                && is_bedrock_vanilla_recipe_disabled(disabled, static_id)
+            {
+                return None;
+            }
+        }
+        let (_, output_count) = info?;
+        let entry = static_recipes[index];
+        return Some((entry.output_item_id, entry.output_aux_value, output_count));
+    }
+
+    if recipe_id >= pumpkin_data::bedrock_recipe::NEXT_RECIPE_NETWORK_ID {
+        let built = dynamic_recipes_from_slice(dynamic);
+        for shapeless in built.shapeless {
+            if shapeless.block == "stonecutter"
+                && shapeless.recipe_network_id.0 == recipe_id
+                && let Some(out) = shapeless.output.first()
+                && let Ok(item_id) = i16::try_from(out.id.0)
+                && let Ok(count) = u8::try_from(out.stack_size)
+            {
+                return Some((item_id, out.aux_value.0, count));
+            }
+        }
+    }
+
+    None
 }
 
-/// Resolves a Bedrock stonecutter `recipe_network_id`.
-/// `sent` are the dynamic recipes the client got: a reload numbers them anew.
-// TODO: send the recipes again on a reload; until then Bedrock clients keep those from joining.
-fn stonecutter_recipe(sent: &[StonecutterRecipe], recipe_id: u32) -> Option<StonecutterRecipe> {
-    [&STONECUTTER_RECIPES[..], sent]
-        .into_iter()
-        .find_map(|recipes| {
-            let index = recipes
-                .binary_search_by_key(&recipe_id, |recipe| recipe.network_id)
-                .ok()?;
-            recipes.get(index)
-        })
-        .copied()
+/// Resolves a Bedrock stonecutter `recipe_network_id` to `(bedrock_item_id, bedrock_aux_value, count)`
+/// for a specific player, matching the filtered `CCraftingData` sent to that player.
+#[must_use]
+pub fn stonecutter_output_for_player(
+    server: Option<&crate::server::Server>,
+    player: &crate::entity::player::Player,
+    recipe_id: u32,
+) -> Option<(i16, u32, u8)> {
+    let Some(server) = server else {
+        return stonecutter_output_for_recipe_id_filtered(&[], None, recipe_id);
+    };
+    let dynamic = server.recipe_manager.get_dynamic_recipes_internal();
+    let visible = filter_dynamic_recipes_for_player(&dynamic, server, player);
+    let disabled = server.recipe_manager.get_disabled_vanilla_recipes();
+    stonecutter_output_for_recipe_id_filtered(visible.as_ref(), Some(&disabled), recipe_id)
 }
 
 fn item_descriptor(identifier: &str) -> Option<ItemDescriptorCount> {
@@ -260,8 +330,16 @@ fn owned_output_descriptor(result: &OwnedRecipeResult) -> Option<NetworkItemDesc
     })
 }
 
+fn variant_recipe_id(base_id: Option<&str>, network_id: u32, expanded: bool) -> String {
+    match base_id {
+        Some(id) if expanded => format!("{id}_{network_id}"),
+        Some(id) => id.to_string(),
+        None => format!("pumpkin:dynamic_{network_id}"),
+    }
+}
+
 fn append_dynamic_crafting_recipe(
-    recipes: &mut Vec<BedrockRecipe>,
+    out: &mut BedrockDynamicRecipes,
     recipe: &OwnedCraftingRecipe,
     network_id: &mut u32,
 ) {
@@ -276,8 +354,13 @@ fn append_dynamic_crafting_recipe(
             let Ok(height) = i32::try_from(pattern.len()) else {
                 return;
             };
-            let Ok(width) = i32::try_from(pattern.iter().map(String::len).max().unwrap_or(0))
-            else {
+            let Ok(width) = i32::try_from(
+                pattern
+                    .iter()
+                    .map(|row| row.chars().count())
+                    .max()
+                    .unwrap_or(0),
+            ) else {
                 return;
             };
             let Ok(width_usize) = usize::try_from(width) else {
@@ -302,11 +385,11 @@ fn append_dynamic_crafting_recipe(
             let Some(output) = owned_output_descriptor(result) else {
                 return;
             };
-            for input in ingredient_variants(&options) {
-                let id_str = recipe_id
-                    .clone()
-                    .unwrap_or_else(|| format!("pumpkin:dynamic_{network_id}"));
-                recipes.push(BedrockRecipe::Shaped(BedrockShapedRecipe {
+            let variants = ingredient_variants(&options);
+            let expanded = variants.len() > 1;
+            for input in variants {
+                let id_str = variant_recipe_id(recipe_id.as_deref(), *network_id, expanded);
+                out.shaped.push(BedrockShapedRecipe {
                     recipe_id: id_str,
                     width: VarInt(width),
                     height: VarInt(height),
@@ -318,7 +401,7 @@ fn append_dynamic_crafting_recipe(
                     assume_symmetry: true,
                     unlock_requirement: RecipeUnlockRequirement { context: 1 },
                     recipe_network_id: VarUInt(*network_id),
-                }));
+                });
                 *network_id += 1;
             }
         }
@@ -333,7 +416,7 @@ fn append_dynamic_crafting_recipe(
                 .map(owned_ingredient_options)
                 .collect::<Vec<_>>();
             append_dynamic_shapeless_entries(
-                recipes,
+                &mut out.shapeless,
                 recipe_id.as_deref(),
                 &options,
                 result,
@@ -352,7 +435,7 @@ fn append_dynamic_crafting_recipe(
                 owned_ingredient_options(material),
             ];
             append_dynamic_shapeless_entries(
-                recipes,
+                &mut out.shapeless,
                 recipe_id.as_deref(),
                 &options,
                 result,
@@ -363,7 +446,7 @@ fn append_dynamic_crafting_recipe(
 }
 
 fn append_dynamic_shapeless_entries(
-    recipes: &mut Vec<BedrockRecipe>,
+    recipes: &mut Vec<BedrockShapelessRecipe>,
     recipe_id: Option<&str>,
     options: &[Vec<ItemDescriptorCount>],
     result: &OwnedRecipeResult,
@@ -372,12 +455,11 @@ fn append_dynamic_shapeless_entries(
     let Some(output) = owned_output_descriptor(result) else {
         return;
     };
-    for input in ingredient_variants(options) {
-        let id_str = recipe_id.map_or_else(
-            || format!("pumpkin:dynamic_{network_id}"),
-            ToString::to_string,
-        );
-        recipes.push(BedrockRecipe::Shapeless(BedrockShapelessRecipe {
+    let variants = ingredient_variants(options);
+    let expanded = variants.len() > 1;
+    for input in variants {
+        let id_str = variant_recipe_id(recipe_id, *network_id, expanded);
+        recipes.push(BedrockShapelessRecipe {
             recipe_id: id_str,
             input,
             output: vec![output.clone()],
@@ -386,13 +468,13 @@ fn append_dynamic_shapeless_entries(
             priority: VarInt(1),
             unlock_requirement: RecipeUnlockRequirement { context: 1 },
             recipe_network_id: VarUInt(*network_id),
-        }));
+        });
         *network_id += 1;
     }
 }
 
 fn append_dynamic_stonecutter_recipe(
-    recipes: &mut Vec<BedrockRecipe>,
+    recipes: &mut Vec<BedrockShapelessRecipe>,
     recipe: &OwnedStonecutterRecipe,
     network_id: &mut u32,
 ) {
@@ -400,9 +482,11 @@ fn append_dynamic_stonecutter_recipe(
     let Some(output) = owned_output_descriptor(&recipe.result) else {
         return;
     };
-    for input in ingredient_variants(&[options]) {
-        recipes.push(BedrockRecipe::Shapeless(BedrockShapelessRecipe {
-            recipe_id: recipe.recipe_id.clone(),
+    let variants = ingredient_variants(&[options]);
+    let expanded = variants.len() > 1;
+    for input in variants {
+        recipes.push(BedrockShapelessRecipe {
+            recipe_id: variant_recipe_id(Some(&recipe.recipe_id), *network_id, expanded),
             input,
             output: vec![output.clone()],
             uuid: Uuid::from_u128(u128::from(*network_id)),
@@ -410,13 +494,13 @@ fn append_dynamic_stonecutter_recipe(
             priority: VarInt(1),
             unlock_requirement: RecipeUnlockRequirement { context: 1 },
             recipe_network_id: VarUInt(*network_id),
-        }));
+        });
         *network_id += 1;
     }
 }
 
 fn append_dynamic_cooking_recipe(
-    recipes: &mut Vec<BedrockRecipe>,
+    recipes: &mut Vec<BedrockShapelessRecipe>,
     recipe: &OwnedCookingRecipeType,
     network_id: &mut u32,
 ) {
@@ -431,10 +515,11 @@ fn append_dynamic_cooking_recipe(
         return;
     };
     let variants = ingredient_variants(&[options]);
+    let expanded = blocks.len().saturating_mul(variants.len()) > 1;
     for &block in blocks {
         for input in &variants {
-            recipes.push(BedrockRecipe::Shapeless(BedrockShapelessRecipe {
-                recipe_id: inner.recipe_id.clone(),
+            recipes.push(BedrockShapelessRecipe {
+                recipe_id: variant_recipe_id(Some(&inner.recipe_id), *network_id, expanded),
                 input: input.clone(),
                 output: vec![output.clone()],
                 uuid: Uuid::from_u128(u128::from(*network_id)),
@@ -442,9 +527,235 @@ fn append_dynamic_cooking_recipe(
                 priority: VarInt(0),
                 unlock_requirement: RecipeUnlockRequirement { context: 1 },
                 recipe_network_id: VarUInt(*network_id),
-            }));
+            });
             *network_id += 1;
         }
+    }
+}
+
+fn append_dynamic_smithing_transform_recipe(
+    recipes: &mut Vec<BedrockSmithingTransformRecipe>,
+    recipe: &OwnedSmithingTransformRecipe,
+    network_id: &mut u32,
+) {
+    let options = [
+        owned_ingredient_options(&recipe.template),
+        owned_ingredient_options(&recipe.base),
+        owned_ingredient_options(&recipe.addition),
+    ];
+    let Some(output) = owned_output_descriptor(&recipe.result) else {
+        return;
+    };
+    let variants = ingredient_variants(&options);
+    let expanded = variants.len() > 1;
+    for variant in variants {
+        let [template, base, addition] = variant.as_slice() else {
+            continue;
+        };
+        recipes.push(BedrockSmithingTransformRecipe {
+            recipe_id: variant_recipe_id(Some(&recipe.recipe_id), *network_id, expanded),
+            template: template.clone(),
+            base: base.clone(),
+            addition: addition.clone(),
+            output: output.clone(),
+            block: "smithing_table".to_string(),
+            recipe_network_id: VarUInt(*network_id),
+        });
+        *network_id += 1;
+    }
+}
+
+fn append_dynamic_smithing_trim_recipe(
+    recipes: &mut Vec<BedrockSmithingTrimRecipe>,
+    recipe: &OwnedSmithingTrimRecipe,
+    network_id: &mut u32,
+) {
+    let options = [
+        owned_ingredient_options(&recipe.template),
+        owned_ingredient_options(&recipe.base),
+        owned_ingredient_options(&recipe.addition),
+    ];
+    let variants = ingredient_variants(&options);
+    let expanded = variants.len() > 1;
+    for variant in variants {
+        let [template, base, addition] = variant.as_slice() else {
+            continue;
+        };
+        recipes.push(BedrockSmithingTrimRecipe {
+            recipe_id: variant_recipe_id(Some(&recipe.recipe_id), *network_id, expanded),
+            template: template.clone(),
+            base: base.clone(),
+            addition: addition.clone(),
+            block: "smithing_table".to_string(),
+            recipe_network_id: VarUInt(*network_id),
+        });
+        *network_id += 1;
+    }
+}
+
+fn bedrock_item_id_meta(identifier: &str) -> Option<(i32, i32)> {
+    let item = Item::from_registry_key(identifier)?;
+    let mapping = JavaToBedrockItemMapping::from_java_item_id(item.id)?;
+    Some((
+        i32::from(mapping.bedrock_item.id),
+        mapping.bedrock_data.cast_signed(),
+    ))
+}
+
+fn expand_brewing_reagents(ingredient: &OwnedRecipeIngredient) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    let mut push = |pair: (i32, i32)| {
+        if !out.contains(&pair) {
+            out.push(pair);
+        }
+    };
+    match ingredient {
+        OwnedRecipeIngredient::Simple(identifier)
+        | OwnedRecipeIngredient::CustomData {
+            item: identifier, ..
+        } => {
+            if let Some(pair) = bedrock_item_id_meta(identifier) {
+                push(pair);
+            }
+        }
+        OwnedRecipeIngredient::Tagged(tag) => {
+            let tag = tag.strip_prefix('#').unwrap_or(tag);
+            for &id in pumpkin_data::tag::get_tag_ids(pumpkin_data::tag::RegistryKey::Item, tag)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(item) = Item::from_id(id)
+                    && let Some(pair) = bedrock_item_id_meta(item.registry_key)
+                {
+                    push(pair);
+                }
+            }
+        }
+        OwnedRecipeIngredient::OneOf(identifiers) => {
+            for identifier in identifiers {
+                if let Some(pair) = bedrock_item_id_meta(identifier) {
+                    push(pair);
+                }
+            }
+        }
+        OwnedRecipeIngredient::Exact(stack) => {
+            if !stack.is_empty()
+                && let Some(pair) = bedrock_item_id_meta(stack.item.registry_key)
+            {
+                push(pair);
+            }
+        }
+        OwnedRecipeIngredient::ExactOneOf(stacks) => {
+            for stack in stacks {
+                if !stack.is_empty()
+                    && let Some(pair) = bedrock_item_id_meta(stack.item.registry_key)
+                {
+                    push(pair);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn potion_meta(potion_name: Option<&str>) -> Option<i32> {
+    let Some(name) = potion_name else {
+        return Some(0);
+    };
+    let key = name.strip_prefix("minecraft:").unwrap_or(name);
+    let aux = match key {
+        "water" => 0,
+        "mundane" => 1,
+        "long_mundane" => 2,
+        "thick" => 3,
+        "awkward" => 4,
+        "night_vision" => 5,
+        "long_night_vision" => 6,
+        "invisibility" => 7,
+        "long_invisibility" => 8,
+        "leaping" => 9,
+        "long_leaping" => 10,
+        "strong_leaping" => 11,
+        "fire_resistance" => 12,
+        "long_fire_resistance" => 13,
+        "swiftness" => 14,
+        "long_swiftness" => 15,
+        "strong_swiftness" => 16,
+        "slowness" => 17,
+        "long_slowness" => 18,
+        "water_breathing" => 19,
+        "long_water_breathing" => 20,
+        "healing" => 21,
+        "strong_healing" => 22,
+        "harming" => 23,
+        "strong_harming" => 24,
+        "poison" => 25,
+        "long_poison" => 26,
+        "strong_poison" => 27,
+        "regeneration" => 28,
+        "long_regeneration" => 29,
+        "strong_regeneration" => 30,
+        "strength" => 31,
+        "long_strength" => 32,
+        "strong_strength" => 33,
+        "weakness" => 34,
+        "long_weakness" => 35,
+        "wither" => 36,
+        "turtle_master" => 37,
+        "long_turtle_master" => 38,
+        "strong_turtle_master" => 39,
+        "slow_falling" => 40,
+        "long_slow_falling" => 41,
+        "strong_slowness" => 42,
+        "wind_charged" => 43,
+        "weaving" => 44,
+        "oozing" => 45,
+        "infested" => 46,
+        "freezing" => 47,
+        "long_freezing" => 48,
+        _ => return None,
+    };
+    Some(aux)
+}
+
+fn append_dynamic_brewing_recipe(out: &mut BedrockDynamicRecipes, recipe: &OwnedBrewingRecipe) {
+    let Some((input_id, _)) = bedrock_item_id_meta(&recipe.input_item) else {
+        return;
+    };
+    let Some((output_id, _)) = bedrock_item_id_meta(&recipe.output_item) else {
+        return;
+    };
+    let reagents = expand_brewing_reagents(&recipe.reagent);
+    if reagents.is_empty() {
+        return;
+    }
+
+    if recipe.input_potion.is_none() && recipe.output_potion.is_none() {
+        for (reagent_id, _) in reagents {
+            out.container_mixes.push(BedrockContainerMix {
+                input_id: VarInt(input_id),
+                reagent_id: VarInt(reagent_id),
+                output_id: VarInt(output_id),
+            });
+        }
+        return;
+    }
+
+    let Some(input_meta) = potion_meta(recipe.input_potion.as_deref()) else {
+        return;
+    };
+    let Some(output_meta) = potion_meta(recipe.output_potion.as_deref()) else {
+        return;
+    };
+    for (reagent_id, reagent_meta) in reagents {
+        out.potion_mixes.push(BedrockPotionMix {
+            input_id: VarInt(input_id),
+            input_meta: VarInt(input_meta),
+            reagent_id: VarInt(reagent_id),
+            reagent_meta: VarInt(reagent_meta),
+            output_id: VarInt(output_id),
+            output_meta: VarInt(output_meta),
+        });
     }
 }
 
@@ -460,11 +771,9 @@ mod tests {
     };
 
     use super::{
-        MAX_INGREDIENT_VARIANTS, STONECUTTER_RECIPES, StonecutterRecipeChoice, crafting_data,
-        ingredient_variants, owned_ingredient_options, stonecutter_choice, stonecutter_recipe,
-        stonecutter_recipes,
+        MAX_INGREDIENT_VARIANTS, ingredient_variants, owned_ingredient_options,
+        stonecutter_output_for_recipe_id_filtered,
     };
-    use crate::server::RecipeManager;
 
     fn item(identifier: &str) -> ItemDescriptorCount {
         ItemDescriptorCount::item(identifier.to_string(), 0)
@@ -573,77 +882,271 @@ mod tests {
     }
 
     #[test]
-    fn a_sent_stonecutter_recipe_keeps_its_output() {
-        let recipe = |ingredient: &str, output: &str| {
-            DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
-                recipe_id: format!("test:{output}"),
+    fn static_stonecutter_recipe_id_resolves_to_bedrock_output() {
+        let first = pumpkin_data::bedrock_recipe::STONECUTTER_RECIPES[0];
+        let (_, expected_count) =
+            pumpkin_protocol::bedrock::client::static_stonecutter_recipe_info(first.network_id)
+                .expect("static stonecutter recipe must have parsed info");
+        let resolved = stonecutter_output_for_recipe_id_filtered(&[], None, first.network_id);
+        assert_eq!(
+            resolved,
+            Some((first.output_item_id, first.output_aux_value, expected_count))
+        );
+        assert_eq!(
+            stonecutter_output_for_recipe_id_filtered(&[], None, 0),
+            None
+        );
+    }
+
+    fn sample_all_dynamic_recipes() -> Vec<pumpkin_protocol::codec::recipe::DynamicRecipe> {
+        use pumpkin_data::recipes::RecipeCategoryTypes;
+        use pumpkin_protocol::codec::recipe::{
+            DynamicRecipe, OwnedBrewingRecipe, OwnedCookingRecipe, OwnedCookingRecipeType,
+            OwnedCraftingRecipe, OwnedRecipeResult, OwnedSmithingTransformRecipe,
+            OwnedSmithingTrimRecipe, OwnedStonecutterRecipe,
+        };
+
+        vec![
+            DynamicRecipe::Crafting(OwnedCraftingRecipe::Shaped {
+                recipe_id: Some("test:shaped".into()),
+                category: RecipeCategoryTypes::Misc,
                 group: None,
-                ingredient: OwnedRecipeIngredient::OneOf(
-                    ingredient.split(' ').map(Into::into).collect(),
-                ),
-                result: OwnedRecipeResult {
-                    item_id: output.to_owned(),
-                    count: 1,
+                show_notification: true,
+                key: vec![('A', OwnedRecipeIngredient::Simple("minecraft:stick".into()))],
+                pattern: vec!["A".into()],
+                result: OwnedRecipeResult::from_id_count("minecraft:diamond".into(), 1),
+                remainders: vec![],
+                permission: None,
+            }),
+            DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
+                recipe_id: Some("test:shapeless".into()),
+                category: RecipeCategoryTypes::Misc,
+                group: None,
+                show_notification: true,
+                ingredients: vec![OwnedRecipeIngredient::Simple("minecraft:stick".into())],
+                result: OwnedRecipeResult::from_id_count("minecraft:emerald".into(), 1),
+                remainders: vec![],
+                permission: None,
+            }),
+            DynamicRecipe::Cooking(OwnedCookingRecipeType::Smelting(OwnedCookingRecipe {
+                recipe_id: "test:smelting".into(),
+                category: RecipeCategoryTypes::Misc,
+                group: None,
+                ingredient: OwnedRecipeIngredient::Simple("minecraft:cobblestone".into()),
+                cooking_time: 200,
+                experience: 0.1,
+                result: OwnedRecipeResult::from_id_count("minecraft:stone".into(), 1),
+                permission: None,
+            })),
+            DynamicRecipe::Cooking(OwnedCookingRecipeType::CampfireCooking(
+                OwnedCookingRecipe {
+                    recipe_id: "test:campfire".into(),
+                    category: RecipeCategoryTypes::Food,
+                    group: None,
+                    ingredient: OwnedRecipeIngredient::Simple("minecraft:beef".into()),
+                    cooking_time: 600,
+                    experience: 0.35,
+                    result: OwnedRecipeResult::from_id_count("minecraft:cooked_beef".into(), 1),
+                    permission: None,
                 },
-            })
-        };
-        let recipes = |first: &str| {
-            let manager = RecipeManager::new();
-            manager.set_recipes(vec![recipe(first, "stone"), recipe("dirt", "bricks")]);
-            stonecutter_recipes(&crafting_data(&manager))
-        };
-
-        let sent = recipes("sand gravel");
-        let reloaded = recipes("sand");
-        let (Some(bricks), Some(renumbered)) = (sent.last(), reloaded.last()) else {
-            panic!("both loads have a bricks recipe");
-        };
-
-        assert_ne!(bricks.network_id, renumbered.network_id);
-        assert_eq!(stonecutter_recipe(&sent, bricks.network_id), Some(*bricks));
+            )),
+            DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
+                recipe_id: "test:stonecut".into(),
+                group: None,
+                ingredient: OwnedRecipeIngredient::Simple("minecraft:stone".into()),
+                result: OwnedRecipeResult::from_id_count("minecraft:stone_bricks".into(), 1),
+                permission: None,
+            }),
+            DynamicRecipe::SmithingTransform(OwnedSmithingTransformRecipe {
+                recipe_id: "test:smithing_transform".into(),
+                template: OwnedRecipeIngredient::Simple("minecraft:stick".into()),
+                base: OwnedRecipeIngredient::Simple("minecraft:iron_sword".into()),
+                addition: OwnedRecipeIngredient::Simple("minecraft:diamond".into()),
+                result: OwnedRecipeResult::from_id_count("minecraft:diamond_sword".into(), 1),
+                permission: None,
+            }),
+            DynamicRecipe::SmithingTrim(OwnedSmithingTrimRecipe {
+                recipe_id: "test:smithing_trim".into(),
+                template: OwnedRecipeIngredient::Simple("minecraft:stick".into()),
+                base: OwnedRecipeIngredient::Simple("minecraft:diamond_chestplate".into()),
+                addition: OwnedRecipeIngredient::Simple("minecraft:gold_ingot".into()),
+                pattern: "minecraft:coast".into(),
+                permission: None,
+            }),
+            DynamicRecipe::Brewing(OwnedBrewingRecipe {
+                recipe_id: "test:potion_mix".into(),
+                input_item: "minecraft:potion".into(),
+                input_potion: Some("minecraft:water".into()),
+                reagent: OwnedRecipeIngredient::Simple("minecraft:diamond".into()),
+                output_item: "minecraft:potion".into(),
+                output_potion: Some("minecraft:awkward".into()),
+                permission: None,
+            }),
+            DynamicRecipe::Brewing(OwnedBrewingRecipe {
+                recipe_id: "test:container_mix".into(),
+                input_item: "minecraft:potion".into(),
+                input_potion: None,
+                reagent: OwnedRecipeIngredient::Simple("minecraft:emerald".into()),
+                output_item: "minecraft:splash_potion".into(),
+                output_potion: None,
+                permission: None,
+            }),
+        ]
     }
 
     #[test]
-    fn stonecutter_choices_with_the_same_item_differ_by_count() {
-        let recipe = |count| {
-            DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
-                recipe_id: format!("test:bricks_{count}"),
-                group: None,
-                ingredient: OwnedRecipeIngredient::Simple("minecraft:dirt".into()),
-                result: OwnedRecipeResult {
-                    item_id: "minecraft:bricks".to_owned(),
-                    count,
-                },
-            })
+    fn dynamic_recipes_all_types_have_unique_non_colliding_network_ids() {
+        use std::collections::HashSet;
+
+        use pumpkin_protocol::{bedrock::client::CCraftingDataFiltered, serial::PacketWrite};
+
+        let dynamic = sample_all_dynamic_recipes();
+        let built = super::dynamic_recipes_from_slice(&dynamic);
+        assert_eq!(built.shaped.len(), 1);
+        // shapeless + smelting + campfire(2 blocks) + stonecutter = 5
+        assert_eq!(built.shapeless.len(), 5);
+        assert_eq!(built.smithing_transform.len(), 1);
+        assert_eq!(built.smithing_trim.len(), 1);
+        assert_eq!(built.potion_mixes.len(), 1);
+        assert_eq!(built.container_mixes.len(), 1);
+
+        let min_id = pumpkin_data::bedrock_recipe::NEXT_RECIPE_NETWORK_ID;
+        let mut seen = HashSet::new();
+        for id in built
+            .shaped
+            .iter()
+            .map(|r| r.recipe_network_id.0)
+            .chain(built.shapeless.iter().map(|r| r.recipe_network_id.0))
+            .chain(
+                built
+                    .smithing_transform
+                    .iter()
+                    .map(|r| r.recipe_network_id.0),
+            )
+            .chain(built.smithing_trim.iter().map(|r| r.recipe_network_id.0))
+        {
+            assert!(id >= min_id, "dynamic id {id} collided with static range");
+            assert!(seen.insert(id), "duplicate dynamic network id {id}");
+        }
+
+        let packet = CCraftingDataFiltered {
+            dynamic: &built,
+            clean_recipes: true,
+            all_vanilla_disabled: false,
+            is_vanilla_disabled: None,
         };
-        let manager = RecipeManager::new();
-        manager.set_recipes(vec![recipe(1), recipe(4)]);
-        let sent = stonecutter_recipes(&crafting_data(&manager));
-        let available = [1, 4].map(|count| StonecutterRecipeChoice {
-            result_id: "minecraft:bricks".to_owned(),
-            count,
-            components: &[],
+        let mut encoded = Vec::new();
+        packet.write(&mut encoded).unwrap();
+        assert!(!encoded.is_empty());
+    }
+
+    #[test]
+    fn disabled_vanilla_stonecutter_recipe_is_rejected() {
+        use std::sync::Arc;
+
+        use pumpkin_protocol::bedrock::client::static_stonecutter_recipe_id;
+        use rustc_hash::FxHashSet;
+
+        use crate::server::recipe::DisabledVanillaRecipes;
+
+        let first = pumpkin_data::bedrock_recipe::STONECUTTER_RECIPES[0];
+        let static_id = static_stonecutter_recipe_id(first.network_id)
+            .expect("static stonecutter recipe must have an indexed ID");
+
+        let mut ids = FxHashSet::default();
+        ids.insert(static_id.to_string());
+        let disabled_one = DisabledVanillaRecipes {
+            all_disabled: false,
+            disabled_ids: Arc::new(ids),
+        };
+        assert_eq!(
+            super::stonecutter_output_for_recipe_id_filtered(
+                &[],
+                Some(&disabled_one),
+                first.network_id
+            ),
+            None
+        );
+
+        let disabled_all = DisabledVanillaRecipes {
+            all_disabled: true,
+            disabled_ids: Arc::new(FxHashSet::default()),
+        };
+        assert_eq!(
+            super::stonecutter_output_for_recipe_id_filtered(
+                &[],
+                Some(&disabled_all),
+                first.network_id
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn permission_filtered_dynamic_stonecutter_aligns_network_ids() {
+        use pumpkin_protocol::codec::recipe::{
+            DynamicRecipe, OwnedRecipeResult, OwnedStonecutterRecipe,
+        };
+
+        let restricted = DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
+            recipe_id: "test:vip_cut".into(),
+            group: None,
+            ingredient: OwnedRecipeIngredient::Simple("minecraft:stone".into()),
+            result: OwnedRecipeResult::from_id_count("minecraft:diamond".into(), 1),
+            permission: Some("myplugin.vip".into()),
+        });
+        let public = DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
+            recipe_id: "test:public_cut".into(),
+            group: None,
+            ingredient: OwnedRecipeIngredient::Simple("minecraft:stone".into()),
+            result: OwnedRecipeResult::from_id_count("minecraft:emerald".into(), 1),
+            permission: None,
         });
 
-        let chosen: Vec<_> = sent
-            .iter()
-            .map(|recipe| stonecutter_choice(&sent, recipe.network_id, &available))
-            .collect();
-        assert_eq!(chosen, [Some(0), Some(1)]);
+        // Player without permission only receives `public` at NEXT_RECIPE_NETWORK_ID.
+        let guest_slice = vec![public.clone()];
+        let guest_built = super::dynamic_recipes_from_slice(&guest_slice);
+        assert_eq!(guest_built.shapeless.len(), 1);
+        let guest_id = guest_built.shapeless[0].recipe_network_id.0;
+        let emerald_expected = super::owned_output_descriptor(&OwnedRecipeResult::from_id_count(
+            "minecraft:emerald".into(),
+            1,
+        ))
+        .map(|d| (d.id.0 as i16, d.aux_value.0, d.stack_size as u8));
+        assert_eq!(
+            super::stonecutter_output_for_recipe_id_filtered(&guest_slice, None, guest_id),
+            emerald_expected
+        );
+        // Second network ID does not exist for guest.
+        assert_eq!(
+            super::stonecutter_output_for_recipe_id_filtered(&guest_slice, None, guest_id + 1),
+            None
+        );
 
-        // A choice that is gone is refused, not replaced by the other count.
-        let remaining = &available[1..];
-        let chosen: Vec<_> = sent
-            .iter()
-            .map(|recipe| stonecutter_choice(&sent, recipe.network_id, remaining))
-            .collect();
-        assert_eq!(chosen, [None, Some(0)]);
-    }
-
-    #[test]
-    fn static_stonecutter_recipe_id_resolves_to_bedrock_output() {
-        let first = STONECUTTER_RECIPES[0];
-        assert_eq!(stonecutter_recipe(&[], first.network_id), Some(first));
-        assert_eq!(stonecutter_recipe(&[], 0), None);
+        // Player with permission receives both `restricted` and `public`.
+        let vip_slice = vec![restricted, public];
+        let vip_built = super::dynamic_recipes_from_slice(&vip_slice);
+        assert_eq!(vip_built.shapeless.len(), 2);
+        let diamond_expected = super::owned_output_descriptor(&OwnedRecipeResult::from_id_count(
+            "minecraft:diamond".into(),
+            1,
+        ))
+        .map(|d| (d.id.0 as i16, d.aux_value.0, d.stack_size as u8));
+        assert_eq!(
+            super::stonecutter_output_for_recipe_id_filtered(
+                &vip_slice,
+                None,
+                vip_built.shapeless[0].recipe_network_id.0
+            ),
+            diamond_expected
+        );
+        assert_eq!(
+            super::stonecutter_output_for_recipe_id_filtered(
+                &vip_slice,
+                None,
+                vip_built.shapeless[1].recipe_network_id.0
+            ),
+            emerald_expected
+        );
     }
 }
