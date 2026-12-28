@@ -140,7 +140,7 @@ pub struct Server {
     /// Manages multiple worlds within the server.
     pub worlds: ArcSwap<Vec<Arc<World>>>,
     /// Held from the loaded-world check until the new world is published.
-    world_creation: std::sync::Mutex<()>,
+    world_creation_closed: std::sync::Mutex<bool>,
     metadata_save: std::sync::Mutex<()>,
     /// All the dimensions that exist on the server.
     pub dimensions: Vec<Dimension>,
@@ -422,7 +422,7 @@ impl Server {
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
             worlds: ArcSwap::from_pointee(vec![]),
-            world_creation: std::sync::Mutex::default(),
+            world_creation_closed: std::sync::Mutex::new(false),
             metadata_save: std::sync::Mutex::default(),
             dimensions,
             command_dispatcher,
@@ -689,7 +689,7 @@ impl Server {
     ) -> Result<Arc<World>, String> {
         let name = PathBuf::from(name);
         let world = {
-            let _creating = self.lock_world_creation();
+            let _creating = self.begin_world_creation()?;
             let path = world_storage_path(&self.basic_config.get_world_path(), &name)
                 .ok_or_else(|| format!("invalid world name '{}'", name.display()))?;
             if let Some(world) = self.find_world(&path, &dimension) {
@@ -763,7 +763,7 @@ impl Server {
     ) -> Result<Arc<World>, String> {
         let name = PathBuf::from(name);
         let world = {
-            let _creating = self.lock_world_creation();
+            let _creating = self.begin_world_creation()?;
             let path = world_storage_path(&self.basic_config.get_world_path(), &name)
                 .ok_or_else(|| format!("invalid world name '{}'", name.display()))?;
             if self.find_world(&path, &dimension).is_some() {
@@ -845,10 +845,23 @@ impl Server {
         Ok(world)
     }
 
-    fn lock_world_creation(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.world_creation
+    fn lock_world_creation(&self) -> std::sync::MutexGuard<'_, bool> {
+        self.world_creation_closed
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn begin_world_creation(&self) -> Result<std::sync::MutexGuard<'_, bool>, String> {
+        let closed = self.lock_world_creation();
+        if *closed {
+            return Err("world creation is closed".into());
+        }
+        Ok(closed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn close_world_creation(&self) {
+        *self.lock_world_creation() = true;
     }
 
     // Dimensions share level.dat, but each has its own chunk storage.

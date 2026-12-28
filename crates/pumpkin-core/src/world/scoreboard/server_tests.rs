@@ -110,6 +110,14 @@ struct Client {
 }
 
 impl Client {
+    async fn disconnect(self) -> TestResult {
+        drop(self.packets);
+        let client = self.player.client.java().ok_or("expected Java client")?;
+        client.close();
+        tokio::time::timeout(Duration::from_secs(10), client.await_tasks()).await?;
+        Ok(())
+    }
+
     fn join(server: &Arc<Server>, world: &Arc<World>, id: u8) -> Result<Self, String> {
         let client = Self::admit(server, world, id)?;
         server.initialize_scoreboard(&client.player);
@@ -292,7 +300,7 @@ async fn a_team_made_in_the_overworld_holds_its_player_in_the_nether() -> TestRe
         (team.name.as_str(), team.color),
         ("red", Some(NamedColor::Red))
     );
-    Ok(())
+    traveller.disconnect().await
 }
 
 async fn travel_to_nether(player: &Arc<Player>, nether: &Arc<World>) {
@@ -338,7 +346,7 @@ async fn packets_after_a_change_of_world_fit_what_the_client_holds() -> TestResu
     scoreboard(nether).add_player_to_team(nether, "blue", "player1".to_string());
     scoreboard(nether).set_score_value(nether, "player1", "kills", 3);
     client.apply(&traveller.received().await?)?;
-    Ok(())
+    traveller.disconnect().await
 }
 
 #[tokio::test]

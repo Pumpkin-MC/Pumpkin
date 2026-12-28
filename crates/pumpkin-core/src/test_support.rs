@@ -118,6 +118,9 @@ impl TestServer {
         let drained =
             tokio::time::timeout(std::time::Duration::from_secs(5), server.await_tasks()).await;
         cleanup.run(|| drained.expect("server tasks did not stop before level shutdown"));
+        // A timed-out task can still run while levels shut down. Finish any publication
+        // in progress and reject new worlds before taking the snapshot.
+        server.close_world_creation();
         server
             .worlds
             .load()
