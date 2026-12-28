@@ -270,7 +270,7 @@ pub struct ProtoNoiseRouter {
 }
 
 pub struct ProtoSurfaceEstimator {
-    pub full_component_stack: Box<[ProtoNoiseFunctionComponent]>,
+    pub(super) full_component_stack: Box<[ProtoNoiseFunctionComponent]>,
     /// Never reused, so per-thread caches can outlive the generator they were filled from.
     pub(super) id: u64,
 }

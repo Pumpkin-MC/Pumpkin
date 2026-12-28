@@ -44,6 +44,11 @@ impl DensityBounds {
         }
     }
 
+    /// Whether the values may include NaN, which a clamp lets through.
+    const fn is_unbounded(self) -> bool {
+        !self.min.is_finite() || !self.max.is_finite()
+    }
+
     const fn magnitude(self) -> f32 {
         self.min.abs().max(self.max.abs())
     }
@@ -137,6 +142,7 @@ fn unary_bounds(data: &UnaryData, a: DensityBounds) -> DensityBounds {
             };
             DensityBounds::new(nearest, low.max(high))
         }
+        UnaryOperation::Squeeze if a.is_unbounded() => return DensityBounds::UNKNOWN,
         UnaryOperation::HalfNegative
         | UnaryOperation::QuarterNegative
         | UnaryOperation::Squeeze
@@ -169,6 +175,9 @@ fn dependent_bounds(
         }
         DependentProtoNoiseFunctionComponent::Clamp(clamp) => {
             let a = input(clamp.input_index);
+            if a.is_unbounded() {
+                return DensityBounds::UNKNOWN;
+            }
             DensityBounds::new(
                 clamp.data.apply_density(a.min),
                 clamp.data.apply_density(a.max),
@@ -250,8 +259,9 @@ fn dependent_bounds(
 mod test {
     use pumpkin_data::{
         noise_router::{
-            AMPLIFIED_BASE_NOISE_ROUTER, BaseNoiseRouters, END_BASE_NOISE_ROUTER,
+            AMPLIFIED_BASE_NOISE_ROUTER, BaseNoiseRouters, ClampData, END_BASE_NOISE_ROUTER,
             LARGE_BIOMES_BASE_NOISE_ROUTER, NETHER_BASE_NOISE_ROUTER, OVERWORLD_BASE_NOISE_ROUTER,
+            UnaryData, UnaryOperation,
         },
         structures::TerrainAdaptation,
     };
@@ -261,12 +271,20 @@ mod test {
         GlobalRandomConfig,
         noise::router::{
             chunk_density_function::ChunkNoiseFunctionBuilderOptions,
-            chunk_noise_router::ChunkNoiseRouter,
-            density_function::beardifier::{BeardifierJunction, BeardifierStructure},
+            chunk_noise_router::{ChunkNoiseFunctionComponent, ChunkNoiseRouter},
+            density_function::{
+                beardifier::{BeardifierJunction, BeardifierStructure},
+                math::{Clamp, Constant, Unary},
+            },
             density_volume::{DensityBuffer, DensityVolume},
-            proto_noise_router::ProtoNoiseRouters,
+            proto_noise_router::{
+                DependentProtoNoiseFunctionComponent, IndependentProtoNoiseFunctionComponent,
+                ProtoNoiseRouters,
+            },
         },
     };
+
+    use super::bounds_from_stack;
 
     /// A structure in the sky, on the side of the chunk.
     fn structure_at(x: i32, y: i32, z: i32) -> ChunkNoiseFunctionBuilderOptions {
@@ -332,5 +350,40 @@ mod test {
         check_router(&LARGE_BIOMES_BASE_NOISE_ROUTER, false, -64, 384);
         check_router(&NETHER_BASE_NOISE_ROUTER, true, 0, 128);
         check_router(&END_BASE_NOISE_ROUTER, true, 0, 128);
+    }
+
+    #[test]
+    fn clamping_keeps_nan_unknown() {
+        static SQRT: UnaryData = UnaryData {
+            operation: UnaryOperation::Sqrt,
+        };
+        static SQUEEZE: UnaryData = UnaryData {
+            operation: UnaryOperation::Squeeze,
+        };
+        static CLAMP: ClampData = ClampData {
+            min_value: -2.0,
+            max_value: -1.0,
+        };
+        let negative = IndependentProtoNoiseFunctionComponent::Constant(Constant::new(-1.0));
+        let sqrt = DependentProtoNoiseFunctionComponent::Unary(Unary::new(0, -1.0, 1.0, &SQRT));
+        let volume = DensityVolume::with_block_step(1, 1, 1, 0, 0, 0);
+        for clamping in [
+            DependentProtoNoiseFunctionComponent::Clamp(Clamp::new(1, &CLAMP)),
+            DependentProtoNoiseFunctionComponent::Unary(Unary::new(1, -1.0, 1.0, &SQUEEZE)),
+        ] {
+            let mut stack = [
+                ChunkNoiseFunctionComponent::Independent(&negative),
+                ChunkNoiseFunctionComponent::Dependent(&sqrt),
+                ChunkNoiseFunctionComponent::Dependent(&clamping),
+            ];
+            let mut density = [0.0];
+            ChunkNoiseFunctionComponent::sample_volume_from_stack(
+                &mut stack,
+                &mut density,
+                &volume,
+            );
+            assert!(density[0].is_nan());
+            assert!(bounds_from_stack(&mut stack, &volume).is_unbounded());
+        }
     }
 }
