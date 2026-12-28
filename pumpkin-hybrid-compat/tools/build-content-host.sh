@@ -273,6 +273,8 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/template-shared-states
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/template-shared-nbt.patch"
 # The host may bound how many templates stay read.
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/template-cache-limit.patch"
+# Chunks read half generated keep their palettes until something uses them.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/packed-proto-chunks.patch"
 # The properties of a mod's own blocks, in commands.
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/dynamic-block-custom-properties.patch"
 # Upstream's WASM plugin host, over the types the series changed (the recipe book packet's

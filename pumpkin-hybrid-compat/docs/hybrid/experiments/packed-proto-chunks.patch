@@ -1,0 +1,156 @@
+--- a/crates/pumpkin-world/src/chunk_system/chunk_state.rs
++++ b/crates/pumpkin-world/src/chunk_system/chunk_state.rs
+@@ -302,7 +302,8 @@
+             Self::Level(_) => panic!("Cannot upgrade a Level chunk"),
+         };
+ 
+-        let proto_chunk = *proto_chunk_box;
++        let mut proto_chunk = *proto_chunk_box;
++        proto_chunk.unpack();
+ 
+         let sections = Self::build_level_sections(&proto_chunk, dimension);
+         let heightmaps =
+--- a/crates/pumpkin-world/src/chunk_system/schedule.rs
++++ b/crates/pumpkin-world/src/chunk_system/schedule.rs
+@@ -1599,7 +1599,8 @@
+                                     Chunk::Level(chunk) => {
+                                         cache.chunks.push(Chunk::Level(chunk));
+                                     }
+-                                    Chunk::Proto(chunk) => {
++                                    Chunk::Proto(mut chunk) => {
++                                        chunk.unpack();
+                                         cache.chunks.push(Chunk::Proto(chunk));
+                                     }
+                                 }
+--- a/crates/pumpkin-world/src/chunk_system/worker_logic.rs
++++ b/crates/pumpkin-world/src/chunk_system/worker_logic.rs
+@@ -56,7 +56,9 @@
+ }
+ 
+ fn load_proto_chunk(chunk: &crate::chunk::ChunkData, level: &Level) -> ProtoChunk {
+-    ProtoChunk::from_chunk_data(chunk, &level.world_gen.load())
++    let mut proto = ProtoChunk::from_chunk_data(chunk, &level.world_gen.load());
++    proto.pack(chunk);
++    proto
+ }
+ 
+ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> Chunk {
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -159,6 +159,9 @@
+     biome_mixer_seed: i64,
+     pub(crate) world_seed: u64,
+     pub(crate) flat_block_map: Vec<BlockStateId>,
++    /// The blocks instead of `flat_block_map`, while a chunk read from disk waits to be generated
++    /// further or to be saved. Empty when that one has them.
++    packed_blocks: Box<[BlockPalette]>,
+     pub flat_biome_map: Box<[u8]>,
+     pub flat_surface_height_map: [i16; CHUNK_AREA],
+     pub flat_ocean_floor_height_map: [i16; CHUNK_AREA],
+@@ -275,6 +278,7 @@
+             biome_mixer_seed,
+             world_seed: generator.seed(),
+             flat_block_map: Vec::new(),
++            packed_blocks: Box::default(),
+             flat_biome_map: vec![
+                 Biome::PLAINS.id;
+                 biome_coords::from_block(CHUNK_DIM as i32) as usize
+@@ -369,25 +373,7 @@
+             // A new proto chunk is all air, so only other blocks need copying. The heightmaps
+             // are restored below instead of being updated block by block.
+             if !matches!(block_palette, BlockPalette::Homogeneous(id) if *id == BlockStateId::AIR) {
+-                for x in 0..16 {
+-                    for y in 0..16 {
+-                        let local_y = section_base_y + y as i32 + y_offset;
+-                        if !(0..height).contains(&local_y) {
+-                            continue;
+-                        }
+-                        for z in 0..16 {
+-                            let block_state_id = block_palette.get(x, y, z);
+-                            if block_state_id != BlockStateId::AIR {
+-                                let index =
+-                                    Self::local_pos_to_block_index(x as i32, local_y, z as i32);
+-                                if index >= proto_chunk.flat_block_map.len() {
+-                                    proto_chunk.reserve_block_section(local_y);
+-                                }
+-                                proto_chunk.flat_block_map[index] = block_state_id;
+-                            }
+-                        }
+-                    }
+-                }
++                proto_chunk.copy_section(section_base_y + y_offset, block_palette);
+             }
+ 
+             if let Some(biome_palette) = biome_sections_guard.get(section_idx) {
+@@ -481,6 +467,47 @@
+         proto_chunk
+     }
+ 
++    /// Copies the blocks of a section, whose first layer is `base_y` over the chunk's bottom.
++    fn copy_section(&mut self, base_y: i32, palette: &BlockPalette) {
++        for x in 0..16 {
++            for y in 0..16 {
++                let local_y = base_y + y as i32;
++                if !(0..i32::from(self.height())).contains(&local_y) {
++                    continue;
++                }
++                for z in 0..16 {
++                    let block_state_id = palette.get(x, y, z);
++                    if block_state_id != BlockStateId::AIR {
++                        let index = Self::local_pos_to_block_index(x as i32, local_y, z as i32);
++                        if index >= self.flat_block_map.len() {
++                            self.reserve_block_section(local_y);
++                        }
++                        self.flat_block_map[index] = block_state_id;
++                    }
++                }
++            }
++        }
++    }
++
++    /// Keeps the blocks as the palettes of the chunk they were just read from, a quarter of the
++    /// size or less, until `unpack`: most of the chunks around the finished ones only wait.
++    pub(crate) fn pack(&mut self, chunk_data: &ChunkData) {
++        if chunk_data.section.min_y == i32::from(self.bottom_y()) {
++            let sections = chunk_data.section.block_sections.read();
++            self.packed_blocks = sections.unwrap_or_else(std::sync::PoisonError::into_inner).clone();
++            self.flat_block_map = Vec::new();
++        }
++    }
++
++    /// Makes the blocks readable again, before anything generates or saves the chunk.
++    pub(crate) fn unpack(&mut self) {
++        for (section, palette) in std::mem::take(&mut self.packed_blocks).iter().enumerate() {
++            if !matches!(palette, BlockPalette::Homogeneous(id) if *id == BlockStateId::AIR) {
++                self.copy_section(section as i32 * 16, palette);
++            }
++        }
++    }
++
+     #[inline]
+     #[must_use]
+     pub const fn stage_id(&self) -> u8 {
+@@ -819,6 +846,7 @@
+     #[must_use]
+     pub fn get_block_state_raw(&self, x: i32, y: i32, z: i32) -> BlockStateId {
+         debug_assert!((0..i32::from(self.height())).contains(&y));
++        debug_assert!(self.packed_blocks.is_empty());
+         self.flat_block_map
+             .get(Self::local_pos_to_block_index(x, y, z))
+             .copied()
+--- a/crates/pumpkin-world/src/generation/proto_chunk_test/resume.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk_test/resume.rs
+@@ -328,7 +328,12 @@
+     let Chunk::Level(chunk_data) = staged else {
+         unreachable!()
+     };
+-    let resumed = ProtoChunk::from_chunk_data(&chunk_data, &world_gen);
++    let mut resumed = ProtoChunk::from_chunk_data(&chunk_data, &world_gen);
++    let read = resumed.flat_block_map.clone();
++    resumed.pack(&chunk_data);
++    assert!(resumed.flat_block_map.is_empty(), "a waiting chunk keeps its palettes only");
++    resumed.unpack();
++    assert!(resumed.flat_block_map == read, "blocks changed while the chunk waited");
+ 
+     let mut resumed_blocks = Vec::with_capacity(expected_blocks.len());
+     for x in 0..16 {

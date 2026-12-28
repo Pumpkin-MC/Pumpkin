@@ -559,6 +559,12 @@ Dos cosas más ya no se quedan en memoria:
 
 La misma partida de 40 minutos, una vez, dio 1267 MiB de media al final (antes 1305), 57 avisos de retraso (59) y 8,6 s en la gema más lenta (7,3 s). Con una sola partida, diferencias así pueden ser casualidad. El módulo estuvo ocupado unos 2550 s en total: ahí está el límite de rendimiento, no en la espera de los turnos.
 
+**Terreno a medio generar.** Los chunks a medias que se leen del disco se guardaban desplegados, con un número por bloque. Ahora conservan sus paletas hasta que la generación los usa (`packed-proto-chunks.patch`). La memoria en uso fuera del área del módulo, contando también el límite de plantillas y el cierre del índice, bajó de 544 a 395 MB. La misma partida, una vez, dio 1228 MiB de media al final (antes 1267), 63 avisos de retraso (57) y 5,3 s en la gema más lenta (8,6 s), con el mismo tiempo de CPU (3714 s y 3658 s).
+
+**jemalloc no compensa.** Con `narenas:4`, hilo de limpieza y un segundo de espera dio 1188 MiB, frente a 1149–1170 con glibc en el mismo minuto y con la misma CPU.
+
+De los 1228 MiB, unos 410 son del área (180 vivos; el resto son sobre todo huecos pequeños, porque los objetos no se mueven), unos 620 del resto del proceso (470 en uso) y unos 185 de ficheros. Sigue por encima del objetivo de 1 GB y aún sube despacio durante la partida.
+
 Desde esta fecha los perfiles `iter` y `perf` no usan ThinLTO entre unidades (compilar tras un cambio baja de 645 a 67 s). Sus tiempos de CPU no se comparan con los anteriores; los perfiles de publicación no cambian.
 
 La recolección solo existe en Linux x86-64.
