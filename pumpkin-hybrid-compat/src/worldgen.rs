@@ -19,6 +19,7 @@ mod fabric;
 mod features;
 pub mod filament;
 pub mod filament_entity;
+pub mod filament_item;
 mod functions;
 pub mod jigsaw_resources;
 pub mod jigsaw_structure;

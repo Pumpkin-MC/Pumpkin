@@ -9,6 +9,7 @@ use super::features::{
 };
 use super::filament::FilamentBlock;
 use super::filament_entity::{FilamentEntity, FilamentModel, ModelFormat};
+use super::filament_item::FilamentItem;
 use super::functions::{FunctionPack, parse_function};
 use super::jigsaw_resources::{FabricProcessorList, FabricTemplatePool};
 use super::jigsaw_structure::FabricStructure;
@@ -831,6 +832,7 @@ pub struct FabricWorldgen {
     /// Filament block definitions by resource path, the order Filament registers them in.
     pub filament_blocks: BTreeMap<String, FilamentBlock>,
     pub filament_entities: BTreeMap<String, FilamentEntity>,
+    pub filament_items: BTreeMap<String, FilamentItem>,
     pub filament_models: BTreeMap<String, FilamentModel>,
     pub functions: FunctionPack,
     pub structure_sets: Vec<FabricStructureSet>,
@@ -1130,6 +1132,7 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "filament/block/").is_some()
         || worldgen_resource_name(name, "filament/decoration/").is_some()
         || worldgen_resource_name(name, "filament/entity/").is_some()
+        || worldgen_resource_name(name, "filament/item/").is_some()
         || filament_model_entry(name).is_some()
         || worldgen_resource_name(name, "worldgen/biome/").is_some()
         || worldgen_resource_name(name, "worldgen/carver/").is_some()
@@ -1386,6 +1389,15 @@ pub(crate) fn read_fabric_worldgen(
             result
                 .filament_blocks
                 .insert(format!("{namespace}:filament/decoration/{key}"), decoration);
+            continue;
+        }
+        if worldgen_resource_name(&name, "filament/item/").is_some() {
+            let item = FilamentItem::parse(&read_resource(archive, &physical)?)
+                .map_err(|error| format!("{physical}: {error}"))?;
+            let id = item.id.clone();
+            if result.filament_items.insert(id.clone(), item).is_some() {
+                return Err(format!("{physical}: ítem de Filament duplicado {id}").into());
+            }
             continue;
         }
         if worldgen_resource_name(&name, "filament/entity/").is_some() {
