@@ -98,6 +98,11 @@ fn correct_vehicle(client: &JavaClient, player: &Arc<Player>, vehicle: &dyn Enti
                 return;
             }
             frames.packet = None;
+            if version != pumpkin_data::packet::CURRENT_MC_VERSION {
+                // A translated extra need not retain the native correction ID.
+                frames.extras.clear();
+                return;
+            }
             frames.extras.retain(|frame| {
                 !frame
                     .as_ref()

@@ -105,6 +105,7 @@ impl JavaClient {
                     true,
                 );
             }
+            resend_slot(player, slot_index);
             self.correct_block_use(player, &world, &position, face);
             return Ok(());
         }
@@ -124,7 +125,7 @@ impl JavaClient {
             'cancelled: {
                 if is_vehicle {
                     self.correct_block_use(player, &world, &position, face);
-                    resend_hand_slot(player, hand);
+                    resend_slot(player, slot_index);
                 } else {
                     resend_use_item_on(player, &world, position, face, hand);
                 }
@@ -172,12 +173,14 @@ impl JavaClient {
         };
         let Some((mut slot_index, mut before, mut block)) = refresh() else {
             if is_vehicle {
+                resend_slot(player, slot_index);
                 self.correct_block_use(player, &world, &position, face);
             }
             return Ok(());
         };
 
         if is_vehicle && !crate::net::vehicle_block_use_is_eligible(player, &world, &position) {
+            resend_slot(player, slot_index);
             self.correct_block_use(player, &world, &position, face);
             return Ok(());
         }
@@ -255,6 +258,7 @@ impl JavaClient {
                     || !crate::net::vehicle_block_use_is_eligible(player, &world, &position)))
         {
             if is_vehicle {
+                resend_slot(player, slot_index);
                 self.correct_block_use(player, &world, &position, face);
             }
             return Ok(());
@@ -287,6 +291,8 @@ impl JavaClient {
                     &before,
                     &BlockActionResult::Success,
                 );
+            } else {
+                resend_slot(player, slot_index);
             }
             self.correct_block_use(player, &world, &position, face);
             return Ok(());
@@ -607,9 +613,14 @@ fn resend_hand_slot(player: &Player, hand: Hand) {
     } else {
         PlayerInventory::OFF_HAND_SLOT
     };
+    resend_slot(player, slot_index);
+}
+
+// A callback can select another hotbar slot after the client predicted the debit.
+fn resend_slot(player: &Player, slot_index: usize) {
     player.try_send_slot_set_packet(&CSetPlayerInventory::new(
         (slot_index as i32).into(),
-        &ItemStackSerializer::from(inventory.get_stack(slot_index)),
+        &ItemStackSerializer::from(player.inventory().get_stack(slot_index)),
     ));
 }
 

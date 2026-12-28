@@ -354,7 +354,7 @@ impl PlacementRemainders {
                 player.sync_hand_slot(entry.slot, entry.remaining.clone());
             }
             if let Some(stack) = extra.filter(|stack| !stack.is_empty()) {
-                player.drop_item(stack);
+                player.drop_or_refund(stack);
             }
             if target.is_some() {
                 return updated;

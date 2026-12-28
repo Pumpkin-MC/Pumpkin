@@ -211,5 +211,4 @@ pub(super) fn valid_target(
         && target
             .get_living_entity()
             .is_none_or(crate::entity::living::LivingEntity::is_alive)
-        && player.can_interact_with_entity(target.as_ref(), 1.0)
 }

@@ -6100,7 +6100,7 @@ impl LivingEntity {
         item: &ItemStack,
         origin: &Arc<World>,
     ) {
-        use pumpkin_data::{game_event::GameEvent, statistic::StatisticCategory};
+        use pumpkin_data::statistic::StatisticCategory;
         self.play_consume_sound(player, item, Some(origin));
         player.increment_stat(StatisticCategory::Used, i32::from(item.get_item().id), 1);
         player.trigger_advancement(
@@ -6109,17 +6109,6 @@ impl LivingEntity {
             },
         );
         self.apply_item_finish_effects(player, item, Some(origin));
-        let is_drink = item
-            .get_data_component::<ConsumableImpl>()
-            .is_some_and(|consumable| consumable.animation == ConsumeAnimation::Drink);
-        self.emit_use_vibration(
-            if is_drink {
-                GameEvent::Drink
-            } else {
-                GameEvent::Eat
-            },
-            Some(&Arc::downgrade(origin)),
-        );
     }
 
     pub(crate) fn consume_food_and_effects(&self, caller: &dyn EntityBase, item: &ItemStack) {
@@ -6191,6 +6180,17 @@ impl LivingEntity {
         }
         if guarded_cart {
             self.apply_consumable_effects(caller, item, origin);
+        }
+        let world = self.entity.world.load();
+        if let Some(consumable) = item.get_data_component::<ConsumableImpl>()
+            && origin.is_none_or(|origin| Arc::ptr_eq(origin, &world))
+        {
+            let event = if consumable.animation == ConsumeAnimation::Drink {
+                GameEvent::Drink
+            } else {
+                GameEvent::Eat
+            };
+            world.game_event(Some(caller), event, self.entity.pos.load());
         }
     }
 

@@ -7960,6 +7960,7 @@ async fn bedrock_boat_pot_uses_the_live_hand_and_leaves_canonical_air() -> TestR
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn java_boat_shelf_click_rechecks_the_addressed_hand_after_interaction() -> TestResult {
+    use super::vehicle_tests::outbound_packets_before_marker;
     use crate::block::entities::shelf::ShelfBlockEntity;
     use pumpkin_data::{
         block_properties::{AcaciaShelfLikeProperties, HorizontalFacing},
@@ -7967,7 +7968,11 @@ async fn java_boat_shelf_click_rechecks_the_addressed_hand_after_interaction() -
         item_stack::ItemStack,
     };
     use pumpkin_inventory::inventory::Inventory;
-    use pumpkin_protocol::java::server::play::SUseItemOn;
+    use pumpkin_protocol::java::{
+        client::play::{CKeepAlive, CSetPlayerInventory},
+        packet_decoder::TCPNetworkDecoder,
+        server::play::SUseItemOn,
+    };
     use pumpkin_util::math::position::BlockPos;
 
     struct SelectOtherSlot(AtomicBool);
@@ -7994,7 +7999,7 @@ async fn java_boat_shelf_click_rechecks_the_addressed_hand_after_interaction() -
     chunk.set_block_absolute_y(8, 63, 8, properties.to_state_id(&Block::OAK_SHELF));
     let shelf = Arc::new(ShelfBlockEntity::new(position));
     world.add_block_entity(shelf.clone());
-    let (player, _peer) = java_rider(&server, &world, "Notch")?;
+    let (player, peer) = java_rider(&server, &world, "Notch")?;
     player.get_entity().set_pos(BOAT_PLACEMENT_OFFSET);
     let client = player.client.java().ok_or("Java player")?;
     let boat = ItemStack::new(1, &Item::OAK_BOAT);
@@ -8024,7 +8029,20 @@ async fn java_boat_shelf_click_rechecks_the_addressed_hand_after_interaction() -
         )
     };
 
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let slot_id = CSetPlayerInventory::to_id(CURRENT_MC_VERSION);
+    assert!(client.try_send_packet(&CKeepAlive::new(1)));
+    outbound_packets_before_marker(&mut decoder, slot_id).await?;
     click(1.into())?;
+    assert!(client.try_send_packet(&CKeepAlive::new(2)));
+    let corrections = outbound_packets_before_marker(&mut decoder, slot_id).await?;
+    let correction = corrections
+        .first()
+        .ok_or("missing original hand correction")?;
+    let mut payload = correction.payload.as_ref();
+    assert_eq!(payload.get_var_int()?.0, 0);
+    assert_eq!(payload.get_var_int()?.0, 1);
+    assert_eq!(payload.get_var_int()?.0, i32::from(Item::OAK_BOAT.id));
     assert!(shelf.get_stack(1).is_empty());
     assert_eq!(player.inventory().get_slot(0).uid, boat.uid);
     assert_eq!(player.inventory().get_slot(1).uid, stick.uid);
@@ -10131,11 +10149,25 @@ async fn saved_vehicle_belongs_to_the_only_player_in_the_tree() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn java_vehicle_interaction_uses_live_reach_and_target_block() -> TestResult {
     use crate::entity::attributes::{Modifier, ModifierOperation};
     use pumpkin_data::attributes::Attributes;
     use pumpkin_util::GameMode;
+
+    use crate::plugin::player::player_interact_entity_event::PlayerInteractEntityEvent;
+    struct Redirect(Arc<BoatEntity>);
+    impl EventRwHandler<PlayerInteractEntityEvent> for Redirect {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerInteractEntityEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                event.target = self.0.clone();
+            })
+        }
+    }
 
     let directory = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&directory).await?;
@@ -10166,6 +10198,44 @@ async fn java_vehicle_interaction_uses_live_reach_and_target_block() -> TestResu
     place(6.74);
     assert!(player.can_use_entity(boat.as_ref()));
     assert!(!player.can_interact_with_entity(boat.as_ref(), 1.0));
+    // A plugin can replace a nearer interaction with this same in-range boat.
+    player.set_client_loaded(true);
+    let near = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        eye,
+        &EntityType::OAK_BOAT,
+    )));
+    world.spawn_entity(near.clone());
+    server
+        .plugin_manager
+        .register_blocking::<PlayerInteractEntityEvent, _>(
+            Arc::new(Redirect(boat.clone())),
+            EventPriority::Normal,
+            None,
+        );
+    player
+        .client
+        .java()
+        .ok_or("missing Java client")?
+        .handle_interact(
+            &player,
+            &pumpkin_protocol::java::server::play::SInteract {
+                entity_id: near.get_entity().entity_id.into(),
+                r#type: 2.into(),
+                target_position: Some(Vector3::default()),
+                hand: Some(0.into()),
+                sneaking: false,
+            },
+            &server,
+        );
+    assert!(hull.has_passenger(player.entity_id()));
+    assert!(player.get_entity().stop_riding());
+    player.get_entity().set_pos(CENTER);
+    player
+        .get_entity()
+        .riding_cooldown
+        .store(0, Ordering::Relaxed);
+
     assert!(player.set_gamemode(GameMode::Creative));
     place(9.75);
     assert!(!player.can_use_entity(boat.as_ref()));
@@ -11985,6 +12055,103 @@ async fn minecart_placement_saves_remainder_on_departure() -> TestResult {
 async fn block_rocket_saves_remainder_on_departure() -> TestResult {
     for path in [DeparturePath::BedrockRocket, DeparturePath::Rocket] {
         verify_vehicle_departure(path, Some((1, false))).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_vehicle_overflow_saves_only_the_uninserted_remainder() -> TestResult {
+    use crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent;
+    use pumpkin_data::{
+        data_component_impl::{MaxStackSizeImpl, UseRemainderImpl},
+        item::Item,
+        item_stack::ItemStack,
+    };
+    use pumpkin_inventory::player::player_inventory::PlayerInventory;
+
+    struct CancelDrop(Arc<crate::entity::player::Player>);
+    impl EventRwHandler<EntitySpawnEvent> for CancelDrop {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut EntitySpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.entity_type == EntityType::ITEM.id.to_string() {
+                    event.cancelled = true;
+                    self.0
+                        .inventory()
+                        .set_held_item(ItemStack::new(1, &Item::DIAMOND));
+                }
+            })
+        }
+    }
+
+    for path in [
+        DeparturePath::Boat,
+        DeparturePath::Cart,
+        DeparturePath::Bedrock,
+    ] {
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (player, _java, _bedrock) = if matches!(path, DeparturePath::Bedrock) {
+            let (player, peer) = bedrock_rider(&server, &world, "Notch").await?;
+            (player, None, Some(peer))
+        } else {
+            let (player, peer) = java_rider(&server, &world, "Notch")?;
+            (player, Some(peer), None)
+        };
+        let boat = matches!(path, DeparturePath::Boat);
+        let mut stack = ItemStack::new(
+            2,
+            if boat {
+                &Item::OAK_BOAT
+            } else {
+                &Item::MINECART
+            },
+        );
+        stack.set_data_component(MaxStackSizeImpl { size: 2 });
+        stack.set_data_component(UseRemainderImpl {
+            remainder: Some(ItemStack::new(2, &Item::STICK)),
+        });
+        let inventory = player.inventory();
+        inventory.set_held_item(stack.clone());
+        inventory.set_slot(1, ItemStack::new(63, &Item::STICK));
+        for slot in 2..PlayerInventory::MAIN_SIZE {
+            inventory.set_slot(slot, ItemStack::new(64, &Item::DIRT));
+        }
+        server
+            .plugin_manager
+            .register_blocking::<EntitySpawnEvent, _>(
+                Arc::new(CancelDrop(player.clone())),
+                EventPriority::Normal,
+                None,
+            );
+        path.place(&server, &world, &player, &stack)?;
+        assert_eq!(inventory.held_item().item, &Item::DIAMOND);
+        assert_eq!(inventory.get_slot(1).item_count, 64);
+        assert_eq!(dropped_boat_remainders(&world), 0);
+        assert_eq!(
+            boat_placement_actors(&world).len()
+                + super::minecart_placement_tests::placed_minecarts(&world),
+            1
+        );
+        player.disconnect_and_save(&server).await;
+        let saved = server
+            .player_data_storage
+            .load_data(&player.gameprofile.id)?
+            .ok_or("missing player")?;
+        assert_eq!(
+            saved
+                .get_list("PumpkinBeaconRefunds")
+                .ok_or("missing remainder")?,
+            &[pumpkin_nbt::tag::NbtTag::Compound(
+                ItemStack::new(1, &Item::STICK)
+                    .to_nbt()
+                    .ok_or("missing stick")?
+            )]
+        );
+        world.level.shutdown().await;
     }
     Ok(())
 }

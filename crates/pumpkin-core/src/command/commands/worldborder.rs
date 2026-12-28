@@ -183,16 +183,17 @@ fn get_size(source: &CommandSource) -> Result<i32, CommandSyntaxError> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .current_diameter();
 
+    let rounded = (size + 0.5).floor() as i32;
     source.send_feedback(
         TextComponent::translate_cross(
             translation::java::COMMANDS_WORLDBORDER_GET,
             translation::java::COMMANDS_WORLDBORDER_GET,
-            [TextComponent::text(format!("{size:.0}"))],
+            [TextComponent::text(rounded.to_string())],
         ),
         false,
     );
 
-    Ok((size + 0.5).floor() as i32)
+    Ok(rounded)
 }
 
 fn set_damage_amount(

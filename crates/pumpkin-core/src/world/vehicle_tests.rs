@@ -1034,7 +1034,7 @@ pub fn mounted_java_boat(
     boat
 }
 
-async fn outbound_packets_before_marker(
+pub(super) async fn outbound_packets_before_marker(
     decoder: &mut pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder<
         tokio::io::BufReader<tokio::io::DuplexStream>,
     >,

@@ -327,9 +327,9 @@ fn changes_on_contact(block: &Block) -> bool {
 pub enum EntityReach {
     Audited(AuditedReach),
     Conservative(TickReach),
-    Boat {
+    PickupVehicle {
         reach: TickReach,
-        start: BoundingBox,
+        boat_start: Option<BoundingBox>,
         world: Arc<World>,
     },
 }
@@ -382,11 +382,20 @@ pub(in crate::world) fn boat_may_pick_up_ticking_mob(
     Some(false)
 }
 
-fn vehicle_can_drop_leash(world: &World, area: &BoundingBox) -> bool {
-    world
-        .get_entities_at_box(area)
-        .iter()
-        .any(|candidate| candidate.get_entity().has_leash_data())
+// Include dormant entities too. Construct this index once per plan, even when
+// thousands of boats occupy the same cell and none can release a leash.
+fn leash_grid(world: &World, budget: &mut PlanningBudget) -> Option<(Grid, Query)> {
+    let entities = world.entities.load();
+    budget.spend(entities.len())?;
+    let mut grid = Grid::default();
+    for candidate in entities.iter() {
+        let entity = candidate.get_entity();
+        if entity.has_leash_data() {
+            grid.insert(grid.boxes.len(), entity.bounding_box.load(), budget)?;
+        }
+    }
+    let query = Query::new(grid.boxes.len());
+    Some((grid, query))
 }
 
 fn leash_restoration_needs_serial_tick(entity: &dyn EntityBase, body: &BoundingBox) -> bool {
@@ -508,7 +517,7 @@ impl EntityReach {
     pub(crate) fn block_write_check(&self, entity: &dyn EntityBase) -> BlockWriteCheck {
         match self {
             Self::Audited(audited) if !audited.changes_blocks => BlockWriteCheck::Contact,
-            Self::Conservative(reach) | Self::Boat { reach, .. }
+            Self::Conservative(reach) | Self::PickupVehicle { reach, .. }
                 if entity.vehicle_contact_tick_reach().is_some() && !reach.global =>
             {
                 let base = entity.get_entity();
@@ -569,16 +578,7 @@ impl EntityReach {
             include_vehicle_block_reach(&mut reach, base, bounds);
         }
         if base.entity_type.boat.is_some() {
-            // Ride chains and a dropped leash's holder can extend beyond the pickup area.
-            reach.global |= base.has_vehicle()
-                || vehicle_can_drop_leash(
-                    &base.world.load(),
-                    &bounds.expand(PICKUP_RANGE, 0.0, PICKUP_RANGE),
-                );
-        }
-        if base.entity_type == &EntityType::MINECART {
-            // Fast pickup can release a leash and remove its knot outside cart reach.
-            reach.global |= vehicle_can_drop_leash(&base.world.load(), &reach.body);
+            reach.global |= base.has_vehicle();
         }
         // Growth can dismount a mob, including one picked up before its turn this tick.
         reach.global |= grows_up || leash_restoration_needs_serial_tick(entity, &reach.body);
@@ -627,10 +627,10 @@ impl EntityReach {
                                 || plugins.has_handlers::<VehicleExitEvent>()
                                 || plugins.has_handlers::<EntityPoseChangeEvent>()))
                 }));
-        if boat.is_some() {
-            Self::Boat {
+        if base.entity_type.boat.is_some() || base.entity_type == &EntityType::MINECART {
+            Self::PickupVehicle {
                 reach,
-                start: bounds,
+                boat_start: boat.map(|_| bounds),
                 world: base.world.load_full(),
             }
         } else {
@@ -721,7 +721,7 @@ pub fn resolve(
 ) -> Option<Vec<TickReach>> {
     if reports.iter().any(|report| match report {
         EntityReach::Audited(reach) => reach.global,
-        EntityReach::Conservative(reach) | EntityReach::Boat { reach, .. } => reach.global,
+        EntityReach::Conservative(reach) | EntityReach::PickupVehicle { reach, .. } => reach.global,
     }) {
         return None;
     }
@@ -730,31 +730,44 @@ pub fn resolve(
     let mut pushers = Grid::default();
     let mut threats = Grid::default();
 
+    let mut leashes = None;
     let mut hull_query = Query::new(reports.len());
     for report in &mut reports {
         let reach = match report {
             EntityReach::Audited(_) => continue,
             EntityReach::Conservative(reach) => reach,
-            EntityReach::Boat {
+            EntityReach::PickupVehicle {
                 reach,
-                start,
+                boat_start,
                 world,
             } => {
-                let mut count = 0;
-                // Earlier fast rideable carts can push a boat too. The threat
-                // grid includes their contact range and earlier expanded hulls.
-                threats
-                    .for_each_overlapping(&mut hull_query, start, &mut budget, |_| count += 1)?;
-                if count > 0 {
-                    let distance = PUSH_SPEED * f64::from(count);
-                    let grow = |bounds: BoundingBox| bounds.expand(distance, 0.0, distance);
-                    reach.body = grow(reach.body);
-                    reach.entities = grow(reach.entities);
-                    reach.players = grow(reach.players);
-                    reach.block_reads = grow(reach.block_reads);
-                    reach.block_writes = reach.block_writes.map(grow);
+                if let Some(start) = boat_start {
+                    let mut count = 0;
+                    // Earlier fast rideable carts can push a boat too. The threat
+                    // grid includes their contact range and earlier expanded hulls.
+                    threats.for_each_overlapping(&mut hull_query, start, &mut budget, |_| {
+                        count += 1;
+                    })?;
+                    if count > 0 {
+                        let distance = PUSH_SPEED * f64::from(count);
+                        let grow = |bounds: BoundingBox| bounds.expand(distance, 0.0, distance);
+                        reach.body = grow(reach.body);
+                        reach.entities = grow(reach.entities);
+                        reach.players = grow(reach.players);
+                        reach.block_reads = grow(reach.block_reads);
+                        reach.block_writes = reach.block_writes.map(grow);
+                    }
                 }
-                if vehicle_can_drop_leash(world, &reach.body) {
+                if leashes.is_none() {
+                    leashes = Some(leash_grid(world, &mut budget)?);
+                }
+                let (grid, query) = leashes.as_mut()?;
+                let mut found = false;
+                let area = boat_start.as_ref().map_or(reach.body, |start| {
+                    union(&reach.body, &start.expand(PICKUP_RANGE, 0.0, PICKUP_RANGE))
+                });
+                grid.for_each_overlapping(query, &area, &mut budget, |_| found = true)?;
+                if found {
                     return None;
                 }
 
@@ -768,7 +781,7 @@ pub fn resolve(
     let mut reaches = Vec::with_capacity(reports.len());
     for report in reports {
         match report {
-            EntityReach::Conservative(reach) | EntityReach::Boat { reach, .. } => {
+            EntityReach::Conservative(reach) | EntityReach::PickupVehicle { reach, .. } => {
                 reaches.push(reach);
             }
             EntityReach::Audited(audited) => {
@@ -2204,7 +2217,7 @@ mod tests {
             .velocity
             .store(Vector3::new(-0.25, 0.0, 0.0));
         let boat_reach = EntityReach::of(boat.as_ref(), &config);
-        let EntityReach::Boat { reach, .. } = &boat_reach else {
+        let EntityReach::PickupVehicle { reach, .. } = &boat_reach else {
             return Err("expected conservative boat reach".into());
         };
         assert!(!reach.global);
@@ -2230,13 +2243,13 @@ mod tests {
             entity.read_leash_data(&nbt);
             assert!(!entity.is_leashed());
             assert!(pig.audited_reach().is_none());
-            for (x, in_pickup_range) in [(1.2, true), (1.35, false)] {
+            for x in [1.2, 1.35] {
                 entity.set_pos(Vector3::new(x, 64.0, 0.0));
                 let boat_reach = EntityReach::of(boat.as_ref(), &config);
-                let EntityReach::Boat { reach, .. } = &boat_reach else {
+                let EntityReach::PickupVehicle { reach, .. } = &boat_reach else {
                     return Err("expected conservative boat reach".into());
                 };
-                assert_eq!(reach.global, in_pickup_range);
+                assert!(!reach.global, "leashes are checked during resolution");
                 assert!(
                     resolve(
                         vec![EntityReach::of(pig.as_ref(), &config), boat_reach],

@@ -3435,8 +3435,7 @@ impl Player {
         self.sync_inventory_to_client();
 
         if self.inventory.equipment_slot_index(slot) == Some(slot_index) {
-            self.living_entity
-                .send_equipment_changes(&[(slot.clone(), stored)]);
+            self.living_entity.sync_equipment_mutation(slot, stored);
         }
 
         true

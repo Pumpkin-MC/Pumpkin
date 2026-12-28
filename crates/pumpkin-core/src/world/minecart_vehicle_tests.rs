@@ -2183,8 +2183,13 @@ async fn rideable_minecart_interaction_rechecks_sneaking_after_mount_listener() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn java_classic_minecart_spawn_protection_uses_the_operator_list() -> TestResult {
+    use super::vehicle_tests::outbound_packets_before_marker;
     use pumpkin_config::op::Op;
     use pumpkin_data::item::Item;
+    use pumpkin_protocol::java::{
+        client::play::{CKeepAlive, CSetPlayerInventory},
+        packet_decoder::TCPNetworkDecoder,
+    };
     use pumpkin_util::permission::PermissionLvl;
 
     let folder = tempfile::tempdir()?;
@@ -2196,7 +2201,7 @@ async fn java_classic_minecart_spawn_protection_uses_the_operator_list() -> Test
         level_info.spawn_z = 8;
         level_info
     });
-    let (player, _peer) = java_rider(&server, &world, "Notch")?;
+    let (player, peer) = java_rider(&server, &world, "Notch")?;
     player.permission_lvl.store(PermissionLvl::Zero);
     player.get_entity().set_pos(Vector3::new(8.5, 65.0, 6.5));
     let client = player.client.java().ok_or("Java player")?;
@@ -2227,7 +2232,18 @@ async fn java_classic_minecart_spawn_protection_uses_the_operator_list() -> Test
     add_operator(uuid::Uuid::new_v4(), "jeb_");
     let next = ItemStack::new(1, &Item::MINECART);
     player.inventory().set_held_item(next.clone());
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let slot_id = CSetPlayerInventory::to_id(CURRENT_MC_VERSION);
+    assert!(client.try_send_packet(&CKeepAlive::new(1)));
+    outbound_packets_before_marker(&mut decoder, slot_id).await?;
     click(2)?;
+    assert!(client.try_send_packet(&CKeepAlive::new(2)));
+    let corrections = outbound_packets_before_marker(&mut decoder, slot_id).await?;
+    let correction = corrections.first().ok_or("missing hand correction")?;
+    let mut payload = correction.payload.as_ref();
+    assert_eq!(payload.get_var_int()?.0, 0);
+    assert_eq!(payload.get_var_int()?.0, 1);
+    assert_eq!(payload.get_var_int()?.0, i32::from(Item::MINECART.id));
     assert_eq!(placed_minecarts(&world), 1);
     assert_eq!(player.inventory().held_item().uid, next.uid);
 

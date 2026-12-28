@@ -51,6 +51,11 @@ pub(super) struct MotionFrame<'a> {
 impl MotionFrame<'_> {
     pub(super) fn overlaps(&self, expected: MotionKind, version: JavaMinecraftVersion) -> bool {
         self.kind.overlaps(expected)
+            || (expected == MotionKind::Velocity
+                && (self.kind == MotionKind::MinecartTrack
+                    || (self.kind == MotionKind::Absolute
+                        && version >= JavaMinecraftVersion::V_1_21_2
+                        && (self.is_teleport || version < JavaMinecraftVersion::V_26_3))))
             || (version >= JavaMinecraftVersion::V_26_4
                 && !self.is_teleport
                 && matches!(
@@ -214,6 +219,30 @@ mod tests {
             .is_some_and(|(source, outgoing)| {
                 outgoing.verifies(version, source.kind, expected_body)
             })
+    }
+
+    #[test]
+    fn velocity_repair_is_invalidated_by_later_velocity_fields() {
+        let overlaps = |kind, is_teleport, version| {
+            super::MotionFrame {
+                kind,
+                is_teleport,
+                body: &[],
+            }
+            .overlaps(super::MotionKind::Velocity, version)
+        };
+        assert!(overlaps(
+            super::MotionKind::MinecartTrack,
+            false,
+            V::V_1_21_2
+        ));
+        for teleport in [false, true] {
+            assert!(overlaps(super::MotionKind::Absolute, teleport, V::V_1_21_2));
+        }
+        assert!(!overlaps(super::MotionKind::Absolute, true, V::V_1_21));
+        assert!(overlaps(super::MotionKind::Absolute, true, V::V_26_3));
+        assert!(!overlaps(super::MotionKind::Absolute, false, V::V_26_3));
+        assert!(!overlaps(super::MotionKind::Rotation, false, V::V_26_4));
     }
 
     #[test]

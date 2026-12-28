@@ -2101,6 +2101,11 @@ mod tests {
         ));
         donkey.set_tamed(true);
         assert!(world.spawn_entity(donkey.clone()));
+        // LivingEntity.onEquipItem suppresses events during the initial tick.
+        donkey
+            .get_entity()
+            .first_tick
+            .store(false, Ordering::Relaxed);
         let listener = Arc::new(KillOnEquip(donkey, AtomicBool::new(false)));
         server
             .plugin_manager

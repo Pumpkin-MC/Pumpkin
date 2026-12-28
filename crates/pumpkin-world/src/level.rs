@@ -1577,13 +1577,23 @@ impl Level {
             drop(data);
             retry.sources.push((pos, chunk));
         }
-        if frozen.is_empty() {
+        // An uncached checkpoint may still have staged bytes after a failed flush.
+        let mut positions: Vec<_> = captured.iter().copied().collect();
+        positions.extend(
+            retry
+                .sources
+                .iter()
+                .map(|(pos, _)| *pos)
+                .filter(|pos| !captured.contains(pos)),
+        );
+        if positions.is_empty() {
             return Ok(());
         }
-        let positions: Vec<_> = retry.sources.iter().map(|(pos, _)| *pos).collect();
-        self.entity_saver
-            .save_chunks(&self.level_folder, frozen)
-            .await?;
+        if !frozen.is_empty() {
+            self.entity_saver
+                .save_chunks(&self.level_folder, frozen)
+                .await?;
+        }
         self.entity_saver.sync_regions(&positions).await?;
         #[cfg(unix)]
         std::fs::File::open(&self.level_folder.entities_folder)
@@ -2117,6 +2127,58 @@ mod tests {
             reopened.shutdown().await;
         }
         assert!(stale.is_empty(), "stale (bulk, missing) reads: {stale:?}");
+    }
+
+    #[tokio::test]
+    async fn retry_uncached_vehicle_checkpoint_with_and_without_dirty_chunks() {
+        let folder = TempDir::new().unwrap();
+        let config = LevelConfig {
+            chunk: ChunkConfig::Linear,
+            ..LevelConfig::default()
+        };
+        let open = || {
+            Level::from_root_folder(
+                &config,
+                folder.path().to_path_buf(),
+                0,
+                Dimension::OVERWORLD,
+            )
+            .unwrap()
+        };
+        let level = open();
+        for region in 0..2 {
+            let pos = Vector2::new(region * 32, 0);
+            let blocker = level
+                .level_folder
+                .entities_folder
+                .join(format!("r.{region}.0.tmp"));
+            std::fs::create_dir_all(&blocker).unwrap();
+            let mut vehicle = NbtCompound::new();
+            vehicle.put_string("id", "minecraft:oak_boat".into());
+            assert!(
+                level
+                    .checkpoint_vehicle(pos, |records| records.push(vehicle.clone()))
+                    .await
+                    .is_err()
+            );
+            assert!(!level.loaded_entity_chunks.contains_key(&pos));
+            if region == 1 {
+                level
+                    .get_entity_chunk(Vector2::new(64, 0))
+                    .await
+                    .mark_dirty(true);
+            }
+            assert!(level.sync_entity_chunks(&[pos]).await.is_err());
+            std::fs::remove_dir(blocker).unwrap();
+            level.sync_entity_chunks(&[pos]).await.unwrap();
+            let reopened = open();
+            assert_eq!(
+                *reopened.get_entity_chunk(pos).await.data.lock().unwrap(),
+                vec![vehicle]
+            );
+            reopened.shutdown().await;
+        }
+        level.shutdown().await;
     }
 
     #[tokio::test]

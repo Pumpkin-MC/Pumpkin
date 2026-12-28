@@ -107,7 +107,7 @@ pub fn use_cart_in_air(
         let committed = player.screen_equipment();
         player.increment_stat(StatisticCategory::Used, i32::from(stack.get_item().id), 1);
         for extra in overflow {
-            player.drop_item(extra);
+            player.drop_or_refund(extra);
         }
         player.publish_committed_screen_equipment(&before, &committed);
         player.send_player_screen_updates();

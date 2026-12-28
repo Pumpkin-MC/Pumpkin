@@ -53,6 +53,7 @@ impl JavaClient {
             return;
         }
         if !super::interact::valid_target(player, &target, &event.target)
+            || !player.can_interact_with_entity(event.target.as_ref(), 1.0)
             || is_invalid_attack_target(player, event.target.as_ref())
         {
             return;
