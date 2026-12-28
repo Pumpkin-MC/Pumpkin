@@ -33,7 +33,20 @@ impl OwnedRecipeIngredient {
 pub struct OwnedRecipeResult {
     pub item_id: String,
     pub count: u8,
+    pub operation: Option<OwnedCraftingOperation>,
     // TODO: Add components/enchantments if needed for the display result
+}
+
+#[derive(Clone, Debug)]
+pub enum OwnedCraftingOperation {
+    Transmute {
+        min_material: u8,
+        max_material: u8,
+        add_material_count: bool,
+    },
+    Dye,
+    DecoratedPot,
+    Imbue,
 }
 
 #[derive(Clone, Debug)]

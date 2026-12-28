@@ -1084,6 +1084,7 @@ mod tests {
                 result: OwnedRecipeResult {
                     item_id: "minecraft:diamond".to_owned(),
                     count: 1,
+                    operation: None,
                 },
             }),
         ];

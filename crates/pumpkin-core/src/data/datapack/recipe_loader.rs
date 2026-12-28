@@ -1,8 +1,9 @@
 use pumpkin_data::recipes::RecipeCategoryTypes;
 use pumpkin_protocol::codec::recipe::{
     DynamicRecipe, OwnedBrewingRecipe, OwnedCookingRecipe, OwnedCookingRecipeType,
-    OwnedCraftingRecipe, OwnedRecipeIngredient, OwnedRecipeResult, OwnedSmithingTransformRecipe,
-    OwnedSmithingTrimRecipe, OwnedSpecialCraftingRecipe, OwnedStonecutterRecipe,
+    OwnedCraftingOperation, OwnedCraftingRecipe, OwnedRecipeIngredient, OwnedRecipeResult,
+    OwnedSmithingTransformRecipe, OwnedSmithingTrimRecipe, OwnedSpecialCraftingRecipe,
+    OwnedStonecutterRecipe,
 };
 use serde_json::Value;
 
@@ -91,6 +92,7 @@ fn parse_result(value: &Value) -> Option<OwnedRecipeResult> {
         Value::String(s) => Some(OwnedRecipeResult {
             item_id: normalize_id(s),
             count: 1,
+            operation: None,
         }),
         Value::Object(map) => {
             let id = map
@@ -106,6 +108,7 @@ fn parse_result(value: &Value) -> Option<OwnedRecipeResult> {
             Some(OwnedRecipeResult {
                 item_id: normalize_id(id),
                 count,
+                operation: None,
             })
         }
         _ => None,
@@ -296,9 +299,41 @@ fn parse_transmute(recipe_id: String, value: &Value) -> Option<OwnedCraftingReci
         .map(ToString::to_string);
     let input = parse_ingredient(value.get("input")?)?;
     let material = parse_ingredient(value.get("material")?)?;
-    let result = parse_result(value.get("result")?).unwrap_or(OwnedRecipeResult {
-        item_id: "minecraft:filled_map".to_string(),
-        count: 1,
+    let mut result = value
+        .get("result")
+        .and_then(parse_result)
+        .unwrap_or(OwnedRecipeResult {
+            item_id: "minecraft:air".to_owned(),
+            count: 1,
+            operation: None,
+        });
+    let (min_material, max_material) = match value.get("material_count") {
+        Some(Value::Number(number)) => {
+            let count = u8::try_from(number.as_i64()?).ok()?;
+            (count, count)
+        }
+        Some(Value::Object(bounds)) => (
+            bounds
+                .get("min")
+                .and_then(Value::as_u64)
+                .and_then(|n| u8::try_from(n).ok())
+                .unwrap_or(1),
+            bounds
+                .get("max")
+                .and_then(Value::as_u64)
+                .and_then(|n| u8::try_from(n).ok())
+                .unwrap_or(8),
+        ),
+        None => (1, 1),
+        _ => return None,
+    };
+    result.operation = Some(OwnedCraftingOperation::Transmute {
+        min_material,
+        max_material,
+        add_material_count: value
+            .get("add_material_count_to_result")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     });
     Some(OwnedCraftingRecipe::Shapeless {
         recipe_id: Some(recipe_id),
@@ -317,7 +352,8 @@ fn parse_dye(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> {
         .map(ToString::to_string);
     let target = parse_ingredient(value.get("target")?)?;
     let dye = parse_ingredient(value.get("dye")?)?;
-    let result = parse_result(value.get("result")?)?;
+    let mut result = parse_result(value.get("result")?)?;
+    result.operation = Some(OwnedCraftingOperation::Dye);
     Some(OwnedCraftingRecipe::Shapeless {
         recipe_id: Some(recipe_id),
         category,
@@ -337,7 +373,8 @@ fn parse_decorated_pot(recipe_id: String, value: &Value) -> Option<OwnedCrafting
     let left = parse_ingredient(value.get("left")?)?;
     let right = parse_ingredient(value.get("right")?)?;
     let front = parse_ingredient(value.get("front")?)?;
-    let result = parse_result(value.get("result")?)?;
+    let mut result = parse_result(value.get("result")?)?;
+    result.operation = Some(OwnedCraftingOperation::DecoratedPot);
     Some(OwnedCraftingRecipe::Shaped {
         recipe_id: Some(recipe_id),
         category,
@@ -357,7 +394,8 @@ fn parse_imbue(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> 
         .map(ToString::to_string);
     let material = parse_ingredient(value.get("material")?)?;
     let source = parse_ingredient(value.get("source")?)?;
-    let result = parse_result(value.get("result")?)?;
+    let mut result = parse_result(value.get("result")?)?;
+    result.operation = Some(OwnedCraftingOperation::Imbue);
     Some(OwnedCraftingRecipe::Shaped {
         recipe_id: Some(recipe_id),
         category,
@@ -434,6 +472,28 @@ mod tests {
         assert!(
             parse_result(&serde_json::json!({"id":"minecraft:diamond","count":false})).is_none()
         );
+    }
+
+    #[test]
+    fn vanilla_map_cloning_keeps_transmute_operation() {
+        let json = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/datapack/data/minecraft/recipe/map_cloning.json"
+        ));
+        let Some(DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless { result, .. })) =
+            parse_recipe("minecraft", "map_cloning", json)
+        else {
+            panic!("expected a transmute recipe");
+        };
+        assert_eq!(result.item_id, "minecraft:air");
+        assert!(matches!(
+            result.operation,
+            Some(OwnedCraftingOperation::Transmute {
+                min_material: 1,
+                max_material: 8,
+                add_material_count: true,
+            })
+        ));
     }
 
     #[test]

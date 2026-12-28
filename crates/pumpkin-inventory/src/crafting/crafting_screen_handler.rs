@@ -47,7 +47,9 @@ use pumpkin_data::screen::WindowType;
 use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_data::tag;
 use pumpkin_data::tag::Taggable;
-use pumpkin_protocol::codec::recipe::{DynamicRecipe, OwnedCraftingRecipe};
+use pumpkin_protocol::codec::recipe::{
+    DynamicRecipe, OwnedCraftingOperation, OwnedCraftingRecipe, OwnedRecipeResult,
+};
 
 /// The result slot in a crafting screen.
 pub struct ResultSlot {
@@ -164,6 +166,110 @@ fn create_transmuted_stack(
         }
     }
     stack
+}
+
+fn create_dynamic_transmuted_stack(
+    result: &OwnedRecipeResult,
+    input_stack: &ItemStack,
+    extra_count: u8,
+) -> ItemStack {
+    let target = if result.item_id == "minecraft:air" {
+        input_stack.item
+    } else {
+        Item::from_registry_key(
+            result
+                .item_id
+                .strip_prefix("minecraft:")
+                .unwrap_or(&result.item_id),
+        )
+        .unwrap_or(input_stack.item)
+    };
+    input_stack.transmute_copy(target, result.count.saturating_add(extra_count))
+}
+
+fn match_dynamic_transmute(
+    ingredients: &[pumpkin_protocol::codec::recipe::OwnedRecipeIngredient],
+    result: &OwnedRecipeResult,
+    min_material: u8,
+    max_material: u8,
+    add_material_count: bool,
+    count: usize,
+    inventory: &dyn RecipeInputInventory,
+) -> Option<RecipeResult> {
+    let [input, material] = ingredients else {
+        return None;
+    };
+    if count < usize::from(min_material) + 1 || count > usize::from(max_material) + 1 {
+        return None;
+    }
+    let mut source = None;
+    let mut materials = 0u8;
+    for i in 0..inventory.size() {
+        let slot = inventory.get_stack(i);
+        if slot.is_empty() {
+            continue;
+        }
+        if input.match_item(slot.item) {
+            if source.is_some() {
+                return None;
+            }
+            source = Some(slot);
+        } else if material.match_item(slot.item) {
+            materials = materials.saturating_add(1);
+        } else {
+            return None;
+        }
+    }
+    let source = source?;
+    if materials < min_material || materials > max_material {
+        return None;
+    }
+    let extra = if add_material_count { materials } else { 0 };
+    let out = create_dynamic_transmuted_stack(result, &source, extra);
+    if out.is_empty() || (out.item_count == 1 && source.are_items_and_components_equal(&out)) {
+        return None;
+    }
+    Some(RecipeResult::from_stack(out, None))
+}
+
+fn match_dynamic_dye(
+    ingredients: &[pumpkin_protocol::codec::recipe::OwnedRecipeIngredient],
+    result: &OwnedRecipeResult,
+    count: usize,
+    inventory: &dyn RecipeInputInventory,
+) -> Option<RecipeResult> {
+    let [target, dye] = ingredients else {
+        return None;
+    };
+    if count < 2 {
+        return None;
+    }
+    let mut source = None;
+    let mut dyes = Vec::new();
+    for i in 0..inventory.size() {
+        let slot = inventory.get_stack(i);
+        if slot.is_empty() {
+            continue;
+        }
+        if target.match_item(slot.item) {
+            if source.is_some() {
+                return None;
+            }
+            source = Some(slot);
+        } else if dye.match_item(slot.item) {
+            dyes.push(slot.get_data_component::<DyeImpl>()?.color);
+        } else {
+            return None;
+        }
+    }
+    let source = source?;
+    if dyes.is_empty() {
+        return None;
+    }
+    let color = apply_dyes_rgb(source.get_data_component::<DyedColorImpl>(), &dyes);
+    let mut out = create_dynamic_transmuted_stack(result, &source, 0);
+    out.set_data_component(color);
+    Some(RecipeResult::from_stack(out, None))
 }
 
 /// Vanilla `DyedItemColor.applyDyes`.
@@ -966,17 +1072,76 @@ fn recipe_matches(
                     }
                 }
             }
-            matched.then_some(RecipeResult::simple(
-                result.item_id.clone(),
-                result.count,
-                &[],
-            ))
+            if !matched {
+                return None;
+            }
+            match result.operation {
+                Some(OwnedCraftingOperation::DecoratedPot) => {
+                    let mut sherds = std::array::from_fn(|_| ItemStack::EMPTY.clone());
+                    for (index, (x, y)) in [(1, 0), (0, 1), (2, 1), (1, 2)].into_iter().enumerate()
+                    {
+                        let mut slot =
+                            inventory.get_stack((top_y + y) * inventory.get_width() + top_x + x);
+                        slot.item_count = 1;
+                        sherds[index] = slot;
+                    }
+                    Some(RecipeResult {
+                        item_id: result.item_id.clone(),
+                        count: result.count,
+                        pot_decorations: Some(sherds),
+                        components: &[],
+                        assembled_stack: None,
+                        remaining_items: None,
+                    })
+                }
+                Some(OwnedCraftingOperation::Imbue) => {
+                    let center =
+                        inventory.get_stack((top_y + 1) * inventory.get_width() + top_x + 1);
+                    let item = Item::from_registry_key(
+                        result
+                            .item_id
+                            .strip_prefix("minecraft:")
+                            .unwrap_or(&result.item_id),
+                    )?;
+                    let mut out = ItemStack::new(result.count, item);
+                    if let Some(potion) = center.get_data_component::<PotionContentsImpl>() {
+                        out.set_data_component(potion.clone());
+                    }
+                    Some(RecipeResult::from_stack(out, None))
+                }
+                _ => Some(RecipeResult::simple(
+                    result.item_id.clone(),
+                    result.count,
+                    &[],
+                )),
+            }
         }
         GenericRecipe::Dynamic(OwnedCraftingRecipe::Shapeless {
             ingredients,
             result,
             ..
         }) => {
+            match result.operation {
+                Some(OwnedCraftingOperation::Transmute {
+                    min_material,
+                    max_material,
+                    add_material_count,
+                }) => {
+                    return match_dynamic_transmute(
+                        ingredients,
+                        result,
+                        min_material,
+                        max_material,
+                        add_material_count,
+                        count,
+                        inventory,
+                    );
+                }
+                Some(OwnedCraftingOperation::Dye) => {
+                    return match_dynamic_dye(ingredients, result, count, inventory);
+                }
+                _ => {}
+            }
             if count != ingredients.len() {
                 return None;
             }
@@ -1044,8 +1209,12 @@ pub fn match_crafting_recipe_with_id(
     let dynamic = provider
         .map(RecipeProvider::get_dynamic_recipes)
         .unwrap_or_default();
+    let dynamic_ids: std::collections::HashSet<&str> = dynamic
+        .iter()
+        .filter_map(DynamicRecipe::recipe_id)
+        .collect();
     for (recipe, id) in RECIPES_CRAFTING.iter().zip(CRAFTING_RECIPE_IDS) {
-        if dynamic.iter().any(|recipe| recipe.recipe_id() == Some(*id)) {
+        if dynamic_ids.contains(id) {
             continue;
         }
         if let Some(result) = recipe_matches(
@@ -1396,6 +1565,171 @@ mod tests {
     }
 
     #[test]
+    fn runtime_dye_preserves_source_components() {
+        use pumpkin_data::data_component_impl::CustomNameImpl;
+        use pumpkin_protocol::codec::recipe::{
+            OwnedRecipeIngredient as Ingredient, OwnedRecipeResult,
+        };
+        use pumpkin_util::text::TextComponent;
+        let simple = |id: &str| Ingredient::Simple(id.to_owned());
+
+        let inventory = CraftingInventory::new(3, 3);
+        let mut helmet = ItemStack::new(1, &Item::LEATHER_HELMET);
+        helmet.set_data_component(CustomNameImpl {
+            name: TextComponent::text("Named"),
+        });
+        inventory.set_stack(0, helmet);
+        inventory.set_stack(1, ItemStack::new(1, &Item::RED_DYE));
+        let provider = Provider(vec![DynamicRecipe::Crafting(
+            OwnedCraftingRecipe::Shapeless {
+                recipe_id: Some("minecraft:leather_helmet_dyed".to_owned()),
+                category: pumpkin_data::recipes::RecipeCategoryTypes::Misc,
+                group: None,
+                ingredients: vec![
+                    simple("minecraft:leather_helmet"),
+                    simple("minecraft:red_dye"),
+                ],
+                result: OwnedRecipeResult {
+                    item_id: "minecraft:leather_helmet".to_owned(),
+                    count: 1,
+                    operation: Some(OwnedCraftingOperation::Dye),
+                },
+            },
+        )]);
+        let dyed = match_crafting_recipe_with_id(&inventory, Some(&provider))
+            .unwrap()
+            .1
+            .to_item_stack();
+        assert!(dyed.get_data_component::<DyedColorImpl>().is_some());
+        assert!(dyed.get_data_component::<CustomNameImpl>().is_some());
+    }
+
+    #[test]
+    fn runtime_imbue_copies_potion_contents() {
+        use pumpkin_protocol::codec::recipe::{
+            OwnedRecipeIngredient as Ingredient, OwnedRecipeResult,
+        };
+        let simple = |id: &str| Ingredient::Simple(id.to_owned());
+        let inventory = CraftingInventory::new(3, 3);
+        for slot in 0..9 {
+            if slot != 4 {
+                inventory.set_stack(slot, ItemStack::new(1, &Item::ARROW));
+            }
+        }
+        let mut potion = ItemStack::new(1, &Item::LINGERING_POTION);
+        potion.set_data_component(PotionContentsImpl {
+            potion_id: Some(7),
+            custom_color: None,
+            custom_effects: Vec::new(),
+            custom_name: None,
+        });
+        inventory.set_stack(4, potion);
+        let provider = Provider(vec![DynamicRecipe::Crafting(OwnedCraftingRecipe::Shaped {
+            recipe_id: Some("minecraft:tipped_arrow".to_owned()),
+            category: pumpkin_data::recipes::RecipeCategoryTypes::Misc,
+            group: None,
+            show_notification: true,
+            key: vec![
+                ('#', simple("minecraft:arrow")),
+                ('X', simple("minecraft:lingering_potion")),
+            ],
+            pattern: vec!["###".to_owned(), "#X#".to_owned(), "###".to_owned()],
+            result: OwnedRecipeResult {
+                item_id: "minecraft:tipped_arrow".to_owned(),
+                count: 8,
+                operation: Some(OwnedCraftingOperation::Imbue),
+            },
+        })]);
+        let arrows = match_crafting_recipe_with_id(&inventory, Some(&provider))
+            .unwrap()
+            .1
+            .to_item_stack();
+        assert_eq!(
+            arrows
+                .get_data_component::<PotionContentsImpl>()
+                .and_then(|p| p.potion_id),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn runtime_decorated_pot_uses_sherds() {
+        use pumpkin_protocol::codec::recipe::{
+            OwnedRecipeIngredient as Ingredient, OwnedRecipeResult,
+        };
+        let simple = |id: &str| Ingredient::Simple(id.to_owned());
+        let inventory = CraftingInventory::new(3, 3);
+        for slot in [1, 3, 5, 7] {
+            inventory.set_stack(slot, ItemStack::new(1, &Item::BRICK));
+        }
+        let provider = Provider(vec![DynamicRecipe::Crafting(OwnedCraftingRecipe::Shaped {
+            recipe_id: Some("minecraft:decorated_pot".to_owned()),
+            category: pumpkin_data::recipes::RecipeCategoryTypes::Misc,
+            group: None,
+            show_notification: true,
+            key: vec![
+                ('B', simple("minecraft:brick")),
+                ('L', simple("minecraft:brick")),
+                ('R', simple("minecraft:brick")),
+                ('F', simple("minecraft:brick")),
+            ],
+            pattern: vec![" B ".to_owned(), "L R".to_owned(), " F ".to_owned()],
+            result: OwnedRecipeResult {
+                item_id: "minecraft:decorated_pot".to_owned(),
+                count: 1,
+                operation: Some(OwnedCraftingOperation::DecoratedPot),
+            },
+        })]);
+        let pot = match_crafting_recipe_with_id(&inventory, Some(&provider))
+            .unwrap()
+            .1
+            .to_item_stack();
+        assert!(pot.get_data_component::<PotDecorationsImpl>().is_some());
+    }
+
+    #[test]
+    fn runtime_transmute_clones_map_components_and_material_count() {
+        use pumpkin_protocol::codec::recipe::OwnedRecipeIngredient as Ingredient;
+        let inventory = CraftingInventory::new(3, 3);
+        let mut map = ItemStack::new(1, &Item::FILLED_MAP);
+        map.set_data_component(MapIdImpl { id: 42 });
+        inventory.set_stack(0, map);
+        for slot in 1..4 {
+            inventory.set_stack(slot, ItemStack::new(1, &Item::MAP));
+        }
+        let provider = Provider(vec![DynamicRecipe::Crafting(
+            OwnedCraftingRecipe::Shapeless {
+                recipe_id: Some("minecraft:map_cloning".to_owned()),
+                category: pumpkin_data::recipes::RecipeCategoryTypes::Misc,
+                group: None,
+                ingredients: vec![
+                    Ingredient::Simple("minecraft:filled_map".to_owned()),
+                    Ingredient::Simple("minecraft:map".to_owned()),
+                ],
+                result: pumpkin_protocol::codec::recipe::OwnedRecipeResult {
+                    item_id: "minecraft:air".to_owned(),
+                    count: 1,
+                    operation: Some(OwnedCraftingOperation::Transmute {
+                        min_material: 1,
+                        max_material: 8,
+                        add_material_count: true,
+                    }),
+                },
+            },
+        )]);
+        let result = match_crafting_recipe_with_id(&inventory, Some(&provider))
+            .unwrap()
+            .1
+            .to_item_stack();
+        assert_eq!(result.item.id, Item::FILLED_MAP.id);
+        assert_eq!(result.item_count, 4);
+        assert_eq!(
+            result.get_data_component::<MapIdImpl>().map(|map| map.id),
+            Some(42)
+        );
+    }
+
+    #[test]
     fn runtime_recipe_override_replaces_static_crafting_result() {
         let inventory = CraftingInventory::new(2, 2);
         inventory.set_stack(0, ItemStack::new(1, &Item::OAK_LOG));
@@ -1414,6 +1748,7 @@ mod tests {
                 result: pumpkin_protocol::codec::recipe::OwnedRecipeResult {
                     item_id: "minecraft:diamond".to_owned(),
                     count: 1,
+                    operation: None,
                 },
             },
         )]);
