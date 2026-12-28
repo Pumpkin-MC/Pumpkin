@@ -164,19 +164,28 @@ impl GenericContainerScreenHandler {
             rows,
             columns,
             is_spectator,
-            viewer_registered: !is_spectator,
+            viewer_registered: false,
             behaviour: ScreenHandlerBehaviour::new(sync_id, Some(screen_type)),
         };
-
-        if !is_spectator {
-            handler.inventory.on_open();
-        }
 
         handler.add_inventory_slots();
         let player_inventory: Arc<dyn Inventory> = player_inventory.clone();
         handler.add_player_slots(&player_inventory);
 
         handler
+    }
+
+    /// Called only after the inventory open event has been accepted.
+    pub fn register_viewer(&mut self) -> Option<Arc<dyn Inventory>> {
+        if self.is_spectator || self.viewer_registered {
+            return None;
+        }
+        self.viewer_registered = true;
+        Some(self.inventory.clone())
+    }
+
+    pub fn take_viewer(&mut self) -> Option<Arc<dyn Inventory>> {
+        std::mem::take(&mut self.viewer_registered).then(|| self.inventory.clone())
     }
 
     /// Adds slots for the container's inventory grid.
@@ -209,11 +218,12 @@ impl ScreenHandler for GenericContainerScreenHandler {
         &mut self.behaviour
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
+        let items = self.take_cursor_items();
         if std::mem::take(&mut self.viewer_registered) {
             self.inventory.on_close();
         }
+        items
     }
 
     /// Quick move logic for generic containers.

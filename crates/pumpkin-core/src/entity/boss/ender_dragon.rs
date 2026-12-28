@@ -604,10 +604,6 @@ impl Mob for EnderDragonEntity {
         DragonFight::update_dragon(&self.mob_entity.living_entity, true);
     }
 
-    fn emits_entity_die_game_event(&self) -> bool {
-        true
-    }
-
     fn should_drop_experience(&self) -> bool {
         false
     }
