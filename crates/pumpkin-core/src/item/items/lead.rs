@@ -47,7 +47,7 @@ impl LeadItem {
 
         if any_leashed {
             LeashKnotEntity::play_placement_sound(active_knot.get_entity());
-            world.emit_game_event(GameEvent::BlockAttach.name(), center);
+            world.game_event(Some(player), GameEvent::BlockAttach, center);
             return BlockActionResult::SuccessServer;
         }
 

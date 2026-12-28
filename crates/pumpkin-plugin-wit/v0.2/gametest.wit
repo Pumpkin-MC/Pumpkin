@@ -14,19 +14,6 @@ interface gametest {
         block-state as server-block-permutation,
     };
 
-    /// One-to-one structural mapping of @minecraft/server.Vector2.
-    record vector2 {
-        x: f64,
-        y: f64,
-    }
-
-    /// One-to-one structural mapping of @minecraft/server.Vector3.
-    record vector3 {
-        x: f64,
-        y: f64,
-        z: f64,
-    }
-
     /// @minecraft/server.Direction.
     type direction = server-direction;
 
@@ -35,129 +22,6 @@ interface gametest {
 
     /// @minecraft/server.BlockPermutation, mapped to Pumpkin's detailed block-state value.
     type block-permutation = server-block-permutation;
-
-    /// @minecraft/server.ItemType.
-    record item-type {
-        id: string,
-    }
-
-    /// @minecraft/server.DimensionType.
-    record dimension-type {
-        type-id: string,
-    }
-
-    /// @minecraft/server.FluidType.
-    enum fluid-type {
-        lava,
-        potion,
-        powder-snow,
-        water,
-    }
-
-    /// @minecraft/server.DimensionLocation.
-    record dimension-location {
-        dimension: dimension,
-        x: f64,
-        y: f64,
-        z: f64,
-    }
-
-    /// TypeScript union: `ItemType | string`.
-    variant item-type-or-id {
-        item-type(item-type),
-        id(string),
-    }
-
-    /// TypeScript union: `DimensionType | string`.
-    variant dimension-type-or-id {
-        dimension-type(dimension-type),
-        id(string),
-    }
-
-    record void-callback-id {
-        id: u32,
-    }
-
-    record test-callback-id {
-        id: u32,
-    }
-
-    record async-test-callback-id {
-        id: u32,
-    }
-
-    record block-predicate-callback-id {
-        id: u32,
-    }
-
-    record entity-predicate-callback-id {
-        id: u32,
-    }
-
-    enum look-duration {
-        continuous,
-        instant,
-        until-move,
-    }
-
-    record move-to-options {
-        face-target: option<bool>,
-        speed: option<f64>,
-    }
-
-    /// @minecraft/server-gametest.FenceConnectivity.
-    flags fence-connectivity {
-        east,
-        north,
-        south,
-        west,
-    }
-
-    /// @minecraft/server-gametest.NavigationResult.
-    record navigation-result {
-        is-full-path: bool,
-        path: list<position>,
-    }
-
-    /// @minecraft/server-gametest.SculkSpreader.
-    resource sculk-spreader {
-        get-max-charge: func() -> u32;
-        add-cursors-with-offset: func(offset: vector3, charge: u32) -> result<_, string>;
-        get-cursor-position: func(index: u32) -> result<block-pos, string>;
-        get-number-of-cursors: func() -> u32;
-        get-total-charge: func() -> u32;
-    }
-
-    /// @minecraft/server-gametest.RegistrationBuilder.
-    resource registration-builder {
-        batch: func(batch-name: string) -> result<_, string>;
-        max-attempts: func(attempt-count: u32) -> result<_, string>;
-        max-ticks: func(tick-count: u32) -> result<_, string>;
-        padding: func(padding-blocks: u32) -> result<_, string>;
-        required: func(is-required: bool) -> result<_, string>;
-        required-successful-attempts: func(attempt-count: u32) -> result<_, string>;
-        rotate-test: func(rotate: bool) -> result<_, string>;
-        setup-ticks: func(tick-count: u32) -> result<_, string>;
-        structure-location: func(
-            structure-location: block-pos,
-            structure-dimension: option<dimension-type-or-id>,
-        ) -> result<_, string>;
-        structure-name: func(structure-name: string) -> result<_, string>;
-        /// Suite tags: "suite:all", "suite:debug", "suite:default", "suite:disabled", "suite:nextupdate".
-        tag: func(tag: string) -> result<_, string>;
-    }
-
-    /// @minecraft/server-gametest.GameTestSequence.
-    resource game-test-sequence {
-        then-execute: func(callback: void-callback-id) -> result<_, string>;
-        then-execute-after: func(delay-ticks: u32, callback: void-callback-id) -> result<_, string>;
-        then-execute-for: func(tick-count: u32, callback: void-callback-id) -> result<_, string>;
-        then-fail: func(error-message: string) -> result<_, string>;
-        then-idle: func(delay-ticks: u32) -> result<_, string>;
-        then-succeed: func() -> result<_, string>;
-        then-wait: func(callback: void-callback-id) -> result<_, string>;
-        then-wait-after: func(delay-ticks: u32, callback: void-callback-id) -> result<_, string>;
-    }
 
     /// @minecraft/server-gametest.SimulatedPlayer.
     resource simulated-player {
@@ -380,50 +244,144 @@ interface gametest {
         world-location: func(relative-location: position) -> position;
     }
 
-    register: func(
-        test-class-name: string,
-        test-name: string,
-        test-function: test-callback-id,
-    ) -> result<registration-builder, string>;
+    // Generated declarations
+    /// One-to-one structural mapping of @minecraft/server.Vector2.
+    record vector2 {
+        x: f64,
+        y: f64,
+    }
 
-    register-async: func(
-        test-class-name: string,
-        test-name: string,
-        test-function: async-test-callback-id,
-    ) -> result<registration-builder, string>;
+    /// One-to-one structural mapping of @minecraft/server.Vector3.
+    record vector3 {
+        x: f64,
+        y: f64,
+        z: f64,
+    }
+
+    /// @minecraft/server.ItemType.
+    record item-type {
+        id: string,
+    }
+
+    /// @minecraft/server.DimensionType.
+    record dimension-type {
+        type-id: string,
+    }
+
+    /// @minecraft/server.FluidType.
+    enum fluid-type {
+        lava,
+        potion,
+        powder-snow,
+        water,
+    }
+
+    /// @minecraft/server.DimensionLocation.
+    record dimension-location {
+        dimension: dimension,
+        x: f64,
+        y: f64,
+        z: f64,
+    }
+
+    /// TypeScript union: `ItemType | string`.
+    variant item-type-or-id {
+        item-type(item-type),
+        id(string),
+    }
+
+    /// TypeScript union: `DimensionType | string`.
+    variant dimension-type-or-id {
+        dimension-type(dimension-type),
+        id(string),
+    }
+
+    record void-callback-id {
+        id: u32,
+    }
+
+    record test-callback-id {
+        id: u32,
+    }
+
+    record async-test-callback-id {
+        id: u32,
+    }
+
+    record block-predicate-callback-id {
+        id: u32,
+    }
+
+    record entity-predicate-callback-id {
+        id: u32,
+    }
+
+    enum look-duration {
+        continuous,
+        instant,
+        until-move,
+    }
+
+    record move-to-options {
+        face-target: option<bool>,
+        speed: option<f64>,
+    }
+
+    /// @minecraft/server-gametest.FenceConnectivity.
+    flags fence-connectivity {
+        east,
+        north,
+        south,
+        west,
+    }
+
+    /// @minecraft/server-gametest.NavigationResult.
+    record navigation-result {
+        is-full-path: bool,
+        path: list<position>,
+    }
+
+    resource game-test-sequence {
+        then-execute: func(callback: void-callback-id) -> result<_, string>;
+        then-execute-after: func(delay-ticks: u32, callback: void-callback-id) -> result<_, string>;
+        then-execute-for: func(tick-count: u32, callback: void-callback-id) -> result<_, string>;
+        then-fail: func(error-message: string) -> result<_, string>;
+        then-idle: func(delay-ticks: u32) -> result<_, string>;
+        then-succeed: func() -> result<_, string>;
+        then-wait: func(callback: void-callback-id) -> result<_, string>;
+        then-wait-after: func(delay-ticks: u32, callback: void-callback-id) -> result<_, string>;
+    }
+
+    resource registration-builder {
+        batch: func(batch-name: string) -> result<_, string>;
+        max-attempts: func(attempt-count: u32) -> result<_, string>;
+        max-ticks: func(tick-count: u32) -> result<_, string>;
+        padding: func(padding-blocks: u32) -> result<_, string>;
+        required: func(is-required: bool) -> result<_, string>;
+        required-successful-attempts: func(attempt-count: u32) -> result<_, string>;
+        rotate-test: func(rotate: bool) -> result<_, string>;
+        setup-ticks: func(tick-count: u32) -> result<_, string>;
+        structure-location: func(structure-location: block-pos, structure-dimension: option<dimension-type-or-id>) -> result<_, string>;
+        structure-name: func(structure-name: string) -> result<_, string>;
+        /// Suite tags: "suite:all", "suite:debug", "suite:default", "suite:disabled", "suite:nextupdate".
+        tag: func(tag: string) -> result<_, string>;
+    }
+
+    resource sculk-spreader {
+        get-max-charge: func() -> u32;
+        add-cursors-with-offset: func(offset: vector3, charge: u32) -> result<_, string>;
+        get-cursor-position: func(index: u32) -> result<block-pos, string>;
+        get-number-of-cursors: func() -> u32;
+        get-total-charge: func() -> u32;
+    }
+
+    register: func(test-class-name: string, test-name: string, test-function: test-callback-id) -> result<registration-builder, string>;
+
+    register-async: func(test-class-name: string, test-name: string, test-function: async-test-callback-id) -> result<registration-builder, string>;
 
     set-after-batch-callback: func(batch-name: string, batch-callback: void-callback-id) -> result<_, string>;
 
     set-before-batch-callback: func(batch-name: string, batch-callback: void-callback-id) -> result<_, string>;
 
-    spawn-simulated-player: func(
-        location: dimension-location,
-        name: string,
-        game-mode: game-mode,
-    ) -> result<simulated-player, string>;
-}
-
-@since(version = 0.2.0)
-interface gametest-callbacks {
-    use gametest.{
-        test,
-        block-permutation,
-        void-callback-id,
-        test-callback-id,
-        async-test-callback-id,
-        block-predicate-callback-id,
-        entity-predicate-callback-id,
-    };
-    use %world.{entity};
-
-    invoke-void: func(callback: void-callback-id);
-
-    /// The plugin can retain this handle for callbacks scheduled after invocation.
-    invoke-test: func(callback: test-callback-id, test: test);
-
-    invoke-async-test: async func(callback: async-test-callback-id, test: test);
-
-    invoke-block-predicate: func(callback: block-predicate-callback-id, permutation: block-permutation) -> bool;
-
-    invoke-entity-predicate: func(callback: entity-predicate-callback-id, entity: borrow<entity>) -> bool;
+    spawn-simulated-player: func(location: dimension-location, name: string, game-mode: game-mode) -> result<simulated-player, string>;
 }

@@ -59,7 +59,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             comparator_dirty: AtomicBool::new(false),
             animation: AtomicCell::new(AnimationStatus::Closed),
             progress: AtomicCell::new(0.0),
-            viewers: ViewerCountTracker::new(),
+            viewers: ViewerCountTracker::at(position),
             metadata: super::ContainerMetadata::from_nbt(nbt),
         };
 
@@ -79,6 +79,9 @@ impl BlockEntity for ShulkerBoxBlockEntity {
         self.metadata.write_nbt(nbt);
     }
 
+    fn viewer_tracker(&self) -> Option<&ViewerCountTracker> {
+        Some(&self.viewers)
+    }
     fn is_ticking(&self) -> bool {
         true
     }
@@ -227,7 +230,7 @@ impl ShulkerBoxBlockEntity {
             comparator_dirty: AtomicBool::new(false),
             animation: AtomicCell::new(AnimationStatus::Closed),
             progress: AtomicCell::new(0.0),
-            viewers: ViewerCountTracker::new(),
+            viewers: ViewerCountTracker::at(position),
             metadata: super::ContainerMetadata::default(),
         }
     }
@@ -400,12 +403,8 @@ impl Inventory for ShulkerBoxBlockEntity {
         &SHULKER_SLOTS
     }
 
-    fn on_open(&self) {
-        self.viewers.open_container();
-    }
-
-    fn on_close(&self) {
-        self.viewers.close_container();
+    fn change_viewers(&self, opening: bool, notify: &mut dyn FnMut(&ViewerCountTracker)) {
+        self.viewers.change(opening, notify);
     }
 
     fn mark_dirty(&self) {

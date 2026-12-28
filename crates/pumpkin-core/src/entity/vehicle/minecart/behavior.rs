@@ -5,7 +5,6 @@ use std::sync::atomic::Ordering;
 
 use pumpkin_data::block_properties::{PoweredRailLikeProperties, RailShape};
 use pumpkin_data::entity::{EntityPose, EntityType};
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockStateId};
 use pumpkin_protocol::java::server::play::SPlayerInput;
@@ -20,7 +19,6 @@ use crate::entity::living::is_allowed_by_team_rules;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::world::World;
-use crate::world::game_event::GameEventContext;
 use crate::world::scoreboard::Team;
 
 /// Vanilla `FeatureFlags.MINECART_IMPROVEMENTS`.
@@ -276,11 +274,6 @@ impl AbstractMinecart {
             return false;
         }
         rider.set_pose(EntityPose::Standing);
-        world.emit_game_event_with_context(
-            GameEvent::EntityMount.name(),
-            entity.pos.load(),
-            &GameEventContext::new(Some(passenger.as_ref()), None),
-        );
         if passenger.get_mob().is_some() {
             rider.drop_leash();
         }

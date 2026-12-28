@@ -7,6 +7,7 @@ use crate::entity::player::Player;
 /// An event that occurs when a player manipulates an armor stand.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PlayerArmorStandManipulateEvent {
     /// The player manipulating the armor stand.
     pub player: Arc<Player>,
