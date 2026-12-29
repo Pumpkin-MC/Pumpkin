@@ -786,6 +786,21 @@ impl ChunkSections {
             .block_sections
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.set_locked(
+            &mut sections,
+            (relative_x, section_index, relative_y, relative_z),
+            block_state_id,
+            condition,
+        )
+    }
+
+    fn set_locked(
+        &self,
+        sections: &mut [BlockPalette],
+        (relative_x, section_index, relative_y, relative_z): (usize, usize, usize, usize),
+        block_state_id: BlockStateId,
+        condition: impl FnOnce(BlockStateId) -> bool,
+    ) -> Option<BlockStateId> {
         let mut random_tick_sections_guard = self
             .random_tick_sections
             .write()
@@ -1004,6 +1019,74 @@ impl ChunkData {
             self.update_heightmap(relative_x, relative_y, relative_z, state);
         }
         Some(old)
+    }
+
+    /// Commits both cells of a placement under the section locks, including across a
+    /// chunk boundary. The debit must not access the world or dispatch callbacks.
+    pub fn place_pair_if(
+        mut cells: [(&Self, BlockPos, BlockStateId, BlockStateId); 2],
+        debit: impl FnOnce() -> bool,
+    ) -> bool {
+        cells.sort_unstable_by_key(|(chunk, ..)| (chunk.x, chunk.z));
+        let [(first, a, old_a, new_a), (second, b, old_b, new_b)] = cells;
+        if a == b || old_a == new_a || old_b == new_b {
+            return false;
+        }
+        let coords = |chunk: &Self, pos: BlockPos| {
+            let (key, rel) = pos.chunk_and_chunk_relative_position();
+            if (key.x, key.y) != (chunk.x, chunk.z) {
+                return None;
+            }
+            let y = usize::try_from(rel.y.checked_sub(chunk.section.min_y)?).ok()?;
+            Some((
+                rel.x as usize,
+                y / CHUNK_WIDTH,
+                y % CHUNK_WIDTH,
+                rel.z as usize,
+            ))
+        };
+        let (Some(left), Some(right)) = (coords(first, a), coords(second, b)) else {
+            return false;
+        };
+        {
+            let mut sections = first
+                .section
+                .block_sections
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut other = (!std::ptr::eq(first, second)).then(|| {
+                second
+                    .section
+                    .block_sections
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+            let read = |sections: &[BlockPalette],
+                        (x, index, y, z): (usize, usize, usize, usize)| {
+                sections.get(index).map(|section| section.get(x, y, z))
+            };
+            if read(&sections, left) != Some(old_a)
+                || read(other.as_deref().unwrap_or(&sections), right) != Some(old_b)
+                || !debit()
+            {
+                return false;
+            }
+            // Both indices were checked above and neither palette can move under these locks.
+            let _ = first
+                .section
+                .set_locked(&mut sections, left, new_a, |_| true);
+            let _ = second.section.set_locked(
+                other.as_deref_mut().unwrap_or(&mut sections),
+                right,
+                new_b,
+                |_| true,
+            );
+        }
+        for (chunk, (x, index, y, z), state) in [(first, left, new_a), (second, right, new_b)] {
+            chunk.update_heightmap(x, index * CHUNK_WIDTH + y, z, BlockState::from_id(state));
+            chunk.dirty.store(true, Ordering::Release);
+        }
+        true
     }
 
     /// Sets multiple blocks in the chunk at absolute Y coordinates in a single batch.

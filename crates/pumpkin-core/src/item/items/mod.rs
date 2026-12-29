@@ -108,6 +108,11 @@ use std::sync::Arc;
 use swords::SwordItem;
 use trident::TridentItem;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CONFIGURE_REGISTRY: std::cell::Cell<Option<fn(&mut ItemRegistry)>> = const { std::cell::Cell::new(None) };
+}
+
 #[must_use]
 pub fn default_registry() -> Arc<ItemRegistry> {
     let mut manager = ItemRegistry::default();
@@ -172,5 +177,9 @@ pub fn default_registry() -> Arc<ItemRegistry> {
     manager.register(ShieldItem);
     manager.register(DebugStickItem);
 
+    #[cfg(test)]
+    if let Some(configure) = CONFIGURE_REGISTRY.take() {
+        configure(&mut manager);
+    }
     Arc::new(manager)
 }

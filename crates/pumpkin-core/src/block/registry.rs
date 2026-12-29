@@ -27,7 +27,7 @@ use crate::block::blocks::coral::coral_block::CoralBlock;
 use crate::block::blocks::coral::coral_fan::CoralFanBlock;
 use crate::block::blocks::coral::coral_plant::CoralPlantBlock;
 use crate::block::blocks::creaking_heart::CreakingHeartBlock;
-use crate::block::blocks::decorated_pot::DecoratedPotBlock;
+use crate::block::blocks::decorated_pot::{DecoratedPotBlock, PotSource};
 use crate::block::blocks::dirt_path::DirtPathBlock;
 use crate::block::blocks::doors::DoorBlock;
 use crate::block::blocks::end_gateway::EndGatewayBlock;
@@ -194,7 +194,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::{BlockAccessor, BlockFlags};
 use rustc_hash::FxHashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use super::BlockIsReplacing;
 use super::blocks::plant::crop::gourds::attached_stem::AttachedStemBlock;
@@ -236,6 +236,98 @@ use crate::block::blocks::weathering_copper::{
     CopperGolemStatueBlock, WeatheringCopperBlock, WeatheringCopperGrateBlock,
 };
 
+#[derive(Clone, Copy)]
+pub(crate) enum PlacementPair {
+    Door,
+    Bed,
+    TallPlant,
+    SmallDripleaf,
+}
+
+impl PlacementPair {
+    pub(crate) const fn directions(self) -> &'static [BlockDirection] {
+        match self {
+            Self::Bed => &[
+                BlockDirection::North,
+                BlockDirection::South,
+                BlockDirection::East,
+                BlockDirection::West,
+            ],
+            Self::Door | Self::TallPlant | Self::SmallDripleaf => &[BlockDirection::Up],
+        }
+    }
+
+    // Built-in placed hooks normally write the other half. Player placement must
+    // validate and commit it together with the first cell before spending the item.
+    pub(crate) fn companion(
+        self,
+        world: &World,
+        pos: BlockPos,
+        state: BlockStateId,
+    ) -> Option<(BlockPos, BlockStateId)> {
+        use pumpkin_data::block_properties::{
+            BedPart, DoubleBlockHalf, OakDoorLikeProperties, SmallDripleafLikeProperties,
+            TallSeagrassLikeProperties, WhiteBedLikeProperties,
+        };
+        let block = state.to_block();
+        match self {
+            Self::Door => {
+                let mut props = OakDoorLikeProperties::from_state_id(state);
+                props.half = DoubleBlockHalf::Upper;
+                Some((pos.up(), props.to_state_id(block)))
+            }
+            Self::Bed => {
+                let mut props = WhiteBedLikeProperties::default(block);
+                props.facing = WhiteBedLikeProperties::from_state_id(state).facing;
+                props.part = BedPart::Head;
+                Some((
+                    pos.offset(props.facing.to_offset()),
+                    props.to_state_id(block),
+                ))
+            }
+            Self::TallPlant => {
+                let mut props = TallSeagrassLikeProperties::from_state_id(state);
+                if props.half != DoubleBlockHalf::Lower {
+                    return None;
+                }
+                props.half = DoubleBlockHalf::Upper;
+                Some((pos.up(), props.to_state_id(block)))
+            }
+            Self::SmallDripleaf => {
+                let mut props = SmallDripleafLikeProperties::from_state_id(state);
+                if props.half != DoubleBlockHalf::Lower {
+                    return None;
+                }
+                props.half = DoubleBlockHalf::Upper;
+                props.waterlogged =
+                    crate::block::blocks::plant::big_dripleaf::is_water_source(world, &pos.up());
+                Some((pos.up(), props.to_state_id(block)))
+            }
+        }
+    }
+}
+
+// Only built-in handlers commit the captured hand. Custom registrations keep normal dispatch.
+static DEFAULT_DOOR: LazyLock<Arc<dyn BlockBehaviour>> = LazyLock::new(|| Arc::new(DoorBlock));
+static DEFAULT_BED: LazyLock<Arc<dyn BlockBehaviour>> = LazyLock::new(|| Arc::new(BedBlock));
+static DEFAULT_STRAW_BED: LazyLock<Arc<dyn BlockBehaviour>> =
+    LazyLock::new(|| Arc::new(StrawBedBlock));
+static DEFAULT_TALL_PLANT: LazyLock<Arc<dyn BlockBehaviour>> =
+    LazyLock::new(|| Arc::new(TallPlantBlock));
+static DEFAULT_TALL_SEAGRASS: LazyLock<Arc<dyn BlockBehaviour>> =
+    LazyLock::new(|| Arc::new(TallSeaGrassBlock));
+static DEFAULT_SMALL_DRIPLEAF: LazyLock<Arc<dyn BlockBehaviour>> =
+    LazyLock::new(|| Arc::new(SmallDripleafBlock));
+static DEFAULT_POT: LazyLock<Arc<dyn BlockBehaviour>> =
+    LazyLock::new(|| Arc::new(DecoratedPotBlock));
+static DEFAULT_COMPOSTER: LazyLock<Arc<dyn BlockBehaviour>> =
+    LazyLock::new(|| Arc::new(ComposterBlock));
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CONFIGURE_REGISTRY: std::cell::Cell<Option<fn(&mut BlockRegistry)>> = const { std::cell::Cell::new(None) };
+}
+
 #[must_use]
 #[expect(clippy::too_many_lines)]
 pub fn default_registry() -> Arc<BlockRegistry> {
@@ -244,8 +336,8 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     // Blocks
     manager.register(AnvilBlock);
     manager.register(BeaconBlock);
-    manager.register(BedBlock);
-    manager.register(StrawBedBlock);
+    manager.register_inner::<BedBlock>(Arc::clone(&DEFAULT_BED), false);
+    manager.register_inner::<StrawBedBlock>(Arc::clone(&DEFAULT_STRAW_BED), false);
     manager.register(SaplingBlock);
     manager.register_override(MangrovePropaguleBlock);
     manager.register(CactusBlock);
@@ -265,7 +357,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(CraftingTableBlock);
     manager.register(EnchantingTableBlock);
     manager.register(DirtPathBlock);
-    manager.register(DoorBlock);
+    manager.register_inner::<DoorBlock>(Arc::clone(&DEFAULT_DOOR), false);
     manager.register(FarmlandBlock);
     manager.register(FenceGateBlock);
     manager.register(FenceBlock);
@@ -317,7 +409,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(TNTBlock);
     manager.register(TrialSpawnerBlock);
     manager.register(VaultBlock);
-    manager.register(DecoratedPotBlock);
+    manager.register_inner::<DecoratedPotBlock>(Arc::clone(&DEFAULT_POT), false);
     manager.register(CreakingHeartBlock);
     manager.register(DriedGhastBlock);
     manager.register(FrogspawnBlock);
@@ -338,7 +430,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(CarrotBlock);
     manager.register(SweetBerryBushBlock);
     manager.register(SeaGrassBlock);
-    manager.register(TallSeaGrassBlock);
+    manager.register_inner::<TallSeaGrassBlock>(Arc::clone(&DEFAULT_TALL_SEAGRASS), false);
     manager.register(KelpBlock);
     manager.register(NetherWartBlock);
     manager.register(WheatBlock);
@@ -351,7 +443,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(WallBlock);
     manager.register(RootsBlock);
     manager.register(NetherPortalBlock);
-    manager.register(TallPlantBlock);
+    manager.register_inner::<TallPlantBlock>(Arc::clone(&DEFAULT_TALL_PLANT), false);
     manager.register(NoteBlock);
     manager.register(PotentSulfurBlock);
     manager.register(PowderSnowBlock);
@@ -365,7 +457,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(WeatheringCopperGrateBlock);
     manager.register(CommandBlock);
     manager.register(JigsawBlock);
-    manager.register(ComposterBlock);
+    manager.register_inner::<ComposterBlock>(Arc::clone(&DEFAULT_COMPOSTER), false);
     manager.register(CauldronBlock);
     manager.register(BeehiveBlock);
     manager.register(PressurePlateBlock);
@@ -402,7 +494,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(TwistingVinesBlock);
     manager.register(WeepingVinesBlock);
     manager.register(CactusFlowerBlock);
-    manager.register(SmallDripleafBlock);
+    manager.register_inner::<SmallDripleafBlock>(Arc::clone(&DEFAULT_SMALL_DRIPLEAF), false);
     manager.register(BigDripleafStemBlock);
     manager.register(BigDripleafBlock);
     manager.register(CoralFanBlock);
@@ -471,6 +563,10 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     // Fluids
     manager.register_fluid(FlowingWater);
     manager.register_fluid(FlowingLava);
+    #[cfg(test)]
+    if let Some(configure) = CONFIGURE_REGISTRY.take() {
+        configure(&mut manager);
+    }
     Arc::new(manager)
 }
 
@@ -568,20 +664,20 @@ impl BlockRegistry {
 
     #[allow(clippy::expect_used)]
     pub fn register<T: BlockBehaviour + BlockMetadata + 'static>(&mut self, block: T) {
-        self.register_inner(block, false);
+        self.register_inner::<T>(Arc::new(block), false);
     }
 
     /// Registers a block behaviour that intentionally replaces a broader tag-based registration
     /// (for example a specific flower or sapling registered after its tag family).
     #[allow(clippy::expect_used)]
     pub fn register_override<T: BlockBehaviour + BlockMetadata + 'static>(&mut self, block: T) {
-        self.register_inner(block, true);
+        self.register_inner::<T>(Arc::new(block), true);
     }
 
     #[allow(clippy::expect_used)]
     fn register_inner<T: BlockBehaviour + BlockMetadata + 'static>(
         &mut self,
-        block: T,
+        block: Arc<dyn BlockBehaviour>,
         allow_override: bool,
     ) {
         let ids = T::ids();
@@ -589,7 +685,7 @@ impl BlockRegistry {
             .ok()
             .filter(|idx| *idx != NO_BEHAVIOUR)
             .expect("Too many block behaviours for the index table");
-        self.behaviours.push(Arc::new(block));
+        self.behaviours.push(block);
         #[cfg(test)]
         {
             self.behaviour_names.push(std::any::type_name::<T>());
@@ -804,6 +900,58 @@ impl BlockRegistry {
             });
         }
         BlockActionResult::Pass
+    }
+
+    pub(crate) fn uses_default_composter(&self) -> bool {
+        self.get_pumpkin_block(Block::COMPOSTER.id)
+            .is_some_and(|behaviour| Arc::ptr_eq(behaviour, &DEFAULT_COMPOSTER))
+    }
+
+    pub(crate) fn placement_pair(&self, block: &Block) -> Option<PlacementPair> {
+        let behaviour = self.get_pumpkin_block(block.id)?;
+        if Arc::ptr_eq(behaviour, &DEFAULT_DOOR) {
+            Some(PlacementPair::Door)
+        } else if Arc::ptr_eq(behaviour, &DEFAULT_BED) || Arc::ptr_eq(behaviour, &DEFAULT_STRAW_BED)
+        {
+            Some(PlacementPair::Bed)
+        } else if Arc::ptr_eq(behaviour, &DEFAULT_TALL_PLANT)
+            || Arc::ptr_eq(behaviour, &DEFAULT_TALL_SEAGRASS)
+        {
+            Some(PlacementPair::TallPlant)
+        } else if Arc::ptr_eq(behaviour, &DEFAULT_SMALL_DRIPLEAF) {
+            Some(PlacementPair::SmallDripleaf)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn uses_default_pot(&self) -> bool {
+        self.get_pumpkin_block(Block::DECORATED_POT.id)
+            .is_some_and(|behaviour| Arc::ptr_eq(behaviour, &DEFAULT_POT))
+    }
+
+    /// None means the transfer became stale. Stop without fallback or use credit.
+    pub(crate) fn use_with_item_at(
+        &self,
+        mut args: UseWithItemArgs<'_>,
+        source: &super::placement::PlacementSource,
+        clicked_state: BlockStateId,
+        original_pot: Option<&Arc<dyn super::entities::BlockEntity>>,
+    ) -> Option<BlockActionResult> {
+        let Some(behaviour) = self.get_pumpkin_block(args.block.id) else {
+            return Some(BlockActionResult::Pass);
+        };
+        if args.block == &Block::DECORATED_POT && Arc::ptr_eq(behaviour, &DEFAULT_POT) {
+            return DecoratedPotBlock::use_on_pot(
+                &mut args,
+                original_pot?,
+                PotSource::Hand(source),
+            );
+        }
+        if args.block == &Block::COMPOSTER && Arc::ptr_eq(behaviour, &DEFAULT_COMPOSTER) {
+            return ComposterBlock::use_on_composter(args, Some((source, clicked_state)));
+        }
+        Some(behaviour.use_with_item(args))
     }
 
     #[expect(clippy::too_many_arguments)]

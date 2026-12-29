@@ -2292,16 +2292,11 @@ impl Player {
         before: &ItemStack,
         after: &ItemStack,
     ) -> Option<ItemStack> {
-        if after.are_equal(before) {
+        if current.uid != before.uid || current.item != before.item || after.are_equal(before) {
             return None;
         }
         if current.are_equal(before) {
             return Some(after.clone());
-        }
-        // TODO: a listener that put a new stack of the same item in the slot is taken for an
-        // edit and still shrinks; telling them apart needs a slot revision.
-        if current.item != before.item {
-            return None;
         }
         let only_shrunk = after.is_empty() || after.are_items_and_components_equal(before);
         if !only_shrunk {
@@ -2318,6 +2313,21 @@ impl Player {
             stack.clear();
         }
         Some(stack)
+    }
+
+    /// Reconcile an already handled use with the live stack, including edits by listeners.
+    pub(crate) fn commit_used_hand_stack(
+        &self,
+        slot: usize,
+        before: &ItemStack,
+        after: &ItemStack,
+    ) -> bool {
+        if before.are_equal(after) {
+            return false;
+        }
+        self.inventory.update_slot_with(slot, |current| {
+            Self::used_hand_stack(current, before, after)
+        })
     }
 
     pub fn sync_hand_slot(&self, slot_index: usize, stack: ItemStack) {
@@ -4221,6 +4231,18 @@ impl Player {
             BlockBreakingProgress::Stop,
         );
         self.sync_block_state(world, position);
+    }
+
+    pub(crate) fn has_received_chunk_at(&self, position: BlockPos) -> bool {
+        let chunk = position.chunk_position();
+        self.watched_section
+            .load()
+            .is_within_distance(chunk.x, chunk.y)
+            && self
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_chunk_ready(&chunk)
     }
 
     /// Resends the block at `position`, unless an event moved the player out of `world`.
@@ -7596,6 +7618,14 @@ impl Player {
     }
 
     pub(crate) fn throw_item(&self, item_stack: ItemStack) {
+        self.throw_item_with(item_stack, || true);
+    }
+
+    pub(crate) fn throw_item_with(
+        &self,
+        item_stack: ItemStack,
+        before_spawn: impl FnOnce() -> bool,
+    ) {
         if item_stack.is_empty() {
             return;
         }
@@ -7603,7 +7633,7 @@ impl Player {
         let count = i32::from(item_stack.item_count);
         let item = self.create_dropped_item(item_stack);
         item.set_thrower(self.get_entity().entity_uuid);
-        if self.world().spawn_entity(Arc::new(item)) {
+        if self.world().spawn_entity_with(Arc::new(item), before_spawn) {
             self.increment_stat(statistics::StatisticCategory::Dropped, id, count);
             self.increment_custom_stat(statistics::CustomStatistic::Drop, 1);
         }

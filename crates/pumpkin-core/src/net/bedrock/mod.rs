@@ -259,6 +259,20 @@ pub struct BedrockClient {
 }
 
 impl BedrockClient {
+    #[cfg(test)]
+    pub(crate) async fn test_outgoing_queue(
+        server: &Arc<Server>,
+    ) -> Result<(Arc<Self>, UnboundedReceiver<OutgoingPacket>), Box<dyn std::error::Error>> {
+        let client = nethernet::test_client(server).await?;
+        let receiver = client
+            .outgoing_packet_queue_recv
+            .lock()
+            .await
+            .take()
+            .ok_or("Missing outgoing queue")?;
+        Ok((client, receiver))
+    }
+
     #[must_use]
     pub fn new(
         id: u64,
@@ -1812,8 +1826,8 @@ impl BedrockClient {
                 self.handle_request_chunk_radius(player, &packet);
             }
             SInventoryTransaction::PACKET_ID => {
-                let packet = SInventoryTransaction::read(reader)?;
-                self.handle_inventory_action(player, packet);
+                let (packet, network_id) = SInventoryTransaction::read_with_network_id(reader)?;
+                self.handle_inventory_action_with_id(player, packet, network_id);
             }
             SItemStackRequest::PACKET_ID => {
                 let packet = SItemStackRequest::read(reader)?;

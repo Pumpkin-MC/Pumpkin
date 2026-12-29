@@ -470,23 +470,35 @@ impl PlayerInventory {
         expected: &ItemStack,
         updated: ItemStack,
     ) -> bool {
+        self.update_slot_with(slot, |current| {
+            current.are_equal(expected).then_some(updated)
+        })
+    }
+
+    /// Computes the replacement under the physical slot lock. Return None to keep the stack.
+    /// The closure must not reenter inventory, access the world or dispatch events.
+    pub fn update_slot_with(
+        &self,
+        slot: usize,
+        update: impl FnOnce(&ItemStack) -> Option<ItemStack>,
+    ) -> bool {
         if slot < Self::MAIN_SIZE {
             let mut inv = self
                 .main_inventory
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !inv[slot].are_equal(expected) {
+            let Some(updated) = update(&inv[slot]) else {
                 return false;
-            }
+            };
             inv[slot] = updated;
         } else if let Some(slot_type) = self.equipment_slots.get(&slot) {
             let mut equipment = self
                 .entity_equipment
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !equipment.get(slot_type).are_equal(expected) {
+            let Some(updated) = update(&equipment.get(slot_type)) else {
                 return false;
-            }
+            };
             equipment.put(slot_type, updated);
         } else {
             return false;

@@ -1,3 +1,4 @@
+use crate::block::placement::PlacementSource;
 use crate::block::registry::BlockActionResult;
 use crate::entity::EntityBase;
 use crate::entity::mob::equipment::equip_on_target;
@@ -27,6 +28,7 @@ pub(crate) const fn should_try_block_placement(result: &BlockActionResult) -> bo
 pub(crate) fn should_defer_use_on_stat(target: &Block) -> bool {
     use pumpkin_data::tag::{self, Taggable};
     target == &Block::DECORATED_POT
+        || target == &Block::COMPOSTER
         || target == &Block::VAULT
         || target == &Block::CHISELED_BOOKSHELF
         || target.has_built_in_tag(&tag::Block::MINECRAFT_WOODEN_SHELVES)
@@ -88,6 +90,17 @@ impl ItemRegistry {
         pitch: f32,
         hand: Hand,
     ) {
+        self.on_use_from(stack, player, (yaw, pitch), hand, None);
+    }
+
+    pub(crate) fn on_use_from(
+        &self,
+        stack: &ItemStack,
+        player: &Player,
+        (yaw, pitch): (f32, f32),
+        hand: Hand,
+        source: Option<&PlacementSource>,
+    ) {
         let item = stack.item;
         let cooldown = stack.get_use_cooldown();
         let cooldown_group = cooldown
@@ -99,7 +112,28 @@ impl ItemRegistry {
         }
 
         if let Some(pumpkin_item) = self.get_pumpkin_item(item.id) {
-            pumpkin_item.normal_use_with_hand(item, player, yaw, pitch, hand);
+            let behaviour = pumpkin_item.as_any();
+            let boat = behaviour.downcast_ref::<crate::item::items::boat::BoatItem>();
+            let water = behaviour
+                .downcast_ref::<crate::item::items::place_on_water::PlaceOnWaterBlockItem>();
+            if boat.is_some() || water.is_some() {
+                let mut captured = None;
+                let source = source
+                    .unwrap_or_else(|| captured.insert(PlacementSource::capture(player, hand)));
+                if stack.is_empty() || !source.matches_stack(stack) || !source.is_current(player) {
+                    source.sync(player);
+                    return;
+                }
+                let placed = boat.map_or_else(
+                    || water.is_some_and(|water| water.place(player, yaw, pitch, source)),
+                    |boat| boat.place(player, yaw, pitch, source),
+                );
+                if !placed {
+                    return;
+                }
+            } else {
+                pumpkin_item.normal_use_with_hand(item, player, yaw, pitch, hand);
+            }
         } else if stack
             .get_data_component::<pumpkin_data::data_component_impl::KineticWeaponImpl>()
             .is_some()
@@ -212,7 +246,8 @@ impl ItemRegistry {
             .unwrap_or_else(|| stack.item.registry_key.to_string());
 
         if player.is_on_cooldown(&cooldown_group) {
-            return BlockActionResult::Pass;
+            // Pass would allow the caller to place the block without using the item.
+            return BlockActionResult::Fail;
         }
 
         let pumpkin_item = self.get_pumpkin_item(stack.item.id);

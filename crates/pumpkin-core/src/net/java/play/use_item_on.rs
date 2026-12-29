@@ -1,11 +1,26 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use crate::block::BlockPlaceContext;
+use crate::block::{
+    BlockPlaceContext, UseWithItemArgs,
+    entities::BlockEntity,
+    placement::{PlacementCommit, PlacementSource, PlacementStates},
+};
 use crate::item::registry::{should_defer_use_on_stat, should_try_block_placement};
 use pumpkin_data::block_properties::BlockProperties;
-use pumpkin_inventory::Inventory;
-use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
-use pumpkin_protocol::java::client::play::CSetPlayerInventory;
+use pumpkin_inventory::{Inventory, screen_handler::OFF_HAND_SCREEN_SLOT};
+use pumpkin_protocol::{
+    codec::item_stack_seralizer::ItemStackSerializer,
+    java::client::play::{CSetContainerSlot, CSetPlayerInventory},
+};
+use pumpkin_util::version::JavaMinecraftVersion;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BEFORE_BLOCK_USE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+const HOTBAR_SCREEN_START: usize = 36;
 
 impl JavaClient {
     #[allow(clippy::too_many_lines)]
@@ -24,10 +39,17 @@ impl JavaClient {
         let position = use_item_on.position;
         let cursor_pos = use_item_on.cursor_pos;
 
-        let mut should_try_decrement = false;
+        let mut placement = None;
 
+        let hand = Hand::from_packet_id(use_item_on.hand.0);
         if !player.can_interact_with_block_at(&position, 1.0) {
-            // TODO: maybe log?
+            // Correct the predicted item without looking up an out-of-reach block.
+            if let Ok(hand) = hand {
+                let source = PlacementSource::capture(player, hand);
+                if source.is_placement_item() {
+                    resend_hand_slot(player, source.slot);
+                }
+            }
             return Err(BlockPlacingError::BlockOutOfReach);
         }
 
@@ -35,10 +57,12 @@ impl JavaClient {
             return Err(BlockPlacingError::InvalidBlockFace);
         };
 
-        let Ok(hand) = Hand::from_packet_id(use_item_on.hand.0) else {
+        let Ok(hand) = hand else {
             return Err(BlockPlacingError::InvalidHand);
         };
 
+        let source = PlacementSource::capture(player, hand);
+        let placement_item = source.is_placement_item();
         let world = player.world();
         if world.is_in_spawn_protection(player, &position) {
             player.send_system_message(&TextComponent::translate_cross(
@@ -46,51 +70,26 @@ impl JavaClient {
                 pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
                 [TextComponent::text(player.gameprofile.name.clone())],
             ));
-            player.sync_block_state(&world, position);
-            resend_hand_slot(player, hand);
+            resend_use_item_on(player, &world, position, face, source.slot, None);
             return Ok(());
         }
 
-        if player.gamemode.load() == GameMode::Spectator {
-            let entity = &player.get_entity();
-            let world = entity.world.load_full();
-            let block = world.get_block(&position);
-
-            let event = PlayerInteractEvent::new(
-                player,
-                InteractAction::RightClickBlock,
-                block,
-                Some(position),
-                Some(face),
-                hand,
-            );
-
-            send_cancellable_blocking! {{
-                server;
-                event;
-                'cancelled: {
-                    resend_use_item_on(player, &world, position, face, hand);
-                    return Ok(());
-                }
-            }}
-
-            // event may move the player or change it
-            if !Arc::ptr_eq(&player.world(), &world) {
-                return Ok(());
-            }
-            let block = world.get_block(&position);
-            if let Some(factory) = server
-                .block_registry
-                .get_screen_handler_factory(block, player, &position, server, &world)
-            {
-                player.open_handled_screen(factory.as_ref(), Some(position));
-            }
-            return Ok(());
-        }
-
-        let entity = &player.get_entity();
-        let world = entity.world.load_full();
-        let block = world.get_block(&position);
+        let was_spectator = player.gamemode.load() == GameMode::Spectator;
+        let (block, clicked_state) = world.get_block_and_state_id(&position);
+        let states = PlacementStates::capture(
+            &world,
+            position,
+            face,
+            clicked_state,
+            Block::from_item_id(source.stack.item.id),
+        );
+        let default_pot = server.block_registry.uses_default_pot();
+        let using_pot = default_pot && block == &Block::DECORATED_POT;
+        let original_pot = if !was_spectator && using_pot {
+            world.get_block_entity(&position)
+        } else {
+            None
+        };
 
         let event = PlayerInteractEvent::new(
             player,
@@ -105,36 +104,118 @@ impl JavaClient {
             server;
             event;
             'cancelled: {
-                resend_use_item_on(player, &world, position, face, hand);
+                resend_use_item_on(player, &world, position, face, source.slot, Some(states));
                 return Ok(());
             }
         }}
 
-        // event may move the player or change the block and hand
-        if !Arc::ptr_eq(&player.world(), &world) {
+        // A callback must not redirect a transfer to a replacement stack or a new container.
+        let using_composter =
+            block == &Block::COMPOSTER && server.block_registry.uses_default_composter();
+        let guard_source = placement_item || using_pot || block == &Block::COMPOSTER;
+        let can_continue = || {
+            if was_spectator
+                || player.gamemode.load() == GameMode::Spectator
+                || !Arc::ptr_eq(&player.world(), &world)
+            {
+                return false;
+            }
+            let (current, current_state) = world.get_block_and_state_id(&position);
+            if (placement_item || using_composter) && current_state != clicked_state {
+                return false;
+            }
+            if default_pot && current == &Block::DECORATED_POT {
+                return original_pot.as_ref().is_some_and(|pot| {
+                    world
+                        .get_live_block_entity(&position)
+                        .is_some_and(|live| Arc::ptr_eq(&live, pot))
+                }) && source.is_current(player);
+            }
+            !guard_source || (current == block && source.is_current(player))
+        };
+        let reject_use = || {
+            if placement_item {
+                resend_use_item_on(player, &world, position, face, source.slot, Some(states));
+            } else if using_pot || block == &Block::COMPOSTER {
+                states.refresh_cells(&world, position, face);
+                source.sync(player);
+            }
+        };
+        if player.gamemode.load() == GameMode::Spectator {
+            // A Survival placement may already have been predicted before the mode changed.
+            if Arc::ptr_eq(&player.world(), &world)
+                && let Some(factory) = server.block_registry.get_screen_handler_factory(
+                    world.get_block(&position),
+                    player,
+                    &position,
+                    server,
+                    &world,
+                )
+            {
+                player.open_handled_screen(factory.as_ref(), Some(position));
+            }
+            reject_use();
+            return Ok(());
+        }
+        if !can_continue() {
+            reject_use();
             return Ok(());
         }
 
         let inventory = player.inventory();
-        let mut item = inventory.get_stack_in_hand(hand);
-        let defer_item_stat =
-            !item.is_empty() && should_defer_use_on_stat(world.get_block(&position));
-        // TODO: move the remaining blocks to their own use statistics before deferring all items.
-        if !defer_item_stat
-            && !item.is_empty()
-            && server
-                .item_registry
-                .should_record_use_on(item.item, || world.get_block(&position))
-        {
-            crate::item::record_item_use(player, item.item);
-        }
-        if !Arc::ptr_eq(&player.world(), &world) {
+        let item = inventory.get_stack_in_hand(hand);
+        if !placement_item && !item.is_empty() && Block::from_item_id(item.item.id).is_some() {
+            resend_use_item_on(player, &world, position, face, source.slot, Some(states));
             return Ok(());
         }
-        // statistic event may change the block and hand stack
-        let block = world.get_block(&position);
-        item = inventory.get_stack_in_hand(hand);
-        let before = item.clone();
+        let record_use = !item.is_empty()
+            && server
+                .item_registry
+                .should_record_use_on(item.item, || world.get_block(&position));
+        let defer_item_stat =
+            record_use && (placement_item || should_defer_use_on_stat(world.get_block(&position)));
+        // TODO: move the remaining blocks to their own use statistics before deferring all items.
+        if record_use && !defer_item_stat {
+            crate::item::record_item_use(player, item.item);
+        }
+        if !can_continue() {
+            reject_use();
+            return Ok(());
+        }
+        // Dispatch against the validated target, even if a writer replaces it now.
+        let (block, dispatch_state) = if guard_source {
+            (block, clicked_state)
+        } else {
+            world.get_block_and_state_id(&position)
+        };
+        if (default_pot && block == &Block::DECORATED_POT && original_pot.is_none())
+            || (block == &Block::COMPOSTER
+                && !using_composter
+                && server.block_registry.uses_default_composter())
+        {
+            return Ok(());
+        }
+        // A non-placement interaction can pick up a new hand after the event or statistic.
+        // Pin that effective hand for the entire block and item callback chain.
+        let refreshed;
+        let source = if guard_source {
+            &source
+        } else {
+            refreshed = PlacementSource::capture(player, hand);
+            if refreshed.is_placement_item() {
+                resend_use_item_on(player, &world, position, face, refreshed.slot, Some(states));
+                return Ok(());
+            }
+            &refreshed
+        };
+        let can_dispatch = || {
+            can_continue()
+                && (guard_source
+                    || (source.is_current(player)
+                        && world.get_block_state_id_if_loaded(&position) == Some(dispatch_state)))
+        };
+        let before = source.stack.clone();
+        let mut item = before.clone();
         let held_item_empty = inventory.held_item().is_empty();
         let off_hand_item_empty = inventory.off_hand_item().is_empty();
 
@@ -144,17 +225,16 @@ impl JavaClient {
             EquipmentSlot::OFF_HAND
         };
 
-        let slot_index = if matches!(hand, Hand::Right) {
-            inventory.get_selected_slot() as usize
-        } else {
-            PlayerInventory::OFF_HAND_SLOT
-        };
-
+        let slot_index = source.slot;
         let sneaking = player.get_entity().is_sneaking();
 
         // Code based on the java class ServerPlayerInteractionManager
         if !(sneaking && (!held_item_empty || !off_hand_item_empty)) {
-            let result = Self::call_use_item_on(
+            #[cfg(test)]
+            if let Some(before_use) = BEFORE_BLOCK_USE.take() {
+                before_use();
+            }
+            let Some((result, used_default)) = Self::call_use_item_on(
                 player,
                 &position,
                 &cursor_pos,
@@ -164,37 +244,74 @@ impl JavaClient {
                 &world,
                 block,
                 server,
-            );
+                source,
+                dispatch_state,
+                original_pot.as_ref(),
+                can_dispatch,
+            ) else {
+                reject_use();
+                return Ok(());
+            };
             if result.consumes_action() {
-                // a block event may have moved the player; advancement reads the result
-                if Arc::ptr_eq(&player.world(), &world) {
-                    let block = world.get_block(&position);
+                // The built-in composter dispatches extraction inline so a rejected spawn
+                // cannot fall through to placement. It is still a default block action.
+                let extracted = using_composter
+                    && pumpkin_data::block_properties::ComposterLikeProperties::from_state_id(
+                        dispatch_state,
+                    )
+                    .level
+                        == 8;
+                let mut before_advancement = None;
+                if !used_default && !extracted && Arc::ptr_eq(&player.world(), &world) {
+                    let (block, state) = world.get_block_and_state_id(&position);
+                    before_advancement = Some(state);
                     trigger_item_used_on_block_advancement(
                         player, &world, &position, block, &before,
                     );
                 }
-                sync_used_hand_item(player, hand, slot_index, &before, &item);
+                // A listener can flush the transfer update before silently replacing the block.
+                if using_pot || using_composter {
+                    world.refresh_pending_block_update(position, before_advancement, states.epoch);
+                }
+                // Pots and composters commit transfers before notifying statistic listeners.
+                let already_committed =
+                    (using_pot || block == &Block::COMPOSTER) && item.are_equal(&before);
+                if already_committed || (used_default && !source.can_reconcile_pass(player, &item))
+                {
+                    source.sync(player);
+                } else {
+                    sync_used_hand_item(player, hand, slot_index, &before, &item);
+                }
 
                 if matches!(result, BlockActionResult::SuccessServer) {
                     player.swing_hand(hand, true);
                 }
                 return Ok(());
             }
-            // a block event may have moved the player
-            if !Arc::ptr_eq(&player.world(), &world) {
+            if !can_dispatch() {
+                if !item.are_equal(&before) && source.can_reconcile_pass(player, &item) {
+                    sync_used_hand_item(player, hand, slot_index, &before, &item);
+                }
+                reject_use();
                 return Ok(());
             }
         }
 
         if item.is_empty() {
-            // TODO item cool down
-            // If the hand is empty we stop here
+            if placement_item {
+                reject_use();
+            } else if !before.is_empty() && source.can_reconcile_pass(player, &item) {
+                sync_used_hand_item(player, hand, slot_index, &before, &item);
+            }
             return Ok(());
         }
 
-        // TODO: reject unloaded target (get_block_state_id_if_loaded), teleport may unload it
-        // fresh block: event and block handlers may change it
-        let block = world.get_block(&position);
+        let (block, item_target) = world.get_block_and_state_id(&position);
+        if placement_item && item_target != clicked_state {
+            reject_use();
+            return Ok(());
+        }
+        let used_item = item.item;
         let item_result = server.item_registry.use_on_block_with_hand(
             &mut item, player, position, face, cursor_pos, block, server, hand,
         );
@@ -202,39 +319,73 @@ impl JavaClient {
         // use_on_block may have moved the player, skip placement and old-world reads
         let still_in_world = Arc::ptr_eq(&player.world(), &world);
 
-        if still_in_world && should_try_block_placement(&item_result) {
-            // Check if the item is a block, because not every item can be placed :D
-            let item_id = item.item.id;
-            if let Some(block) = Block::from_item_id(item_id) {
-                let place_context = BlockPlaceContext {
-                    clicked_pos: position,
-                    clicked_face: face,
-                    cursor_pos,
-                };
-                should_try_decrement =
-                    Self::run_is_block_place(player, block, server, &place_context, &item, hand)?;
+        if should_try_block_placement(&item_result)
+            && let Some(placed_block) = Block::from_item_id(item.item.id)
+        {
+            if !still_in_world
+                || !source.is_current(player)
+                || !source.matches_stack(&item)
+                || world.get_block_state_id_if_loaded(&position) != Some(item_target)
+            {
+                reject_use();
+                return Ok(());
             }
+            let place_context = BlockPlaceContext {
+                clicked_pos: position,
+                clicked_face: face,
+                cursor_pos,
+            };
+            let result = Self::run_is_block_place(
+                player,
+                placed_block,
+                server,
+                &place_context,
+                source,
+                states,
+            );
+            if result.is_err() {
+                reject_use();
+            }
+            placement = result?;
         }
 
-        if should_try_decrement {
-            // TODO: Config
-            // Decrease block count
-            if player.gamemode.load() != GameMode::Creative {
-                item.decrement(1);
+        let placed = placement.is_some();
+        if !placed && !item_result.consumes_action() {
+            if !item.are_equal(&before) && source.can_reconcile_pass(player, &item) {
+                sync_used_hand_item(player, hand, slot_index, &before, &item);
             }
+            // Prediction used the original hand even if a callback returned a non-block.
+            if placement_item {
+                reject_use();
+            } else {
+                states.refresh_cells(&world, position, face);
+            }
+            return Ok(());
         }
 
-        if defer_item_stat && (should_try_decrement || item_result.consumes_action()) {
-            crate::item::record_item_use(player, before.item);
+        if defer_item_stat
+            && (placed
+                || matches!(
+                    item_result,
+                    BlockActionResult::Success | BlockActionResult::SuccessServer
+                ))
+        {
+            crate::item::record_item_use(player, used_item);
         }
 
         // placement events may also have moved the player
-        if Arc::ptr_eq(&player.world(), &world)
-            && (item_result.consumes_action() || !item.are_equal(&before))
-        {
+        if Arc::ptr_eq(&player.world(), &world) {
             // fresh block: advancement reads the result
             let block = world.get_block(&position);
             trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
+        }
+
+        if let Some(commit) = placement {
+            source.sync(player);
+            states.refresh_after_placement(&world, position, face, commit);
+            for candidate in [position, position.offset(face.to_offset())] {
+                resend_placement_state(player, &world, position, candidate);
+            }
         }
 
         if matches!(item_result, BlockActionResult::SuccessServer) {
@@ -257,31 +408,40 @@ impl JavaClient {
         world: &Arc<World>,
         block: &Block,
         server: &Arc<Server>,
-    ) -> BlockActionResult {
-        let result = server.block_registry.use_with_item(
-            block,
-            player,
-            position,
-            &BlockHitResult {
-                face: &face,
-                cursor_pos,
+        source: &PlacementSource,
+        dispatch_state: pumpkin_data::BlockStateId,
+        original_pot: Option<&Arc<dyn BlockEntity>>,
+        can_continue: impl FnOnce() -> bool,
+    ) -> Option<(BlockActionResult, bool)> {
+        let result = server.block_registry.use_with_item_at(
+            UseWithItemArgs {
+                server,
+                world,
+                block,
+                position,
+                player,
+                hit: &BlockHitResult {
+                    face: &face,
+                    cursor_pos,
+                },
+                item_stack: held_item,
+                equipment_slot,
             },
-            held_item,
-            equipment_slot,
-            server,
-            world,
-        );
+            source,
+            dispatch_state,
+            original_pot,
+        )?;
 
         if result.consumes_action() {
-            return result;
+            return Some((result, false));
         }
 
         if matches!(result, BlockActionResult::PassToDefaultBlockAction)
             && equipment_slot == &EquipmentSlot::MAIN_HAND
         {
-            // use_with_item may have moved the player; skip default action in the old world
-            if !Arc::ptr_eq(&player.world(), world) {
-                return BlockActionResult::Pass;
+            if !can_continue() {
+                // Let the caller reconcile inventory-only edits from the block callback.
+                return Some((BlockActionResult::Pass, false));
             }
             let result = server.block_registry.on_use(
                 block,
@@ -296,11 +456,11 @@ impl JavaClient {
             );
 
             if result.consumes_action() {
-                return result;
+                return Some((result, true));
             }
         }
 
-        BlockActionResult::Pass
+        Some((BlockActionResult::Pass, false))
     }
 
     fn run_is_block_place(
@@ -308,31 +468,18 @@ impl JavaClient {
         block: &'static Block,
         server: &Arc<Server>,
         place_context: &BlockPlaceContext,
-        held_stack: &ItemStack,
-        hand: Hand,
-    ) -> Result<bool, BlockPlacingError> {
-        let placement_world = player.world();
-        match server
-            .block_registry
-            .place_block(player, block, server, place_context, held_stack)
-        {
-            Ok(Some((final_block_pos, new_state))) => {
-                player.try_send_client_packet(&CBlockUpdate::new(
-                    final_block_pos,
-                    VarInt(i32::from(new_state.as_u16())),
-                ));
-                Ok(true)
-            }
-            Ok(None) => {
-                resend_use_item_on(
-                    player,
-                    &placement_world,
-                    place_context.clicked_pos,
-                    place_context.clicked_face,
-                    hand,
-                );
-                Ok(false)
-            }
+        source: &PlacementSource,
+        states: PlacementStates,
+    ) -> Result<Option<PlacementCommit>, BlockPlacingError> {
+        match server.block_registry.place_block_from(
+            player,
+            block,
+            server,
+            place_context,
+            &source.stack,
+            Some((source, states)),
+        ) {
+            Ok(placement) => Ok(placement),
             Err(crate::block::registry::BlockPlacingError::InvalidGamemode) => {
                 Err(BlockPlacingError::InvalidGamemode)
             }
@@ -350,21 +497,41 @@ fn resend_use_item_on(
     world: &Arc<World>,
     position: BlockPos,
     face: BlockDirection,
-    hand: Hand,
+    slot_index: usize,
+    states: Option<PlacementStates>,
 ) {
-    player.sync_block_state(world, position);
-    player.sync_block_state(world, position.offset(face.to_offset()));
-    resend_hand_slot(player, hand);
+    if let Some(states) = states {
+        states.refresh_cells(world, position, face);
+    }
+    for cell in [position, position.offset(face.to_offset())] {
+        resend_placement_state(player, world, position, cell);
+    }
+    resend_hand_slot(player, slot_index);
+}
+
+// Use-on predicts block states. Only a predicted break needs block entity data after ACK.
+fn resend_placement_state(player: &Player, world: &Arc<World>, clicked: BlockPos, cell: BlockPos) {
+    if Arc::ptr_eq(&player.world(), world)
+        && player.can_interact_with_block_at(&clicked, 1.0)
+        && player.has_received_chunk_at(cell)
+        && let Some(state) = world.get_block_state_id_if_loaded(&cell)
+    {
+        player.try_send_client_packet(&CBlockUpdate::new(cell, VarInt(i32::from(state.as_u16()))));
+    }
 }
 
 /// The client already took the item it predicted placing out of the used hand.
-fn resend_hand_slot(player: &Player, hand: Hand) {
+fn resend_hand_slot(player: &Player, slot_index: usize) {
+    // Older clients may ignore set_player_inventory for the selected hotbar slot.
+    if player
+        .client
+        .java()
+        .is_some_and(|client| client.version.load() < JavaMinecraftVersion::V_26_1)
+    {
+        repair_legacy_placement_slot(player, slot_index);
+        return;
+    }
     let inventory = player.inventory();
-    let slot_index = if matches!(hand, Hand::Right) {
-        inventory.get_selected_slot() as usize
-    } else {
-        PlayerInventory::OFF_HAND_SLOT
-    };
     player.try_send_slot_set_packet(&CSetPlayerInventory::new(
         (slot_index as i32).into(),
         &ItemStackSerializer::from(inventory.get_stack(slot_index)),
@@ -431,13 +598,36 @@ fn sync_used_hand_item(
         );
     }
 
-    // the Broken statistic event may change the slot
-    let Some(stack) = Player::used_hand_stack(&inventory.get_stack(slot_index), before, after)
-    else {
-        return;
+    // The Broken statistic event may have changed the slot.
+    if player.commit_used_hand_stack(slot_index, before, after) {
+        player.sync_hand_slot(slot_index, inventory.get_slot(slot_index));
+    }
+}
+
+fn repair_legacy_placement_slot(player: &Player, slot_index: usize) {
+    let screen_slot = if slot_index == PlayerInventory::OFF_HAND_SLOT {
+        OFF_HAND_SCREEN_SLOT as i16
+    } else {
+        (HOTBAR_SCREEN_START + slot_index) as i16
     };
-    inventory.set_stack(slot_index, stack.clone());
-    player.sync_hand_slot(slot_index, stack);
+    let (screen_id, revision) = {
+        let screen = player
+            .player_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            screen.sync_id() as i8,
+            screen.get_behaviour().next_revision() as i32,
+        )
+    };
+    // The client may have spent an item locally even when the server slot did not change.
+    let stack = ItemStackSerializer::from(player.inventory().get_slot(slot_index));
+    player.try_send_client_packet(&CSetContainerSlot::new(
+        screen_id,
+        revision,
+        screen_slot,
+        &stack,
+    ));
 }
 
 #[cfg(test)]
@@ -1026,6 +1216,17 @@ mod tests {
         );
         player.teleport(Vector3::new(8.5, 65.0, 9.5), None, None, player.world());
 
+        player
+            .watched_section
+            .store(pumpkin_world::cylindrical_chunk_iterator::Cylindrical::new(
+                clicked.chunk_position(),
+                std::num::NonZero::new(2).unwrap(),
+            ));
+        player
+            .chunk_sender
+            .lock()
+            .unwrap()
+            .mark_sent_out_of_band(clicked.chunk_position());
         let client = player.client.java().ok_or("missing Java client")?;
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
         let mut packet = SUseItemOn {

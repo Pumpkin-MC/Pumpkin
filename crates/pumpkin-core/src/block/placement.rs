@@ -8,11 +8,12 @@ use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId, translation};
+use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
+use pumpkin_util::{GameMode, Hand};
 use pumpkin_world::world::BlockFlags;
 
 use crate::block::blocks::command::CommandBlock;
@@ -21,7 +22,7 @@ use crate::block::entities::{
     mob_spawner::MobSpawnerBlockEntity, sign::SignBlockEntity,
     trial_spawner::TrialSpawnerBlockEntity,
 };
-use crate::block::registry::BlockRegistry;
+use crate::block::registry::{BlockRegistry, PlacementPair};
 use crate::block::{BlockIsReplacing, BlockPlaceContext};
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
@@ -36,6 +37,193 @@ use crate::world::game_event::GameEventContext;
 pub enum BlockPlacingError {
     InvalidGamemode,
     BlockOutOfWorld,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PlacementCommit {
+    primary: (BlockPos, BlockStateId),
+    companion: Option<(BlockPos, BlockStateId)>,
+}
+
+/// Candidate cells as observed before block and item callbacks choose a destination.
+#[derive(Clone, Copy)]
+pub(crate) struct PlacementStates {
+    pub(crate) clicked: BlockStateId,
+    adjacent: Option<BlockStateId>,
+    pair: Option<PlacementPair>,
+    companions: [[Option<BlockStateId>; 4]; 2],
+    pub(crate) epoch: usize,
+}
+
+impl PlacementStates {
+    pub(crate) fn refresh_cells(self, world: &World, clicked: BlockPos, face: BlockDirection) {
+        let adjacent = clicked.offset(face.to_offset());
+        world.refresh_pending_block_update(clicked, Some(self.clicked), self.epoch);
+        world.refresh_pending_block_update(adjacent, self.adjacent, self.epoch);
+        if let Some(pair) = self.pair {
+            // The two origins are adjacent, so their neighbor sets are disjoint.
+            for (origin, row) in [clicked, adjacent].into_iter().zip(self.companions) {
+                for (direction, old) in pair.directions().iter().zip(row) {
+                    let pos = origin.offset(direction.to_offset());
+                    if pos != clicked && pos != adjacent && old.is_some() {
+                        world.refresh_pending_block_update(pos, old, self.epoch);
+                    }
+                }
+            }
+        }
+    }
+
+    // Listeners can flush either half and silently replace it after the commit.
+    pub(crate) fn refresh_after_placement(
+        mut self,
+        world: &World,
+        clicked: BlockPos,
+        face: BlockDirection,
+        commit: PlacementCommit,
+    ) {
+        let (position, placed) = commit.primary;
+        let adjacent = clicked.offset(face.to_offset());
+        if position == clicked {
+            self.clicked = placed;
+        } else {
+            self.adjacent = Some(placed);
+        }
+        if let Some((pos, state)) = commit.companion {
+            if pos == clicked {
+                self.clicked = state;
+            } else if pos == adjacent {
+                self.adjacent = Some(state);
+            } else if let Some(pair) = self.pair
+                && let Some(index) = pair
+                    .directions()
+                    .iter()
+                    .position(|dir| position.offset(dir.to_offset()) == pos)
+            {
+                self.companions[usize::from(position != clicked)][index] = Some(state);
+            }
+        }
+        self.refresh_cells(world, clicked, face);
+    }
+
+    pub(crate) fn capture(
+        world: &World,
+        position: BlockPos,
+        face: BlockDirection,
+        clicked: BlockStateId,
+        placed: Option<&Block>,
+    ) -> Self {
+        let adjacent = position.offset(face.to_offset());
+        let mut states = Self {
+            clicked,
+            epoch: world.block_update_epoch(),
+            adjacent: world.get_block_state_id_if_loaded(&adjacent),
+            pair: placed.and_then(|block| world.block_registry.placement_pair(block)),
+            companions: [[None; 4]; 2],
+        };
+        // Selection and facing can change in a callback. Only paired items need
+        // snapshots beyond the two cells predicted by the client.
+        if let Some(pair) = states.pair {
+            for (origin, row) in [position, adjacent].into_iter().zip(&mut states.companions) {
+                for (direction, slot) in pair.directions().iter().zip(row) {
+                    let pos = origin.offset(direction.to_offset());
+                    *slot = if pos == position {
+                        Some(clicked)
+                    } else if pos == adjacent {
+                        states.adjacent
+                    } else {
+                        world.get_block_state_id_if_loaded(&pos)
+                    };
+                }
+            }
+        }
+        states
+    }
+}
+
+/// Physical hand captured before interaction callbacks or client inventory predictions.
+pub(crate) struct PlacementSource {
+    pub slot: usize,
+    pub stack: ItemStack,
+    mode: GameMode,
+    world: Arc<World>,
+}
+
+impl PlacementSource {
+    pub fn capture(player: &Player, hand: Hand) -> Self {
+        let inventory = player.inventory();
+        let slot = match hand {
+            Hand::Right => usize::from(inventory.get_selected_slot()),
+            Hand::Left => PlayerInventory::OFF_HAND_SLOT,
+        };
+        Self::from_slot(player, slot)
+    }
+
+    pub fn from_slot(player: &Player, slot: usize) -> Self {
+        Self {
+            slot,
+            stack: player.inventory().get_slot(slot),
+            mode: player.gamemode.load(),
+            world: player.world(),
+        }
+    }
+
+    fn in_hand(&self, player: &Player) -> bool {
+        Arc::ptr_eq(&self.world, &player.world())
+            && player.gamemode.load() == self.mode
+            && (self.slot == PlayerInventory::OFF_HAND_SLOT
+                || usize::from(player.inventory().get_selected_slot()) == self.slot)
+    }
+
+    pub const fn is_placement_item(&self) -> bool {
+        !self.stack.is_empty() && Block::from_item_id(self.stack.item.id).is_some()
+    }
+
+    pub(crate) fn matches_stack(&self, stack: &ItemStack) -> bool {
+        stack.uid == self.stack.uid && stack.are_equal(&self.stack)
+    }
+
+    pub fn is_current(&self, player: &Player) -> bool {
+        let current = player.inventory().get_slot(self.slot);
+        self.in_hand(player) && self.matches_stack(&current)
+    }
+
+    pub fn can_reconcile_pass(&self, player: &Player, stack: &ItemStack) -> bool {
+        let inventory_only = if stack.is_empty() {
+            !self.is_placement_item()
+        } else {
+            Block::from_item_id(stack.item.id).is_none()
+        };
+        inventory_only && self.is_current(player)
+    }
+
+    /// Once the entity exists, charge the original slot even if an event edited the same stack.
+    pub(crate) fn consume_after_spawn(&self, player: &Player) {
+        let mut remainder = self.stack.clone();
+        remainder.decrement_unless_creative(self.mode, 1);
+        player.commit_used_hand_stack(self.slot, &self.stack, &remainder);
+    }
+
+    // Only read atomic player state under the slot lock.
+    pub(crate) fn commit(&self, player: &Player) -> bool {
+        if self.stack.is_empty() || self.mode == GameMode::Spectator {
+            return false;
+        }
+        let mut remainder = self.stack.clone();
+        remainder.decrement_unless_creative(self.mode, 1);
+        player.inventory().update_slot_with(self.slot, |current| {
+            (self.matches_stack(current) && self.in_hand(player)).then_some(remainder)
+        })
+    }
+
+    pub fn sync(&self, player: &Player) {
+        player.sync_hand_slot(self.slot, player.inventory().get_slot(self.slot));
+    }
+}
+
+fn can_place_on(stack: &ItemStack, block: &Block) -> bool {
+    stack
+        .get_data_component::<CanPlaceOnImpl>()
+        .is_some_and(|predicate| predicate.matches_block(block))
 }
 
 pub(crate) fn can_replace_with_other_block(block: &Block, state: &BlockState) -> bool {
@@ -101,8 +289,20 @@ impl BlockRegistry {
         placed_block: &Block,
         place_context: &BlockPlaceContext,
     ) -> Option<(BlockPos, BlockDirection, BlockIsReplacing)> {
-        self.placement_target_with_state(world, player, placed_block, place_context)
-            .map(|(pos, face, replacing, _)| (pos, face, replacing))
+        self.placement_target_with_state(
+            world,
+            player,
+            placed_block,
+            place_context,
+            PlacementStates::capture(
+                world,
+                place_context.clicked_pos,
+                place_context.clicked_face,
+                world.get_block_state_id(&place_context.clicked_pos),
+                None,
+            ),
+        )
+        .map(|(pos, face, replacing, _)| (pos, face, replacing))
     }
 
     fn placement_target_with_state(
@@ -111,10 +311,11 @@ impl BlockRegistry {
         player: &Player,
         placed_block: &Block,
         place_context: &BlockPlaceContext,
+        states: PlacementStates,
     ) -> Option<(BlockPos, BlockDirection, BlockIsReplacing, BlockStateId)> {
         let clicked_block_pos = place_context.clicked_pos;
         let face = place_context.clicked_face;
-        let (clicked_block, clicked_block_state) = world.get_block_and_state(&clicked_block_pos);
+        let (clicked_block, clicked_block_state) = BlockState::from_id_with_block(states.clicked);
 
         let replace_clicked_block = if clicked_block == placed_block {
             self.can_update_at(
@@ -148,7 +349,11 @@ impl BlockRegistry {
         }
 
         let block_pos = BlockPos(clicked_block_pos.0 + face.to_offset());
-        let (previous_block, previous_block_state) = world.get_block_and_state(&block_pos);
+        let adjacent = states.adjacent?;
+        if world.get_block_state_id_if_loaded(&block_pos) != Some(adjacent) {
+            return None;
+        }
+        let (previous_block, previous_block_state) = BlockState::from_id_with_block(adjacent);
 
         let replace_previous_block = if previous_block == placed_block {
             self.can_update_at(
@@ -182,7 +387,6 @@ impl BlockRegistry {
         })
     }
 
-    #[expect(clippy::too_many_lines)]
     pub fn place_block(
         &self,
         player: &Arc<Player>,
@@ -191,24 +395,68 @@ impl BlockRegistry {
         place_context: &BlockPlaceContext,
         held_stack: &ItemStack,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
+        let world = player.world();
+        let clicked = place_context.clicked_pos;
+        let face = place_context.clicked_face;
+        let states = PlacementStates::capture(
+            &world,
+            clicked,
+            face,
+            world.get_block_and_state_id(&clicked).1,
+            Some(placed_block),
+        );
+        let result = self.place_block_from(
+            player,
+            placed_block,
+            server,
+            place_context,
+            held_stack,
+            None,
+        );
+        if !matches!(result, Ok(Some(_))) {
+            states.refresh_cells(&world, clicked, face);
+        }
+        result.map(|placement| placement.map(|commit| commit.primary))
+    }
+
+    #[expect(clippy::too_many_lines)]
+    pub(crate) fn place_block_from(
+        &self,
+        player: &Arc<Player>,
+        placed_block: &'static Block,
+        server: &Arc<Server>,
+        place_context: &BlockPlaceContext,
+        held_stack: &ItemStack,
+        source: Option<(&PlacementSource, PlacementStates)>,
+    ) -> Result<Option<PlacementCommit>, BlockPlacingError> {
         let entity = &player.get_entity();
         let location = place_context.clicked_pos;
         let face = place_context.clicked_face;
         let clicked_block_pos = BlockPos(location.0);
         let world = entity.world.load_full();
-        let clicked_block = world.get_block(&clicked_block_pos);
+        let (clicked_block, clicked_state) = world.get_block_and_state_id(&clicked_block_pos);
+        let states = source.map_or_else(
+            || {
+                PlacementStates::capture(
+                    &world,
+                    clicked_block_pos,
+                    face,
+                    clicked_state,
+                    Some(placed_block),
+                )
+            },
+            |(_, states)| states,
+        );
+        if clicked_state != states.clicked {
+            return Ok(None);
+        }
 
         match player.gamemode.load() {
             GameMode::Spectator => {
                 return Err(BlockPlacingError::InvalidGamemode);
             }
-            GameMode::Adventure => {
-                let can_place = held_stack
-                    .get_data_component::<CanPlaceOnImpl>()
-                    .is_some_and(|comp| comp.matches_block(clicked_block));
-                if !can_place {
-                    return Err(BlockPlacingError::InvalidGamemode);
-                }
+            GameMode::Adventure if !can_place_on(held_stack, clicked_block) => {
+                return Err(BlockPlacingError::InvalidGamemode);
             }
             _ => {}
         }
@@ -231,7 +479,7 @@ impl BlockRegistry {
         }
 
         let Some((final_block_pos, final_face, replacing, expected)) =
-            self.placement_target_with_state(&world, player, placed_block, place_context)
+            self.placement_target_with_state(&world, player, placed_block, place_context, states)
         else {
             return Ok(None);
         };
@@ -283,6 +531,36 @@ impl BlockRegistry {
             }
         }
 
+        // Obstruction uses the natural placement shape, before the item's state overrides.
+        if let Some(block_state_comp) = held_stack.get_data_component::<BlockStateImpl>() {
+            // Wall variants can have different properties from the item's standing block.
+            let block = new_state.to_block();
+            for (key, value) in block_state_comp.properties.iter() {
+                if let Ok(property) = block.parse_property(key, value) {
+                    new_state = block
+                        .with_property(new_state, property)
+                        .unwrap_or(new_state);
+                }
+            }
+        }
+
+        let companion = if let Some(pair) = self.placement_pair(new_state.to_block())
+            && let Some((pos, state)) = pair.companion(&world, final_block_pos, new_state)
+        {
+            let row = usize::from(final_block_pos != clicked_block_pos);
+            let old = pair
+                .directions()
+                .iter()
+                .position(|dir| final_block_pos.offset(dir.to_offset()) == pos)
+                .and_then(|index| states.companions[row][index]);
+            let Some(old) = old.filter(|id| BlockState::from_id(*id).replaceable()) else {
+                return Ok(None);
+            };
+            Some((pos, old, state))
+        } else {
+            None
+        };
+
         let mut can_build_event = BlockCanBuildEvent {
             block_to_build: placed_block,
             buildable,
@@ -310,29 +588,38 @@ impl BlockRegistry {
             return Ok(None);
         }
 
-        // Obstruction uses the natural placement shape, before the item's state overrides.
-        if let Some(block_state_comp) = held_stack.get_data_component::<BlockStateImpl>() {
-            // Wall variants can have different properties from the item's standing block.
-            let block = new_state.to_block();
-            for (key, value) in block_state_comp.properties.iter() {
-                if let Ok(property) = block.parse_property(key, value) {
-                    new_state = block
-                        .with_property(new_state, property)
-                        .unwrap_or(new_state);
-                }
-            }
+        let mode = player.gamemode.load();
+        if mode == GameMode::Spectator
+            || (final_block_pos != clicked_block_pos
+                && world.get_block_state_id_if_loaded(&clicked_block_pos) != Some(clicked_state))
+            || (mode == GameMode::Adventure
+                && !can_place_on(held_stack, world.get_block(&clicked_block_pos)))
+        {
+            return Ok(None);
         }
 
         // A placement callback may have replaced the validated target, even with the same block.
-        if world
-            .set_block_state_if(
-                &final_block_pos,
-                new_state,
-                BlockFlags::NOTIFY_ALL,
-                |current| current == expected && current != new_state,
+        let debit = || {
+            Arc::ptr_eq(&world, &player.world())
+                && player.gamemode.load() == mode
+                && source.is_none_or(|(source, _)| source.commit(player))
+        };
+        let committed = if let Some((pos, old, state)) = companion {
+            world.place_block_pair_if(
+                [(final_block_pos, expected, new_state), (pos, old, state)],
+                debit,
             )
-            .is_none()
-        {
+        } else {
+            world
+                .set_block_state_if(
+                    &final_block_pos,
+                    new_state,
+                    BlockFlags::NOTIFY_ALL,
+                    |current| current == expected && current != new_state && debit(),
+                )
+                .is_some()
+        };
+        if !committed {
             return Ok(None);
         }
 
@@ -342,7 +629,16 @@ impl BlockRegistry {
             BlockState::to_be_network_id(new_state) as i32,
         );
 
-        if !held_stack.is_empty() && placed_block.has_block_entity() {
+        // Placement hooks can replace the block before item data is applied.
+        let placed_state = || {
+            world
+                .get_block_state_id_if_loaded(&final_block_pos)
+                .filter(|state| state.to_block() == new_state.to_block())
+        };
+        if !held_stack.is_empty()
+            && new_state.to_block().has_block_entity()
+            && placed_state().is_some()
+        {
             let data = held_stack.get_data_component::<BlockEntityDataImpl>();
             if let Some(block_entity_data) = data
                 && let Some(existing_be) = world.get_block_entity(&final_block_pos)
@@ -372,12 +668,19 @@ impl BlockRegistry {
                             nbt.child_tags.insert(k.clone(), v.clone());
                         }
                     }
-                    if let Some(reloaded) = block_entity_from_nbt(&nbt) {
+                    if let Some(reloaded) = block_entity_from_nbt(&nbt)
+                        && placed_state().is_some()
+                        && world
+                            .get_live_block_entity(&final_block_pos)
+                            .is_some_and(|live| Arc::ptr_eq(&live, &existing_be))
+                    {
                         world.add_block_entity(reloaded);
                     }
                 }
             }
-            if let Some(block_entity) = world.get_block_entity(&final_block_pos) {
+            if let Some(block_entity) = world.get_block_entity(&final_block_pos)
+                && placed_state().is_some()
+            {
                 block_entity.apply_item_components(held_stack);
                 if let Some(command) = block_entity.as_any().downcast_ref::<CommandBlockEntity>() {
                     CommandBlock::set_placed_by(&world, placed_block, command, data.is_some());
@@ -386,18 +689,20 @@ impl BlockRegistry {
             }
         }
 
-        self.player_placed(
-            &world,
-            placed_block,
-            new_state,
-            &final_block_pos,
-            face,
-            player,
-        );
+        if let Some(current) = placed_state() {
+            self.player_placed(
+                &world,
+                placed_block,
+                current,
+                &final_block_pos,
+                face,
+                player,
+            );
 
-        player.trigger_advancement(AdvancementTrigger::PlacedBlock {
-            block_id: format!("minecraft:{}", placed_block.name),
-        });
+            player.trigger_advancement(AdvancementTrigger::PlacedBlock {
+                block_id: format!("minecraft:{}", placed_block.name),
+            });
+        }
 
         world.emit_game_event_with_context(
             GameEvent::BlockPlace.name(),
@@ -407,7 +712,14 @@ impl BlockRegistry {
                 Some(world.get_block_state(&final_block_pos)),
             ),
         );
-        Ok(Some((final_block_pos, new_state)))
+        let commit = PlacementCommit {
+            primary: (final_block_pos, new_state),
+            companion: companion.map(|(pos, _, state)| (pos, state)),
+        };
+        if source.is_none() {
+            states.refresh_after_placement(&world, clicked_block_pos, face, commit);
+        }
+        Ok(Some(commit))
     }
 }
 

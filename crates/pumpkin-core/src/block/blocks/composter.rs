@@ -9,7 +9,8 @@ use std::{
 use crate::{
     block::{
         BlockBehaviour, GetComparatorOutputArgs, NormalUseArgs, OnScheduledTickArgs,
-        PathComputationType, PlacedArgs, UseWithItemArgs, registry::BlockActionResult,
+        PathComputationType, PlacedArgs, UseWithItemArgs, placement::PlacementSource,
+        registry::BlockActionResult,
     },
     entity::{Entity, EntityBase, item::ItemEntity},
     world::{World, game_event::GameEventContext},
@@ -17,12 +18,13 @@ use crate::{
 use pumpkin_data::{
     Block, BlockDirection, BlockState, BlockStateId,
     block_properties::ComposterLikeProperties,
-    data_component_impl::CompostableImpl,
+    data_component_impl::{CompostableImpl, EquipmentSlot},
     entity::EntityType,
     game_event::GameEvent,
     item::Item,
     item_stack::ItemStack,
     sound::{Sound, SoundCategory},
+    statistic::StatisticCategory,
     world::WorldEvent,
 };
 use pumpkin_inventory::{Clearable, Inventory, screen_handler::InventoryPlayer};
@@ -46,44 +48,35 @@ impl BlockBehaviour for ComposterBlock {
         let state_id = args.world.get_block_state_id(args.position);
         let props = ComposterLikeProperties::from_state_id(state_id);
         if props.level == 8 {
-            Self::extract_produce(None, state_id, args.world, args.position);
-            return BlockActionResult::Success;
+            let source = PlacementSource::capture(args.player, pumpkin_util::Hand::Right);
+            return Self::extract_for_player(state_id, args.world, args.position, || {
+                source.is_current(args.player)
+            })
+            .unwrap_or(BlockActionResult::Fail);
         }
 
         BlockActionResult::Pass
     }
 
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
-        let state_id = args.world.get_block_state_id(args.position);
-        let level = ComposterLikeProperties::from_state_id(state_id).level;
-
-        let item_stack = &mut *args.item_stack;
-        if item_stack.get_data_component::<CompostableImpl>().is_some() && level < 8 {
-            if level < 7 {
-                let count = item_stack.item_count;
-                let new_state_id =
-                    Self::insert_item(None, state_id, args.world, item_stack, args.position);
-                if args.player.has_infinite_materials() {
-                    item_stack.set_count(count);
-                }
-                args.world.sync_world_event(
-                    WorldEvent::ComposterFill,
-                    *args.position,
-                    i32::from(new_state_id != state_id),
-                );
-            }
-            return BlockActionResult::Success;
-        }
-
-        BlockActionResult::PassToDefaultBlockAction
+        Self::use_on_composter(args, None).unwrap_or(BlockActionResult::Fail)
     }
 
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
         let state_id = args.world.get_block_state_id(args.position);
         let props = ComposterLikeProperties::from_state_id(state_id);
         let level = props.level;
-        if level == 7 {
-            self.update_level_composter(args.world, args.position, state_id, args.block, level + 1);
+        if level == 7
+            && Self::set_level_with_source(
+                None,
+                args.world,
+                args.position,
+                state_id,
+                level + 1,
+                || true,
+            )
+            .is_some()
+        {
             args.world.play_sound_fine(
                 Sound::BlockComposterReady,
                 SoundCategory::Blocks,
@@ -105,6 +98,72 @@ impl BlockBehaviour for ComposterBlock {
 }
 
 impl ComposterBlock {
+    pub(crate) fn use_on_composter(
+        args: UseWithItemArgs<'_>,
+        source: Option<(&PlacementSource, BlockStateId)>,
+    ) -> Option<BlockActionResult> {
+        let state_id = args.world.get_block_state_id_if_loaded(args.position)?;
+        if state_id.to_block() != args.block
+            || source.is_some_and(|(_, expected)| expected != state_id)
+        {
+            return None;
+        }
+        let level = ComposterLikeProperties::from_state_id(state_id).level;
+
+        // The default main-hand action must propagate a rejected spawn without item fallback.
+        if level == 8
+            && let Some((hand, _)) = source
+            && args.equipment_slot == &EquipmentSlot::MAIN_HAND
+        {
+            return Self::extract_for_player(state_id, args.world, args.position, || {
+                hand.is_current(args.player)
+            });
+        }
+        let item_stack = args.item_stack;
+        if item_stack.get_data_component::<CompostableImpl>().is_some() && level < 8 {
+            if level < 7 {
+                let creative = args.player.has_infinite_materials();
+                let epoch = args.world.block_update_epoch();
+                let new_state_id = Self::try_insert_item(
+                    None,
+                    state_id,
+                    args.world,
+                    item_stack,
+                    args.position,
+                    |stack| {
+                        if let Some((source, _)) = source {
+                            return source.matches_stack(stack) && source.commit(args.player);
+                        }
+                        if !creative {
+                            stack.decrement(1);
+                        }
+                        true
+                    },
+                )?;
+                args.world.sync_world_event(
+                    WorldEvent::ComposterFill,
+                    *args.position,
+                    i32::from(new_state_id != state_id),
+                );
+                if source.is_some() {
+                    args.player.increment_stat(
+                        StatisticCategory::Used,
+                        i32::from(item_stack.item.id),
+                        1,
+                    );
+                    args.world.refresh_pending_block_update(
+                        *args.position,
+                        Some(new_state_id),
+                        epoch,
+                    );
+                }
+            }
+            return Some(BlockActionResult::Success);
+        }
+
+        Some(BlockActionResult::PassToDefaultBlockAction)
+    }
+
     pub fn insert_item(
         source: Option<&dyn EntityBase>,
         state_id: BlockStateId,
@@ -112,25 +171,36 @@ impl ComposterBlock {
         stack: &mut ItemStack,
         pos: &BlockPos,
     ) -> BlockStateId {
+        Self::try_insert_item(source, state_id, world, stack, pos, |stack| {
+            stack.decrement(1);
+            true
+        })
+        .unwrap_or(state_id)
+    }
+
+    fn try_insert_item(
+        source: Option<&dyn EntityBase>,
+        state_id: BlockStateId,
+        world: &Arc<World>,
+        stack: &mut ItemStack,
+        pos: &BlockPos,
+        debit: impl FnOnce(&mut ItemStack) -> bool,
+    ) -> Option<BlockStateId> {
         let level = ComposterLikeProperties::from_state_id(state_id).level;
-        let Some(chance) = stack
-            .get_data_component::<CompostableImpl>()
-            .map(|compostable| compostable.chance)
-        else {
-            return state_id;
-        };
-        if level >= 7 {
-            return state_id;
+        let chance = stack.get_data_component::<CompostableImpl>()?.chance;
+        if level >= 7 || stack.is_empty() {
+            return None;
         }
-
         let increased = level == 0 || rand::rng().random_bool(f64::from(chance));
-        stack.decrement(1);
-        if !increased {
-            return state_id;
-        }
-
-        let block = Block::from_state_id(state_id);
-        Self::set_level_with_source(source, world, pos, state_id, block, level + 1)
+        // A failed roll still spends one item, provided the same composter is present.
+        Self::set_level_with_source(
+            source,
+            world,
+            pos,
+            state_id,
+            level + u8::from(increased),
+            || debit(stack),
+        )
     }
 
     fn set_level_with_source(
@@ -138,13 +208,22 @@ impl ComposterBlock {
         world: &Arc<World>,
         location: &BlockPos,
         state_id: BlockStateId,
-        block: &Block,
         level: u8,
-    ) -> BlockStateId {
+        commit: impl FnOnce() -> bool,
+    ) -> Option<BlockStateId> {
+        let block = state_id.to_block();
+        if block != &Block::COMPOSTER {
+            return None;
+        }
         let mut props = ComposterLikeProperties::from_state_id(state_id);
         props.level = level;
         let new_state_id = props.to_state_id(block);
-        world.set_block_state(location, new_state_id, BlockFlags::NOTIFY_ALL);
+        world.set_block_state_if(location, new_state_id, BlockFlags::NOTIFY_ALL, |current| {
+            current == state_id && commit()
+        })?;
+        if state_id == new_state_id {
+            return Some(state_id);
+        }
         world.emit_game_event_with_context(
             GameEvent::BlockChange.name(),
             location.to_centered_f64(),
@@ -153,7 +232,19 @@ impl ComposterBlock {
         if level == 7 {
             world.schedule_block_tick(block, *location, 20, TickPriority::Normal);
         }
-        new_state_id
+        Some(new_state_id)
+    }
+
+    fn extract_for_player(
+        state_id: BlockStateId,
+        world: &Arc<World>,
+        position: &BlockPos,
+        current: impl FnOnce() -> bool,
+    ) -> Option<BlockActionResult> {
+        let epoch = world.block_update_epoch();
+        let result = Self::extract_produce_if(None, state_id, world, position, current);
+        world.refresh_pending_block_update(*position, Some(result), epoch);
+        (result != state_id).then_some(BlockActionResult::Success)
     }
 
     pub fn extract_produce(
@@ -162,7 +253,21 @@ impl ComposterBlock {
         world: &Arc<World>,
         location: &BlockPos,
     ) -> BlockStateId {
-        let block = Block::from_state_id(state_id);
+        Self::extract_produce_if(source, state_id, world, location, || true)
+    }
+
+    fn extract_produce_if(
+        source: Option<&dyn EntityBase>,
+        state_id: BlockStateId,
+        world: &Arc<World>,
+        location: &BlockPos,
+        current: impl FnOnce() -> bool,
+    ) -> BlockStateId {
+        if state_id.to_block() != &Block::COMPOSTER
+            || ComposterLikeProperties::from_state_id(state_id).level != 8
+        {
+            return state_id;
+        }
         let item_position = {
             let mut rng = rand::rng();
             location.to_centered_f64().add_raw(
@@ -177,9 +282,11 @@ impl ComposterBlock {
             ItemStack::new(1, &Item::BONE_MEAL),
         );
 
-        world.spawn_entity(Arc::new(item_entity));
-        let empty_state_id =
-            Self::set_level_with_source(source, world, location, state_id, block, 0);
+        if !world.spawn_entity_with(Arc::new(item_entity), || {
+            Self::set_level_with_source(source, world, location, state_id, 0, current).is_some()
+        }) {
+            return state_id;
+        }
         world.play_sound_fine(
             Sound::BlockComposterEmpty,
             SoundCategory::Blocks,
@@ -187,7 +294,7 @@ impl ComposterBlock {
             1.0,
             1.0,
         );
-        empty_state_id
+        Block::COMPOSTER.default_state.id
     }
 
     pub fn update_level_composter(
@@ -198,7 +305,9 @@ impl ComposterBlock {
         block: &Block,
         level: u8,
     ) {
-        Self::set_level_with_source(None, world, location, state_id, block, level);
+        if state_id.to_block() == block {
+            let _ = Self::set_level_with_source(None, world, location, state_id, level, || true);
+        }
     }
 
     #[must_use]
@@ -290,12 +399,58 @@ impl Inventory for ComposterEmptyContainer {
     }
 }
 
-struct ComposterInputContainer {
+pub(crate) struct ComposterInputContainer {
     state_id: BlockStateId,
     world: Arc<World>,
     pos: BlockPos,
     stack: Mutex<ItemStack>,
     changed: AtomicBool,
+}
+
+impl ComposterInputContainer {
+    // Merging into the temporary slot first would empty the caller's remainder
+    // even if the composter changed during InventoryMoveItemEvent.
+    pub(crate) fn offer(&self, stack: &mut ItemStack) {
+        self.insert(stack, |staged, offered| {
+            if !staged.is_empty() {
+                return false;
+            }
+            offered.decrement(1);
+            true
+        });
+    }
+
+    fn insert(
+        &self,
+        stack: &mut ItemStack,
+        debit: impl FnOnce(&mut ItemStack, &mut ItemStack) -> bool,
+    ) {
+        let result = ComposterBlock::try_insert_item(
+            None,
+            self.state_id,
+            &self.world,
+            stack,
+            &self.pos,
+            |offered| {
+                let mut staged = self
+                    .stack
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if self.changed.load(Ordering::Relaxed) || !debit(&mut staged, offered) {
+                    return false;
+                }
+                self.changed.store(true, Ordering::Relaxed);
+                true
+            },
+        );
+        if let Some(state) = result {
+            self.world.sync_world_event(
+                WorldEvent::ComposterFill,
+                self.pos,
+                i32::from(state != self.state_id),
+            );
+        }
+    }
 }
 
 impl Clearable for ComposterInputContainer {
@@ -402,30 +557,15 @@ impl Inventory for ComposterInputContainer {
     }
 
     fn mark_dirty(&self) {
-        let mut contents = {
-            let mut guard = self
-                .stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.is_empty() {
-                return;
-            }
-            std::mem::replace(&mut *guard, ItemStack::EMPTY.clone())
-        };
-        if contents.get_data_component::<CompostableImpl>().is_some() {
-            self.changed.store(true, Ordering::Relaxed);
-            let new_state_id = ComposterBlock::insert_item(
-                None,
-                self.state_id,
-                &self.world,
-                &mut contents,
-                &self.pos,
-            );
-            self.world.sync_world_event(
-                WorldEvent::ComposterFill,
-                self.pos,
-                i32::from(new_state_id != self.state_id),
-            );
+        let mut contents = self.get_stack(0);
+        if !contents.is_empty() {
+            self.insert(&mut contents, |staged, expected| {
+                if staged.uid != expected.uid || !staged.are_equal(expected) {
+                    return false;
+                }
+                staged.decrement(1);
+                true
+            });
         }
     }
 
@@ -475,46 +615,77 @@ impl Inventory for ComposterOutputContainer {
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
-        if slot != 0 {
-            return ItemStack::EMPTY.clone();
-        }
-        let removed = {
-            let mut guard = self
-                .stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::replace(&mut *guard, ItemStack::EMPTY.clone())
-        };
-        self.mark_dirty();
-        removed
+        self.remove_stack_specific(slot, u8::MAX)
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
-        if slot != 0 || amount == 0 {
-            return ItemStack::EMPTY.clone();
+        let mut removed = ItemStack::EMPTY.clone();
+        if amount != 0
+            && self.update_stack(slot, &mut |stack| {
+                if stack.is_empty() {
+                    return false;
+                }
+                removed = stack.split(amount);
+                true
+            })
+        {
+            removed
+        } else {
+            ItemStack::EMPTY.clone()
         }
-        let res = {
-            let mut guard = self
+    }
+
+    fn set_stack(&self, slot: usize, mut stack: ItemStack) {
+        self.update_stack(slot, &mut |current| {
+            std::mem::swap(current, &mut stack);
+            true
+        });
+    }
+
+    fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        if slot != 0 {
+            return false;
+        }
+        let mut next = {
+            let mut current = self
                 .stack
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.is_empty() {
-                return ItemStack::EMPTY.clone();
+            if self.changed.load(Ordering::Relaxed) {
+                // A failed offer restores only the temporary slot, never the world block.
+                let mut restored = ItemStack::EMPTY.clone();
+                if !current.is_empty() || !update(&mut restored) {
+                    return false;
+                }
+                *current = restored;
+                return true;
             }
-            guard.split(amount)
+            current.clone()
         };
-        self.mark_dirty();
-        res
-    }
-
-    fn set_stack(&self, slot: usize, stack: ItemStack) {
-        if slot == 0 {
-            *self
-                .stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
-            self.mark_dirty();
+        // Run the inventory callback outside the chunk lock. Only publish its result
+        // if this one-shot output is still available and the composter resets.
+        if next.is_empty() || !update(&mut next) {
+            return false;
         }
+        ComposterBlock::set_level_with_source(
+            None,
+            &self.world,
+            &self.pos,
+            self.state_id,
+            0,
+            || {
+                let mut current = self
+                    .stack
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if current.is_empty() || self.changed.swap(true, Ordering::Relaxed) {
+                    return false;
+                }
+                *current = next;
+                true
+            },
+        )
+        .is_some()
     }
 
     fn get_max_count_per_stack(&self) -> u8 {
@@ -551,20 +722,6 @@ impl Inventory for ComposterOutputContainer {
         !self.changed.load(Ordering::Relaxed)
             && direction == BlockDirection::Down
             && stack.item.id == Item::BONE_MEAL.id
-    }
-
-    fn mark_dirty(&self) {
-        if !self.changed.swap(true, Ordering::Relaxed) {
-            let block = Block::from_state_id(self.state_id);
-            ComposterBlock::set_level_with_source(
-                None,
-                &self.world,
-                &self.pos,
-                self.state_id,
-                block,
-                0,
-            );
-        }
     }
 
     fn as_any(&self) -> &dyn Any {

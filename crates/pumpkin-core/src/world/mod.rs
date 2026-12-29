@@ -318,6 +318,47 @@ fn read_custom_data(level: &Level) -> NbtCompound {
 
 type UnloadedEntities = (Vec<(ChunkPos, Arc<dyn EntityBase>)>, Arc<SpawnState>);
 
+// A replacement can queue the same state while a refresh reads the chunk.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PendingBlockChange {
+    state: BlockStateId,
+    revision: usize,
+}
+
+impl PendingBlockChange {
+    fn record(updates: &mut FxHashMap<BlockPos, Self>, pos: BlockPos, state: BlockStateId) {
+        updates
+            .entry(pos)
+            .and_modify(|change| {
+                change.state = state;
+                change.revision = change.revision.wrapping_add(1);
+            })
+            .or_insert(Self { state, revision: 0 });
+    }
+}
+
+type BlockChanges = Vec<(BlockPos, BlockStateId)>;
+
+// Keep this private field the size of the original Vec in the native World layout.
+// The sender takes the buffer out while broadcasting, leaving the mutex available.
+struct BlockChangeBuffer {
+    epoch: usize,
+    #[allow(clippy::box_collection)]
+    available: Option<Box<BlockChanges>>,
+    requested: bool,
+}
+
+const _: () = {
+    assert!(
+        size_of::<std::sync::Mutex<BlockChangeBuffer>>()
+            == size_of::<std::sync::Mutex<BlockChanges>>()
+    );
+    assert!(
+        align_of::<std::sync::Mutex<BlockChangeBuffer>>()
+            == align_of::<std::sync::Mutex<BlockChanges>>()
+    );
+};
+
 #[repr(C)]
 pub struct World {
     /// Represents the World's Unique Identifier
@@ -365,9 +406,9 @@ pub struct World {
     handling_tick: std::sync::atomic::AtomicBool,
     chunk_tick_batches: DashMap<Option<pumpkin_scheduler::RegionRoute>, tick::ChunkTickBatch>,
     /// A map of unsent block changes, keyed by block position.
-    unsent_block_changes: std::sync::Mutex<FxHashMap<BlockPos, BlockStateId>>,
+    unsent_block_changes: std::sync::Mutex<FxHashMap<BlockPos, PendingBlockChange>>,
     spawning_chunks: std::sync::Mutex<Vec<(Vector2<i32>, Arc<ChunkData>)>>,
-    block_change_buffer: std::sync::Mutex<Vec<(BlockPos, BlockStateId)>>,
+    block_change_buffer: std::sync::Mutex<BlockChangeBuffer>,
     /// Persisted vanilla POI storage for portals, test controllers, and other block POIs.
     pub portal_poi: std::sync::Mutex<portal::PortalPoiStorage>,
     pending_portal_teleports: crossbeam::queue::SegQueue<PendingPortalTeleport>,
@@ -611,7 +652,11 @@ impl World {
             handling_tick: std::sync::atomic::AtomicBool::new(false),
             chunk_tick_batches: DashMap::new(),
             unsent_block_changes: std::sync::Mutex::new(FxHashMap::default()),
-            block_change_buffer: std::sync::Mutex::new(Vec::new()),
+            block_change_buffer: std::sync::Mutex::new(BlockChangeBuffer {
+                epoch: 0,
+                available: Some(Box::default()),
+                requested: false,
+            }),
             spawning_chunks: std::sync::Mutex::new(Vec::new()),
             portal_poi: std::sync::Mutex::new(portal_poi),
             pending_portal_teleports: crossbeam::queue::SegQueue::new(),
@@ -2083,10 +2128,69 @@ impl World {
     }
 
     pub fn register_block_change(&self, position: BlockPos, block_state_id: BlockStateId) {
-        self.unsent_block_changes
+        self.queue_block_updates(&[(position, block_state_id)]);
+    }
+
+    fn block_updates(&self) -> std::sync::MutexGuard<'_, BlockChangeBuffer> {
+        self.block_change_buffer
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(position, block_state_id);
+    }
+
+    pub(crate) fn block_update_epoch(&self) -> usize {
+        self.block_updates().epoch
+    }
+
+    /// Never hold the queue lock across a chunk read or replace a newer notification.
+    pub(crate) fn refresh_pending_block_update(
+        &self,
+        position: BlockPos,
+        placed: Option<BlockStateId>,
+        epoch: usize,
+    ) {
+        self.refresh_pending_block_update_with(position, placed, epoch, || {
+            self.get_block_state_id_if_loaded(&position)
+        });
+    }
+
+    fn refresh_pending_block_update_with(
+        &self,
+        position: BlockPos,
+        placed: Option<BlockStateId>,
+        epoch: usize,
+        mut read_state: impl FnMut() -> Option<BlockStateId>,
+    ) {
+        let lock_updates = || {
+            self.unsent_block_changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        loop {
+            let (pending, observed_epoch) = {
+                let updates = lock_updates();
+                (updates.get(&position).copied(), self.block_update_epoch())
+            };
+            let Some(expected) = pending.map(|change| change.state).or(placed) else {
+                return;
+            };
+            let Some(current) = read_state() else {
+                return;
+            };
+            let mut updates = lock_updates();
+            // A flush can consume the pending entry while the chunk is being read.
+            // Re-read against the new queue instead of restoring an outdated snapshot.
+            if self.block_update_epoch() != observed_epoch {
+                continue;
+            }
+            if updates.get(&position).copied() != pending {
+                return;
+            }
+            // A listener can send an intermediate state and silently restore the original.
+            if expected != current || (pending.is_none() && observed_epoch != epoch) {
+                PendingBlockChange::record(&mut updates, position, current);
+            }
+            return;
+        }
     }
 
     /// Queues block state changes for broadcast to nearby players.
@@ -2098,33 +2202,52 @@ impl World {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (pos, state_id) in changes {
-            guard.insert(*pos, *state_id);
+            PendingBlockChange::record(&mut guard, *pos, *state_id);
         }
     }
 
     /// Sends the queued block changes, one packet per chunk section.
     pub fn flush_block_updates(&self) {
-        let mut changes = std::mem::take(
-            &mut *self
-                .block_change_buffer
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        changes.extend(
-            self.unsent_block_changes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .drain(),
-        );
-        let players = self.players.load();
-        if !changes.is_empty() && !players.is_empty() {
-            self.send_block_changes(&players, &mut changes);
+        self.flush_block_updates_with(|changes| {
+            let players = self.players.load();
+            if !players.is_empty() {
+                self.send_block_changes(&players, changes);
+            }
+        });
+    }
+
+    fn flush_block_updates_with(&self, mut send: impl FnMut(&mut [(BlockPos, BlockStateId)])) {
+        let mut changes = {
+            let mut buffer = self.block_updates();
+            let Some(changes) = buffer.available.take() else {
+                // The active sender must finish its batch before draining another one.
+                buffer.requested = true;
+                return;
+            };
+            changes
+        };
+        loop {
+            {
+                let mut pending = self
+                    .unsent_block_changes
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !pending.is_empty() {
+                    let mut buffer = self.block_updates();
+                    buffer.epoch = buffer.epoch.wrapping_add(1);
+                    changes.extend(pending.drain().map(|(pos, change)| (pos, change.state)));
+                }
+            }
+            if !changes.is_empty() {
+                send(&mut changes);
+                changes.clear();
+            }
+            let mut buffer = self.block_updates();
+            if !std::mem::take(&mut buffer.requested) {
+                buffer.available = Some(changes);
+                return;
+            }
         }
-        changes.clear();
-        *self
-            .block_change_buffer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = changes;
     }
 
     fn send_block_changes(
@@ -5389,6 +5512,71 @@ impl World {
         Some(self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags))
     }
 
+    pub(crate) fn place_block_pair_if(
+        self: &Arc<Self>,
+        cells: [(BlockPos, BlockStateId, BlockStateId); 2],
+        debit: impl FnOnce() -> bool,
+    ) -> bool {
+        use pumpkin_data::tag::{Block as BlockTag, Taggable};
+        if cells
+            .iter()
+            .any(|(pos, old, _)| !self.is_in_build_limit(*pos) || old.to_block().has_block_entity())
+        {
+            return false;
+        }
+        let [(a, old_a, new_a), (b, old_b, new_b)] = cells;
+        {
+            let chunks = &self.level.loaded_chunks;
+            let Some(first) = chunks.get(&a.chunk_position()) else {
+                return false;
+            };
+            // A second blocking lookup could wait on the shard we already hold.
+            let second = if a.chunk_position() == b.chunk_position() {
+                None
+            } else {
+                let Some(other) = chunks.try_get(&b.chunk_position()).try_unwrap() else {
+                    return false;
+                };
+                Some(other)
+            };
+            let other = second.as_ref().unwrap_or(&first);
+            if !ChunkData::place_pair_if(
+                [
+                    (first.value(), a, old_a, new_a),
+                    (other.value(), b, old_b, new_b),
+                ],
+                debit,
+            ) {
+                return false;
+            }
+        }
+        for (pos, _, state) in cells {
+            let block = state.to_block();
+            if (block == &Block::STRAW_BED || block.has_built_in_tag(&BlockTag::MINECRAFT_BEDS))
+                && self.get_block_state_id_if_loaded(&pos) == Some(state)
+                && self.get_block_entity(&pos).is_none()
+            {
+                self.add_block_entity(Arc::new(crate::block::entities::bed::BedBlockEntity::new(
+                    pos,
+                )));
+            }
+        }
+        for (pos, previous, state) in cells.into_iter().rev() {
+            if self.get_block_state_id_if_loaded(&pos) == Some(state) {
+                self.on_block_state_set(
+                    &pos,
+                    BlockChange {
+                        previous,
+                        outgoing_entity: None,
+                    },
+                    state,
+                    BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
+                );
+            }
+        }
+        true
+    }
+
     /// Replaces the moving block at `position` with the state from `final_state` and removes its
     /// block entity in the same chunk access. If the chunk unloads first, both stay saved and
     /// the move finishes after the reload. Returns whether the block was replaced.
@@ -7990,5 +8178,7 @@ fn block_entity_nbt(block_entity: &dyn BlockEntity) -> NbtCompound {
     nbt
 }
 
+#[cfg(test)]
+mod placement_tests;
 #[cfg(test)]
 mod tests;
