@@ -67,12 +67,13 @@ impl BlockStateSampler {
         density: f32,
         veins: Option<&VeinSample>,
         height_estimator: &mut SurfaceHeightEstimateSampler,
-    ) -> Option<&'static BlockState> {
+    ) -> (Option<&'static BlockState>, bool) {
         match self {
-            Self::Aquifer(aquifer) => aquifer.apply(router, pos, density, height_estimator).0,
-            Self::Ore(ore) => {
-                veins.and_then(|veins| ore.sample(router, ore_random_deriver, pos, veins))
-            }
+            Self::Aquifer(aquifer) => aquifer.apply(router, pos, density, height_estimator),
+            Self::Ore(ore) => (
+                veins.and_then(|veins| ore.sample(router, ore_random_deriver, pos, veins)),
+                false,
+            ),
         }
     }
 }
@@ -95,20 +96,21 @@ impl ChainedBlockStateSampler {
         density: f32,
         veins: Option<&VeinSample>,
         height_estimator: &mut SurfaceHeightEstimateSampler,
-    ) -> Option<&'static BlockState> {
+    ) -> (Option<&'static BlockState>, bool) {
         for sampler in &mut self.samplers {
-            if let Some(state) = sampler.sample(
+            let (state, schedule_fluid_update) = sampler.sample(
                 router,
                 ore_random_deriver,
                 pos,
                 density,
                 veins,
                 height_estimator,
-            ) {
-                return Some(state);
+            );
+            if state.is_some() {
+                return (state, schedule_fluid_update);
             }
         }
-        None
+        (None, false)
     }
 }
 
@@ -211,6 +213,25 @@ impl<'a> ChunkNoiseGenerator<'a> {
         veins: Option<&VeinSample>,
         height_estimator: &mut SurfaceHeightEstimateSampler,
     ) -> Option<&'static BlockState> {
+        self.sample_block_state_with_fluid_update(
+            ore_random_deriver,
+            pos,
+            density,
+            veins,
+            height_estimator,
+        )
+        .0
+    }
+
+    /// Like `sample_block_state`, plus vanilla's `shouldScheduleFluidUpdate` flag.
+    pub fn sample_block_state_with_fluid_update(
+        &mut self,
+        ore_random_deriver: &XoroshiroSplitter,
+        pos: &Vector3<i32>,
+        density: f32,
+        veins: Option<&VeinSample>,
+        height_estimator: &mut SurfaceHeightEstimateSampler,
+    ) -> (Option<&'static BlockState>, bool) {
         self.state_sampler.sample(
             &mut self.router,
             ore_random_deriver,

@@ -261,3 +261,44 @@ impl StructurePieceBase for SquareRoomPiece {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chunk_system::generation::tests::BlockRegistry;
+    use crate::generation::get_world_gen;
+    use pumpkin_data::{dimension::Dimension, fluid::Fluid};
+    use pumpkin_util::{random::legacy_rand::LegacyRand, world_seed::Seed};
+
+    #[test]
+    fn fountain_water_ticks_once_to_start_flowing() {
+        let world_gen = get_world_gen(
+            Seed(0),
+            Dimension::OVERWORLD,
+            false,
+            Vec::new(),
+            String::new(),
+        );
+        let mut chunk = ProtoChunk::new(0, 0, &world_gen);
+        let mut piece = StrongholdPiece::new(
+            StructurePieceType::StrongholdSquareRoom,
+            0,
+            BlockBox::new(0, 0, 0, 10, 6, 10),
+        );
+        piece.piece.set_facing(Some(BlockDirection::North));
+        let mut room = SquareRoomPiece {
+            piece,
+            room_type: 1,
+        };
+        let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(0));
+        let chunk_box = BlockBox::new(0, 0, 0, 15, 127, 15);
+
+        room.place(&mut chunk, &BlockRegistry, &mut random, 0, &chunk_box);
+
+        let [tick] = chunk.fluid_ticks.as_slice() else {
+            panic!("the fountain has one water source");
+        };
+        assert_eq!(tick.position.0, room.piece.piece.offset_pos(5, 4, 5));
+        assert_eq!((tick.value.id, tick.delay), (Fluid::WATER.id, 0));
+    }
+}

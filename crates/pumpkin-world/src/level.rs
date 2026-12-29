@@ -98,6 +98,8 @@ pub struct Level {
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) io_lock: crate::chunk_system::IOLock,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
+    /// Chunks the scheduler can't load, see `update_unloadable_chunks`. Refreshed every second.
+    pub(crate) unloadable_chunks: Arc<ArcSwap<FxHashSet<Vector2<i32>>>>,
     pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
     /// How many scheduled tick dispatches are running. Collecting a tick takes it out of its
     /// chunk, so no chunk may unload until the tick ran. Vanilla unloads only between ticks.
@@ -155,6 +157,8 @@ pub struct TickData {
     pub random_ticks: Vec<RandomTickSample>,
     pub chunks_waiting_for_entities: Vec<Vector2<i32>>,
     scheduled_chunks: Vec<Vector2<i32>>,
+    /// The scheduled chunks whose fluids can spread.
+    fluid_chunks: Vec<Vector2<i32>>,
     entity_tick_updates: FxHashSet<Vector2<i32>>,
     merge: ChunkTickMerge,
 }
@@ -165,6 +169,7 @@ impl TickData {
         self.fluid_ticks.clear();
         self.random_ticks.clear();
         self.scheduled_chunks.clear();
+        self.fluid_chunks.clear();
         self.chunks_waiting_for_entities.clear();
     }
 }
@@ -279,7 +284,7 @@ impl Drop for FetchTicket<'_> {
             .chunk_loading
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        loading.remove_force_ticket(self.pos);
+        loading.remove_load_ticket(self.pos);
         loading.send_change();
     }
 }
@@ -453,6 +458,7 @@ impl Level {
             loaded_chunks: Arc::default(),
             io_lock: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
+            unloadable_chunks: Arc::default(),
             finishing_veins: Mutex::default(),
             tick_dispatches: Mutex::default(),
             loaded_entity_chunks: Arc::default(),
@@ -855,10 +861,17 @@ impl Level {
         ticks.fluid_ticks.clear();
         // Block ticks may have scheduled ticks in new chunks.
         self.snapshot_scheduled_chunks(ticks);
+        ticks.fluid_chunks.clear();
+        ticks.fluid_chunks.extend(
+            ticks
+                .scheduled_chunks
+                .iter()
+                .filter(|pos| self.neighbours_available(**pos)),
+        );
         self.collect_due(
             active_chunks,
             &mut ticks.chunks_waiting_for_entities,
-            &ticks.scheduled_chunks,
+            &ticks.fluid_chunks,
             |chunk, _| &chunk.fluid_ticks,
             &mut ticks.fluid_ticks,
             &mut ticks.merge,
@@ -943,6 +956,20 @@ impl Level {
         active_chunks: &FxHashSet<Vector2<i32>>,
     ) -> bool {
         (-1..=1).any(|dx| (-1..=1).any(|dz| active_chunks.contains(&pos.add_raw(dx, dz))))
+    }
+
+    /// Whether the fluids at `pos` can spread. They read and write in the eight chunks around
+    /// theirs, and an unloaded one reads as air and drops the write, so they wait for them like
+    /// vanilla `ChunkMap.prepareTickingChunk`. A chunk that can't load at all doesn't count,
+    /// or it would hold these fluids forever.
+    fn neighbours_available(&self, pos: Vector2<i32>) -> bool {
+        (-1..=1).all(|dx| {
+            (-1..=1).all(|dz| {
+                let neighbour = pos.add_raw(dx, dz);
+                self.loaded_chunks.contains_key(&neighbour)
+                    || self.unloadable_chunks.load().contains(&neighbour)
+            })
+        })
     }
 
     #[must_use]
@@ -1141,7 +1168,7 @@ impl Level {
                 .chunk_loading
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            lock.add_force_ticket(pos);
+            lock.add_load_ticket(pos);
             lock.send_change();
         };
 
@@ -1904,12 +1931,21 @@ mod tests {
         )
         .unwrap();
         for &pos in chunks {
-            level
-                .loaded_chunks
-                .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
+            load_with_neighbours(&level, pos);
             set_entities_live(&level, pos, true);
         }
         level
+    }
+
+    /// Fluids only tick once the eight chunks around theirs are loaded.
+    fn load_with_neighbours(level: &Level, pos: Vector2<i32>) {
+        for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
+            let pos = pos.add_raw(dx, dz);
+            level
+                .loaded_chunks
+                .entry(pos)
+                .or_insert_with(|| ChunkData::empty_sync(pos.x, pos.y));
+        }
     }
 
     fn set_entities_live(level: &Level, pos: Vector2<i32>, live: bool) {
@@ -2082,6 +2118,138 @@ mod tests {
 
         tick_level(&level, &mut ticks, &active);
         assert!(ticks.fluid_ticks.is_empty());
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn fluid_ticks_wait_for_a_diagonal_neighbour() {
+        use crate::tick::TickPriority;
+        let folder = TempDir::new().unwrap();
+        let (pos, diagonal) = (Vector2::new(0, 0), Vector2::new(1, 1));
+        let level = tick_test_level(&folder, &[pos]);
+        let active: FxHashSet<_> = std::iter::once(pos).collect();
+        let (_, chunk) = level.loaded_chunks.remove(&diagonal).unwrap();
+        let water = BlockPos::new(15, 64, 15);
+        level.schedule_fluid_tick(&Fluid::WATER, water, 1, TickPriority::Normal);
+
+        let mut ticks = TickData::default();
+        for _ in 0..3 {
+            tick_level(&level, &mut ticks, &active);
+            assert!(ticks.fluid_ticks.is_empty());
+        }
+        level.loaded_chunks.insert(diagonal, chunk);
+        tick_level(&level, &mut ticks, &active);
+        assert_eq!(ticks.fluid_ticks.len(), 1);
+        level.shutdown().await;
+    }
+
+    /// Stores a chunk whose `DataVersion` is too new to load, as the first one of `region`.
+    fn write_refused_chunk(level: &Level, region: Vector2<i32>) {
+        use crate::chunk::{
+            format::{anvil::WORLD_DATA_VERSION, pump::PumpFile},
+            io::RegionFile,
+        };
+        let mut root = NbtCompound::new();
+        root.put_int("DataVersion", WORLD_DATA_VERSION + 1);
+        let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write();
+        let path = level
+            .level_folder
+            .region_folder
+            .join(PumpFile::file_name(region));
+        let mut file = PumpFile::open(&path, region).unwrap();
+        file.stage_chunk(0, PumpFile::encode_chunk(bytes, &()).unwrap());
+        file.flush(true).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fluid_ticks_wait_for_a_neighbour_missing_its_biome() {
+        use crate::chunk_system::generation::tests::BlockRegistry;
+        use crate::{biome::custom, chunk::palette::BiomePalette, tick::TickPriority};
+        let folder = TempDir::new().unwrap();
+        let (pos, parked) = (Vector2::new(29, 0), Vector2::new(30, 0));
+        let level = tick_test_level(&folder, &[pos]);
+        level
+            .world_portal
+            .store(Arc::new(Some(Arc::new(BlockRegistry))));
+        let (_, chunk) = level.loaded_chunks.remove(&parked).unwrap();
+        custom::register(242, "pumpkin_test:parked_neighbour");
+        chunk.section.biome_sections.write().unwrap()[0] = BiomePalette::Homogeneous(242);
+        chunk.mark_dirty(true);
+        level.write_chunks(vec![(parked, chunk.clone())]).await;
+        level.chunk_saver.flush_all().await;
+        custom::register(242, "pumpkin_test:parked_neighbour_reused_id");
+        // Refuse the chunk at 32 0 too. The parked one isn't read yet, so that can't rule it out.
+        write_refused_chunk(&level, Vector2::new(1, 0));
+
+        {
+            let mut loading = level.chunk_loading.lock().unwrap();
+            loading.add_load_ticket(parked);
+            loading.send_change();
+        };
+        // The scheduler drops requests for parked chunks once per second, just before it
+        // publishes the chunks fluids don't wait for. The second request outlasts that.
+        for _ in 0..2 {
+            let request = level.try_get_or_fetch_chunk(parked, |_| ());
+            let loaded = timeout(Duration::from_secs(30), request).await.unwrap();
+            assert!(loaded.is_none());
+        }
+
+        let water = BlockPos::new(29 * 16 + 15, 64, 8);
+        level.schedule_fluid_tick(&Fluid::WATER, water, 1, TickPriority::Normal);
+        let active = std::iter::once(pos).collect();
+        let mut ticks = TickData::default();
+        for _ in 0..3 {
+            tick_level(&level, &mut ticks, &active);
+            assert!(ticks.fluid_ticks.is_empty());
+        }
+        level.loaded_chunks.insert(parked, chunk);
+        tick_level(&level, &mut ticks, &active);
+        assert_eq!(ticks.fluid_ticks.len(), 1);
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn refused_chunk_does_not_hold_fluid_ticks_beside_it() {
+        use crate::chunk_system::generation::tests::BlockRegistry;
+        use crate::tick::TickPriority;
+        let folder = TempDir::new().unwrap();
+        let level = tick_test_level(&folder, &[]);
+        level
+            .world_portal
+            .store(Arc::new(Some(Arc::new(BlockRegistry))));
+        let (refused, pos) = (Vector2::new(0, 0), Vector2::new(1, 0));
+        write_refused_chunk(&level, Vector2::new(0, 0));
+
+        {
+            let mut loading = level.chunk_loading.lock().unwrap();
+            loading.add_load_ticket(refused);
+            loading.send_change();
+        };
+        // The other neighbours need the refused chunk to generate, so they never load either.
+        let neighbours: Vec<_> = (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dz| pos.add_raw(dx, dz)))
+            .filter(|neighbour| *neighbour != pos)
+            .collect();
+        timeout(Duration::from_secs(30), async {
+            while !neighbours
+                .iter()
+                .all(|neighbour| level.unloadable_chunks.load().contains(neighbour))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("chunks around a refused chunk can't load");
+
+        level
+            .loaded_chunks
+            .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
+        set_entities_live(&level, pos, true);
+        let water = BlockPos::new(24, 64, 8);
+        level.schedule_fluid_tick(&Fluid::WATER, water, 1, TickPriority::Normal);
+        let mut ticks = TickData::default();
+        tick_level(&level, &mut ticks, &std::iter::once(pos).collect());
+        assert_eq!(ticks.fluid_ticks.len(), 1);
         level.shutdown().await;
     }
 

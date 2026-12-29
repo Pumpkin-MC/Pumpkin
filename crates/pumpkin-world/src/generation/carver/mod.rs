@@ -469,7 +469,7 @@ fn place_carved_block(
     carve_top_material(run, pos.x, pos.y, pos.z, state, has_grass, overworld);
 }
 
-fn schedule_fluid_tick_for_state(
+pub(crate) fn schedule_fluid_tick_for_state(
     chunk: &mut ProtoChunk,
     x: i32,
     y: i32,

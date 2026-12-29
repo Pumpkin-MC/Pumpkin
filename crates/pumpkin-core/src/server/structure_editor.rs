@@ -153,9 +153,9 @@ fn update_capture_tickets(world: &World, chunks: &[Vector2<i32>], add: bool) {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for &chunk in chunks {
         if add {
-            loading.add_force_ticket(chunk);
+            loading.add_load_ticket(chunk);
         } else {
-            loading.remove_force_ticket(chunk);
+            loading.remove_load_ticket(chunk);
         }
     }
     loading.send_change();
