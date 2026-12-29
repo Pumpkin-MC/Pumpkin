@@ -1387,6 +1387,28 @@ impl ServerPlayerData {
         Ok(())
     }
 
+    pub(crate) fn prepare_rejection(
+        &self,
+        id: Uuid,
+    ) -> std::io::Result<impl FnOnce() -> std::io::Result<()> + '_> {
+        let archive = self
+            .handbacks
+            .get(&id)
+            .is_none_or(|pending| pending.checkpoint.is_some())
+            .then(|| self.storage.prepare_vehicle_archive(id))
+            .transpose()?;
+        Ok(move || {
+            if let Some(archive) = archive {
+                archive()?;
+                error!(
+                    "Archived unsupported vehicle for {id} in {}",
+                    self.storage.get_data_path().display()
+                );
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn return_vehicle(
         &self,
         player: &Player,
@@ -1405,16 +1427,6 @@ impl ServerPlayerData {
             let mut link = NbtCompound::new();
             link.put_uuid("Attach", attach);
             data.put_compound("RootVehicle", link);
-        } else if self
-            .handbacks
-            .get(&id)
-            .is_none_or(|pending| pending.checkpoint.is_some())
-        {
-            self.storage.archive_vehicle(id)?;
-            error!(
-                "Archived unsupported vehicle for {id} in {}",
-                self.storage.get_data_path().display()
-            );
         }
         let save = self
             .storage
@@ -3591,24 +3603,15 @@ mod test {
         check_previous_dimension_unload(true).await
     }
 
-    async fn check_previous_dimension_unload(logout: bool) -> TestResult {
+    async fn mount_boat_after_dimension_round_trip(
+        owner: &Arc<Player>,
+        other: &Arc<crate::world::World>,
+        disk: &ServerPlayerData,
+    ) -> TestResult<(Arc<dyn EntityBase>, super::ChunkLocation)> {
         use crate::{
             entity::Teleported, plugin::api::events::player::player_teleport::TeleportCause,
         };
-        use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
-        let folder = tempdir()?;
-        let (server, world) = vehicle_world(&folder).await?;
-        let other = tokio::task::spawn_blocking({
-            let server = server.clone();
-            move || {
-                server.try_create_world_with_seed("other".into(), Dimension::THE_NETHER, Some(12))
-            }
-        })
-        .await??;
-        activate_origin_chunk(&world);
-        activate_origin_chunk(&other);
-        let disk = &server.player_data_storage;
-        let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+        let world = owner.world();
         let boat = loaded_chest_boat(&world);
         assert!(world.spawn_entity(boat.clone()));
         assert!(
@@ -3616,13 +3619,13 @@ mod test {
                 .add_passenger_forced(boat.clone(), owner.clone())
         );
         let id = boat.get_entity().entity_uuid;
-        disk.extract_data_and_save_player(&owner)?;
+        disk.extract_data_and_save_player(owner)?;
         assert!(boat.get_entity().remove_passenger(owner.entity_id()));
         let Some(Teleported::ToWorld(away)) = boat.get_entity().teleport_and_return(
             CENTER,
             None,
             None,
-            &other,
+            other,
             TeleportCause::Unknown,
         ) else {
             return Err("missing transferred boat".into());
@@ -3641,7 +3644,7 @@ mod test {
             back.get_entity()
                 .add_passenger_forced(back.clone(), owner.clone())
         );
-        disk.extract_data_and_save_player(&owner)?;
+        disk.extract_data_and_save_player(owner)?;
         assert!(
             disk.owned
                 .get(&id)
@@ -3650,6 +3653,31 @@ mod test {
                 .iter()
                 .any(|(path, _)| *path == other.level.level_folder.dim_folder)
         );
+        let source = (
+            other.level.level_folder.dim_folder.clone(),
+            away.get_entity().chunk_pos.load(),
+        );
+        assert_eq!(back.get_entity().entity_uuid, id);
+        Ok((back, source))
+    }
+
+    async fn check_previous_dimension_unload(logout: bool) -> TestResult {
+        use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+        let folder = tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let other = tokio::task::spawn_blocking({
+            let server = server.clone();
+            move || {
+                server.try_create_world_with_seed("other".into(), Dimension::THE_NETHER, Some(12))
+            }
+        })
+        .await??;
+        activate_origin_chunk(&world);
+        activate_origin_chunk(&other);
+        let disk = &server.player_data_storage;
+        let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+        let (back, source) = mount_boat_after_dimension_round_trip(&owner, &other, disk).await?;
+        let id = back.get_entity().entity_uuid;
         if logout {
             owner.remove().await;
             disk.handle_player_leave(&owner)?;
@@ -3659,10 +3687,6 @@ mod test {
                     .is_some_and(|slot| slot.stored_with_player)
             );
         }
-        let source = (
-            other.level.level_folder.dim_folder.clone(),
-            away.get_entity().chunk_pos.load(),
-        );
         let sources = || disk.handback_sources(owner.gameprofile.id, &[id], None);
         assert!(sources()?.contains_key(&source));
         if !logout {

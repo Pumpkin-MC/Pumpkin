@@ -421,14 +421,22 @@ impl PlayerDataStorage {
     }
 
     pub fn archive_vehicle(&self, uuid: Uuid) -> io::Result<()> {
-        // Preserve the actual login source, including a usable Java fallback.
+        self.prepare_vehicle_archive(uuid)?()
+    }
+
+    /// Capture the login source before pruning changes its retirement list.
+    pub fn prepare_vehicle_archive(
+        &self,
+        uuid: Uuid,
+    ) -> io::Result<impl FnOnce() -> io::Result<()> + use<>> {
         let (data, bytes) = self
             .selected_record(&uuid)?
             .ok_or_else(|| io::Error::other("Missing vehicle record"))?;
         if data.get_compound("RootVehicle").is_none() {
             return Err(io::Error::other("Vehicle source changed before archival"));
         }
-        preserve_record(&self.get_player_data_path(&uuid), &bytes, "vehicle")
+        let path = self.get_player_data_path(&uuid);
+        Ok(move || preserve_record(&path, &bytes, "vehicle"))
     }
 
     pub fn archive_dismount<'a>(

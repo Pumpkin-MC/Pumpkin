@@ -5578,6 +5578,9 @@ impl World {
         ids: &[Uuid],
     ) -> Result<(), String> {
         let sources = storage.handback_sources(player.gameprofile.id, ids, None)?;
+        let archive = storage
+            .prepare_rejection(player.gameprofile.id)
+            .map_err(|error| error.to_string())?;
         if !sources.is_empty() {
             let server = self.server.upgrade().ok_or("Missing vehicle server")?;
             let _guard = self
@@ -5586,6 +5589,7 @@ impl World {
                 .map_err(|_| "Vehicle save in progress")?;
             self.prune_stale_vehicles(&server, sources).await?;
         }
+        archive().map_err(|error| error.to_string())?;
         storage
             .return_vehicle(player, None, ids)
             .map_err(|error| error.to_string())
@@ -5613,7 +5617,7 @@ impl World {
         };
         let mut ids = Vec::new();
         vehicle_ids(&tree, &mut ids);
-        let reject = || self.reject_vehicle(player, storage, &ids);
+        let reject = || Box::pin(self.reject_vehicle(player, storage, &ids));
         // Java leaves the player on foot if addWithUUID rejects an import.
         // Preserve the source without disturbing the current world's claim.
         let mut unique = FxHashSet::default();
