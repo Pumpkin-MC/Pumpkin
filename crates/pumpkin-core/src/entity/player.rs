@@ -12035,6 +12035,7 @@ mod tests {
                 event: &'a mut EntitySpawnEvent,
             ) -> BoxFuture<'a, ()> {
                 if let Some(player) = self.0.upgrade() {
+                    assert!(player.inventory().gate.try_transact().is_some());
                     let handler = player.player_screen_handler.try_lock().unwrap();
                     assert!(
                         handler

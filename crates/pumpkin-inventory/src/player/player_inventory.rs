@@ -552,19 +552,23 @@ impl PlayerInventory {
     pub fn offer(&self, stack: ItemStack, notify_client: bool, player: &dyn InventoryPlayer) {
         let mut stack = stack;
         while !stack.is_empty() {
+            let interaction = self.gate.interact();
             let mut room_for_stack = self.get_occupied_slot_with_room_for_stack(&stack);
             if room_for_stack == -1 {
                 room_for_stack = self.get_empty_slot();
             }
 
             if room_for_stack == -1 {
+                drop(interaction);
                 player.drop_item(stack, false);
                 break;
             }
 
             let items_fit =
                 stack.get_max_stack_size() - self.get_stack(room_for_stack as usize).item_count;
-            if self.insert_stack(room_for_stack, &mut stack.split(items_fit)) && notify_client {
+            let inserted = self.insert_stack(room_for_stack, &mut stack.split(items_fit));
+            drop(interaction);
+            if inserted && notify_client {
                 player.enqueue_slot_set_packet(&CSetPlayerInventory::new(
                     i32::from(room_for_stack).into(),
                     &self.get_stack(room_for_stack as usize).into(),

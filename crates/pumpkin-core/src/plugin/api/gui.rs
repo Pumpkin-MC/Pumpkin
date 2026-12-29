@@ -699,8 +699,10 @@ mod tests {
         assert_eq!(handler.inventory.get_stack(0).item_count, 4);
         handler.on_slot_click(1, 0, SlotActionType::Pickup, &player);
         assert!(cursor(&handler).is_empty());
-        handler.on_closed(&player);
-        handler.on_closed(&player);
+        for item in handler.on_closed(&player) {
+            player.0.offer_or_drop_stack(item, &player);
+        }
+        assert!(handler.on_closed(&player).is_empty());
         assert_eq!(player.0.count_item(&Item::COBBLESTONE), 4);
         assert_eq!(player.0.count_item(&Item::DIAMOND), 2);
         assert_eq!(player.0.count_item(&Item::COAL), 0);
