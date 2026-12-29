@@ -9,6 +9,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
+use rand::RngExt;
 
 use crate::entity::ai::goal::revenge::RevengeGoal;
 use crate::entity::ai::goal::spear_use::SpearUseGoal;
@@ -210,17 +211,13 @@ impl Mob for ZombifiedPiglinEntity {
         _world: &Arc<World>,
         _difficulty: &RegionalDifficulty,
     ) {
-        let weapon = if rand::random_range(0..GOLDEN_SPEAR_ODDS) == 0 {
+        let weapon = if self.get_random().random_range(0..GOLDEN_SPEAR_ODDS) == 0 {
             &Item::GOLDEN_SPEAR
         } else {
             &Item::GOLDEN_SWORD
         };
         self.get_mob_entity()
-            .living_entity
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .put(&EquipmentSlot::MAIN_HAND, ItemStack::new(1, weapon));
+            .set_item_slot(&EquipmentSlot::MAIN_HAND, ItemStack::new(1, weapon));
     }
 
     fn apply_mob_target(&self, target: Option<Arc<dyn EntityBase>>) {
@@ -252,5 +249,206 @@ impl Mob for ZombifiedPiglinEntity {
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
         self.entity.read_nbt(self, nbt);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support::world;
+    use crate::entity::mob::spawn::finalize_spawn;
+    use crate::entity::r#type::from_type;
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+    use uuid::Uuid;
+
+    fn expected_weapon_modifier(
+        stack: &ItemStack,
+        attr: &Attributes,
+    ) -> Result<Modifier, Box<dyn std::error::Error>> {
+        use pumpkin_data::data_component_impl::{AttributeModifiersImpl, Operation};
+
+        let component = stack
+            .get_data_component::<AttributeModifiersImpl>()
+            .ok_or("missing AttributeModifiers")?;
+        let found = component
+            .attribute_modifiers
+            .iter()
+            .find(|m| m.r#type == attr)
+            .ok_or("missing weapon attribute modifier")?;
+        Ok(Modifier {
+            id: found.id.to_string(),
+            amount: found.amount,
+            operation: match found.operation {
+                Operation::AddValue => ModifierOperation::Add,
+                Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
+                Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
+            },
+        })
+    }
+
+    fn assert_weapon_attributes(
+        living: &crate::entity::living::LivingEntity,
+        expected_damage: &Modifier,
+        expected_speed: &Modifier,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let attributes = living
+            .attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let attack_damage = attributes
+            .get(&Attributes::ATTACK_DAMAGE.id)
+            .ok_or("missing ATTACK_DAMAGE")?;
+        assert_eq!(
+            attack_damage
+                .modifiers
+                .iter()
+                .filter(|m| m.id == "minecraft:base_attack_damage")
+                .count(),
+            1
+        );
+        assert_eq!(attack_damage.modifiers, vec![expected_damage.clone()]);
+
+        let attack_speed = attributes
+            .get(&Attributes::ATTACK_SPEED.id)
+            .ok_or("missing ATTACK_SPEED")?;
+        assert_eq!(
+            attack_speed
+                .modifiers
+                .iter()
+                .filter(|m| m.id == "minecraft:base_attack_speed")
+                .count(),
+            1
+        );
+        assert_eq!(attack_speed.modifiers, vec![expected_speed.clone()]);
+        Ok(())
+    }
+
+    fn assert_converted_piglin(world: &World) -> Result<(), Box<dyn std::error::Error>> {
+        let entities = world.entities.load();
+        let piglin = entities
+            .iter()
+            .find(|entity| entity.get_entity().entity_type == &EntityType::ZOMBIFIED_PIGLIN)
+            .ok_or("expected lightning-converted zombified piglin")?;
+        let living = piglin
+            .get_living_entity()
+            .ok_or("expected living zombified piglin")?;
+        let held = living.held_item_from_equipment();
+        let expected_damage = expected_weapon_modifier(&held, &Attributes::ATTACK_DAMAGE)?;
+        let expected_speed = expected_weapon_modifier(&held, &Attributes::ATTACK_SPEED)?;
+        let attributes = living
+            .attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let attack_damage = attributes
+            .get(&Attributes::ATTACK_DAMAGE.id)
+            .ok_or("missing ATTACK_DAMAGE")?;
+        assert_eq!(
+            attack_damage
+                .modifiers
+                .iter()
+                .filter(|m| m.id == "minecraft:base_attack_damage")
+                .count(),
+            1
+        );
+        assert_eq!(
+            attack_damage
+                .modifiers
+                .iter()
+                .find(|m| m.id == "minecraft:base_attack_damage"),
+            Some(&expected_damage)
+        );
+        assert_eq!(
+            attack_damage
+                .modifiers
+                .iter()
+                .find(|m| m.id == "minecraft:effect.strength"),
+            Some(&Modifier {
+                id: "minecraft:effect.strength".to_string(),
+                amount: 3.0,
+                operation: ModifierOperation::Add,
+            })
+        );
+        assert!(
+            attack_damage
+                .permanent_modifiers
+                .contains(&"minecraft:effect.strength".to_string())
+        );
+        let attack_speed = attributes
+            .get(&Attributes::ATTACK_SPEED.id)
+            .ok_or("missing ATTACK_SPEED")?;
+        assert_eq!(attack_speed.modifiers, vec![expected_speed]);
+        drop(attributes);
+        assert!(
+            (living.get_attribute_value(&Attributes::ATTACK_DAMAGE)
+                - (5.0 + 3.0 + expected_damage.amount))
+                .abs()
+                < 1.0e-6
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn finalize_spawn_equips_golden_weapon_and_applies_weapon_attributes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let entity = from_type(
+            &EntityType::ZOMBIFIED_PIGLIN,
+            Vector3::new(0.5, 64.0, 0.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        finalize_spawn(&entity, &world, EntitySpawnReason::Structure, None);
+
+        let mob = entity.get_mob().ok_or("expected Mob")?;
+        let living = &mob.get_mob_entity().living_entity;
+        let held = living.held_item_from_equipment();
+        assert!(
+            held.item.id == Item::GOLDEN_SWORD.id || held.item.id == Item::GOLDEN_SPEAR.id,
+            "expected golden sword or golden spear, got {}",
+            held.item.registry_key
+        );
+        let expected_damage = expected_weapon_modifier(&held, &Attributes::ATTACK_DAMAGE)?;
+        let expected_speed = expected_weapon_modifier(&held, &Attributes::ATTACK_SPEED)?;
+
+        assert_weapon_attributes(living, &expected_damage, &expected_speed)?;
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn lightning_conversion_weapon_preserves_effect_modifiers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::lightning::LightningBoltEntity;
+        use crate::entity::passive::pig::PigEntity;
+        use pumpkin_data::effect::StatusEffect;
+        use pumpkin_data::potion::Effect;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let pig = PigEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::PIG,
+        ));
+        let strength = Effect::new(&StatusEffect::STRENGTH, 200, 0);
+        assert!(
+            pig.get_living_entity()
+                .ok_or("expected living pig")?
+                .add_effect(strength)
+        );
+        let lightning = LightningBoltEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::LIGHTNING_BOLT,
+        ));
+        pig.mob_on_lightning_strike(pig.as_ref(), &lightning);
+
+        assert_converted_piglin(&world)?;
+
+        world.level.shutdown().await;
+        Ok(())
     }
 }

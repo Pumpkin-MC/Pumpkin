@@ -317,8 +317,7 @@ impl ZombieEntityBase {
                     chicken.is_alive() && !chicken.has_passengers() && !chicken.has_vehicle()
                 });
             if let Some(chicken) = chicken {
-                set_chicken_jockey(chicken.as_ref());
-                self.mob_entity.set_pending_vehicle(chicken);
+                self.mob_entity.set_existing_pending_vehicle(chicken);
             }
         } else if rng.random::<f32>() < CHICKEN_JOCKEY_CHANCE {
             let chicken = from_type(
@@ -329,7 +328,6 @@ impl ZombieEntityBase {
             );
             chicken.get_entity().set_rotation(entity.yaw.load(), 0.0);
             finalize_spawn(&chicken, world, EntitySpawnReason::Jockey, None);
-            set_chicken_jockey(chicken.as_ref());
             self.mob_entity.set_pending_vehicle(chicken);
         }
     }
@@ -639,8 +637,13 @@ impl ZombieEntityBase {
     }
 }
 
-fn set_chicken_jockey(chicken: &dyn EntityBase) {
-    if let Some(chicken) = chicken.cast_any().downcast_ref::<ChickenEntity>() {
+pub(crate) fn mark_chicken_jockey(vehicle: &dyn EntityBase, rider: &dyn EntityBase) {
+    if rider
+        .get_mob()
+        .and_then(Mob::as_zombie)
+        .is_some_and(ZombieEntityBase::is_baby)
+        && let Some(chicken) = vehicle.cast_any().downcast_ref::<ChickenEntity>()
+    {
         chicken.set_chicken_jockey(true);
     }
 }
