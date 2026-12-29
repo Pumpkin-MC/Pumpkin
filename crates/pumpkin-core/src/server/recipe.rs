@@ -1,6 +1,7 @@
 use std::sync::RwLock;
 
 use bytes::Bytes;
+use pumpkin_data::loaded_tags;
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 pub use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use pumpkin_protocol::java::client::play::CRecipeBookAdd;
@@ -10,6 +11,7 @@ use crate::net::java::JavaClient;
 
 struct RecipeManagerState {
     revision: u64,
+    cached_tag_load: u64,
     dynamic_recipes: Vec<DynamicRecipe>,
     cached_recipe_book_add_replace: Option<Bytes>,
     cached_recipe_book_add_append: Option<Bytes>,
@@ -19,6 +21,7 @@ impl RecipeManagerState {
     const fn new() -> Self {
         Self {
             revision: 0,
+            cached_tag_load: 0,
             dynamic_recipes: Vec::new(),
             cached_recipe_book_add_replace: None,
             cached_recipe_book_add_append: None,
@@ -105,23 +108,26 @@ impl RecipeManager {
 
     /// Returns the pre-encoded `CRecipeBookAdd` packet bytes together with the matching
     /// dynamic recipe count from the same snapshot, caching the encoded buffer until the
-    /// dynamic recipe list changes.
+    /// dynamic recipe list or loaded item tags change.
     pub fn encoded_recipe_book_add_with_count(
         &self,
         replace: bool,
     ) -> Result<(Bytes, usize), WritingError> {
+        let tag_load = loaded_tags::load_count();
         let (snapshot_revision, snapshot_recipes) = {
             let state = self
                 .state
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let cached = if replace {
-                &state.cached_recipe_book_add_replace
-            } else {
-                &state.cached_recipe_book_add_append
-            };
-            if let Some(bytes) = cached {
-                return Ok((bytes.clone(), state.dynamic_recipes.len()));
+            if state.cached_tag_load == tag_load {
+                let cached = if replace {
+                    &state.cached_recipe_book_add_replace
+                } else {
+                    &state.cached_recipe_book_add_append
+                };
+                if let Some(bytes) = cached {
+                    return Ok((bytes.clone(), state.dynamic_recipes.len()));
+                }
             }
             (state.revision, state.dynamic_recipes.clone())
         };
@@ -130,11 +136,20 @@ impl RecipeManager {
         let encoded = JavaClient::encode_packet(&packet)?;
         let count = snapshot_recipes.len();
 
+        if loaded_tags::load_count() != tag_load {
+            return Ok((encoded, count));
+        }
+
         let mut state = self
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.revision == snapshot_revision {
+        if state.revision == snapshot_revision && tag_load >= state.cached_tag_load {
+            if tag_load > state.cached_tag_load {
+                state.cached_tag_load = tag_load;
+                state.cached_recipe_book_add_replace = None;
+                state.cached_recipe_book_add_append = None;
+            }
             let slot = if replace {
                 &mut state.cached_recipe_book_add_replace
             } else {
@@ -146,7 +161,7 @@ impl RecipeManager {
     }
 
     /// Returns the pre-encoded `CRecipeBookAdd` packet bytes for all vanilla and dynamic recipes,
-    /// caching the encoded buffer until the dynamic recipe list changes.
+    /// caching the encoded buffer until the dynamic recipe list or loaded item tags change.
     pub fn encoded_recipe_book_add(&self, replace: bool) -> Result<Bytes, WritingError> {
         self.encoded_recipe_book_add_with_count(replace)
             .map(|(bytes, _)| bytes)
@@ -162,7 +177,9 @@ impl RecipeProvider for RecipeManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{ChangedTags, runs_alone};
     use pumpkin_data::recipes::RecipeCategoryTypes;
+    use pumpkin_data::tag::{Item as ItemTag, RegistryKey};
     use pumpkin_protocol::codec::recipe::{
         OwnedCraftingRecipe, OwnedRecipeIngredient, OwnedRecipeResult,
     };
@@ -235,5 +252,34 @@ mod tests {
         let after_clear = manager.encoded_recipe_book_add(true).unwrap();
         assert_eq!(after_clear, baseline);
         assert_ne!(after_clear, after_set);
+    }
+
+    #[test]
+    fn tag_reload_invalidates_cached_recipe_book_add() {
+        if !runs_alone() {
+            return;
+        }
+
+        let manager = RecipeManager::new();
+        let before_replace = manager.encoded_recipe_book_add(true).unwrap();
+        let before_append = manager.encoded_recipe_book_add(false).unwrap();
+
+        let tags = ChangedTags::load(RegistryKey::Item, &[(&ItemTag::MINECRAFT_PLANKS, &[])]);
+        for (replace, before) in [(true, &before_replace), (false, &before_append)] {
+            let after = manager.encoded_recipe_book_add(replace).unwrap();
+            let expected = JavaClient::encode_packet(&CRecipeBookAdd::new(replace, &[])).unwrap();
+            assert_eq!(after, expected);
+            assert_ne!(after, *before);
+        }
+        drop(tags);
+
+        assert_eq!(
+            manager.encoded_recipe_book_add(true).unwrap(),
+            before_replace
+        );
+        assert_eq!(
+            manager.encoded_recipe_book_add(false).unwrap(),
+            before_append
+        );
     }
 }
