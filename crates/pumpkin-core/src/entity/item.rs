@@ -192,7 +192,8 @@ impl ItemEntity {
         &self.entity
     }
 
-    /// Vanilla `HopperBlockEntity.addItem(Container, ItemEntity)`, locked throughout. True once the whole stack moved.
+    /// Vanilla `HopperBlockEntity.addItem(Container, ItemEntity)`, locked throughout.
+    /// True when any item moved, including a partial transfer.
     pub fn insert_into(&self, insert: impl FnOnce(ItemStack) -> ItemStack) -> bool {
         let mut stack = self
             .item_stack
@@ -214,7 +215,7 @@ impl ItemEntity {
             if changed {
                 self.on_count_changed();
             }
-            false
+            changed
         }
     }
 

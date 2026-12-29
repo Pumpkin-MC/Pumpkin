@@ -325,6 +325,13 @@ impl BlockState {
             .map(move |&id| COLLISION_SHAPES[id as usize].shift(offset))
     }
 
+    /// Vanilla `BlockState.getInteractionShape`: override shape used for hit-face direction.
+    pub fn get_block_interaction_shapes(&self) -> impl Iterator<Item = BoundingBox> + '_ {
+        self.interaction_shapes()
+            .iter()
+            .map(|&id| COLLISION_SHAPES[id as usize])
+    }
+
     pub fn get_block_outline_shapes(&self) -> impl Iterator<Item = BoundingBox> + '_ {
         let base_shapes = self
             .outline_shapes
