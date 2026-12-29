@@ -2191,7 +2191,6 @@ async fn voluntary_exit_uses_the_last_java_input_and_immediate_bedrock_input() -
 #[tokio::test]
 async fn chunk_activation_keeps_rejected_marker_passengers_as_separate_roots() -> TestResult {
     use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-    use pumpkin_world::chunk::ChunkEntityData;
     let folder = tempfile::tempdir()?;
     let world = test_support::world(&folder);
     let mut chicken = NbtCompound::new();
@@ -2209,17 +2208,6 @@ async fn chunk_activation_keeps_rejected_marker_passengers_as_separate_roots() -
         fresh.clone(),
         PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG))
     ));
-    let activate = |world: &Arc<World>, records| {
-        world
-            .activate_entity_chunk(&Arc::new(ChunkEntityData {
-                x: 0,
-                z: 0,
-                data: Mutex::new(records),
-                live: AtomicBool::new(false),
-                dirty: AtomicBool::new(false),
-            }))
-            .ok_or("already active")
-    };
     let check = |entities: &[Arc<dyn EntityBase>]| -> TestResult {
         assert_eq!(entities.len(), 3);
         let find = |kind| {
@@ -2241,21 +2229,34 @@ async fn chunk_activation_keeps_rejected_marker_passengers_as_separate_roots() -
         assert_mounted(pig.get_entity(), chicken.get_entity());
         Ok(())
     };
-    let entities = activate(&world, vec![marker])?;
-    check(&entities)?;
     let pos = Vector2::new(0, 0);
-    world.save_entities_by_chunk(&entities, [pos], true).await;
-    let chunk = world.level.get_entity_chunk(pos).await;
-    let saved = chunk
+    let chunk = world.level.load_entity_chunk(pos).await?;
+    chunk
         .data
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    assert_eq!(saved.len(), 2);
-    world.level.shutdown().await;
-    let second = tempfile::tempdir()?;
-    let reopened = test_support::world(&second);
-    check(&activate(&reopened, saved)?)?;
+        .push(marker);
+    let entities = world
+        .activate_entity_chunk(&chunk)
+        .ok_or("already active")?;
+    check(&entities)?;
+    world.shutdown().await?;
+
+    let reopened = test_support::world(&folder);
+    let saved = reopened.level.load_entity_chunk(pos).await?;
+    assert_eq!(
+        saved
+            .data
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len(),
+        2
+    );
+    check(
+        &reopened
+            .activate_entity_chunk(&saved)
+            .ok_or("already active")?,
+    )?;
     reopened.level.shutdown().await;
     Ok(())
 }

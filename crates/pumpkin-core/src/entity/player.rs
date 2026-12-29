@@ -5981,19 +5981,22 @@ impl Player {
                     self.is_changing_dimension.store(true, Ordering::Relaxed);
                 }
                 let transfer = self.client.java().map(|client| client.world_transfers.token());
-                new_world.players.rcu(|current_list| {
-                    let mut new_list = (**current_list).clone();
-                    new_list.push(player.clone());
-                    new_list
-                });
-                new_world.update_sleeping_player_list();
                 self.unload_watched_chunks(&current_world).await;
 
                 self.change_world_chunks(&current_world.level, &new_world);
                 if cause == TeleportCause::EndPortal && current_world.dimension == Dimension::THE_END {
                     self.living_entity.entity.velocity.store(Vector3::default());
                 }
-                self.living_entity.entity.set_world(new_world.clone());
+                let event_yaw = yaw_turn.map(|turn| entity.yaw.load() + turn).or(yaw);
+                if cause == TeleportCause::NetherPortal {
+                    entity.velocity.store(entity.nether_portal_velocity(self.known_movement(), event_yaw));
+                }
+                new_world.insert_transferred_player(
+                    &player,
+                    position,
+                    event_yaw.unwrap_or_else(|| entity.yaw.load()),
+                    pitch.unwrap_or_else(|| entity.pitch.load()),
+                );
                 drop(riding_transfer);
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
@@ -6063,17 +6066,6 @@ impl Player {
                 }
 
                 self.send_permission_lvl_update();
-
-                let event_yaw = yaw_turn.map(|turn| entity.yaw.load() + turn).or(yaw);
-                if cause == TeleportCause::NetherPortal {
-                    entity.velocity.store(entity.nether_portal_velocity(self.known_movement(), event_yaw));
-                }
-                entity.set_pos(position);
-                entity.set_rotation(
-                    event_yaw.unwrap_or_else(|| entity.yaw.load()),
-                    pitch.unwrap_or_else(|| entity.pitch.load()),
-                );
-                entity.last_pos.store(position);
 
                 // Registered after positioning, so spawns carry the new position.
                 new_world.add_arriving_player(&player);

@@ -17,6 +17,58 @@ pub mod sleep_status;
 pub mod time;
 pub mod weather;
 
+/// Enqueue changes under the world coordinator. The first sender drains them
+/// in order, including any changes made by packet callbacks.
+pub(super) struct PacketQueue<P> {
+    state: std::sync::Mutex<PendingPackets<P>>,
+}
+
+struct PendingPackets<P> {
+    packets: std::collections::VecDeque<P>,
+    sending: bool,
+}
+
+impl<P> Default for PacketQueue<P> {
+    fn default() -> Self {
+        Self {
+            state: std::sync::Mutex::new(PendingPackets {
+                packets: std::collections::VecDeque::new(),
+                sending: false,
+            }),
+        }
+    }
+}
+
+impl<P> PacketQueue<P> {
+    pub(super) fn enqueue(&self, packets: impl IntoIterator<Item = P>) -> bool {
+        let mut packets = packets.into_iter().peekable();
+        if packets.peek().is_none() {
+            return false;
+        }
+        let mut queue = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        queue.packets.extend(packets);
+        !std::mem::replace(&mut queue.sending, true)
+    }
+
+    pub(super) fn drain(&self, mut send: impl FnMut(&P)) {
+        loop {
+            let mut queue = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(packet) = queue.packets.pop_front() else {
+                queue.sending = false;
+                break;
+            };
+            drop(queue);
+            send(&packet);
+        }
+    }
+}
+
 /// Environment attribute accessor for a world, matching vanilla's `EnvironmentAttributeSystem`.
 pub struct EnvironmentAttributes<'a> {
     world: &'a World,
