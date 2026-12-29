@@ -1476,7 +1476,7 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
         let pos = BlockPos::new(0, 64, 0);
-        world.set_time_of_day(2000);
+        world.set_time_of_day(2000)?;
         let mut brain = Brain::default();
         brain.add_activity(ActivityData::with_priority_start(
             Activity::Work,
@@ -1493,7 +1493,7 @@ mod tests {
         brain.update_activity_from_schedule(&world, 100, &pos);
         assert!(brain.is_active(Activity::Work));
 
-        world.set_time_of_day(12000);
+        world.set_time_of_day(12000)?;
         brain.update_activity_from_schedule(&world, 110, &pos);
         assert!(brain.is_active(Activity::Work));
 
