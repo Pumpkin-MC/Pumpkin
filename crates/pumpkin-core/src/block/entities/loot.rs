@@ -92,14 +92,14 @@ pub fn unpack_loot_fields<const N: usize>(
     if dispatch_contains(key) {
         return false;
     }
-    let cancelled_key = loot_table
+    let pending_key = loot_table
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-        .filter(|loot_key| {
-            let _dispatch = LootEventDispatch::enter(key);
-            world.cancelled_by_plugin(|| LootGenerateEvent::new(loot_key.clone()))
-        });
+        .clone();
+    let cancelled_key = pending_key.filter(|loot_key| {
+        let _dispatch = LootEventDispatch::enter(key);
+        world.cancelled_by_plugin(|| LootGenerateEvent::new(loot_key.clone()))
+    });
     let mut unpacked = None;
     let result =
         crate::world::loot::unpack_loot_into_slots(loot_table, seed, items, |loot_key, seed| {
