@@ -105,7 +105,7 @@ pub use events::{EventAccessError, EventHandler, EventKind, EventRef};
 pub use ext::player::{PlayerCooldownExt, PlayerEnderChestExt};
 pub use game_events_wit::GameEvent;
 pub use host::game_rules::{GameRule, GameRuleValue};
-pub use inventory::{Inventory, PlayerInventory};
+pub use inventory::{Gui, Inventory, InventoryView, PlayerInventory};
 pub use item::{IntoItemKey, ItemStackExt};
 pub use mobs::{
     Ageable, AgeableData, Cat, CatData, Creeper, CreeperData, DyeColor, Enderman, EndermanData,

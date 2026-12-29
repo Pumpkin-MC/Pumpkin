@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::math::position::BlockPos;
 
@@ -22,6 +23,10 @@ pub struct InventoryMoveItemEvent {
 
     /// The quantity of item moved.
     pub item_amount: u32,
+
+    /// Full item stack (preserving data components) being moved.
+    #[event(read_only_extension = "inventory-move-item-details")]
+    pub item: Option<ItemStack>,
 }
 
 impl InventoryMoveItemEvent {
@@ -32,6 +37,7 @@ impl InventoryMoveItemEvent {
         target_pos: BlockPos,
         item_id: String,
         item_amount: u32,
+        item: Option<ItemStack>,
     ) -> Self {
         Self {
             world,
@@ -39,6 +45,7 @@ impl InventoryMoveItemEvent {
             target_pos,
             item_id,
             item_amount,
+            item,
             cancelled: false,
         }
     }

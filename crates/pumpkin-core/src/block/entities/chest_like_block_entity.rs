@@ -29,6 +29,7 @@ macro_rules! impl_block_entity_for_chest {
                     })),
                     dirty: std::sync::atomic::AtomicBool::new(false),
                     comparator_dirty: std::sync::atomic::AtomicBool::new(false),
+                    gate: pumpkin_inventory::transaction::TransactionGate::default(),
                     viewers: $crate::block::viewer::ViewerCountTracker::at(position),
                     loot_table: StdMutex::new(loot_table_key),
                     loot_table_seed,
@@ -299,6 +300,13 @@ macro_rules! impl_inventory_for_chest {
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             }
 
+            fn transaction_gates<'a>(
+                &'a self,
+                gates: &mut Vec<&'a pumpkin_inventory::transaction::TransactionGate>,
+            ) {
+                gates.push(&self.gate);
+            }
+
             fn as_any(&self) -> &dyn std::any::Any {
                 self
             }
@@ -403,6 +411,7 @@ macro_rules! impl_chest_helper_methods {
                     items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
                     dirty: AtomicBool::new(false),
                     comparator_dirty: AtomicBool::new(false),
+                    gate: pumpkin_inventory::transaction::TransactionGate::default(),
                     viewers: $crate::block::viewer::ViewerCountTracker::at(position),
                     loot_table: StdMutex::new(None),
                     loot_table_seed: 0,

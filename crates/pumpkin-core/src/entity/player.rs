@@ -1,3 +1,4 @@
+use crate::plugin::api::gui::{PluginScreenHandler, plugin_gui_id, slot_binding};
 use crate::world::portal::TeleportTransition;
 pub mod advancement;
 pub mod client_move;
@@ -13,7 +14,9 @@ use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::num::NonZero;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering,
+};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -309,6 +312,7 @@ use pumpkin_data::{
     Block, BlockId, BlockState, BlockStateId, screen::WindowType, tag, translation,
 };
 use pumpkin_inventory::beacon_screen_handler::BeaconScreenHandler;
+use pumpkin_inventory::furnace_like::furnace_like_screen_handler::FurnaceLikeScreenHandler;
 use pumpkin_inventory::generic_container_screen_handler::GenericContainerScreenHandler;
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_inventory::player::{
@@ -319,6 +323,7 @@ use pumpkin_inventory::screen_handler::{
     ScreenHandlerListener, SharedScreenHandler,
 };
 use pumpkin_inventory::sync_handler::SyncHandler;
+use pumpkin_inventory::transaction::begin_interaction;
 use pumpkin_macros::send_cancellable;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -374,7 +379,10 @@ use crate::net::{ClientPlatform, GameProfile};
 use crate::net::{DeliveryFailure, DisconnectReason, PlayerConfig};
 use crate::plugin::api::events::entity::horse_jump::HorseJumpEvent;
 use crate::plugin::player::exp_change::PlayerExpChangeEvent;
-use crate::plugin::player::inventory_interact::InventoryClickEvent;
+use crate::plugin::player::inventory_close::InventoryCloseReason;
+use crate::plugin::player::inventory_interact::{
+    InventoryAction, InventoryClickEvent, InventoryTarget,
+};
 use crate::plugin::player::item_held::PlayerItemHeldEvent;
 use crate::plugin::player::player_change_world::PlayerChangeWorldEvent;
 use crate::plugin::player::player_gamemode_change::PlayerGamemodeChangeEvent;
@@ -695,6 +703,22 @@ struct ScoreboardPlayerValues {
     level: i32,
 }
 
+// Reject overlapping opens and closes without waiting on a plugin callback.
+pub struct ScreenTransition<'a>(&'a AtomicBool);
+
+impl Drop for ScreenTransition<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum CloseScreenOutcome {
+    Closed,
+    Stale,
+    Busy,
+}
+
 #[repr(C)]
 pub struct Player {
     /// The underlying living entity object that represents the player.
@@ -831,7 +855,13 @@ pub struct Player {
     pending_item_refunds: Mutex<Vec<ItemStack>>,
     pub player_screen_handler: Arc<std::sync::Mutex<PlayerScreenHandler>>,
     pub current_screen_handler: std::sync::Mutex<Arc<std::sync::Mutex<dyn ScreenHandler>>>,
+    current_screen_title: std::sync::Mutex<Option<TextComponent>>,
+    last_notified_slots: std::sync::Mutex<Option<[ItemStack; PlayerInventory::TOTAL_SIZE]>>,
     pub screen_handler_sync_id: AtomicU8,
+    active_view_id: AtomicU64,
+    pending_close_view: AtomicU64,
+    pending_client_close: AtomicU64,
+    changing_screen: AtomicBool,
     pub screen_handler_listener: Arc<dyn ScreenHandlerListener>,
     pub inventory_changed: Arc<AtomicBool>,
     pub screen_handler_sync_handler: Arc<SyncHandler>,
@@ -1083,6 +1113,12 @@ impl Player {
         };
         let initially_loaded = !supports_player_loaded;
 
+        let initial_view_id = player_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_behaviour()
+            .view_id;
+
         Self {
             living_entity,
             shoulders: Mutex::new(shoulders::Shoulders::default()),
@@ -1193,8 +1229,14 @@ impl Player {
             signature_cache: Mutex::new(MessageCache::default()),
             pending_item_refunds: Mutex::default(),
             player_screen_handler: player_screen_handler.clone(),
+            active_view_id: AtomicU64::new(initial_view_id),
+            pending_close_view: AtomicU64::new(0),
+            pending_client_close: AtomicU64::new(0),
             current_screen_handler: std::sync::Mutex::new(player_screen_handler),
+            current_screen_title: std::sync::Mutex::new(None),
+            last_notified_slots: std::sync::Mutex::new(None),
             screen_handler_sync_id: AtomicU8::new(0),
+            changing_screen: AtomicBool::new(false),
             screen_handler_listener: Arc::new(ScreenListener(inventory_changed.clone())),
             inventory_changed,
             screen_handler_sync_handler: Arc::new(SyncHandler::new()),
@@ -1704,9 +1746,7 @@ impl Player {
 
     /// Removes the [`Player`] out of the current [`World`].
     pub async fn remove(self: &Arc<Self>) {
-        if self.has_open_handled_screen() {
-            self.on_handled_screen_closed();
-        }
+        self.close_screen_on_disconnect_async().await;
 
         let vehicle = self.living_entity.entity.get_vehicle();
         if let Some(vehicle) = vehicle {
@@ -3783,6 +3823,7 @@ impl Player {
             }
         }
 
+        self.close_pending_screen();
         if let Ok(current_screen_handler_guard) = self.current_screen_handler.try_lock() {
             let current_screen_handler = current_screen_handler_guard.clone();
             drop(current_screen_handler_guard);
@@ -3797,6 +3838,13 @@ impl Player {
             } else if let Ok(mut screen_handler) = current_screen_handler.try_lock() {
                 screen_handler.send_content_updates();
             }
+        }
+        if server
+            .plugin_manager
+            .has_handlers::<crate::plugin::api::events::player::player_inventory_slot_change::PlayerInventorySlotChangeEvent>()
+            && let Some(server_arc) = self.world().server.upgrade()
+        {
+            self.flush_inventory_slot_changes(&server_arc);
         }
 
         let ticking_stats = [
@@ -8314,17 +8362,180 @@ impl Player {
             .store(current_id % 100 + 1, Ordering::Relaxed);
     }
 
+    #[must_use]
+    pub fn active_view_id(&self) -> u64 {
+        if self.client.closed() {
+            0
+        } else {
+            self.active_view_id.load(Ordering::Acquire)
+        }
+    }
+
+    #[must_use]
+    pub fn current_screen_title(&self) -> Option<TextComponent> {
+        self.current_screen_title
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn set_current_screen_title(&self, title: TextComponent) {
+        *self
+            .current_screen_title
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(title);
+    }
+
+    pub(crate) fn snapshot_inventory_slots(&self) {
+        let mut previous = self
+            .last_notified_slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *previous = Some(std::array::from_fn(|slot| self.inventory.get_slot(slot)));
+    }
+
+    /// Diffs the player's 41 inventory slots (0..36 main storage, 36..40 armor, 40 offhand)
+    /// against the last notified snapshot and fires `PlayerInventorySlotChangeEvent` for each
+    /// changed slot. Does nothing when no plugin subscribes.
+    pub fn flush_inventory_slot_changes(&self, server: &Arc<Server>) {
+        use crate::plugin::api::events::player::player_inventory_slot_change::PlayerInventorySlotChangeEvent;
+
+        if !server
+            .plugin_manager
+            .has_handlers::<PlayerInventorySlotChangeEvent>()
+        {
+            return;
+        }
+        let world = self.living_entity.entity.world.load();
+        let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id) else {
+            return;
+        };
+        let changes = {
+            let mut guard = self
+                .last_notified_slots
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(previous) = guard.as_mut() else {
+                drop(guard);
+                self.snapshot_inventory_slots();
+                return;
+            };
+            self.inventory.update_snapshot(previous)
+        };
+        for (slot, old, new) in changes {
+            server.plugin_manager.fire_blocking(
+                server,
+                PlayerInventorySlotChangeEvent::new(
+                    player_arc.clone(),
+                    slot as u32,
+                    (!old.is_empty()).then_some(old),
+                    (!new.is_empty()).then_some(new),
+                ),
+            );
+        }
+    }
+
+    /// Closes the current screen, or closes it on the next tick if it is in use right now.
     pub fn close_handled_screen(&self) {
+        let view_id = self.active_view_id.load(Ordering::Acquire);
+        let busy = self.begin_screen_transition().is_none_or(|transition| {
+            matches!(
+                self.close_screen_if(None, InventoryCloseReason::Server, transition),
+                CloseScreenOutcome::Busy
+            )
+        });
+        if busy {
+            self.pending_close_view.store(view_id, Ordering::Release);
+        }
+    }
+
+    fn close_pending_screen(&self) {
+        let client_view = self.pending_client_close.load(Ordering::Acquire);
+        if client_view != 0 {
+            let closed = self.close_client_view(client_view);
+            if closed && let Some(client) = self.client.bedrock() {
+                client.sync_after_container_close(self);
+            }
+            if closed || self.active_view_id() != client_view {
+                let _ = self.pending_client_close.compare_exchange(
+                    client_view,
+                    0,
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
+                );
+            }
+        }
+        let view_id = self.pending_close_view.load(Ordering::Acquire);
+        if view_id != 0 && self.close_view(view_id).is_some() {
+            let _ = self.pending_close_view.compare_exchange(
+                view_id,
+                0,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    /// Closes the current screen only if it still matches `view_id`.
+    #[must_use]
+    pub fn close_view(&self, view_id: u64) -> Option<bool> {
+        if view_id == 0 || self.active_view_id() != view_id {
+            return Some(false);
+        }
+        let transition = self.begin_screen_transition()?;
+        match self.close_screen_if(Some(view_id), InventoryCloseReason::Server, transition) {
+            CloseScreenOutcome::Closed => Some(true),
+            CloseScreenOutcome::Stale => Some(false),
+            CloseScreenOutcome::Busy => None,
+        }
+    }
+
+    /// Pins the current menu for a synchronous edit. Release before invoking plugins.
+    pub fn begin_screen_transition(&self) -> Option<ScreenTransition<'_>> {
+        self.changing_screen
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()
+            .map(|_| ScreenTransition(&self.changing_screen))
+    }
+
+    fn try_lock_mutex<T: ?Sized>(
+        mutex: &std::sync::Mutex<T>,
+    ) -> Option<std::sync::MutexGuard<'_, T>> {
+        match mutex.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
+    fn close_screen_if(
+        &self,
+        expected_view_id: Option<u64>,
+        reason: InventoryCloseReason,
+        transition: ScreenTransition<'_>,
+    ) -> CloseScreenOutcome {
         let (sync_id, bedrock_window_type) = {
-            let current_handler_guard = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let handler = current_handler_guard
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(current_handler_guard) = Self::try_lock_mutex(&self.current_screen_handler)
+            else {
+                return CloseScreenOutcome::Busy;
+            };
+            let current = current_handler_guard.clone();
+            drop(current_handler_guard);
+            let Some(handler) = Self::try_lock_mutex(&current) else {
+                return CloseScreenOutcome::Busy;
+            };
+            if expected_view_id.is_some_and(|id| handler.get_behaviour().view_id != id) {
+                return CloseScreenOutcome::Stale;
+            }
             let sync_id = handler.sync_id();
             let window_type = handler.window_type();
+            drop(handler);
+            let default: SharedScreenHandler = self.player_screen_handler.clone();
+            if !Arc::ptr_eq(&current, &default)
+                && Self::try_lock_mutex(&self.player_screen_handler).is_none()
+            {
+                return CloseScreenOutcome::Busy;
+            }
             let block = self
                 .open_container_pos
                 .load()
@@ -8346,10 +8557,86 @@ impl Player {
                 server_initiated_close: true,
             },
         );
-        self.on_handled_screen_closed();
+        self.close_current_screen(reason, transition);
+        CloseScreenOutcome::Closed
     }
 
     pub fn on_handled_screen_closed(&self) {
+        self.finish_closing_screen(InventoryCloseReason::Player);
+    }
+
+    pub(crate) fn close_client_screen(&self, sync_id: i32) -> bool {
+        let current = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let handler = current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if i32::from(handler.sync_id()) != sync_id {
+            return false;
+        }
+        let view_id = handler.get_behaviour().view_id;
+        drop(handler);
+        self.close_client_view(view_id)
+    }
+
+    pub(crate) fn client_close_pending(&self) -> bool {
+        self.pending_client_close.load(Ordering::Acquire) != 0
+    }
+
+    fn close_client_view(&self, view_id: u64) -> bool {
+        if view_id == 0 || self.active_view_id() != view_id {
+            return false;
+        }
+        let Some(transition) = self.begin_screen_transition() else {
+            // A window ID can be reused before the next tick. Retry only this session.
+            let _ =
+                self.pending_client_close
+                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |_| {
+                        (self.active_view_id() == view_id).then_some(view_id)
+                    });
+            return false;
+        };
+        if self.active_view_id() != view_id {
+            return false;
+        }
+        self.close_current_screen(InventoryCloseReason::Player, transition);
+        true
+    }
+
+    pub(crate) fn finish_closing_screen(&self, reason: InventoryCloseReason) {
+        if let Some(transition) = self.begin_screen_transition() {
+            self.close_current_screen(reason, transition);
+        }
+    }
+
+    async fn close_screen_on_disconnect_async(&self) {
+        loop {
+            if let Some(transition) = self.begin_screen_transition() {
+                if !self.is_default_screen() {
+                    self.close_current_screen(InventoryCloseReason::Disconnect, transition);
+                }
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    pub(crate) fn close_screen_on_disconnect_blocking(&self) {
+        loop {
+            if let Some(transition) = self.begin_screen_transition() {
+                if !self.is_default_screen() {
+                    self.close_current_screen(InventoryCloseReason::Disconnect, transition);
+                }
+                return;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    fn close_current_screen(&self, reason: InventoryCloseReason, transition: ScreenTransition<'_>) {
         let current_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> = self
             .current_screen_handler
             .lock()
@@ -8357,11 +8644,15 @@ impl Player {
             .clone();
 
         let vehicle = self.open_container_vehicle.take();
-        let (window_type, payment, viewer, items) = {
+        let (window_type, view_id, gui_id, payment, viewer, items) = {
             let mut handler = current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let id = handler.get_behaviour().view_id;
+            handler.get_behaviour_mut().view_id = 0;
+            self.active_view_id.store(0, Ordering::Release);
             let wt = handler.window_type();
+            let gui_id = plugin_gui_id(&*handler);
             let viewer = handler
                 .as_any_mut()
                 .downcast_mut::<GenericContainerScreenHandler>()
@@ -8372,10 +8663,9 @@ impl Player {
                 .downcast_ref::<BeaconScreenHandler>()
                 .map(BeaconScreenHandler::take_payment)
                 .filter(|stack| !stack.is_empty());
-            (wt, payment, viewer, items)
+            (wt, id, gui_id, payment, viewer, items)
         };
 
-        // Close callbacks can open a replacement menu.
         let player_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> =
             self.player_screen_handler.clone();
 
@@ -8383,18 +8673,30 @@ impl Player {
             player_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .copy_shared_slots(current_screen_handler);
+                .copy_shared_slots(current_screen_handler.clone());
         }
 
+        // A player screen handler is reused after every close, but its old views are stale.
+        let next_view_id = ScreenHandlerBehaviour::next_view_id();
+        player_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_behaviour_mut()
+            .view_id = next_view_id;
         *self
             .current_screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             self.player_screen_handler.clone();
+        *self
+            .current_screen_title
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.open_container_pos.store(None);
         self.bedrock_mount_screen.store(None);
+        self.active_view_id.store(next_view_id, Ordering::Release);
 
-        let world = self.living_entity.entity.world.load();
+        drop(transition);
         if let Some(inventory) = viewer {
             crate::block::viewer::change_viewers(self, inventory.as_ref(), false);
         }
@@ -8406,7 +8708,14 @@ impl Player {
             );
         }
 
+        // Return owned stacks before notifying close listeners so listeners see settled
+        // inventory contents and cannot have cleanups overwritten afterwards.
         self.return_screen_items(items);
+        if let Some(payment) = payment {
+            self.drop_or_refund(payment);
+        }
+
+        let world = self.living_entity.entity.world.load();
         let server = world.server.upgrade();
         if let Some(server) = server
             && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
@@ -8415,13 +8724,12 @@ impl Player {
                 crate::plugin::api::events::player::inventory_close::InventoryCloseEvent::new(
                     &player_arc,
                     window_type,
+                    view_id,
+                    gui_id,
+                    reason,
                 );
             server.plugin_manager.fire_blocking(&server, event);
-        }
-
-        // Spawn callbacks can close the player's current menu.
-        if let Some(payment) = payment {
-            self.drop_or_refund(payment);
+            self.flush_inventory_slot_changes(&server);
         }
     }
 
@@ -8439,15 +8747,11 @@ impl Player {
 
     pub fn on_rename_item(self: &Arc<Self>, packet: &SRenameItem<'_>) {
         self.update_last_action_time();
-
-        let prepare_event =
-            crate::plugin::api::events::inventory::prepare_anvil::PrepareAnvilEvent::new(
-                self.clone(),
-                packet.item_name.to_string(),
-                1,
-            );
-        if let Some(server) = self.world().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, prepare_event);
+        if self.client.closed()
+            || self.gamemode.load() == GameMode::Spectator
+            || self.living_entity.is_dead_or_dying()
+        {
+            return;
         }
 
         let screen_handler_arc = self
@@ -8455,15 +8759,67 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let mut screen_handler = screen_handler_arc
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (view_id, computed_cost, is_vanilla_anvil) = {
+            let mut screen_handler = screen_handler_arc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let view_id = screen_handler.get_behaviour().view_id;
+            if view_id == 0
+                || !screen_handler.can_use(self.as_ref())
+                || screen_handler.window_type() != Some(pumpkin_data::screen::WindowType::Anvil)
+            {
+                return;
+            }
+            if let Some(anvil_handler) = screen_handler
+                .as_any_mut()
+                .downcast_mut::<pumpkin_inventory::anvil::AnvilScreenHandler>(
+            ) {
+                anvil_handler.set_item_name(packet.item_name, self.has_infinite_materials());
+                let cost =
+                    u32::try_from(anvil_handler.repair_cost.load(Ordering::Relaxed)).unwrap_or(0);
+                (view_id, cost, true)
+            } else if screen_handler.as_any().is::<PluginScreenHandler>() {
+                (view_id, 0, false)
+            } else {
+                return;
+            }
+        };
 
-        if let Some(anvil_handler) = screen_handler
-            .as_any_mut()
-            .downcast_mut::<pumpkin_inventory::anvil::AnvilScreenHandler>()
-        {
-            anvil_handler.set_item_name(packet.item_name, self.has_infinite_materials());
+        let Some(server) = self.world().server.upgrade() else {
+            return;
+        };
+        let prepare_event =
+            crate::plugin::api::events::inventory::prepare_anvil::PrepareAnvilEvent::new(
+                self.clone(),
+                packet.item_name.to_string(),
+                computed_cost,
+            );
+        let updated = server.plugin_manager.fire_blocking(&server, prepare_event);
+        if !is_vanilla_anvil || self.active_view_id() != view_id {
+            return;
+        }
+        if updated.rename_text != packet.item_name || updated.repair_cost != computed_cost {
+            let mut screen_handler = screen_handler_arc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if screen_handler.get_behaviour().view_id == view_id
+                && let Some(anvil_handler) = screen_handler
+                    .as_any_mut()
+                    .downcast_mut::<pumpkin_inventory::anvil::AnvilScreenHandler>(
+                )
+            {
+                if updated.rename_text != packet.item_name {
+                    anvil_handler
+                        .set_item_name(&updated.rename_text, self.has_infinite_materials());
+                }
+                if updated.repair_cost != computed_cost {
+                    anvil_handler.repair_cost.store(
+                        i32::try_from(updated.repair_cost).unwrap_or(i32::MAX),
+                        Ordering::Relaxed,
+                    );
+                }
+                screen_handler.send_content_updates();
+            }
         }
     }
 
@@ -8471,33 +8827,6 @@ impl Player {
         for item in items {
             self.inventory.offer_or_drop_stack(item, self);
         }
-    }
-
-    fn close_unopened_screen(&self, handler: &SharedScreenHandler) {
-        let items = handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .on_closed(self);
-        self.return_screen_items(items);
-    }
-
-    fn close_previous_screen(&self) -> bool {
-        if !self.has_open_handled_screen() {
-            return true;
-        }
-        self.close_handled_screen();
-        !self.has_open_handled_screen()
-    }
-
-    fn has_open_handled_screen(&self) -> bool {
-        !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
     }
 
     pub fn open_handled_screen(
@@ -8528,81 +8857,17 @@ impl Player {
             return None;
         }
 
-        if !self.close_previous_screen() {
+        if self.client.closed() {
             return None;
         }
 
-        let world = self.world();
-
         self.increment_screen_handler_sync_id();
 
-        if let Some(screen_handler) = screen_handler_factory.create_screen_handler(
+        let Some(screen_handler) = screen_handler_factory.create_screen_handler(
             self.screen_handler_sync_id.load(Ordering::Relaxed),
             &self.inventory,
             self,
-        ) {
-            let (sync_id, window_type) = {
-                let screen_handler_temp = screen_handler
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some(window_type) = screen_handler_temp.window_type() else {
-                    drop(screen_handler_temp);
-                    self.close_unopened_screen(&screen_handler);
-                    return None;
-                };
-                (screen_handler_temp.sync_id(), window_type)
-            };
-
-            if let Some(server) = world.server.upgrade()
-                && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
-            {
-                let mut event =
-                    crate::plugin::api::events::inventory::inventory_open::InventoryOpenEvent::new(
-                        world.clone(),
-                        player_arc,
-                        block_pos,
-                        Some(window_type),
-                    );
-                event = server.plugin_manager.fire_blocking(&server, event);
-                if event.cancelled {
-                    self.close_unopened_screen(&screen_handler);
-                    return None;
-                }
-            }
-
-            let java_packet =
-                COpenScreen::new(sync_id.into(), (window_type as i32).into(), &display_name);
-
-            let block = block_pos.map(|pos| world.get_block(&pos));
-            let bedrock_window_type = bedrock_container_type(Some(window_type), block);
-
-            let bedrock_packet = CContainerOpen {
-                container_id: sync_id,
-                container_type: bedrock_window_type,
-                position: block_pos.unwrap_or(BlockPos::ZERO),
-                target_entity_id: VarLong(-1),
-            };
-
-            self.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);
-
-            let viewer = screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_any_mut()
-                .downcast_mut::<GenericContainerScreenHandler>()
-                .and_then(GenericContainerScreenHandler::register_viewer);
-            self.on_screen_handler_opened(&screen_handler);
-            *self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
-            self.open_container_pos.store(block_pos);
-            if let Some(inventory) = viewer {
-                screen_handler_factory.on_opened();
-                crate::block::viewer::change_viewers(self, inventory.as_ref(), true);
-            }
-            Some(self.screen_handler_sync_id.load(Ordering::Relaxed))
-        } else {
+        ) else {
             if self.is_spectator() {
                 self.send_system_message_raw(
                     &TextComponent::translate(translation::java::CONTAINER_SPECTATORCANTOPEN, [])
@@ -8610,8 +8875,20 @@ impl Player {
                     true,
                 );
             }
-            None
+            return None;
+        };
+        let viewer = screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_any_mut()
+            .downcast_mut::<GenericContainerScreenHandler>()
+            .and_then(GenericContainerScreenHandler::register_viewer);
+        let sync_id = self.open_screen(&screen_handler, &display_name, block_pos)?;
+        if let Some(inventory) = viewer {
+            screen_handler_factory.on_opened();
+            crate::block::viewer::change_viewers(self, inventory.as_ref(), true);
         }
+        Some(sync_id)
     }
 
     /// Opens the inventory of the vehicle this player rides (horses, nautiluses, chest boats, etc.).
@@ -8671,32 +8948,34 @@ impl Player {
         bedrock_slots: NbtCompound,
         create_handler: impl FnOnce(u8, &Arc<PlayerInventory>) -> SharedScreenHandler,
     ) -> bool {
-        if !self.close_previous_screen() {
+        if self.client.closed() {
             return false;
-        }
-
-        let world = self.world();
-        if let Some(server) = world.server.upgrade()
-            && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
-        {
-            let mut event =
-                crate::plugin::api::events::inventory::inventory_open::InventoryOpenEvent::new(
-                    world.clone(),
-                    player_arc,
-                    None,
-                    None,
-                );
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return false;
-            }
         }
 
         self.increment_screen_handler_sync_id();
         let sync_id = self.screen_handler_sync_id.load(Ordering::Relaxed);
         let screen_handler = create_handler(sync_id, &self.inventory);
+        let Some(_transition) = self.prepare_screen_open(&screen_handler, None) else {
+            return false;
+        };
+        let view_id = screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_behaviour()
+            .view_id;
+        self.active_view_id.store(0, Ordering::Release);
         self.bedrock_mount_screen
             .store(Some((sync_id, bedrock_equip_slot)));
+        *self
+            .current_screen_title
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.open_container_pos.store(None);
+        *self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler.clone();
+        self.active_view_id.store(view_id, Ordering::Release);
         self.try_enqueue_packet_editioned(
             &COpenMountScreen::new(sync_id, inventory_columns.into(), mount_id),
             &CUpdateEquip {
@@ -8708,11 +8987,6 @@ impl Player {
             },
         );
         self.on_screen_handler_opened(&screen_handler);
-        *self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
-        self.open_container_pos.store(None);
         true
     }
 
@@ -8724,102 +8998,392 @@ impl Player {
             .map(|(_, equip_slot)| equip_slot)
     }
 
+    fn is_default_screen(&self) -> bool {
+        let default: SharedScreenHandler = self.player_screen_handler.clone();
+        Arc::ptr_eq(
+            &default,
+            &self
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    fn prepare_screen_open(
+        &self,
+        screen: &SharedScreenHandler,
+        pos: Option<BlockPos>,
+    ) -> Option<ScreenTransition<'_>> {
+        let previous = self.active_view_id();
+        if !self.fire_inventory_open(screen, pos) {
+            return None;
+        }
+        let transition = self.acquire_open_slot(previous).and_then(|transition| {
+            // A retained personal handler must stop accepting edits before we publish the menu.
+            Self::try_lock_mutex(&self.player_screen_handler)?
+                .get_behaviour_mut()
+                .view_id = 0;
+            Some(transition)
+        });
+        if transition.is_none() {
+            self.abort_uncancelled_open(screen);
+        }
+        transition
+    }
+
+    fn acquire_open_slot(&self, previous: u64) -> Option<ScreenTransition<'_>> {
+        let transition = self.begin_screen_transition()?;
+        if self.client.closed() {
+            return None;
+        }
+        // Closing the old menu from an open listener does not stop the new one.
+        if self.is_default_screen() {
+            return Some(transition);
+        }
+        // The listener opened a different menu, which stays.
+        if previous == 0 || self.active_view_id() != previous {
+            return None;
+        }
+        self.close_screen_if(
+            Some(previous),
+            InventoryCloseReason::Replacement,
+            transition,
+        );
+        // A close listener may have installed a replacement of its own.
+        let transition = self.begin_screen_transition()?;
+        (self.is_default_screen() && !self.client.closed()).then_some(transition)
+    }
+
+    fn abort_uncancelled_open(&self, screen_handler: &SharedScreenHandler) {
+        let reason = if self.client.closed() {
+            InventoryCloseReason::Disconnect
+        } else {
+            InventoryCloseReason::Replacement
+        };
+        let (window_type, view_id, gui_id) = {
+            let mut handler = screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let view_id = handler.get_behaviour().view_id;
+            handler.get_behaviour_mut().view_id = 0;
+            let wt = handler.window_type();
+            let gui_id = plugin_gui_id(&*handler);
+            handler.on_closed(self);
+            (wt, view_id, gui_id)
+        };
+        let world = self.living_entity.entity.world.load();
+        if let Some(server) = world.server.upgrade()
+            && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
+        {
+            let event =
+                crate::plugin::api::events::player::inventory_close::InventoryCloseEvent::new(
+                    &player_arc,
+                    window_type,
+                    view_id,
+                    gui_id,
+                    reason,
+                );
+            server.plugin_manager.fire_blocking(&server, event);
+        }
+    }
+
+    fn fire_inventory_open(&self, screen: &SharedScreenHandler, pos: Option<BlockPos>) -> bool {
+        let world = self.world();
+        if let Some(server) = world.server.upgrade()
+            && let Some(player) = world.get_player_by_uuid(self.gameprofile.id)
+        {
+            let event = {
+                let handler = screen
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let gui_id = plugin_gui_id(&*handler);
+                crate::plugin::api::events::inventory::inventory_open::InventoryOpenEvent::new(
+                    world.clone(),
+                    player,
+                    pos,
+                    handler.window_type(),
+                    handler.get_behaviour().view_id,
+                    gui_id,
+                )
+            };
+            let event = server.plugin_manager.fire_blocking(&server, event);
+            if !event.cancelled && !self.client.closed() {
+                return true;
+            }
+            screen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .on_closed(self);
+            return false;
+        }
+        true
+    }
+
     pub fn open_handled_screen_direct(
         &self,
-        screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>>,
+        screen_handler: &SharedScreenHandler,
         title: &TextComponent,
-    ) {
-        if !self.close_previous_screen() {
-            return;
+    ) -> bool {
+        if self.client.closed() {
+            return false;
         }
+        self.open_screen(screen_handler, title, None).is_some()
+    }
 
-        let screen_handler_temp = screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let sync_id = screen_handler_temp.sync_id();
-        let Some(window_type) = screen_handler_temp.window_type() else {
-            return;
+    fn open_screen(
+        &self,
+        screen_handler: &SharedScreenHandler,
+        title: &TextComponent,
+        block_pos: Option<BlockPos>,
+    ) -> Option<u8> {
+        let (sync_id, window_type, view_id) = {
+            let mut handler = screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(window_type) = handler.window_type() else {
+                handler.on_closed(self);
+                return None;
+            };
+            (
+                handler.sync_id(),
+                window_type,
+                handler.get_behaviour().view_id,
+            )
         };
+        let _transition = self.prepare_screen_open(screen_handler, block_pos)?;
+        self.active_view_id.store(0, Ordering::Release);
+        *self
+            .current_screen_title
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(title.clone());
+        self.open_container_pos.store(block_pos);
+        self.bedrock_mount_screen.store(None);
+        *self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler.clone();
+        self.active_view_id.store(view_id, Ordering::Release);
 
         let java_packet = COpenScreen::new(sync_id.into(), (window_type as i32).into(), title);
-
-        let bedrock_window_type = bedrock_container_type(Some(window_type), None);
-
+        let block = block_pos.map(|pos| self.world().get_block(&pos));
         let bedrock_packet = CContainerOpen {
             container_id: sync_id,
-            container_type: bedrock_window_type,
-            position: BlockPos::ZERO,
+            container_type: bedrock_container_type(Some(window_type), block),
+            position: block_pos.unwrap_or(BlockPos::ZERO),
             target_entity_id: VarLong(-1),
         };
 
         self.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);
-
-        drop(screen_handler_temp);
-        self.on_screen_handler_opened(&screen_handler);
-        *self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
-        self.open_container_pos.store(None);
+        self.on_screen_handler_opened(screen_handler);
+        Some(sync_id)
     }
 
     #[allow(clippy::too_many_lines)]
     pub fn on_slot_click(self: &Arc<Self>, packet: SClickSlot, server: &Arc<Server>) {
-        self.update_last_action_time();
-
-        let (
-            sync_id,
-            can_use,
-            is_slot_valid,
-            available_slots,
-            clicked_item,
-            cursor_item,
-            window_type,
-        ) = {
-            let screen_handler_arc = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let screen_handler = screen_handler_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-            let b = screen_handler.get_behaviour();
-            let sync_id = b.sync_id;
-            let can_use = screen_handler.can_use(self.as_ref());
-            let is_slot_valid = screen_handler.is_slot_valid(i32::from(packet.slot));
-            let available_slots = b.slots.len();
-
-            let clicked_item = (packet.slot >= 0 && (packet.slot as usize) < b.slots.len())
-                .then(|| b.slots[packet.slot as usize].get_cloned_stack());
-
-            let cursor_item = Some(
-                b.cursor_stack
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone(),
-            );
-
-            let window_type = screen_handler.window_type();
-
-            (
-                sync_id,
-                can_use,
-                is_slot_valid,
-                available_slots,
-                clicked_item,
-                cursor_item,
-                window_type,
-            )
+        use crate::plugin::api::events::inventory::{
+            InventoryChangeCause, InventoryContentsChangeEvent, InventoryDragType,
         };
 
+        self.update_last_action_time();
+        if self.client.closed() {
+            return;
+        }
+
+        let screen_handler_arc = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let slot = packet.slot;
-        let raw_slot = slot; // For now raw_slot == slot, as we don't have separate view/inventory indexing yet
+        let is_quick_craft = packet.mode == SlotActionType::QuickCraft;
+        let drag_type = packet.button & 3;
+        let drag_button = (packet.button >> 2) & 3;
         let hotbar_button = if matches!(packet.mode, SlotActionType::Swap) {
             packet.button
         } else {
             -1
+        };
+        let swap_index = hotbar_button as usize;
+        let swap_item = (PlayerInventory::is_valid_hotbar_index(swap_index)
+            || swap_index == PlayerInventory::OFF_HAND_SLOT)
+            .then(|| self.inventory.get_stack(swap_index));
+
+        let (
+            view_id,
+            gui_id,
+            window_type,
+            effective_slot,
+            clicked_item,
+            cursor_item,
+            can_insert_cursor,
+            can_insert_swap,
+            target,
+            local_slot,
+            button_id,
+            crafting,
+            plugin_gui,
+            drag_slots,
+            drag_preview,
+            fire_click,
+            fire_drag,
+        ) = {
+            let mut handler = screen_handler_arc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if handler.get_behaviour().view_id == 0
+                || i32::from(handler.sync_id()) != packet.sync_id.0
+            {
+                return;
+            }
+            if self.gamemode.load() == GameMode::Spectator || self.living_entity.is_dead_or_dying()
+            {
+                handler.sync_state();
+                return;
+            }
+            if !handler.can_use(self.as_ref()) || !handler.is_slot_valid(i32::from(slot)) {
+                return;
+            }
+
+            let b = handler.get_behaviour();
+            let drag_slots =
+                (is_quick_craft && drag_type == 2 && !b.drag_slots.is_empty()).then(|| {
+                    b.drag_slots
+                        .iter()
+                        .map(|&index| (index, b.slots[index as usize].get_cloned_stack()))
+                        .collect::<Vec<_>>()
+                });
+            // Multi-slot drags only fire InventoryDragEvent at drag end.
+            // A 1-slot drag executes as a normal Pickup click on that slot.
+            let single_drag_slot = drag_slots
+                .as_ref()
+                .filter(|targets| targets.len() == 1 && (drag_button == 0 || drag_button == 1))
+                .map(|targets| targets[0].0 as i16);
+            let fire_click = !is_quick_craft || single_drag_slot.is_some();
+            let valid_multi_drag = drag_slots
+                .as_ref()
+                .is_some_and(|targets| targets.len() >= 2)
+                && drag_button <= 2
+                && (drag_button != 2 || self.has_infinite_materials());
+            let effective_slot = single_drag_slot.unwrap_or(slot);
+
+            let clicked = b.slots.get(effective_slot as usize);
+            let clicked_item = clicked
+                .map(|slot| slot.get_cloned_stack())
+                .filter(|item| !item.is_empty());
+            let cursor_item = {
+                let cursor = b
+                    .cursor_stack
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (!cursor.is_empty()).then(|| cursor.clone())
+            };
+            let can_insert_cursor = clicked
+                .zip(cursor_item.as_ref())
+                .is_some_and(|(s, c)| s.can_insert(c));
+            let can_insert_swap = clicked
+                .zip(swap_item.as_ref())
+                .is_some_and(|(s, sw)| sw.is_empty() || s.can_insert(sw));
+            let drag_preview = (valid_multi_drag)
+                .then(|| {
+                    let targets = drag_slots.as_ref()?;
+                    let cursor = cursor_item.as_ref()?;
+                    let mut sim_cursor = cursor.clone();
+                    let initial_count = sim_cursor.item_count;
+                    let slots_count = targets.len();
+                    let mut raw_slots = Vec::with_capacity(slots_count);
+                    let mut new_items = Vec::with_capacity(slots_count);
+                    for (index, existing) in targets {
+                        let Some(slot_obj) = b.slots.get(*index as usize) else {
+                            continue;
+                        };
+                        if b.can_put_in_slot(*index as usize)
+                            && (existing.are_items_and_components_equal(&sim_cursor)
+                                || existing.is_empty())
+                            && slot_obj.can_insert(&sim_cursor)
+                        {
+                            let mut inserting = match drag_button {
+                                0 => (initial_count as usize)
+                                    .checked_div(slots_count)
+                                    .map_or(0, |c| c as u8),
+                                1 => 1,
+                                2 => {
+                                    sim_cursor.item_count = sim_cursor.get_max_stack_size();
+                                    sim_cursor.item_count
+                                }
+                                _ => 0,
+                            };
+                            inserting = inserting
+                                .min(
+                                    slot_obj
+                                        .get_max_item_count_for_stack(&sim_cursor)
+                                        .saturating_sub(existing.item_count),
+                                )
+                                .min(sim_cursor.item_count);
+                            if inserting > 0 {
+                                let mut proposed = if existing.is_empty() {
+                                    sim_cursor.copy_with_count(0)
+                                } else {
+                                    existing.clone()
+                                };
+                                proposed.increment(inserting);
+                                raw_slots.push(*index);
+                                new_items.push(proposed);
+                                if drag_button != 2 {
+                                    sim_cursor.decrement(inserting);
+                                }
+                                if sim_cursor.is_empty() {
+                                    sim_cursor = ItemStack::EMPTY.clone();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if drag_button == 2 {
+                        sim_cursor = ItemStack::EMPTY.clone();
+                    }
+                    let new_cursor = (!sim_cursor.is_empty()).then_some(sim_cursor);
+                    (!raw_slots.is_empty()).then_some((raw_slots, new_cursor, new_items))
+                })
+                .flatten();
+            let fire_drag = drag_preview.is_some();
+            let (target, local_slot) = clicked.map_or((InventoryTarget::Outside, None), |slot| {
+                let (player_slot, local) = slot_binding(&*handler, slot.as_ref());
+                let target = if player_slot {
+                    InventoryTarget::Player
+                } else {
+                    InventoryTarget::Container
+                };
+                (target, local)
+            });
+            let crafting = handler.as_any().is::<PlayerScreenHandler>() ||
+                handler.as_any().is::<pumpkin_inventory::crafting::crafting_screen_handler::CraftingTableScreenHandler>();
+            let gui_id = plugin_gui_id(&*handler);
+            let plugin_gui = handler.as_any().is::<PluginScreenHandler>();
+            let button_id = b
+                .slot_rules
+                .get(effective_slot as usize)
+                .copied()
+                .flatten()
+                .and_then(|rule| rule.button);
+            (
+                b.view_id,
+                gui_id,
+                handler.window_type(),
+                effective_slot,
+                clicked_item,
+                cursor_item,
+                can_insert_cursor,
+                can_insert_swap,
+                target,
+                local_slot,
+                button_id,
+                crafting,
+                plugin_gui,
+                drag_slots,
+                drag_preview,
+                fire_click,
+                fire_drag,
+            )
         };
 
         let click_type = match packet.mode {
@@ -8846,227 +9410,306 @@ impl Player {
                     ClickType::ControlDrop
                 }
             }
-            SlotActionType::QuickCraft => {
-                if [0, 4, 8].contains(&packet.button) {
-                    ClickType::Left
-                } else if [1, 5, 9].contains(&packet.button) {
-                    ClickType::Right
-                } else {
-                    ClickType::Middle
-                }
-            }
+            SlotActionType::QuickCraft => match drag_button {
+                0 => ClickType::Left,
+                1 => ClickType::Right,
+                _ => ClickType::Middle,
+            },
             SlotActionType::PickupAll => ClickType::DoubleClick,
         };
 
-        if i32::from(sync_id) != packet.sync_id.0 {
-            send_cancellable_blocking! {{
-                server;
-                InventoryClickEvent::new(
-                    self,
-                    window_type,
-                    click_type,
-                    slot,
-                    raw_slot,
-                    None,
-                    cursor_item,
-                    i32::from(hotbar_button),
-                );
-                'after: {}
-                'cancelled: {}
-            }}
-            return;
-        }
-
-        if self.gamemode.load() == GameMode::Spectator {
-            let screen_handler_arc = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            screen_handler_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .sync_state();
-            return;
-        }
-
-        if !can_use {
-            warn!(
-                "Player {} interacted with invalid menu {:?}",
-                self.gameprofile.name, window_type
-            );
-            return;
-        }
-
-        if !is_slot_valid {
-            warn!(
-                "Player {} clicked invalid slot index: {}, available slots: {}",
-                self.gameprofile.name, slot, available_slots
-            );
-            return;
-        }
-
-        let cancel_screen = || {
-            let screen_handler_arc = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            screen_handler_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .cancel();
+        let pickup_action = || match (&clicked_item, &cursor_item) {
+            (None, None) => InventoryAction::Nothing,
+            (Some(_), None) => InventoryAction::Pickup,
+            (Some(item), Some(cursor)) if !item.are_items_and_components_equal(cursor) => {
+                InventoryAction::Exchange
+            }
+            (Some(_), Some(_)) if !can_insert_cursor => InventoryAction::Pickup,
+            _ => InventoryAction::Place,
+        };
+        let action = match packet.mode {
+            SlotActionType::Pickup if effective_slot < 0 && cursor_item.is_some() => {
+                InventoryAction::Drop
+            }
+            SlotActionType::Pickup => pickup_action(),
+            SlotActionType::QuickMove => InventoryAction::QuickMove,
+            SlotActionType::Swap if packet.button as usize == PlayerInventory::OFF_HAND_SLOT => {
+                InventoryAction::OffhandSwap
+            }
+            SlotActionType::Swap => InventoryAction::HotbarSwap,
+            SlotActionType::Clone => InventoryAction::CloneStack,
+            SlotActionType::Throw => InventoryAction::Drop,
+            SlotActionType::QuickCraft if fire_click => pickup_action(),
+            SlotActionType::QuickCraft => InventoryAction::Nothing,
+            SlotActionType::PickupAll => InventoryAction::Collect,
         };
 
-        send_cancellable_blocking! {{
-            server;
-            InventoryClickEvent::new(
+        // Callbacks can synchronously close this view or open a different one.
+        let still_open = || self.active_view_id() == view_id;
+        let cancel_screen = || {
+            if still_open() {
+                let mut handler = screen_handler_arc
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if handler.get_behaviour().view_id == view_id && !self.client.closed() {
+                    handler.cancel();
+                }
+            }
+        };
+
+        if fire_click {
+            let mut click = InventoryClickEvent::new(
                 self,
                 window_type,
                 click_type,
-                slot,
-                raw_slot,
+                effective_slot,
+                effective_slot,
                 clicked_item.clone(),
-                cursor_item,
+                cursor_item.clone(),
                 i32::from(hotbar_button),
             );
-            'after: {}
-            'cancelled: {
+            click.view_id = view_id;
+            click.gui_id = gui_id;
+            click.slot_target = target;
+            click.local_slot = local_slot;
+            click.action = action;
+            click.button_id = button_id;
+            if server.plugin_manager.fire_blocking(server, click).cancelled {
                 cancel_screen();
                 return;
             }
-        }}
+            if !still_open() {
+                return;
+            }
+        }
 
-        let mut interact_event =
-            crate::plugin::api::events::inventory::inventory_interact::InventoryInteractEvent::new(
-                self.clone(),
+        if fire_click || fire_drag {
+            let interact_event = server.plugin_manager.fire_blocking(
+                server,
+                crate::plugin::api::events::inventory::inventory_interact::InventoryInteractEvent::new(
+                    self.clone(),
+                    view_id,
+                    gui_id,
+                ),
             );
-        if let Some(server) = self.world().server.upgrade() {
-            interact_event = server.plugin_manager.fire_blocking(&server, interact_event);
-        }
-        if interact_event.cancelled {
-            cancel_screen();
-            return;
+            if interact_event.cancelled {
+                cancel_screen();
+                return;
+            }
+            if !still_open() {
+                return;
+            }
         }
 
-        if slot == 0
+        let taking = fire_click
+            && match action {
+                InventoryAction::Pickup | InventoryAction::QuickMove => true,
+                InventoryAction::HotbarSwap | InventoryAction::OffhandSwap => can_insert_swap,
+                InventoryAction::Drop => cursor_item.is_none(),
+                _ => false,
+            };
+        if crafting
+            && taking
+            && effective_slot == 0
             && let Some(ref stack) = clicked_item
             && !stack.is_empty()
         {
-            let mut craft_event =
+            let craft_event = server.plugin_manager.fire_blocking(
+                server,
                 crate::plugin::api::events::inventory::craft_item::CraftItemEvent::new(
                     self.clone(),
                     stack.item.registry_key.to_string(),
-                );
-            let mut prep_craft =
+                ),
+            );
+            let prep_craft = server.plugin_manager.fire_blocking(
+                server,
                 crate::plugin::api::events::inventory::prepare_item_craft::PrepareItemCraftEvent::new(
                     self.clone(),
                     stack.item.registry_key.to_string(),
-                );
-            if let Some(server) = self.world().server.upgrade() {
-                craft_event = server.plugin_manager.fire_blocking(&server, craft_event);
-                prep_craft = server.plugin_manager.fire_blocking(&server, prep_craft);
-            }
+                ),
+            );
             if craft_event.cancelled || prep_craft.cancelled {
                 cancel_screen();
                 return;
             }
+            if !still_open() {
+                return;
+            }
         }
 
-        if window_type == Some(WindowType::Smithing)
-            && slot == 3
+        if !plugin_gui
+            && taking
+            && window_type == Some(WindowType::Smithing)
+            && effective_slot == 3
             && let Some(ref stack) = clicked_item
             && !stack.is_empty()
         {
-            let mut smith_event =
+            let smith_event = server.plugin_manager.fire_blocking(
+                server,
                 crate::plugin::api::events::inventory::smith_item::SmithItemEvent::new(
                     self.clone(),
                     stack.item.registry_key.to_string(),
-                );
-            let prep_smith =
+                ),
+            );
+            server.plugin_manager.fire_blocking(
+                server,
                 crate::plugin::api::events::inventory::prepare_smithing::PrepareSmithingEvent::new(
                     self.clone(),
                     Some(stack.item.registry_key.to_string()),
-                );
-            if let Some(server) = self.world().server.upgrade() {
-                smith_event = server.plugin_manager.fire_blocking(&server, smith_event);
-                server.plugin_manager.fire_blocking(&server, prep_smith);
-            }
+                ),
+            );
             if smith_event.cancelled {
                 cancel_screen();
                 return;
             }
-        }
-
-        if (window_type == Some(WindowType::Furnace)
-            || window_type == Some(WindowType::BlastFurnace)
-            || window_type == Some(WindowType::Smoker))
-            && slot == 2
-            && let Some(ref stack) = clicked_item
-            && !stack.is_empty()
-        {
-            let extract_event =
-                crate::plugin::api::events::inventory::furnace_extract::FurnaceExtractEvent::new(
-                    self.clone(),
-                    pumpkin_util::math::position::BlockPos::new(0, 0, 0),
-                    stack.item.registry_key.to_string(),
-                    stack.item_count as u32,
-                    0.0,
-                );
-            if let Some(server) = self.world().server.upgrade() {
-                server.plugin_manager.fire_blocking(&server, extract_event);
+            if !still_open() {
+                return;
             }
         }
 
-        if window_type == Some(WindowType::Grindstone)
+        if fire_click
+            && !plugin_gui
+            && window_type == Some(WindowType::Grindstone)
+            && effective_slot == 2
             && let Some(ref stack) = clicked_item
         {
-            let prep_grindstone =
+            server.plugin_manager.fire_blocking(
+                server,
                 crate::plugin::api::events::inventory::prepare_grindstone::PrepareGrindstoneEvent::new(
                     self.clone(),
                     if stack.is_empty() { None } else { Some(stack.item.registry_key.to_string()) },
-                );
-            if let Some(server) = self.world().server.upgrade() {
-                server
-                    .plugin_manager
-                    .fire_blocking(&server, prep_grindstone);
+                ),
+            );
+            if !still_open() {
+                return;
             }
         }
 
-        if let Some(ref stack) = clicked_item {
-            let prep_result =
+        if fire_click
+            && !plugin_gui
+            && ((crafting && effective_slot == 0)
+                || matches!(
+                    (window_type, effective_slot),
+                    (Some(WindowType::Smithing), 3)
+                        | (
+                            Some(
+                                WindowType::Grindstone
+                                    | WindowType::Anvil
+                                    | WindowType::CartographyTable
+                                    | WindowType::Merchant
+                            ),
+                            2
+                        )
+                        | (Some(WindowType::Stonecutter), 1)
+                ))
+            && let Some(ref stack) = clicked_item
+        {
+            server.plugin_manager.fire_blocking(
+                server,
                 crate::plugin::api::events::inventory::prepare_inventory_result::PrepareInventoryResultEvent::new(
                     self.clone(),
                     if stack.is_empty() { None } else { Some(stack.item.registry_key.to_string()) },
-                );
-            if let Some(server) = self.world().server.upgrade() {
-                server.plugin_manager.fire_blocking(&server, prep_result);
+                ),
+            );
+            if !still_open() {
+                return;
             }
         }
 
-        if packet.mode == SlotActionType::QuickCraft {
-            let mut drag_event =
+        if fire_drag && let Some((raw_slots, new_cursor, new_items)) = drag_preview {
+            let drag_kind = match drag_button {
+                1 => InventoryDragType::Single,
+                2 => InventoryDragType::CreativeClone,
+                _ => InventoryDragType::Even,
+            };
+            let event =
                 crate::plugin::api::events::inventory::inventory_drag::InventoryDragEvent::new(
                     self.clone(),
+                    view_id,
+                    gui_id,
+                    drag_kind,
+                    raw_slots,
+                    cursor_item.clone(),
+                    new_cursor,
+                    new_items,
                 );
-            if let Some(server) = self.world().server.upgrade() {
-                drag_event = server.plugin_manager.fire_blocking(&server, drag_event);
-            }
-            if drag_event.cancelled {
+            if server.plugin_manager.fire_blocking(server, event).cancelled {
                 cancel_screen();
                 return;
             }
         }
 
-        let screen_handler_arc = self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        if !still_open() {
+            return;
+        }
         let mut screen_handler = screen_handler_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        let inventory = screen_handler
+            .as_any()
+            .downcast_ref::<PluginScreenHandler>()
+            .map(|menu| menu.inventory.clone());
+        let Ok(interaction) = inventory
+            .as_ref()
+            .map(|inv| inv.interaction.try_lock())
+            .transpose()
+        else {
+            screen_handler.cancel();
+            return;
+        };
+        let slot_inventories = screen_handler.get_behaviour().inventories();
+        let gates = begin_interaction(&slot_inventories);
+        let state = screen_handler.get_behaviour();
+        if state.view_id != view_id || self.client.closed() {
+            return;
+        }
+        let changed = |old: Option<&ItemStack>, stack: &ItemStack| {
+            !old.unwrap_or(ItemStack::EMPTY).is_same_stack(stack)
+        };
+        let cursor_changed = changed(
+            cursor_item.as_ref(),
+            &state
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        let swap_changed =
+            swap_item.is_some_and(|old| !old.is_same_stack(&self.inventory.get_stack(swap_index)));
+        let drag_changed = drag_slots.is_some_and(|targets| {
+            targets.len() != state.drag_slots.len()
+                || targets
+                    .iter()
+                    .zip(&state.drag_slots)
+                    .any(|((index, old), current)| {
+                        index != current
+                            || state
+                                .slots
+                                .get(*index as usize)
+                                .is_none_or(|slot| !old.is_same_stack(&slot.get_cloned_stack()))
+                    })
+        });
+        if cursor_changed
+            || swap_changed
+            || drag_changed
+            || state
+                .slots
+                .get(effective_slot as usize)
+                .is_some_and(|s| changed(clicked_item.as_ref(), &s.get_cloned_stack()))
+        {
+            screen_handler.cancel();
+            return;
+        }
+        let before = InventoryContentsChangeEvent::snapshot(server, &*screen_handler);
+        let furnace_output = (!plugin_gui
+            && matches!(
+                window_type,
+                Some(WindowType::Furnace | WindowType::BlastFurnace | WindowType::Smoker)
+            ))
+        .then(|| {
+            screen_handler.get_behaviour().slots[FurnaceLikeScreenHandler::RESULT_SLOT]
+                .get_cloned_stack()
+        });
         let not_in_sync = packet.revision.0
             != (screen_handler
                 .get_behaviour()
@@ -9081,6 +9724,13 @@ impl Player {
             self.as_ref(),
         );
 
+        let extracted = furnace_output.and_then(|output| {
+            let left = screen_handler.get_behaviour().slots[FurnaceLikeScreenHandler::RESULT_SLOT]
+                .get_cloned_stack();
+            let count = output.item_count.saturating_sub(left.item_count);
+            (count > 0).then(|| (output.item.registry_key, u32::from(count)))
+        });
+
         for (key, value) in packet.array_of_changed_slots {
             screen_handler.set_received_hash(key as usize, value);
         }
@@ -9093,22 +9743,98 @@ impl Player {
         } else {
             screen_handler.send_content_updates();
         }
+        let cause = match packet.mode {
+            SlotActionType::QuickCraft => InventoryChangeCause::PlayerDrag,
+            SlotActionType::QuickMove => InventoryChangeCause::QuickMove,
+            SlotActionType::Swap => InventoryChangeCause::Swap,
+            SlotActionType::Throw => InventoryChangeCause::Drop,
+            _ => InventoryChangeCause::PlayerClick,
+        };
+        let change = InventoryContentsChangeEvent::changes(self, &*screen_handler, cause, before);
+        let furnace_pos = self.open_container_pos.load().unwrap_or(BlockPos::ZERO);
+        drop(gates);
+        drop(interaction);
+        drop(screen_handler);
+        if let Some(change) = change {
+            InventoryContentsChangeEvent::fire(server, change);
+        }
+        if let Some((item, count)) = extracted {
+            server.plugin_manager.fire_blocking(
+                server,
+                crate::plugin::api::events::inventory::furnace_extract::FurnaceExtractEvent::new(
+                    self.clone(),
+                    furnace_pos,
+                    item.to_string(),
+                    count,
+                    0.0,
+                ),
+            );
+        }
+        self.flush_inventory_slot_changes(server);
     }
 
     /// Handles when the player clicks a button in a container (e.g. Enchantment Table)
-    pub fn on_container_button_click(&self, packet: &SContainerButtonClick) {
+    pub fn on_container_button_click(self: &Arc<Self>, packet: &SContainerButtonClick) {
+        use crate::plugin::api::events::inventory::inventory_button_click::InventoryButtonClickEvent;
+
+        if self.client.closed()
+            || self.gamemode.load() == GameMode::Spectator
+            || self.living_entity.is_dead_or_dying()
+        {
+            return;
+        }
+
         let screen_handler_arc = self
             .current_screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
+        let (view_id, gui_id, is_plugin_gui) = {
+            let screen_handler = screen_handler_arc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let view_id = screen_handler.get_behaviour().view_id;
+            if view_id == 0
+                || i32::from(screen_handler.sync_id()) != packet.window_id.0
+                || !screen_handler.can_use(self.as_ref())
+            {
+                return;
+            }
+            let gui_id = plugin_gui_id(&*screen_handler);
+            (
+                view_id,
+                gui_id,
+                screen_handler.as_any().is::<PluginScreenHandler>(),
+            )
+        };
+
+        if let Ok(button) = u32::try_from(packet.button_id.0)
+            && let Some(server) = self.world().server.upgrade()
+        {
+            let event = InventoryButtonClickEvent::new(self.clone(), view_id, gui_id, button);
+            if server
+                .plugin_manager
+                .fire_blocking(&server, event)
+                .cancelled
+                || self.active_view_id() != view_id
+                || self.client.closed()
+            {
+                return;
+            }
+        }
+        if is_plugin_gui {
+            return;
+        }
+
         let lectern_take = {
             let mut screen_handler = screen_handler_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-            if i32::from(screen_handler.sync_id()) != packet.window_id.0 {
+            if screen_handler.get_behaviour().view_id != view_id
+                || i32::from(screen_handler.sync_id()) != packet.window_id.0
+            {
                 return;
             }
 
@@ -9124,7 +9850,7 @@ impl Player {
                 }
                 Some((lectern.controller(), book))
             } else {
-                screen_handler.on_button_click(self, packet.button_id.0);
+                screen_handler.on_button_click(self.as_ref(), packet.button_id.0);
                 return;
             }
         };
@@ -9132,7 +9858,7 @@ impl Player {
         // Fire `PlayerTakeLecternBookEvent` outside the screen-handler mutex so handlers
         // can safely call `close_inventory` without deadlocking.
         if let Some((controller, book)) = lectern_take {
-            if !controller.on_take_book(self, &book) {
+            if !controller.on_take_book(self.as_ref(), &book) {
                 return;
             }
 
@@ -9147,10 +9873,12 @@ impl Player {
             let mut screen_handler = current_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if i32::from(screen_handler.sync_id()) != packet.window_id.0 {
+            if screen_handler.get_behaviour().view_id != view_id
+                || i32::from(screen_handler.sync_id()) != packet.window_id.0
+            {
                 return;
             }
-            screen_handler.on_button_click(self, packet.button_id.0);
+            screen_handler.on_button_click(self.as_ref(), packet.button_id.0);
         }
     }
 
@@ -11321,6 +12049,7 @@ mod tests {
                 event: &'a mut EntitySpawnEvent,
             ) -> BoxFuture<'a, ()> {
                 if let Some(player) = self.0.upgrade() {
+                    assert!(player.inventory().gate.try_transact().is_some());
                     let handler = player.player_screen_handler.try_lock().unwrap();
                     assert!(
                         handler
@@ -11361,6 +12090,130 @@ mod tests {
         player.on_handled_screen_closed();
         assert!(listener.1.load(Ordering::Relaxed));
         player.on_handled_screen_closed();
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn inventory_open_preserves_listener_replacement()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{entity::ai::test_support, plugin::api::events::inventory::InventoryOpenEvent};
+        use std::sync::atomic::AtomicU64;
+
+        struct ReplaceOnce(AtomicU64);
+        impl EventRwHandler<InventoryOpenEvent> for ReplaceOnce {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut InventoryOpenEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if self.0.swap(event.view_id, Ordering::Relaxed) == 0 {
+                        assert!(event.player.open_ender_chest().is_some());
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Viewer")?;
+        let listener = Arc::new(ReplaceOnce(AtomicU64::new(0)));
+        server
+            .plugin_manager
+            .register_blocking(listener.clone(), EventPriority::Normal, None);
+        assert!(player.open_ender_chest().is_none());
+        assert_eq!(player.active_view_id(), listener.0.load(Ordering::Relaxed));
+        player.close_handled_screen();
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn inventory_review_busy_close_only_retries_the_original_view()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_inventory::screen_handler::ScreenHandler;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Viewer")?;
+        let id = player.open_ender_chest().ok_or("failed to open chest")?;
+        assert_eq!(
+            player
+                .player_screen_handler
+                .lock()
+                .unwrap()
+                .get_behaviour()
+                .view_id,
+            0
+        );
+        let transition = player.begin_screen_transition().ok_or("busy")?;
+        assert!(!player.close_client_screen(i32::from(id)));
+        drop(transition);
+        player.close_pending_screen();
+        assert!(player.is_default_screen());
+
+        let transition = player.begin_screen_transition().ok_or("busy")?;
+        assert!(!player.close_client_screen(0));
+        drop(transition);
+        player.open_ender_chest().ok_or("failed to reopen chest")?;
+        player.close_handled_screen();
+        let successor = player.active_view_id();
+        player.close_pending_screen();
+        assert_eq!(player.active_view_id(), successor);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn replaced_and_busy_screens_close_cleanly() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{entity::ai::test_support, plugin::api::events::inventory::InventoryOpenEvent};
+
+        struct CloseCurrent;
+        impl EventRwHandler<InventoryOpenEvent> for CloseCurrent {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut InventoryOpenEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move { event.player.close_handled_screen() })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Viewer")?;
+        let lids = [(); 2].map(|()| Arc::new(pumpkin_inventory::ViewerCountTracker::new()));
+        let viewers = || lids.each_ref().map(|lid| lid.get_viewer_count());
+        for (lid, expected) in lids.iter().zip([[1, 0], [0, 1]]) {
+            let factory = crate::block::blocks::ender_chest::EnderChestScreenFactory {
+                inventory: player.ender_chest_inventory().clone(),
+                tracker: Some(lid.clone()),
+            };
+            assert!(player.open_handled_screen(&factory, None).is_some());
+            assert_eq!(viewers(), expected);
+        }
+        player.close_handled_screen();
+        assert_eq!(viewers(), [0, 0]);
+
+        server.plugin_manager.register_blocking(
+            Arc::new(CloseCurrent),
+            EventPriority::Normal,
+            None,
+        );
+        assert!(player.open_ender_chest().is_some());
+
+        let screen = player.current_screen_handler.lock().unwrap().clone();
+        let in_use = screen.lock().unwrap();
+        player.close_handled_screen();
+        assert!(!player.is_default_screen());
+        drop(in_use);
+        player.close_pending_screen();
+        assert!(player.is_default_screen());
+        server.shutdown().await;
         Ok(())
     }
 

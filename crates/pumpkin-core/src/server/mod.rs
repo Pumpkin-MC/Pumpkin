@@ -1547,6 +1547,8 @@ impl Server {
 
     /// Adds the player to `world` unless shutdown already closed admission.
     pub(crate) fn admit_player(&self, world: &World, player: &Arc<Player>) -> bool {
+        // A first listener can register between this snapshot and publication in the world.
+        player.snapshot_inventory_slots();
         let closed = self
             .admission_closed
             .read()

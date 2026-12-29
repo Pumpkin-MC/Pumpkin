@@ -95,6 +95,50 @@ interface event {
         unknown,
     }
 
+    /// Requested inventory operation before checking slot restrictions.
+    enum inventory-action {
+        pickup,
+        place,
+        exchange,
+        quick-move,
+        hotbar-swap,
+        offhand-swap,
+        clone-stack,
+        drop,
+        collect,
+        nothing,
+    }
+
+    enum inventory-target {
+        container,
+        player,
+        outside,
+    }
+
+    enum inventory-close-reason {
+        player,
+        server,
+        replacement,
+        disconnect,
+    }
+
+    /// How items are distributed across slots in a completed drag.
+    enum inventory-drag-type {
+        even,
+        single,
+        creative-clone,
+    }
+
+    /// What triggered a committed change in a plugin menu.
+    enum inventory-change-cause {
+        player-click,
+        player-drag,
+        quick-move,
+        swap,
+        drop,
+        bedrock-request,
+    }
+
     /// Why a player is teleported.
     enum teleport-cause {
         ender-pearl,

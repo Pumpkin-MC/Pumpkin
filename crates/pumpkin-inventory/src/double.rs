@@ -37,11 +37,21 @@ impl DoubleInventory {
     pub fn new(first: Arc<dyn Inventory>, second: Arc<dyn Inventory>) -> Arc<Self> {
         Arc::new(Self { first, second })
     }
+
+    #[must_use]
+    pub const fn parts(&self) -> (&Arc<dyn Inventory>, &Arc<dyn Inventory>) {
+        (&self.first, &self.second)
+    }
 }
 
 impl Inventory for DoubleInventory {
     fn size(&self) -> usize {
         self.first.size() + self.second.size()
+    }
+
+    fn transaction_gates<'a>(&'a self, gates: &mut Vec<&'a crate::transaction::TransactionGate>) {
+        self.first.transaction_gates(gates);
+        self.second.transaction_gates(gates);
     }
 
     fn is_empty(&self) -> bool {
