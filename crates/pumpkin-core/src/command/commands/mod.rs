@@ -6,6 +6,9 @@ use pumpkin_util::{
 };
 use tracing::{info, warn};
 
+const WORLD_UNLOADING: crate::command::errors::error_types::LiteralCommandErrorType =
+    crate::command::errors::error_types::LiteralCommandErrorType::new("The world is unloading.");
+
 mod advancement;
 mod attribute;
 mod ban;
@@ -475,5 +478,32 @@ mod override_tests {
         assert!(dispatcher.has_command("version"));
         assert_eq!(dispatcher.primary_command_name("version"), "pumpkin");
         assert!(!dispatcher.has_command("ver"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn time_and_weather_commands_fail_during_world_unload() {
+    use crate::command::CommandSender;
+    let folder = tempfile::tempdir().unwrap();
+    let server = crate::entity::ai::test_support::server(&folder)
+        .await
+        .unwrap();
+    let source = CommandSender::Console.into_source(&server).with_silent();
+    let dispatcher = server.command_dispatcher.load();
+    let commands = [
+        "time set day",
+        "time add 1",
+        "time pause",
+        "time resume",
+        "time rate 1",
+        "weather clear",
+    ];
+    for command in commands {
+        dispatcher.execute_input(command, &source).unwrap();
+    }
+    source.world().level.try_shutdown().await.unwrap();
+    for command in commands {
+        let error = dispatcher.execute_input(command, &source).unwrap_err();
+        assert!(error.is(&WORLD_UNLOADING), "{command}: {error:?}");
     }
 }

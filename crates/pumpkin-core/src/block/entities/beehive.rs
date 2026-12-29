@@ -731,7 +731,7 @@ mod tests {
             chunk,
             pumpkin_world::chunk::ChunkData::empty_sync(chunk.x, chunk.y),
         );
-        world.set_time_of_day(6000);
+        world.set_time_of_day(6000)?;
         let state = Block::BEE_NEST.default_state.id;
         world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
         let hive = Arc::new(BeehiveBlockEntity::new(pos));
@@ -853,7 +853,7 @@ mod tests {
             pos.chunk_position(),
             pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
         );
-        world.set_time_of_day(6000);
+        world.set_time_of_day(6000)?;
         let mut props = BeeNestLikeProperties::default(&Block::BEEHIVE);
         props.honey_level = MAX_HONEY_LEVEL - 1;
         let state = props.to_state_id(&Block::BEEHIVE);

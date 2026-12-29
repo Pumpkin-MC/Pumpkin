@@ -187,15 +187,9 @@ impl CommandExecutor for ActionExecutor {
                 } else {
                     TimeArgumentType::get(context, "time")?
                 };
-                let level_time = {
-                    let mut guard = world
-                        .level_time
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.set_time(time_count.into());
-                    guard.clone()
-                };
-                level_time.send_time(world);
+                world
+                    .set_time_of_day(time_count.into())
+                    .map_err(|_| super::WORLD_UNLOADING.create_without_context())?;
                 context.source.send_feedback(
                     pumpkin_macros::translate_cross!(
                         translation::java::COMMANDS_TIME_SET_ABSOLUTE,
@@ -209,16 +203,12 @@ impl CommandExecutor for ActionExecutor {
             }
             Action::Add => {
                 let time_count = TimeArgumentType::get(context, "time")?;
-                let (level_time, total_ticks) = {
-                    let mut guard = world
-                        .level_time
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.add_time(time_count.into());
-                    let total_ticks = guard.time_of_day;
-                    (guard.clone(), total_ticks)
-                };
-                level_time.send_time(world);
+                let total_ticks = world
+                    .update_clock(|clock| {
+                        clock.add_time(time_count.into());
+                        clock.time_of_day
+                    })
+                    .map_err(|_| super::WORLD_UNLOADING.create_without_context())?;
                 context.source.send_feedback(
                     pumpkin_macros::translate_cross!(
                         translation::java::COMMANDS_TIME_SET_ABSOLUTE,
@@ -231,15 +221,9 @@ impl CommandExecutor for ActionExecutor {
                 Ok(wrap_time(total_ticks))
             }
             Action::Pause => {
-                let level_time = {
-                    let mut guard = world
-                        .level_time
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.set_paused(true);
-                    guard.clone()
-                };
-                level_time.send_time(world);
+                world
+                    .update_clock(|clock| clock.set_paused(true))
+                    .map_err(|_| super::WORLD_UNLOADING.create_without_context())?;
                 context.source.send_feedback(
                     pumpkin_macros::translate_cross!(
                         translation::java::COMMANDS_TIME_PAUSE,
@@ -251,15 +235,9 @@ impl CommandExecutor for ActionExecutor {
                 Ok(1)
             }
             Action::Resume => {
-                let level_time = {
-                    let mut guard = world
-                        .level_time
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.set_paused(false);
-                    guard.clone()
-                };
-                level_time.send_time(world);
+                world
+                    .update_clock(|clock| clock.set_paused(false))
+                    .map_err(|_| super::WORLD_UNLOADING.create_without_context())?;
                 context.source.send_feedback(
                     pumpkin_macros::translate_cross!(
                         translation::java::COMMANDS_TIME_RESUME,
@@ -272,15 +250,9 @@ impl CommandExecutor for ActionExecutor {
             }
             Action::Rate => {
                 let rate = FloatArgumentType::get(context, "rate")?;
-                let level_time = {
-                    let mut guard = world
-                        .level_time
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.set_rate(rate);
-                    guard.clone()
-                };
-                level_time.send_time(world);
+                world
+                    .update_clock(|clock| clock.set_rate(rate))
+                    .map_err(|_| super::WORLD_UNLOADING.create_without_context())?;
                 context.source.send_feedback(
                     pumpkin_macros::translate_cross!(
                         translation::java::COMMANDS_TIME_RATE,
