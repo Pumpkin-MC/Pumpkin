@@ -25,7 +25,7 @@ type TrapDoorProperties = pumpkin_data::block_properties::OakTrapdoorLikePropert
 
 fn toggle_trapdoor(player: Option<&Player>, world: &Arc<World>, block_pos: &BlockPos) {
     let (block, block_state) = world.get_block_and_state_id(block_pos);
-    if !block.has_tag(&tag::Block::MINECRAFT_TRAPDOORS) {
+    if !block.has_built_in_tag(&tag::Block::MINECRAFT_TRAPDOORS) {
         return;
     }
     let mut trapdoor_props = TrapDoorProperties::from_state_id(block_state);
@@ -79,14 +79,14 @@ fn can_open_trapdoor(block: &Block) -> bool {
 
 fn get_sound(block: &Block, open: bool) -> Sound {
     if open {
-        if block.has_tag(&tag::Block::MINECRAFT_WOODEN_TRAPDOORS) {
+        if block.has_built_in_tag(&tag::Block::MINECRAFT_WOODEN_TRAPDOORS) {
             Sound::BlockWoodenTrapdoorOpen
         } else if block == &Block::IRON_TRAPDOOR {
             Sound::BlockIronTrapdoorOpen
         } else {
             Sound::BlockCopperTrapdoorOpen
         }
-    } else if block.has_tag(&tag::Block::MINECRAFT_WOODEN_TRAPDOORS) {
+    } else if block.has_built_in_tag(&tag::Block::MINECRAFT_WOODEN_TRAPDOORS) {
         Sound::BlockWoodenTrapdoorClose
     } else if block == &Block::IRON_TRAPDOOR {
         Sound::BlockIronTrapdoorClose

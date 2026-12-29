@@ -25,7 +25,7 @@ impl VillagerEntity {
     pub fn start_sleeping(&self, bed_pos: BlockPos) -> bool {
         let world = self.get_entity().world.load();
         let (block, state) = world.get_block_and_state(&bed_pos);
-        if !block.has_tag(&BlockTag::MINECRAFT_BEDS) {
+        if !block.has_built_in_tag(&BlockTag::MINECRAFT_BEDS) {
             return false;
         }
         let Some(height) = BedBlock::get_sleep_height(state) else {
@@ -57,7 +57,7 @@ impl VillagerEntity {
             && let Some(state_id) = world.get_block_state_id_if_loaded(&bed_pos)
         {
             let block = Block::from_state_id(state_id);
-            if block.has_tag(&BlockTag::MINECRAFT_BEDS) {
+            if block.has_built_in_tag(&BlockTag::MINECRAFT_BEDS) {
                 BedBlock::set_occupied(false, &world, block, &bed_pos, state_id);
 
                 BedBlock::stand_up(self.get_entity(), &world, &bed_pos, state_id);
@@ -99,6 +99,40 @@ impl VillagerEntity {
         };
         let world = self.get_entity().world.load();
         let (block, state) = world.get_block_and_state(&bed_pos);
-        block.has_tag(&BlockTag::MINECRAFT_BEDS) && BedBlock::get_sleep_height(state).is_some()
+        block.has_built_in_tag(&BlockTag::MINECRAFT_BEDS)
+            && BedBlock::get_sleep_height(state).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::Entity;
+    use crate::test_support::{ChangedTags, TestWorld, runs_alone};
+    use pumpkin_data::{entity::EntityType, tag::RegistryKey};
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+    #[tokio::test]
+    async fn a_villager_keeps_sleeping_in_a_bed_no_tag_lists() {
+        if !runs_alone() {
+            return;
+        }
+        let world = TestWorld::new();
+        let bed = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(bed.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(&bed, Block::WHITE_BED.default_state.id, BlockFlags::empty());
+        let _tags = ChangedTags::load(RegistryKey::Block, &[(&BlockTag::MINECRAFT_BEDS, &[])]);
+        let villager = VillagerEntity::new(Entity::new(
+            world.clone(),
+            bed.to_f64(),
+            &EntityType::VILLAGER,
+        ));
+        assert!(villager.start_sleeping(bed));
+        assert!(villager.check_bed_exists());
+        world.set_block_state(&bed, Block::STONE.default_state.id, BlockFlags::empty());
+        assert!(!villager.check_bed_exists());
     }
 }

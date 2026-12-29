@@ -726,7 +726,11 @@ impl Goal for BeeGrowCropGoal {
 
 fn grow_crop(world: &std::sync::Arc<World>, pos: &BlockPos) -> Option<BlockStateId> {
     let (block, state) = world.get_block_and_state_id(pos);
-    if !block.has_tag(&tag::Block::MINECRAFT_BEE_GROWABLES) || block == &Block::PITCHER_CROP {
+    // Vanilla grows only some block classes of the tag.
+    if !block.has_tag(&tag::Block::MINECRAFT_BEE_GROWABLES)
+        || !block.has_built_in_tag(&tag::Block::MINECRAFT_BEE_GROWABLES)
+        || block == &Block::PITCHER_CROP
+    {
         return None;
     }
     if block == &Block::CAVE_VINES || block == &Block::CAVE_VINES_PLANT {

@@ -86,7 +86,7 @@ pub fn is_item_in_tag(item_name: &str, tag: &str) -> bool {
 pub fn get_items_in_tag(tag: &str) -> Vec<String> {
     use pumpkin_data::tag::Taggable;
     pumpkin_data::item::Item::get_tag_values(tag)
-        .map(|vals| vals.iter().map(|s| (*s).to_string()).collect())
+        .map(|vals| vals.iter().map(str::to_string).collect())
         .unwrap_or_default()
 }
 
@@ -102,10 +102,11 @@ pub fn get_item_tags(item_name: &str) -> Vec<String> {
 }
 
 fn tags(item_id: u16) -> Vec<String> {
-    pumpkin_data::tag::get_latest_map(pumpkin_data::tag::RegistryKey::Item)
-        .entries()
-        .filter(|(_, tag)| tag.1.contains(&item_id))
-        .map(|(name, _)| (*name).to_string())
+    pumpkin_data::loaded_tags::snapshot()
+        .all(pumpkin_data::tag::RegistryKey::Item)
+        .into_iter()
+        .filter(|(_, ids)| ids.contains(&item_id))
+        .map(|(name, _)| name.to_string())
         .collect()
 }
 

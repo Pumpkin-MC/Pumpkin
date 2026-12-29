@@ -275,7 +275,7 @@ impl Mob for PillagerEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        if stack.item.has_tag(&tag::Item::MINECRAFT_BANNERS) {
+        if stack.item.has_built_in_tag(&tag::Item::MINECRAFT_BANNERS) {
             if super::raider::try_pick_up_raid_banner(self, item) {
                 return;
             }
