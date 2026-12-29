@@ -339,8 +339,10 @@ impl SimulatedPlayer {
         &self,
         position: pumpkin_util::math::vector3::Vector3<f64>,
     ) -> SimulatedPlayerResult<()> {
-        self.player.get_entity().cancel_gateway();
-        self.player.get_entity().set_pos(position);
+        let entity = self.player.get_entity();
+        entity.invalidate_pending_teleports();
+        entity.cancel_gateway();
+        entity.set_pos(position);
         Ok(())
     }
 

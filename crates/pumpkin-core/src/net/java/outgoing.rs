@@ -486,7 +486,7 @@ async fn frame_batch_maybe_offload<W: AsyncWrite + Unpin + Send + 'static>(
 /// Shared, never mutated by the writer loop.
 struct WriterCtx {
     close_token: CancellationToken,
-    suspend_flushing: Arc<AtomicBool>,
+    flush_holds: Arc<AtomicUsize>,
     pending_bytes: Arc<AtomicUsize>,
     /// Set while a `Transform` runs. Shared with the client's `send_and_wait`.
     in_transform: Arc<AtomicBool>,
@@ -579,7 +579,7 @@ impl FlushState {
         disconnected: bool,
         ctx: &WriterCtx,
     ) -> bool {
-        let suspended = ctx.suspend_flushing.load(Ordering::Acquire);
+        let suspended = ctx.flush_holds.load(Ordering::Acquire) != 0;
         let fallback_due =
             self.unflushed && !suspended && self.last_tcp_flush.elapsed() >= TICK_FLUSH_INTERVAL;
         !self.on_flush.is_empty()
@@ -609,7 +609,7 @@ async fn next_step(
         () = ctx.close_token.cancelled() => WriterStep::Stop,
         res = packet_receiver.recv() => res.map_or(WriterStep::Stop, WriterStep::Packet),
         _ = flush_interval.tick(), if state.unflushed
-            && !ctx.suspend_flushing.load(Ordering::Acquire) => WriterStep::Flush,
+            && ctx.flush_holds.load(Ordering::Acquire) == 0 => WriterStep::Flush,
     }
 }
 
@@ -754,14 +754,14 @@ pub(super) async fn run_outgoing_packet_writer<W: AsyncWrite + Unpin + Send + 's
     mut packet_receiver: UnboundedReceiver<OutgoingPacket>,
     mut writer: TCPNetworkEncoder<W>,
     close_token: CancellationToken,
-    suspend_flushing: Arc<AtomicBool>,
+    flush_holds: Arc<AtomicUsize>,
     pending_bytes: Arc<AtomicUsize>,
     id: u64,
     in_transform: Arc<AtomicBool>,
 ) {
     let ctx = WriterCtx {
         close_token,
-        suspend_flushing,
+        flush_holds,
         pending_bytes,
         in_transform,
         id,
@@ -988,7 +988,7 @@ mod tests {
         rx: UnboundedReceiver<OutgoingPacket>,
         writes: Arc<std::sync::Mutex<Vec<u8>>>,
         flushes: Arc<AtomicUsize>,
-        suspend: Arc<AtomicBool>,
+        suspend: Arc<AtomicUsize>,
         close: CancellationToken,
     ) {
         run_outgoing_packet_writer(
@@ -1013,7 +1013,7 @@ mod tests {
             rx,
             TCPNetworkEncoder::new(GatedWriter { writes, gate }),
             close,
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
             Arc::new(AtomicUsize::new(0)),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1024,7 +1024,7 @@ mod tests {
         rx: UnboundedReceiver<OutgoingPacket>,
         writes: Arc<std::sync::Mutex<Vec<u8>>>,
         flushes: Arc<AtomicUsize>,
-        suspend: Arc<AtomicBool>,
+        suspend: Arc<AtomicUsize>,
         close: CancellationToken,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(run_writer(rx, writes, flushes, suspend, close))
@@ -1066,7 +1066,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             CancellationToken::new(),
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1130,7 +1130,7 @@ mod tests {
                     flushes: flushes.clone(),
                 })),
                 close.clone(),
-                Arc::new(AtomicBool::new(true)),
+                Arc::new(AtomicUsize::new(1)),
                 Arc::new(AtomicUsize::new(4)),
                 0,
                 in_transform.clone(),
@@ -1195,7 +1195,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             CancellationToken::new(),
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1249,7 +1249,7 @@ mod tests {
                     flushes: Arc::new(AtomicUsize::new(0)),
                 }),
                 CancellationToken::new(),
-                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicUsize::new(0)),
                 pending.clone(),
                 0,
                 Arc::new(AtomicBool::new(false)),
@@ -1318,7 +1318,7 @@ mod tests {
                     flushes: Arc::new(AtomicUsize::new(0)),
                 }),
                 CancellationToken::new(),
-                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicUsize::new(0)),
                 pending.clone(),
                 0,
                 Arc::new(AtomicBool::new(false)),
@@ -1355,7 +1355,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             CancellationToken::new(),
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1391,7 +1391,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             close.clone(),
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1431,7 +1431,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             close.clone(),
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1467,7 +1467,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             close.clone(),
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1497,7 +1497,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             CancellationToken::new(),
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1542,7 +1542,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             CancellationToken::new(),
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
             Arc::new(AtomicUsize::new(1)),
             0,
             in_transform.clone(),
@@ -1598,7 +1598,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             CancellationToken::new(),
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
             Arc::new(AtomicUsize::new(1)),
             0,
             in_transform.clone(),
@@ -1614,7 +1614,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
         let flushes = Arc::new(AtomicUsize::new(0));
-        let suspend = Arc::new(AtomicBool::new(false));
+        let suspend = Arc::new(AtomicUsize::new(0));
         let close = CancellationToken::new();
 
         let writer = spawn_writer(rx, writes, flushes.clone(), suspend, close.clone());
@@ -1641,7 +1641,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
         let flushes = Arc::new(AtomicUsize::new(0));
-        let suspend = Arc::new(AtomicBool::new(false));
+        let suspend = Arc::new(AtomicUsize::new(0));
         let close = CancellationToken::new();
 
         let writer = spawn_writer(rx, writes, flushes.clone(), suspend, close.clone());
@@ -1664,7 +1664,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
         let flushes = Arc::new(AtomicUsize::new(0));
-        let suspend = Arc::new(AtomicBool::new(true));
+        let suspend = Arc::new(AtomicUsize::new(1));
         let close = CancellationToken::new();
 
         let writer = spawn_writer(rx, writes, flushes.clone(), suspend.clone(), close.clone());
@@ -1677,7 +1677,7 @@ mod tests {
             "mid-tick 50ms timer must not flush while suspendFlushing is set"
         );
 
-        suspend.store(false, Ordering::Release);
+        suspend.store(0, Ordering::Release);
         tx.send(OutgoingPacket::Flush).unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(flushes.load(Ordering::SeqCst), 1);
@@ -1692,7 +1692,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
         let flushes = Arc::new(AtomicUsize::new(0));
-        let suspend = Arc::new(AtomicBool::new(true));
+        let suspend = Arc::new(AtomicUsize::new(1));
         let close = CancellationToken::new();
 
         let writer = spawn_writer(rx, writes, flushes.clone(), suspend, close.clone());
@@ -1738,7 +1738,7 @@ mod tests {
                 flush_polls: flush_polls.clone(),
             }),
             close.clone(),
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
             Arc::new(AtomicUsize::new(0)),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1780,7 +1780,7 @@ mod tests {
                 flush_polls: flush_polls.clone(),
             }),
             close.clone(),
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
             Arc::new(AtomicUsize::new(0)),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1893,7 +1893,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
         let flushes = Arc::new(AtomicUsize::new(0));
-        let suspend = Arc::new(AtomicBool::new(true));
+        let suspend = Arc::new(AtomicUsize::new(1));
         let close = CancellationToken::new();
 
         let writer = spawn_writer(rx, writes.clone(), flushes.clone(), suspend, close.clone());
@@ -1933,7 +1933,7 @@ mod tests {
             rx,
             writes.clone(),
             flushes.clone(),
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
             close,
         )
         .await;
@@ -1955,7 +1955,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
         let flushes = Arc::new(AtomicUsize::new(0));
-        let suspend = Arc::new(AtomicBool::new(true));
+        let suspend = Arc::new(AtomicUsize::new(1));
         let close = CancellationToken::new();
 
         let writer = spawn_writer(rx, writes.clone(), flushes, suspend, close.clone());
@@ -1993,7 +1993,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
         let flushes = Arc::new(AtomicUsize::new(0));
-        let suspend = Arc::new(AtomicBool::new(true));
+        let suspend = Arc::new(AtomicUsize::new(1));
         let close = CancellationToken::new();
 
         let writer = spawn_writer(rx, writes, flushes.clone(), suspend, close.clone());

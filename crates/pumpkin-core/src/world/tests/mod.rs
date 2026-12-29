@@ -73,15 +73,28 @@ async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn 
     enter(cow.as_ref());
     wait_for_exit().await?;
     entity.base_tick(cow.as_ref());
-    world.drain_pending_portal_teleports();
+    world.drain_pending_portal_teleports().await?;
     assert_eq!(entity.pos.load(), exit.to_f64());
 
     cow.teleport(entry.to_f64(), None, None, world.clone());
     enter(cow.as_ref());
     wait_for_exit().await?;
+    entity.invalidate_pending_teleports();
+    world.drain_pending_portal_teleports().await?;
+    assert_eq!(entity.pos.load(), entry.to_f64());
+    assert!(
+        entity
+            .portal_manager
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_none()
+    );
+
+    enter(cow.as_ref());
+    wait_for_exit().await?;
     let other = entry.add(0, 0, 5).to_f64();
     cow.teleport(other, None, None, world.clone());
-    world.drain_pending_portal_teleports();
+    world.drain_pending_portal_teleports().await?;
     assert_eq!(entity.pos.load(), other);
 
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Gateway")?;
@@ -89,7 +102,7 @@ async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn 
     enter(player.as_ref());
     wait_for_exit().await?;
     player.request_teleport(other, 0.0, 0.0);
-    world.drain_pending_portal_teleports();
+    world.drain_pending_portal_teleports().await?;
     assert_eq!(player.position(), other);
 
     // An old pearl result must not release a newer use of the same gateway.
@@ -110,10 +123,10 @@ async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn 
         .pop()
         .ok_or("missing second exit")?;
     world.pending_portal_teleports.push(stale);
-    world.drain_pending_portal_teleports();
+    world.drain_pending_portal_teleports().await?;
     assert_eq!(pearl.get_entity().pos.load(), entry.to_f64());
     world.pending_portal_teleports.push(latest);
-    world.drain_pending_portal_teleports();
+    world.drain_pending_portal_teleports().await?;
     assert_eq!(pearl.get_entity().pos.load(), exit.to_f64());
     Ok(())
 }
@@ -141,6 +154,166 @@ use crate::{
 use pumpkin_data::{packet::clientbound::play::SOUND, sound::Sound};
 use pumpkin_protocol::ser::NetworkReadExt;
 use std::sync::{Arc, Mutex};
+
+#[tokio::test]
+async fn a_player_portal_keeps_the_exit_loaded_during_admission()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        entity::{EntityBase, ai::test_support},
+        plugin::{EventPriority, player::player_change_world::PlayerChangeWorldEvent},
+    };
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_world::chunk::ChunkData;
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    #[derive(Default)]
+    struct Admission {
+        started: Notify,
+        resume: Notify,
+    }
+    impl EventRwHandler<PlayerChangeWorldEvent> for Admission {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerChangeWorldEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {
+                self.started.notify_one();
+                self.resume.notified().await;
+                event.cancelled = true;
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::regional_server(&folder).await?;
+    let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let destination = server.create_world("exit".into(), Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &source, "Traveler")?;
+    let admission = Arc::new(Admission::default());
+    server
+        .plugin_manager
+        .register_blocking(admission.clone(), EventPriority::Normal, None);
+    let exit = BlockPos::new(520, 64, 8);
+    let chunk = exit.chunk_position();
+    destination
+        .level
+        .loaded_chunks
+        .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+    source.maintain_regions().await?;
+    source
+        .queue_portal_teleport(
+            player.entity_id(),
+            player.get_entity().invalidate_pending_teleports(),
+            super::TeleportCause::NetherPortal,
+            super::portal::PortalDestination::Ready(super::portal::TeleportTransition::absolute(
+                destination.clone(),
+                exit.to_f64(),
+                None,
+                None,
+            )),
+        )
+        .await;
+    source.drain_pending_portal_teleports().await?;
+    tokio::time::timeout(Duration::from_secs(5), admission.started.notified()).await?;
+    assert!(destination.level.is_chunk_retained(&chunk));
+    admission.resume.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while destination.level.is_chunk_retained(&chunk) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert!(Arc::ptr_eq(&player.world(), &source));
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_regional_transfer_changes_rosters_before_waiting_for_a_save()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_world::chunk::ChunkData;
+    use std::time::Duration;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::regional_server(&folder).await?;
+    let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let destination = server.create_world("arena".into(), Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &source, "Transfer")?;
+    let id = player.gameprofile.id;
+    let pos = BlockPos::new(2, 64, 2);
+    let chunk = pos.chunk_position();
+    let mut watched = player.watched_section.load();
+    watched.view_distance = std::num::NonZeroU8::new(2).ok_or("view distance")?;
+    player.watched_section.store(watched);
+    source.level.mark_chunks_as_newly_watched(&[chunk]);
+    destination
+        .level
+        .loaded_chunks
+        .insert(chunk, ChunkData::empty_sync(0, 0));
+    let save = source.dimension_data_save_lock.lock().await;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        player.teleport_world(destination.clone(), pos.to_f64(), None, None),
+    )
+    .await?;
+    assert!(!source.level.is_chunk_watched(&chunk));
+    assert!(source.get_player_by_uuid(id).is_none());
+    assert!(
+        destination
+            .get_player_by_uuid(id)
+            .is_some_and(|p| Arc::ptr_eq(&p, &player))
+    );
+    drop(save);
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mount_retry_does_not_follow_a_reconnecting_player()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{EntityBase, r#type::from_type};
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_util::{GameMode, math::vector3::Vector3};
+
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let pos = Vector3::new(0.5, 64.0, 0.5);
+    let boat = from_type(&EntityType::OAK_BOAT, pos, &world, Uuid::new_v4());
+    let vehicle_id = boat.get_entity().entity_id;
+    assert!(world.add_entity_silent(boat));
+    let join = || {
+        server.spawn_simulated_player_with_persistence(
+            &world,
+            "Rider",
+            pos,
+            GameMode::Survival,
+            true,
+        )
+    };
+    let previous = join().await?;
+    world.queue_pending_mount(vehicle_id, previous.player());
+    world
+        .remove_player(previous.player(), false)
+        .await
+        .ok_or("missing rider")?;
+    let current = join().await?;
+    assert_eq!(
+        previous.player().gameprofile.id,
+        current.player().gameprofile.id
+    );
+    world.maintain_regions().await?;
+    world.drain_pending_portal_teleports().await?;
+    assert!(!current.player().get_entity().has_vehicle());
+
+    world.queue_pending_mount(vehicle_id, current.player());
+    world.drain_pending_portal_teleports().await?;
+    assert!(current.player().get_entity().has_vehicle());
+    Ok(())
+}
 
 #[tokio::test]
 async fn interrupted_join_transfer_releases_both_worlds_during_a_save()
@@ -597,7 +770,7 @@ async fn mounted_wither_ticks_in_peaceful_only_if_its_vehicle_goes_first()
         );
 
         world.set_difficulty(Difficulty::Peaceful);
-        server.tick();
+        server.tick().await?;
 
         let base = wither.get_entity();
         assert_eq!(
@@ -640,7 +813,7 @@ async fn passenger_of_a_player_ticks_once_with_or_without_a_root_vehicle()
             .add_passenger(player_vehicle.clone(), passenger.clone())
     );
 
-    server.tick();
+    server.tick().await?;
     assert_eq!(passenger.get_entity().tick_count.load(Relaxed), 1);
 
     let boat = from_type(&EntityType::OAK_BOAT, position, &world, Uuid::new_v4());
@@ -649,7 +822,7 @@ async fn passenger_of_a_player_ticks_once_with_or_without_a_root_vehicle()
         boat.get_entity()
             .add_passenger(boat.clone(), player_vehicle)
     );
-    server.tick();
+    server.tick().await?;
     assert_eq!(passenger.get_entity().tick_count.load(Relaxed), 2);
 
     server.shutdown().await;
@@ -1815,7 +1988,14 @@ async fn saved_moving_blocks_resume_in_the_block_ticking_ring()
     world
         .level
         .set_block_state(&pos, Block::MOVING_PISTON.default_state.id);
-    world.update_active_chunks();
+    let mut changes = world.collect_active_chunk_changes();
+    world
+        .activate_chunks(
+            &mut changes,
+            &pumpkin_world::region::DeferredRegions::default(),
+        )
+        .await?;
+    world.apply_active_chunk_changes(changes);
 
     let active = world
         .active_chunks
@@ -3638,6 +3818,72 @@ async fn unload_defers_if_another_spawn_moved_during_the_transfer()
         );
     }
     reopened.level.shutdown().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn portal_lookup_retains_an_unloaded_exit_until_the_transfer_finishes()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{
+        Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+    };
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let cow = CowEntity::new(Entity::new(
+        world.clone(),
+        Vector3::new(0.5, 64.0, 0.5),
+        &EntityType::COW,
+    ));
+    let id = cow.get_entity().entity_id;
+    world.spawn_entity_non_save(cow.clone());
+    world.level.maintain_regions().await?;
+    let destination = Vector3::new(528.5, 64.0, 0.5);
+    let chunk = BlockPos::floored_v(destination).chunk_position();
+    let exit = || {
+        super::portal::PortalDestination::Ready(super::portal::TeleportTransition::absolute(
+            world.clone(),
+            destination,
+            None,
+            None,
+        ))
+    };
+    let mut lookup = std::pin::pin!(world.queue_portal_teleport(
+        id,
+        cow.get_entity().invalidate_pending_teleports(),
+        super::TeleportCause::NetherPortal,
+        exit(),
+    ));
+    assert!(futures::poll!(&mut lookup).is_pending());
+    assert!(world.pending_portal_teleports.is_empty());
+    let loaded = pumpkin_world::chunk::ChunkData::empty_sync(chunk.x, chunk.y);
+    world.level.loaded_chunks.insert(chunk, loaded.clone());
+    world.level.chunk_listener.process_new_chunk(chunk, &loaded);
+    tokio::time::timeout(std::time::Duration::from_secs(5), lookup).await?;
+    assert!(world.level.is_chunk_retained(&chunk));
+    world.drain_pending_portal_teleports().await?;
+    assert_eq!(cow.get_entity().pos.load(), destination);
+    assert!(world.pending_portal_teleports.is_empty());
+    assert!(!world.level.is_chunk_retained(&chunk));
+
+    // A newer teleport wins even if a previous lookup finished first.
+    world
+        .queue_portal_teleport(
+            id,
+            cow.get_entity().invalidate_pending_teleports(),
+            super::TeleportCause::NetherPortal,
+            exit(),
+        )
+        .await;
+    cow.get_entity().invalidate_pending_teleports();
+    let newer = Vector3::new(529.5, 64.0, 0.5);
+    cow.get_entity().set_pos(newer);
+    world.drain_pending_portal_teleports().await?;
+    assert_eq!(cow.get_entity().pos.load(), newer);
+    assert!(!world.level.is_chunk_retained(&chunk));
     world.level.shutdown().await;
     Ok(())
 }
