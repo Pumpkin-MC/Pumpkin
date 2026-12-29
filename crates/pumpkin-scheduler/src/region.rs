@@ -382,6 +382,17 @@ impl RegionContext {
         REGION_CONTEXT.with(|context| context.borrow().clone())
     }
 
+    fn current_for_child() -> Result<Option<Self>, SchedulerError> {
+        let origin = Self::current();
+        if origin
+            .as_ref()
+            .is_some_and(|origin| origin.inner.depth >= MAXIMUM_REGION_DEPTH)
+        {
+            return Err(SchedulerError::RegionReentryLimit);
+        }
+        Ok(origin)
+    }
+
     fn for_owner(&self, identity: &Arc<()>) -> Option<&Self> {
         let target = Arc::as_ptr(identity);
         std::iter::successors(Some(self), |context| context.inner.parent.as_ref())
@@ -1453,7 +1464,7 @@ impl<S: Send + 'static> RegionOwner<S> {
     }
 
     async fn acquire_group(owners: &[Self]) -> Result<Vec<RegionOperation>, SchedulerError> {
-        let origin = RegionContext::current();
+        let origin = RegionContext::current_for_child()?;
         let mut operations: Vec<RegionOperation> = Vec::with_capacity(owners.len());
         for owner in owners {
             let operation = if origin
@@ -1498,13 +1509,7 @@ impl<S: Send + 'static> RegionOwner<S> {
         route: RegionRoute,
     ) -> Result<RegionOperation, SchedulerError> {
         self.check_route(route)?;
-        let origin = RegionContext::current();
-        if origin
-            .as_ref()
-            .is_some_and(|origin| origin.inner.depth >= MAXIMUM_REGION_DEPTH)
-        {
-            return Err(SchedulerError::RegionReentryLimit);
-        }
+        let origin = RegionContext::current_for_child()?;
         if let Some(context) = origin
             .as_ref()
             .and_then(|origin| origin.for_owner(&self.identity))
@@ -1895,11 +1900,8 @@ impl<S: Send + 'static> RegionScheduler<S> {
         Fut: std::future::Future<Output = Result<T, SchedulerError>> + Send + 'static,
     {
         self.owner.check_route(route)?;
-        let origin = RegionContext::current();
+        let origin = RegionContext::current_for_child()?;
         if let Some(caller) = &origin {
-            if caller.inner.depth >= MAXIMUM_REGION_DEPTH {
-                return Err(SchedulerError::RegionReentryLimit);
-            }
             // Keep the caller live through lookup so an expired callback
             // cannot fall through to the independent root queue.
             let _active = caller

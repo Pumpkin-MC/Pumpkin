@@ -2453,7 +2453,7 @@ async fn a_panicking_transfer_stops_both_queues_and_releases_retained_callbacks(
 }
 
 #[tokio::test]
-async fn ambiguous_routes_are_rejected_before_reserving_any_owner() {
+async fn ambiguous_routes_are_rejected_for_groups_and_transfers() {
     let a = start(1, 1, 0, 1, 4096);
     let alias = RegionOwner::new(a.route(), 1);
     let b = start(2, 1, 0, 1, 4096);
@@ -2467,6 +2467,12 @@ async fn ambiguous_routes_are_rejected_before_reserving_any_owner() {
         Err(SchedulerError::DuplicateRegionOwner)
     ));
     assert!(owners.iter().all(|owner| owner.completed_operations() == 0));
+    let source = a.owner().begin(a.route()).await.unwrap();
+    let target = alias.begin(alias.route()).await.unwrap();
+    assert!(matches!(
+        source.step_with(&target, (None, None), |_, _, _, _| ()),
+        Err(SchedulerError::DuplicateRegionOwner)
+    ));
 }
 
 #[tokio::test]
