@@ -218,7 +218,7 @@ impl World {
 
         let mut hits = Vec::new();
 
-        for entity in self.entity_index.query(self.entities.load_full(), ray_box) {
+        for entity in self.entity_index.query(&self.entities.load(), ray_box) {
             let bb = entity.get_entity().bounding_box.load();
             if let Some((t, _, hit_pos)) =
                 Self::intersects_aabb_with_hit(start, end, bb.min, bb.max)
@@ -230,7 +230,7 @@ impl World {
 
         for player in self
             .entity_index
-            .query_players(self.players.load_full(), ray_box)
+            .query_players(&self.players.load(), ray_box)
         {
             let bb = player.get_entity().bounding_box.load();
             if let Some((t, _, hit_pos)) =

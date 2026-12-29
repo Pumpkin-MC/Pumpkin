@@ -232,13 +232,7 @@ impl World {
                         }
                         player.unload_watched_chunks(self).await;
                         player.change_world_chunks(&self.level, &destination);
-                        player.living_entity.entity.set_world(destination.clone());
-                        destination.players.rcu(|current_list| {
-                            let mut new_list = (**current_list).clone();
-                            new_list.push(player.clone());
-                            new_list
-                        });
-                        destination.update_sleeping_player_list();
+                        destination.insert_transferred_player(player, position, yaw, pitch);
                     }
 
                     (Some(destination), position, yaw, pitch)

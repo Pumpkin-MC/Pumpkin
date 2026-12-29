@@ -1,9 +1,8 @@
-//! Gives world generation access to a `World`: block placement rules, mob and structure spawns.
+//! Gives world generation access to a `World`: block placement rules and mob spawns.
 
 use crate::world::{World, natural_spawner};
 use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::{Block, BlockState, BlockStateId, chunk::Biome};
-use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::world::{BlockAccessor, WorldPortalExt};
@@ -46,19 +45,13 @@ impl WorldPortalExt for WorldPortal {
         self.0.block_registry.rotate(block, state_id, rotation)
     }
 
-    fn spawn_mobs_for_chunk_generation(
+    fn generate_mob_spawns(
         &self,
         cache: &mut dyn GenerationCache,
         biome: &'static Biome,
         chunk_x: i32,
         chunk_z: i32,
-    ) {
-        natural_spawner::spawn_mobs_for_chunk_generation(&self.0, cache, biome, chunk_x, chunk_z);
-    }
-
-    fn spawn_structure_entities(&self, entities: Vec<(NbtCompound, &'static Biome, bool)>) {
-        for (nbt, biome, finalize) in entities {
-            self.0.spawn_structure_entity(nbt, Some(biome), finalize);
-        }
+    ) -> Vec<pumpkin_world::generation::entity::GeneratedEntity> {
+        natural_spawner::generate_mob_spawns(&self.0, cache, biome, chunk_x, chunk_z)
     }
 }
