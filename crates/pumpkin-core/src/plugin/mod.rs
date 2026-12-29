@@ -1131,7 +1131,7 @@ impl PluginManager {
 
         let task = server.spawn_task(async move {
             // Batch recipe syncs during on_load so registering N recipes flushes once.
-            let recipe_batch = context.server.begin_recipe_sync_batch();
+            let recipe_batch = context.begin_recipe_sync_batch();
             // A panic must still reach the failure path, or the plugin stays Loading forever
             let result = INITIALIZING_PLUGIN
                 .scope(

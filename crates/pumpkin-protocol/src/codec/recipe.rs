@@ -69,14 +69,25 @@ impl OwnedRecipeIngredient {
         if stack.is_empty() {
             return false;
         }
+        let exact = |expected: &ItemStack| {
+            // Both stacks inherit the same defaults. Only patched keys can differ.
+            !expected.is_empty()
+                && stack.item.id == expected.item.id
+                && stack.patch.iter().chain(&expected.patch).all(|(id, _)| {
+                    match (
+                        stack.get_data_component_by_id(*id),
+                        expected.get_data_component_by_id(*id),
+                    ) {
+                        (Some(actual), Some(required)) => actual.equal(required),
+                        (None, None) => true,
+                        _ => false,
+                    }
+                })
+        };
         match self {
             Self::Simple(_) | Self::Tagged(_) | Self::OneOf(_) => self.match_item(stack.item),
-            Self::Exact(expected) => {
-                !expected.is_empty() && stack.are_items_and_components_equal(expected)
-            }
-            Self::ExactOneOf(expected_list) => expected_list.iter().any(|expected| {
-                !expected.is_empty() && stack.are_items_and_components_equal(expected)
-            }),
+            Self::Exact(expected) => exact(expected),
+            Self::ExactOneOf(expected_list) => expected_list.iter().any(exact),
             Self::CustomData { item, key, value } => {
                 let name = format!("minecraft:{}", stack.item.registry_key);
                 if name != *item {
@@ -461,6 +472,23 @@ impl DynamicRecipe {
 mod tests {
     use super::*;
     use pumpkin_data::data_component_impl::{CustomNameImpl, DamageImpl};
+
+    #[test]
+    fn exact_matches_explicit_default_damage() -> Result<(), &'static str> {
+        use pumpkin_nbt::compound::NbtCompound;
+
+        let mut components = NbtCompound::new();
+        components.put_int("minecraft:damage", 0);
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("id", "minecraft:diamond_pickaxe".into());
+        nbt.put_compound("components", components);
+        let mut loaded = ItemStack::read_item_stack(&nbt).ok_or("invalid pickaxe")?;
+        let exact = OwnedRecipeIngredient::Exact(ItemStack::new(1, &Item::DIAMOND_PICKAXE));
+        assert!(exact.match_stack(&loaded));
+        loaded.set_damage(1);
+        assert!(!exact.match_stack(&loaded));
+        Ok(())
+    }
 
     #[test]
     fn exact_vs_custom_data_ingredient_matching() {

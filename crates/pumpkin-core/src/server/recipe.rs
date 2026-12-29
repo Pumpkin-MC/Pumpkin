@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 use pumpkin_data::{
     item::Item,
@@ -369,7 +369,6 @@ impl RecipeStore {
 
 pub struct RecipeManager {
     store: RwLock<RecipeStore>,
-    sync_batch: Mutex<(usize, bool)>,
 }
 
 impl Default for RecipeManager {
@@ -383,39 +382,6 @@ impl RecipeManager {
     pub fn new() -> Self {
         Self {
             store: RwLock::new(RecipeStore::default()),
-            sync_batch: Mutex::new((0, false)),
-        }
-    }
-
-    pub(crate) fn enter_sync_batch(&self) {
-        let mut state = self
-            .sync_batch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.0 += 1;
-    }
-
-    /// Leaves a sync batch scope and returns `true` if a deferred sync should now be flushed.
-    pub(crate) fn leave_sync_batch(&self) -> bool {
-        let mut state = self
-            .sync_batch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.0 = state.0.saturating_sub(1);
-        state.0 == 0 && std::mem::take(&mut state.1)
-    }
-
-    /// Marks a sync as pending and returns `true` if currently inside a sync batch.
-    pub(crate) fn defer_sync_if_batched(&self) -> bool {
-        let mut state = self
-            .sync_batch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.0 > 0 {
-            state.1 = true;
-            true
-        } else {
-            false
         }
     }
 
@@ -493,7 +459,8 @@ impl RecipeManager {
     }
 
     /// Registers a plugin-owned custom furnace fuel, replacing any existing fuel with the same owner and ID.
-    pub fn add_plugin_fuel(&self, owner: Option<String>, fuel: DynamicFuel) {
+    pub fn add_plugin_fuel(&self, owner: Option<String>, mut fuel: DynamicFuel) {
+        fuel.id = normalize_recipe_id(&fuel.id);
         let mut store = self
             .store
             .write()
@@ -514,6 +481,7 @@ impl RecipeManager {
     /// Removes a single custom furnace fuel matching `fuel_id` and `owner`.
     #[must_use]
     pub fn remove_plugin_fuel(&self, owner: Option<&str>, fuel_id: &str) -> bool {
+        let fuel_id = normalize_recipe_id(fuel_id);
         let mut store = self
             .store
             .write()
@@ -981,6 +949,8 @@ const fn match_dynamic_cooking<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
     use pumpkin_data::data_component_impl::CustomNameImpl;
     use pumpkin_data::recipes::RecipeCategoryTypes;
@@ -1053,7 +1023,7 @@ mod tests {
         manager.add_plugin_fuel(
             Some("plugin_b".to_string()),
             DynamicFuel {
-                id: "plugin_b:diamond_fuel".to_string(),
+                id: "diamond_fuel".to_string(),
                 ingredient: OwnedRecipeIngredient::Simple("minecraft:diamond".to_string()),
                 burn_ticks: 6400,
             },
@@ -1068,8 +1038,17 @@ mod tests {
         assert_eq!(manager.get_fuel_burn_ticks(&Item::EMERALD), None);
         assert_eq!(manager.get_fuel_burn_ticks(&Item::DIAMOND), Some(6400));
 
-        // Explicit remove_plugin_fuel removes plugin_b's fuel.
-        assert!(manager.remove_plugin_fuel(Some("plugin_b"), "plugin_b:diamond_fuel"));
+        // The default namespace identifies the same fuel for replacement and removal.
+        manager.add_plugin_fuel(
+            Some("plugin_b".to_string()),
+            DynamicFuel {
+                id: "minecraft:diamond_fuel".to_string(),
+                ingredient: OwnedRecipeIngredient::Simple("minecraft:diamond".to_string()),
+                burn_ticks: 1200,
+            },
+        );
+        assert_eq!(manager.get_fuel_burn_ticks(&Item::DIAMOND), Some(1200));
+        assert!(manager.remove_plugin_fuel(Some("plugin_b"), "diamond_fuel"));
         assert_eq!(manager.get_fuel_burn_ticks(&Item::DIAMOND), None);
     }
 

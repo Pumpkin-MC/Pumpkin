@@ -375,18 +375,31 @@ fn with_registration(ctx: &HostContext<'_>, register: impl FnOnce() -> bool) -> 
     }
 }
 
+fn update_recipes(ctx: &HostContext<'_>, update: impl FnOnce() -> bool) -> bool {
+    if let Some(context) = ctx.plugin_context {
+        return context.upgrade().is_some_and(|context| {
+            if !context.with_recipe_registration(update) {
+                return false;
+            }
+            context.sync_recipes();
+            true
+        });
+    }
+    if !update() {
+        return false;
+    }
+    if let Some(server) = ctx.server {
+        server.sync_dynamic_recipes_to_players();
+    }
+    true
+}
+
 impl RecipeManager {
     fn add_and_sync(&self, ctx: &HostContext<'_>, recipe: DynamicRecipe) -> bool {
-        if !with_registration(ctx, || {
+        update_recipes(ctx, || {
             self.0
                 .add_plugin_recipe(ctx.name.map(str::to_owned), recipe)
-        }) {
-            return false;
-        }
-        if let Some(server) = ctx.server {
-            server.sync_dynamic_recipes_to_players();
-        }
-        true
+        })
     }
 }
 
@@ -535,11 +548,7 @@ impl RecipeManager {
     #[api(since = "0.3.0")]
     #[must_use]
     pub fn remove_recipe(&self, ctx: &HostContext<'_>, id: &str) -> bool {
-        let removed = with_registration(ctx, || self.0.remove_plugin_recipe(ctx.name, id));
-        if removed && let Some(server) = ctx.server {
-            server.sync_dynamic_recipes_to_players();
-        }
-        removed
+        update_recipes(ctx, || self.0.remove_plugin_recipe(ctx.name, id))
     }
 
     /// Registers a custom furnace fuel owned by this plugin.
@@ -623,11 +632,7 @@ impl RecipeManager {
     #[api(since = "0.3.0")]
     #[must_use]
     pub fn disable_vanilla_recipe(&self, ctx: &HostContext<'_>, id: &str) -> bool {
-        let disabled = with_registration(ctx, || self.0.disable_vanilla_recipe(id));
-        if disabled && let Some(server) = ctx.server {
-            server.sync_dynamic_recipes_to_players();
-        }
-        disabled
+        update_recipes(ctx, || self.0.disable_vanilla_recipe(id))
     }
 
     /// Re-enables a previously disabled static vanilla recipe by ID.
@@ -636,11 +641,7 @@ impl RecipeManager {
     #[api(since = "0.3.0")]
     #[must_use]
     pub fn enable_vanilla_recipe(&self, ctx: &HostContext<'_>, id: &str) -> bool {
-        let enabled = with_registration(ctx, || self.0.enable_vanilla_recipe(id));
-        if enabled && let Some(server) = ctx.server {
-            server.sync_dynamic_recipes_to_players();
-        }
-        enabled
+        update_recipes(ctx, || self.0.enable_vanilla_recipe(id))
     }
 
     /// Returns whether the static vanilla recipe identified by `id` is currently disabled.
@@ -653,25 +654,19 @@ impl RecipeManager {
     /// Disables all vanilla recipes and clears all dynamic recipes and custom fuels.
     #[api(since = "0.3.0")]
     pub fn clear_recipes(&self, ctx: &HostContext<'_>) {
-        if with_registration(ctx, || {
+        update_recipes(ctx, || {
             self.0.clear_all_recipes();
             true
-        }) && let Some(server) = ctx.server
-        {
-            server.sync_dynamic_recipes_to_players();
-        }
+        });
     }
 
     /// Re-enables all vanilla recipes and reloads datapack recipes.
     #[api(blocking, since = "0.3.0")]
     pub fn reset_recipes(&self, ctx: &HostContext<'_>) {
-        if with_registration(ctx, || {
+        update_recipes(ctx, || {
             self.0.reset_vanilla_recipes();
             true
-        }) && let Some(server) = ctx.server
-        {
-            server.sync_dynamic_recipes_to_players();
-        }
+        });
     }
 }
 

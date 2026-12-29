@@ -2,7 +2,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock, PoisonError, RwLock,
+        Arc, Mutex, OnceLock, PoisonError, RwLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -50,7 +50,25 @@ pub struct Context {
     /// A lock: sealing waits for in-flight command and permission registrations.
     sealed: RwLock<bool>,
     loading_commands: AtomicBool,
+    /// During this plugin's load, tracks whether a recipe broadcast is pending.
+    recipe_batch: Mutex<Option<bool>>,
 }
+pub(crate) struct RecipeSyncBatchGuard<'a>(&'a Context);
+
+impl Drop for RecipeSyncBatchGuard<'_> {
+    fn drop(&mut self) {
+        let pending = self
+            .0
+            .recipe_batch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if pending == Some(true) {
+            self.0.server.sync_dynamic_recipes_to_players();
+        }
+    }
+}
+
 impl Context {
     /// Creates a new instance of `Context`.
     ///
@@ -79,6 +97,7 @@ impl Context {
             commands: AtomicBool::new(false),
             sealed: RwLock::new(false),
             loading_commands: AtomicBool::new(false),
+            recipe_batch: Mutex::new(None),
         }
     }
 
@@ -400,6 +419,28 @@ impl Context {
         }
     }
 
+    pub(crate) fn begin_recipe_sync_batch(&self) -> RecipeSyncBatchGuard<'_> {
+        *self
+            .recipe_batch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(false);
+        RecipeSyncBatchGuard(self)
+    }
+
+    /// Coalesce registrations during this plugin's load, including calls from its worker tasks.
+    pub fn sync_recipes(&self) {
+        if let Some(pending) = self
+            .recipe_batch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            *pending = true;
+            return;
+        }
+        self.server.sync_dynamic_recipes_to_players();
+    }
+
     /// Keep recipe mutations inside the same unload boundary as permission registration.
     pub fn with_recipe_registration(&self, register: impl FnOnce() -> bool) -> bool {
         let sealed = self.sealed.read().unwrap_or_else(PoisonError::into_inner);
@@ -414,7 +455,7 @@ impl Context {
             .remove_plugin_recipes(self.metadata.name.as_str())
             > 0
         {
-            self.server.sync_dynamic_recipes_to_players();
+            self.sync_recipes();
         }
     }
 

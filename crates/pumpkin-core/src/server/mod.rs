@@ -84,18 +84,6 @@ pub mod ticker;
 pub use pumpkin_gametest::{GameTestOutcome, GameTestOutcomeStatus, GameTestReporter};
 pub use recipe::{RecipeManager, ResolvedCookingRecipe};
 
-/// RAII guard that defers dynamic recipe sync broadcasts until dropped.
-pub struct RecipeSyncBatchGuard<'a> {
-    server: &'a Server,
-}
-
-impl Drop for RecipeSyncBatchGuard<'_> {
-    fn drop(&mut self) {
-        if self.server.recipe_manager.leave_sync_batch() {
-            self.server.sync_dynamic_recipes_to_players();
-        }
-    }
-}
 pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTestRunRequest};
 
 use crate::data::advancement_data::AdvancementManager;
@@ -1106,13 +1094,6 @@ impl Server {
         self.sync_dynamic_recipes_to_players();
     }
 
-    /// Begins a recipe sync batch scope so multiple recipe registrations flush once on drop.
-    #[must_use]
-    pub fn begin_recipe_sync_batch(&self) -> RecipeSyncBatchGuard<'_> {
-        self.recipe_manager.enter_sync_batch();
-        RecipeSyncBatchGuard { server: self }
-    }
-
     /// Re-enables all vanilla recipes, restores loaded datapack recipes, and resyncs connected players.
     pub fn reset_recipes(&self) {
         self.recipe_manager.reset_vanilla_recipes();
@@ -1121,9 +1102,6 @@ impl Server {
 
     /// Broadcasts the current dynamic recipe book and workstation recipes to all connected players.
     pub fn sync_dynamic_recipes_to_players(&self) {
-        if self.recipe_manager.defer_sync_if_batched() {
-            return;
-        }
         let callbacks = self.plugin_manager.has_handlers::<
             crate::plugin::player::player_permission_check::PlayerPermissionCheckEvent,
         >();
