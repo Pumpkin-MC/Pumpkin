@@ -9,7 +9,6 @@ impl JavaClient {
         }
         player.update_last_action_time();
 
-        let inventory = player.inventory();
         let Ok(hand) = Hand::from_packet_id(use_item.hand.0) else {
             self.try_kick(&TextComponent::text("InvalidHand"));
             return;
@@ -22,7 +21,8 @@ impl JavaClient {
         }
         self.update_sequence(use_item.sequence.0);
 
-        let mut item_in_hand = inventory.get_stack_in_hand(hand);
+        let source = crate::block::placement::PlacementSource::capture(player, hand);
+        let mut item_in_hand = source.stack.clone();
 
         let mut consume_event =
             crate::plugin::api::events::player::player_item_consume::PlayerItemConsumeEvent::new(
@@ -66,13 +66,15 @@ impl JavaClient {
                 hand,
             )
         };
-        let stack_for_use = item_in_hand.clone();
         let (use_yaw, use_pitch) = if self.version.load() >= JavaMinecraftVersion::V_1_21 {
             (use_item.yaw, use_item.pitch)
         } else {
             player.rotation()
         };
-        Self::prepare_hand_item_for_use(player, hand, &mut item_in_hand);
+        // Raycast placement owns the use, even when the stack has equipment components.
+        if !crate::item::places_from_raycast(item_in_hand.item) {
+            Self::prepare_hand_item_for_use(player, hand, &mut item_in_hand);
+        }
 
         send_cancellable_blocking! {{
             server;
@@ -80,7 +82,7 @@ impl JavaClient {
             'after: {
                 server
                     .item_registry
-                    .on_use_with_rotation(&stack_for_use, player, use_yaw, use_pitch, hand);
+                    .on_use_from(&source.stack, player, (use_yaw, use_pitch), hand, Some(&source));
             }
         }}
     }

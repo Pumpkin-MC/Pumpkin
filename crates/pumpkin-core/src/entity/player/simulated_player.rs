@@ -9,7 +9,9 @@ use pumpkin_util::{GameMode, Hand, PermissionLvl};
 use pumpkin_world::world::BlockFlags;
 
 use crate::block::{
-    BlockHitResult, BlockPlaceContext, placement::PlacementSource, registry::BlockActionResult,
+    BlockHitResult, BlockPlaceContext,
+    placement::{PlacementSource, PlacementStates},
+    registry::BlockActionResult,
 };
 use crate::entity::{
     EntityBase,
@@ -213,22 +215,48 @@ impl SimulatedPlayer {
         hand: Hand,
     ) -> SimulatedPlayerResult<()> {
         let world = self.player.world();
+        let source = PlacementSource::capture(&self.player, hand);
+        let states = PlacementStates::capture(
+            &world,
+            *position,
+            face,
+            world.get_block_and_state_id(position).1,
+            Block::from_item_id(source.stack.item.id),
+        );
         let server = self
             .server
             .upgrade()
             .ok_or_else(|| "Server stopped".to_string())?;
-        let block = world.get_block(position);
-        let original_pot = if block == &Block::DECORATED_POT {
-            world.get_block_entity(position)
-        } else {
-            None
+        let context = BlockPlaceContext {
+            clicked_pos: *position,
+            clicked_face: face,
+            cursor_pos: Vector3::new(0.5, 0.5, 0.5),
         };
-        let cursor_pos = Vector3::new(0.5, 0.5, 0.5);
+        self.try_use_block_face(&server, &world, &context, hand, &source, states)
+            .inspect_err(|_| states.refresh_cells(&world, *position, face))
+    }
+
+    fn try_use_block_face(
+        &self,
+        server: &Arc<Server>,
+        world: &Arc<crate::world::World>,
+        context: &BlockPlaceContext,
+        hand: Hand,
+        source: &PlacementSource,
+        states: PlacementStates,
+    ) -> SimulatedPlayerResult<()> {
+        let position = &context.clicked_pos;
+        let face = context.clicked_face;
+        let clicked_state = states.clicked;
+        let block = clicked_state.to_block();
+        let original_pot = (block == &Block::DECORATED_POT)
+            .then(|| world.get_block_entity(position))
+            .flatten();
+        let cursor_pos = context.cursor_pos;
         let hit = BlockHitResult {
             face: &face,
             cursor_pos: &cursor_pos,
         };
-        let source = PlacementSource::capture(&self.player, hand);
         let slot = crate::entity::hand_equipment_slot(hand);
         let mut held = source.stack.clone();
         let result = server
@@ -241,25 +269,32 @@ impl SimulatedPlayer {
                     hit: &hit,
                     item_stack: &mut held,
                     equipment_slot: &slot,
-                    server: &server,
-                    world: &world,
+                    server,
+                    world,
                 },
-                &source,
+                source,
+                clicked_state,
                 original_pot.as_ref(),
             )
             .ok_or_else(|| format!("Block use was not handled at {position:?}"))?;
-        let result = if matches!(result, BlockActionResult::PassToDefaultBlockAction) {
+        let can_continue = || {
+            source.is_current(&self.player)
+                && world.get_block_state_id_if_loaded(position) == Some(clicked_state)
+        };
+        let use_default = matches!(result, BlockActionResult::PassToDefaultBlockAction)
+            && hand == Hand::Right
+            && can_continue();
+        let result = if use_default {
             server
                 .block_registry
-                .on_use(block, &self.player, position, &hit, &server, &world)
+                .on_use(block, &self.player, position, &hit, server, world)
         } else {
             result
         };
-        // block handlers may move the player, like the Java path stop there
-        let in_world = || Arc::ptr_eq(&self.player.world(), &world);
+        let default_handled = use_default && result.consumes_action();
         let handled = if result.consumes_action() {
             true
-        } else if held.is_empty() || !in_world() || !source.is_current(&self.player) {
+        } else if held.is_empty() || !can_continue() {
             false
         } else {
             let item_result = server.item_registry.use_on_block_with_hand(
@@ -269,19 +304,17 @@ impl SimulatedPlayer {
                 face,
                 cursor_pos,
                 block,
-                &server,
+                server,
                 hand,
             );
-            if in_world()
+            if Arc::ptr_eq(&self.player.world(), world)
                 && should_try_block_placement(&item_result)
                 && let Some(placed_block) = Block::from_item_id(held.item.id)
             {
-                let place_context = BlockPlaceContext {
-                    clicked_pos: *position,
-                    clicked_face: face,
-                    cursor_pos,
-                };
-                if !source.is_current(&self.player) || !held.are_equal(&source.stack) {
+                if world.get_block_state_id_if_loaded(position) != Some(clicked_state) {
+                    return Err(format!("Clicked block changed at {position:?}"));
+                }
+                if !source.is_current(&self.player) || !source.matches_stack(&held) {
                     return Err(format!("Block placement source changed at {position:?}"));
                 }
                 return server
@@ -289,19 +322,23 @@ impl SimulatedPlayer {
                     .place_block_from(
                         &self.player,
                         placed_block,
-                        &server,
-                        &place_context,
+                        server,
+                        context,
                         &source.stack,
-                        Some(&source),
+                        Some((source, states)),
                     )
                     .map_err(|error| format!("Block placement at {position:?} failed: {error:?}"))?
-                    .map(|_| ())
+                    .map(|commit| {
+                        states.refresh_after_placement(world, *position, face, commit);
+                    })
                     .ok_or_else(|| format!("Block use was not handled at {position:?}"));
             }
             item_result.consumes_action()
         };
-        self.player
-            .commit_used_hand_stack(source.slot, &source.stack, &held);
+        if (handled && !default_handled) || source.can_reconcile_pass(&self.player, &held) {
+            self.player
+                .commit_used_hand_stack(source.slot, &source.stack, &held);
+        }
         if handled {
             Ok(())
         } else {

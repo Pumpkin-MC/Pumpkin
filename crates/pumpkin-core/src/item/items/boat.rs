@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::block::placement::PlacementSource;
 use crate::entity::Entity;
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
@@ -9,7 +10,6 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::statistic::StatisticCategory;
-use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_util::Hand;
 use pumpkin_util::math::boundingbox::{BoundingBox, EntityDimensions};
 use pumpkin_util::math::vector3::Vector3;
@@ -97,6 +97,30 @@ impl ItemBehaviour for BoatItem {
 
     /// Vanilla: `BoatItem.use()` - raycasts to find placement position
     fn normal_use_with_hand(&self, item: &Item, player: &Player, yaw: f32, pitch: f32, hand: Hand) {
+        let source = PlacementSource::capture(player, hand);
+        if source.stack.is_empty() || source.stack.item.id != item.id {
+            return;
+        }
+        self.place(player, yaw, pitch, &source);
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+impl BoatItem {
+    pub(crate) fn place(
+        &self,
+        player: &Player,
+        yaw: f32,
+        pitch: f32,
+        source: &PlacementSource,
+    ) -> bool {
+        if player.is_spectator() {
+            return false;
+        }
+        let item = source.stack.item;
         let world = player.world();
         let (start_pos, end_pos) = self.get_start_and_end_pos_with_rotation(player, yaw, pitch);
 
@@ -108,7 +132,7 @@ impl ItemBehaviour for BoatItem {
             pumpkin_world::clip::ClipFluid::Any,
         ));
         if hit.is_miss {
-            return;
+            return false;
         }
 
         let hit_vec = hit.location;
@@ -137,7 +161,7 @@ impl ItemBehaviour for BoatItem {
             // Check if entity's bounding box contains the player's eye position
             if entity_box.intersects(&BoundingBox::new(player_eye_pos, player_eye_pos)) {
                 // Entity is blocking the line of sight at eye position
-                return;
+                return false;
             }
         }
 
@@ -148,7 +172,7 @@ impl ItemBehaviour for BoatItem {
 
         // Vanilla: if (!world.isSpaceEmpty(lv7, lv7.getBoundingBox())) return FAIL
         if !world.is_space_empty(boat_box) {
-            return;
+            return false;
         }
 
         // Check no collidable entities or other players occupy the space
@@ -163,10 +187,8 @@ impl ItemBehaviour for BoatItem {
             .iter()
             .any(|p| p.entity_id() != player.entity_id() && !p.is_spectator())
         {
-            return;
+            return false;
         }
-
-        let mut stack = player.inventory.get_stack_in_hand(hand);
 
         // Create and spawn the boat
         let entity = Entity::new(world.clone(), hit_vec, entity_type);
@@ -176,28 +198,20 @@ impl ItemBehaviour for BoatItem {
 
         let boat_entity = Arc::new(BoatEntity::new(entity));
         crate::item::items::spawn_egg::apply_entity_variant(
-            &stack,
+            &source.stack,
             boat_entity.as_ref(),
             Some(player),
         );
-        if !world.spawn_entity(boat_entity) {
-            return;
+        if !world.spawn_entity_with(boat_entity, || source.is_current(player)) {
+            source.sync(player);
+            return false;
         }
         world.game_event(Some(player), GameEvent::EntityPlace, hit_vec);
 
-        if !stack.is_empty() && stack.item.id == item.id {
-            stack.decrement_unless_creative(player.gamemode.load(), 1);
-            player.inventory.set_stack_in_hand(hand, stack.clone());
-            let slot_index = match hand {
-                Hand::Right => player.inventory.get_selected_slot() as usize,
-                Hand::Left => PlayerInventory::OFF_HAND_SLOT,
-            };
-            player.sync_hand_slot(slot_index, stack);
-        }
+        // A game event listener may have replaced the stack after the boat spawned.
+        source.consume_after_spawn(player);
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
+        source.sync(player);
+        true
     }
 }

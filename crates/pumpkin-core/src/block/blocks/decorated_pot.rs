@@ -61,6 +61,8 @@ impl DecoratedPotBlock {
             PotInsertion::Fallback => return Some(BlockActionResult::PassToDefaultBlockAction),
             PotInsertion::Stale => return None,
         };
+        let epoch = args.world.block_update_epoch();
+        let inserted_state = args.world.get_block_state_id_if_loaded(args.position);
         args.world.add_synced_block_event(
             *args.position,
             args.block,
@@ -95,6 +97,8 @@ impl DecoratedPotBlock {
             args.position.to_centered_f64(),
             &GameEventContext::new(Some(args.player.as_ref()), None),
         );
+        args.world
+            .refresh_pending_block_update(*args.position, inserted_state, epoch);
         Some(BlockActionResult::Success)
     }
 

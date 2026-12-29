@@ -1,5 +1,6 @@
 use std::any::Any;
 
+use crate::block::placement::PlacementSource;
 use crate::block::registry::BlockActionResult;
 use crate::entity::player::Player;
 use crate::item::{ItemBehaviour, ItemMetadata};
@@ -13,7 +14,6 @@ use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection};
-use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -48,6 +48,26 @@ impl ItemBehaviour for PlaceOnWaterBlockItem {
     }
 
     fn normal_use_with_hand(&self, item: &Item, player: &Player, yaw: f32, pitch: f32, hand: Hand) {
+        let source = PlacementSource::capture(player, hand);
+        if !source.stack.is_empty() && source.stack.item.id == item.id {
+            self.place(player, yaw, pitch, &source);
+        }
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+impl PlaceOnWaterBlockItem {
+    pub(crate) fn place(
+        &self,
+        player: &Player,
+        yaw: f32,
+        pitch: f32,
+        source: &PlacementSource,
+    ) -> bool {
+        let item = source.stack.item;
         let world = player.world();
         let (start_pos, end_pos) = self.get_start_and_end_pos_with_rotation(player, yaw, pitch);
         let hit = world.clip(&pumpkin_world::clip::ClipContext::new(
@@ -57,21 +77,22 @@ impl ItemBehaviour for PlaceOnWaterBlockItem {
             pumpkin_world::clip::ClipFluid::SourceOnly,
         ));
         if hit.is_miss {
-            return;
+            return false;
         }
 
         let hit_pos = hit.block_pos;
         let above_pos = hit_pos.up();
         if !world.is_in_build_limit(above_pos) {
-            return;
+            return false;
         }
         let above_state = world.get_block_state(&above_pos);
         if !above_state.is_air() || *world.get_fluid(&above_pos) != Fluid::EMPTY {
-            return;
+            return false;
         }
 
-        let hit_block = world.get_block(&hit_pos);
-        let hit_fluid = world.get_fluid(&hit_pos);
+        let epoch = world.block_update_epoch();
+        let (hit_block, hit_state) = world.get_block_and_state_id(&hit_pos);
+        let hit_fluid = Fluid::of_block_state(hit_state);
         // LilyPadBlock / FrogspawnBlock.mayPlaceOn
         let can_support = if item.id == Item::LILY_PAD.id {
             hit_fluid.has_tag(&tag::Fluid::MINECRAFT_SUPPORTS_LILY_PAD)
@@ -81,7 +102,7 @@ impl ItemBehaviour for PlaceOnWaterBlockItem {
                 || hit_block.has_tag(&tag::Block::MINECRAFT_SUPPORTS_FROGSPAWN)
         };
         if !can_support {
-            return;
+            return false;
         }
 
         let (placed_block, sound) = if item.id == Item::LILY_PAD.id {
@@ -90,16 +111,18 @@ impl ItemBehaviour for PlaceOnWaterBlockItem {
             (&Block::FROGSPAWN, Sound::BlockFrogspawnPlace)
         };
 
-        if world
-            .set_block_state_if(
-                &above_pos,
-                placed_block.default_state.id,
-                BlockFlags::NOTIFY_ALL,
-                |current| current == above_state.id,
-            )
-            .is_none()
+        if world.get_block_state_id_if_loaded(&hit_pos) != Some(hit_state)
+            || world
+                .set_block_state_if(
+                    &above_pos,
+                    placed_block.default_state.id,
+                    BlockFlags::NOTIFY_ALL,
+                    |current| current == above_state.id && source.commit(player),
+                )
+                .is_none()
         {
-            return;
+            source.sync(player);
+            return false;
         }
         world.play_sound(sound, SoundCategory::Blocks, &above_pos.to_f64());
         world.emit_game_event_with_context(
@@ -111,20 +134,10 @@ impl ItemBehaviour for PlaceOnWaterBlockItem {
             ),
         );
 
-        let mut stack = player.inventory.get_stack_in_hand(hand);
-        if !stack.is_empty() && stack.item.id == item.id {
-            stack.decrement_unless_creative(player.gamemode.load(), 1);
-            player.inventory.set_stack_in_hand(hand, stack.clone());
-            let slot_index = match hand {
-                Hand::Right => player.inventory.get_selected_slot() as usize,
-                Hand::Left => PlayerInventory::OFF_HAND_SLOT,
-            };
-            player.sync_hand_slot(slot_index, stack);
-        }
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
+        source.sync(player);
+        world.refresh_pending_block_update(hit_pos, Some(hit_state), epoch);
+        world.refresh_pending_block_update(above_pos, Some(placed_block.default_state.id), epoch);
+        true
     }
 }

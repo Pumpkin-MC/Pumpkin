@@ -4233,6 +4233,18 @@ impl Player {
         self.sync_block_state(world, position);
     }
 
+    pub(crate) fn has_received_chunk_at(&self, position: BlockPos) -> bool {
+        let chunk = position.chunk_position();
+        self.watched_section
+            .load()
+            .is_within_distance(chunk.x, chunk.y)
+            && self
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_chunk_ready(&chunk)
+    }
+
     /// Resends the block at `position`, unless an event moved the player out of `world`.
     pub(crate) fn sync_block_state(&self, world: &Arc<World>, position: BlockPos) {
         if !Arc::ptr_eq(&self.world(), world) {
@@ -7600,6 +7612,14 @@ impl Player {
     }
 
     pub(crate) fn throw_item(&self, item_stack: ItemStack) {
+        self.throw_item_with(item_stack, || true);
+    }
+
+    pub(crate) fn throw_item_with(
+        &self,
+        item_stack: ItemStack,
+        before_spawn: impl FnOnce() -> bool,
+    ) {
         if item_stack.is_empty() {
             return;
         }
@@ -7607,7 +7627,7 @@ impl Player {
         let count = i32::from(item_stack.item_count);
         let item = self.create_dropped_item(item_stack);
         item.set_thrower(self.get_entity().entity_uuid);
-        if self.world().spawn_entity(Arc::new(item)) {
+        if self.world().spawn_entity_with(Arc::new(item), before_spawn) {
             self.increment_stat(statistics::StatisticCategory::Dropped, id, count);
             self.increment_custom_stat(statistics::CustomStatistic::Drop, 1);
         }
