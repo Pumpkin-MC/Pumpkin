@@ -1065,6 +1065,11 @@ interface player {
         has-permission-set: func(node: string) -> option<bool>;
         /// Checks if the player has a specific permission node.
         has-permission: async func(node: string) -> bool;
+        /// Returns every effective permission for the player after explicit attachments,
+        /// wildcards, inherited children, and defaults, sorted by node name.
+        /// When `prefix` is provided, only nodes starting with `prefix` are returned.
+        @since(version = 0.3.0)
+        get-effective-permissions: func(prefix: option<string>) -> list<tuple<string, bool>>;
         /// Returns the player's display name, which may include formatting.
         get-display-name: func() -> text-component;
         /// Sets the player's display name.

@@ -1,6 +1,6 @@
 use dashmap::DashMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, btree_map::Entry};
 
 /// Describes the default behaviour for permissions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -358,61 +358,179 @@ impl PermissionManager {
         player_op_level: PermissionLvl,
     ) -> bool {
         // Check explicitly set permissions
-        if let Some(attachment) = self.attachments.get(player_id) {
-            // Check for the exact permission match
-            if let Some(value) = attachment.get(permission_node) {
-                return *value;
+        if let Some(attachment) = self.attachments.get(player_id)
+            && let Some(value) = Self::resolve_from_lookup(
+                permission_node,
+                |node| attachment.get(node).as_deref().copied(),
+                || {
+                    attachment.iter().find_map(|item| {
+                        self.registry
+                            .get_permission(item.key())
+                            .and_then(|permission| {
+                                permission.children.get(permission_node).copied()
+                            })
+                            .map(|child_val| *item.value() && child_val)
+                    })
+                },
+            )
+        {
+            return value;
+        }
+
+        // Fall back to the default permission value
+        self.default_granted(permission_node, player_op_level)
+    }
+
+    /// Returns every permission effective for a player after explicit attachments,
+    /// wildcards, inherited children, and defaults, sorted by node name.
+    ///
+    /// Explicit attachments and children of attached registered permissions are always
+    /// included with their resolved value. Registered permissions with no attachment or
+    /// inherited parent are included when granted (by wildcard or default) or when a
+    /// granted default is overridden to `false`.
+    #[must_use]
+    pub fn get_effective_permissions(
+        &self,
+        player_id: &uuid::Uuid,
+        player_op_level: PermissionLvl,
+        prefix: Option<&str>,
+    ) -> Vec<(String, bool)> {
+        let attachment: Option<BTreeMap<String, bool>> = self.attachments.get(player_id).map(|p| {
+            p.iter()
+                .map(|item| (item.key().clone(), *item.value()))
+                .collect()
+        });
+        let matches_prefix = |node: &str| prefix.is_none_or(|p| node.starts_with(p));
+        let resolve = |node: &str, default_value: bool| {
+            attachment
+                .as_ref()
+                .and_then(|att| {
+                    Self::resolve_from_lookup(
+                        node,
+                        |n| att.get(n).copied(),
+                        || {
+                            att.iter().find_map(|(parent, &parent_val)| {
+                                self.registry
+                                    .get_permission(parent)
+                                    .and_then(|permission| permission.children.get(node).copied())
+                                    .map(|child_val| parent_val && child_val)
+                            })
+                        },
+                    )
+                })
+                .unwrap_or(default_value)
+        };
+
+        let mut effective = BTreeMap::new();
+
+        if let Some(ref attachment) = attachment {
+            for (node, &value) in attachment {
+                if matches_prefix(node) {
+                    effective.insert(node.clone(), value);
+                }
             }
 
-            // Check parent nodes (for wildcard permissions)
-            let node_parts: Vec<&str> = permission_node.split(':').collect();
-            if node_parts.len() == 2 {
-                let namespace = node_parts[0];
-                let key_parts: Vec<&str> = node_parts[1].split('.').collect();
-
-                // Check wildcard permissions at each level
-                let mut current_node = namespace.to_string();
-                if let Some(value) = attachment.get(&format!("{current_node}:*")) {
-                    return *value;
-                }
-
-                current_node.push(':');
-                for (i, part) in key_parts.iter().enumerate() {
-                    current_node.push_str(part);
-
-                    if let Some(value) = attachment.get(&current_node) {
-                        return *value;
-                    }
-
-                    if i < key_parts.len() - 1 {
-                        if let Some(value) = attachment.get(&format!("{current_node}.*")) {
-                            return *value;
-                        }
-                        current_node.push('.');
-                    }
+            // Collect children before evaluating so no two registry guards are held at once.
+            let mut inherited_children = Vec::new();
+            for node in attachment.keys() {
+                if let Some(permission) = self.registry.get_permission(node) {
+                    inherited_children.extend(
+                        permission
+                            .children
+                            .keys()
+                            .filter(|child| {
+                                matches_prefix(child) && !effective.contains_key(*child)
+                            })
+                            .cloned(),
+                    );
                 }
             }
-
-            // Check for inherited permissions from parent nodes
-            for item in attachment.iter() {
-                let node = item.key();
-                let value = *item.value();
-                if let Some(permission) = self.registry.get_permission(node)
-                    && let Some(child_val) = permission.children.get(permission_node)
-                {
-                    return value && *child_val;
+            for child in inherited_children {
+                if let Entry::Vacant(slot) = effective.entry(child) {
+                    let default_value = self.default_granted(slot.key(), player_op_level);
+                    let value = resolve(slot.key(), default_value);
+                    slot.insert(value);
                 }
             }
         }
 
-        // Fall back to the default permission value
+        // Snapshot registered nodes before evaluating to avoid recursive DashMap read locks.
+        let registered: Vec<(String, PermissionDefault)> = self
+            .registry
+            .permissions
+            .iter()
+            .filter(|entry| matches_prefix(entry.key()) && !effective.contains_key(entry.key()))
+            .map(|entry| (entry.key().clone(), entry.value().default.clone()))
+            .collect();
+
+        for (node, default) in registered {
+            let default_value = Self::is_default_granted(&default, player_op_level);
+            let resolved = resolve(&node, default_value);
+            if default_value || resolved {
+                effective.insert(node, resolved);
+            }
+        }
+
+        effective.into_iter().collect()
+    }
+
+    fn resolve_from_lookup(
+        permission_node: &str,
+        get: impl Fn(&str) -> Option<bool>,
+        inherited: impl FnOnce() -> Option<bool>,
+    ) -> Option<bool> {
+        // Check for the exact permission match
+        if let Some(value) = get(permission_node) {
+            return Some(value);
+        }
+
+        // Check parent nodes (for wildcard permissions)
+        let node_parts: Vec<&str> = permission_node.split(':').collect();
+        if node_parts.len() == 2 {
+            let namespace = node_parts[0];
+            let key_parts: Vec<&str> = node_parts[1].split('.').collect();
+
+            // Check wildcard permissions at each level
+            let mut current_node = namespace.to_string();
+            if let Some(value) = get(&format!("{current_node}:*")) {
+                return Some(value);
+            }
+
+            current_node.push(':');
+            for (i, part) in key_parts.iter().enumerate() {
+                current_node.push_str(part);
+
+                if let Some(value) = get(&current_node) {
+                    return Some(value);
+                }
+
+                if i < key_parts.len() - 1 {
+                    if let Some(value) = get(&format!("{current_node}.*")) {
+                        return Some(value);
+                    }
+                    current_node.push('.');
+                }
+            }
+        }
+
+        // Check for inherited permissions from parent nodes
+        inherited()
+    }
+
+    fn default_granted(&self, permission_node: &str, player_op_level: PermissionLvl) -> bool {
         self.registry
             .get_permission(permission_node)
-            .is_some_and(|permission| match permission.default {
-                PermissionDefault::Allow => true,
-                PermissionDefault::Deny => false,
-                PermissionDefault::Op(required_level) => player_op_level >= required_level,
+            .is_some_and(|permission| {
+                Self::is_default_granted(&permission.default, player_op_level)
             })
+    }
+
+    fn is_default_granted(default: &PermissionDefault, player_op_level: PermissionLvl) -> bool {
+        match default {
+            PermissionDefault::Allow => true,
+            PermissionDefault::Deny => false,
+            PermissionDefault::Op(required_level) => player_op_level >= *required_level,
+        }
     }
 }
 
@@ -474,5 +592,181 @@ impl<'de> Deserialize<'de> for PermissionLvl {
                 "Invalid value for OpLevel: {value}"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manager_with_defaults() -> PermissionManager {
+        let manager = PermissionManager::new();
+        for (node, default) in [
+            ("core:allow", PermissionDefault::Allow),
+            ("core:deny", PermissionDefault::Deny),
+            ("core:op_two", PermissionDefault::Op(PermissionLvl::Two)),
+            ("core:op_four", PermissionDefault::Op(PermissionLvl::Four)),
+            ("island:home", PermissionDefault::Allow),
+        ] {
+            manager.register_permission_or_panic(Permission::new(node, "", default));
+        }
+        let mut vip = Permission::new("island:vip", "", PermissionDefault::Deny);
+        vip.add_child("island:fly", true)
+            .add_child("island:ban", false)
+            .add_child("island:team.maxsize.12", true);
+        manager.register_permission_or_panic(vip);
+        manager
+    }
+
+    fn assert_effective(
+        manager: &PermissionManager,
+        player: &uuid::Uuid,
+        level: PermissionLvl,
+        prefix: Option<&str>,
+        expected: &[(&str, bool)],
+    ) {
+        let actual = manager.get_effective_permissions(player, level, prefix);
+        let expected: Vec<(String, bool)> =
+            expected.iter().map(|&(k, v)| (k.to_string(), v)).collect();
+        assert_eq!(actual, expected);
+        for (node, value) in &actual {
+            assert_eq!(
+                manager.has_permission(player, node, level),
+                *value,
+                "mismatch for {node}"
+            );
+        }
+    }
+
+    #[test]
+    fn effective_permissions_empty_defaults_and_op_levels() {
+        let player = uuid::Uuid::new_v4();
+        assert_effective(
+            &PermissionManager::new(),
+            &player,
+            PermissionLvl::Zero,
+            None,
+            &[],
+        );
+
+        let manager = manager_with_defaults();
+        assert_effective(
+            &manager,
+            &player,
+            PermissionLvl::Zero,
+            None,
+            &[("core:allow", true), ("island:home", true)],
+        );
+        assert_effective(
+            &manager,
+            &player,
+            PermissionLvl::Two,
+            None,
+            &[
+                ("core:allow", true),
+                ("core:op_two", true),
+                ("island:home", true),
+            ],
+        );
+        assert_effective(
+            &manager,
+            &player,
+            PermissionLvl::Four,
+            None,
+            &[
+                ("core:allow", true),
+                ("core:op_four", true),
+                ("core:op_two", true),
+                ("island:home", true),
+            ],
+        );
+    }
+
+    #[test]
+    fn effective_permissions_include_explicit_inherited_and_overrides() {
+        let manager = manager_with_defaults();
+        let player = uuid::Uuid::new_v4();
+        for (node, value) in [
+            ("island:vip", true),
+            ("island:ban", true),
+            ("island.team.maxsize.8", true),
+            ("core:allow", false),
+            ("custom:explicit_deny", false),
+        ] {
+            manager.set_permission(player, node, value);
+        }
+
+        assert_effective(
+            &manager,
+            &player,
+            PermissionLvl::Zero,
+            None,
+            &[
+                ("core:allow", false),
+                ("custom:explicit_deny", false),
+                ("island.team.maxsize.8", true),
+                ("island:ban", true),
+                ("island:fly", true),
+                ("island:home", true),
+                ("island:team.maxsize.12", true),
+                ("island:vip", true),
+            ],
+        );
+    }
+
+    #[test]
+    fn effective_permissions_wildcards_prefix_and_denied_parent() {
+        let manager = manager_with_defaults();
+        let player = uuid::Uuid::new_v4();
+        manager.set_permission(player, "core:*", true);
+        manager.set_permission(player, "core:op_four", false);
+        manager.set_permission(player, "island:vip", true);
+
+        // Prefix filter still discovers children whose parent is outside the prefix.
+        assert_effective(
+            &manager,
+            &player,
+            PermissionLvl::Zero,
+            Some("island:team."),
+            &[("island:team.maxsize.12", true)],
+        );
+        assert_effective(
+            &manager,
+            &player,
+            PermissionLvl::Zero,
+            Some("core:"),
+            &[
+                ("core:*", true),
+                ("core:allow", true),
+                ("core:deny", true),
+                ("core:op_four", false),
+                ("core:op_two", true),
+            ],
+        );
+
+        manager.set_permission(player, "core:*", false);
+        manager.unset_permission(&player, "core:op_four");
+        assert_effective(
+            &manager,
+            &player,
+            PermissionLvl::Zero,
+            Some("core:"),
+            &[("core:*", false), ("core:allow", false)],
+        );
+
+        manager.set_permission(player, "island:vip", false);
+        assert_effective(
+            &manager,
+            &player,
+            PermissionLvl::Zero,
+            Some("island:"),
+            &[
+                ("island:ban", false),
+                ("island:fly", false),
+                ("island:home", true),
+                ("island:team.maxsize.12", false),
+                ("island:vip", false),
+            ],
+        );
     }
 }

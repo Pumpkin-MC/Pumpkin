@@ -1483,6 +1483,29 @@ impl Player {
         Ok(self.0.has_permission(ctx.require_server()?, node))
     }
 
+    /// Returns every effective permission for the player after explicit attachments,
+    /// wildcards, inherited children, and defaults, sorted by node name.
+    /// When `prefix` is provided, only nodes starting with `prefix` are returned.
+    #[api(since = "0.3.0")]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "WIT option<string> parameters pass an owned Option<String>"
+    )]
+    pub fn get_effective_permissions(
+        &self,
+        ctx: &HostContext<'_>,
+        prefix: Option<String>,
+    ) -> HostResult<Vec<(String, bool)>> {
+        Ok(ctx
+            .require_server()?
+            .permission_manager
+            .get_effective_permissions(
+                &self.0.gameprofile.id,
+                self.0.permission_lvl.load(),
+                prefix.as_deref(),
+            ))
+    }
+
     /// Returns the player's display name, which may include formatting.
     #[must_use]
     pub fn get_display_name(&self) -> TextComponent {
