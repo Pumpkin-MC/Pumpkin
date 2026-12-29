@@ -1,24 +1,108 @@
 use std::any::Any;
-use std::sync::Arc;
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
+use crate::entity::player::Player;
 use pumpkin_data::{item_stack::ItemStack, screen::WindowType};
 use pumpkin_inventory::inventory::SimpleInventory;
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
-use pumpkin_inventory::screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour};
+use pumpkin_inventory::screen_handler::{
+    InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, SharedScreenHandler, SlotRule,
+};
 use pumpkin_inventory::slot::{NormalSlot, Slot};
 use pumpkin_inventory::{Clearable, Inventory};
 use pumpkin_util::text::TextComponent;
 
+/// The plugin GUI shown by `handler`, if any.
+pub(crate) fn plugin_gui_id(handler: &dyn ScreenHandler) -> Option<u64> {
+    handler
+        .as_any()
+        .downcast_ref::<PluginScreenHandler>()
+        .map(|gui| gui.gui_id)
+        .filter(|&id| id != 0)
+}
+
+/// Resolve only real storage slots. A preview or a private icon has no backing menu index.
+#[must_use]
+pub fn slot_binding(handler: &dyn ScreenHandler, slot: &dyn Slot) -> (bool, Option<u32>) {
+    let inv = slot.get_inventory();
+    let player = inv.as_any().is::<PlayerInventory>();
+    let index = slot.get_index();
+    let backed = player
+        || !handler.as_any().is::<PluginScreenHandler>()
+        || inv.as_any().is::<PluginInventory>();
+    (
+        player,
+        (backed && index < inv.size()).then_some(index as u32),
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayPatchError {
+    InvalidSlot,
+    InteractiveSlot,
+}
+
+pub enum DisplaySlotPatch {
+    Show {
+        item: ItemStack,
+        button: Option<u32>,
+    },
+    Reset,
+}
+
 pub struct PluginGui {
+    pub id: u64,
     pub window_type: WindowType,
     pub title: TextComponent,
     pub inventory: Arc<PluginInventory>,
     pub allow_grab_items: bool,
     pub allow_put_items: bool,
+    pub slot_rules: Vec<Option<SlotRule>>,
+    pub views: Vec<(u64, Weak<Player>, Weak<()>)>,
 }
 
 impl PluginGui {
+    #[must_use]
+    pub fn next_id() -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Refundable slots belong to one player. Never share them or give away prefilled icons.
+    pub fn create_view(
+        &mut self,
+        sync_id: u8,
+        player: Weak<Player>,
+        player_inventory: &Arc<PlayerInventory>,
+    ) -> Option<SharedScreenHandler> {
+        self.views.retain(|(_, _, view)| view.strong_count() != 0);
+        for (slot, rule) in self.slot_rules.iter().enumerate() {
+            if rule.is_some_and(|rule| rule.return_on_close)
+                && (!self.views.is_empty() || !self.inventory.get_stack(slot).is_empty())
+            {
+                return None;
+            }
+        }
+        let mut handler = PluginScreenHandler::new(
+            sync_id,
+            self.window_type,
+            player_inventory,
+            &self.inventory,
+            self.allow_grab_items,
+            self.allow_put_items,
+        );
+        handler.gui_id = self.id;
+        handler.base_slot_rules.clone_from(&self.slot_rules);
+        handler.behaviour.slot_rules.clone_from(&self.slot_rules);
+        let id = handler.behaviour.view_id;
+        let lifetime = Arc::new(());
+        self.views.push((id, player, Arc::downgrade(&lifetime)));
+        handler.lifetime = Some(lifetime);
+        Some(Arc::new(Mutex::new(handler)))
+    }
+
     /// Returns the number of plugin-owned slots in the screen.
     #[must_use]
     pub const fn inventory_size(window_type: WindowType) -> usize {
@@ -46,14 +130,26 @@ impl PluginGui {
 }
 
 pub struct PluginInventory {
-    pub slots: RwLock<Vec<ItemStack>>,
+    pub slots: Arc<RwLock<Vec<ItemStack>>>,
+    // Slot operations can span several reads and writes across independent handlers.
+    pub interaction: Arc<Mutex<()>>,
+    view: Option<Weak<()>>,
 }
 
 impl PluginInventory {
     #[must_use]
+    pub fn is_live(&self) -> bool {
+        self.view
+            .as_ref()
+            .is_none_or(|view| view.strong_count() != 0)
+    }
+
+    #[must_use]
     pub fn new(size: usize) -> Self {
         Self {
-            slots: RwLock::new(vec![ItemStack::EMPTY.clone(); size]),
+            slots: Arc::new(RwLock::new(vec![ItemStack::EMPTY.clone(); size])),
+            interaction: Arc::default(),
+            view: None,
         }
     }
 }
@@ -64,12 +160,17 @@ impl Clearable for PluginInventory {
             .slots
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        slots.fill_with(|| ItemStack::EMPTY.clone());
+        if self.is_live() {
+            slots.fill_with(|| ItemStack::EMPTY.clone());
+        }
     }
 }
 
 impl Inventory for PluginInventory {
     fn size(&self) -> usize {
+        if !self.is_live() {
+            return 0;
+        }
         self.slots
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -81,7 +182,7 @@ impl Inventory for PluginInventory {
             .slots
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        slots.iter().all(ItemStack::is_empty)
+        !self.is_live() || slots.iter().all(ItemStack::is_empty)
     }
 
     fn get_stack(&self, slot: usize) -> ItemStack {
@@ -89,6 +190,9 @@ impl Inventory for PluginInventory {
             .slots
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.is_live() {
+            return ItemStack::EMPTY.clone();
+        }
         slots
             .get(slot)
             .cloned()
@@ -100,7 +204,7 @@ impl Inventory for PluginInventory {
             .slots
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slot < slots.len() {
+        if self.is_live() && slot < slots.len() {
             std::mem::replace(&mut slots[slot], ItemStack::EMPTY.clone())
         } else {
             ItemStack::EMPTY.clone()
@@ -112,7 +216,7 @@ impl Inventory for PluginInventory {
             .slots
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slot < slots.len() && !slots[slot].is_empty() && amount > 0 {
+        if self.is_live() && slot < slots.len() && !slots[slot].is_empty() && amount > 0 {
             slots[slot].split(amount)
         } else {
             ItemStack::EMPTY.clone()
@@ -124,13 +228,15 @@ impl Inventory for PluginInventory {
             .slots
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slot < slots.len() {
+        if self.is_live() && slot < slots.len() {
             slots[slot] = stack;
         }
     }
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        pumpkin_inventory::update_locked_stack(&self.slots, slot, update)
+        pumpkin_inventory::update_locked_stack(self.slots.as_ref(), slot, &mut |stack| {
+            self.is_live() && update(stack)
+        })
     }
 
     fn on_open(&self) {}
@@ -143,11 +249,77 @@ impl Inventory for PluginInventory {
 }
 
 pub struct PluginScreenHandler {
+    pub gui_id: u64,
     pub inventory: Arc<PluginInventory>,
     behaviour: ScreenHandlerBehaviour,
+    base_slot_rules: Vec<Option<SlotRule>>,
+    // A callback may retain the handler after the menu has closed.
+    lifetime: Option<Arc<()>>,
+    display: Option<Arc<SimpleInventory>>,
 }
 
 impl PluginScreenHandler {
+    /// A view can expire while a plugin awaits an item or a transaction.
+    #[must_use]
+    pub fn view_inventory(&self) -> Option<Arc<PluginInventory>> {
+        Some(Arc::new(PluginInventory {
+            slots: self.inventory.slots.clone(),
+            interaction: self.inventory.interaction.clone(),
+            view: Some(Arc::downgrade(self.lifetime.as_ref()?)),
+        }))
+    }
+
+    /// Local overrides may only replace non-interactive slots, never shared storage.
+    pub fn patch_display(
+        &mut self,
+        patches: Vec<(usize, DisplaySlotPatch)>,
+    ) -> Result<(), DisplayPatchError> {
+        let b = &mut self.behaviour;
+        for (index, _) in &patches {
+            if *index >= b.container_slots {
+                return Err(DisplayPatchError::InvalidSlot);
+            }
+            if b.can_put_in_slot(*index) || b.can_grab_from_slot(*index) {
+                return Err(DisplayPatchError::InteractiveSlot);
+            }
+        }
+        for (index, patch) in patches {
+            match patch {
+                DisplaySlotPatch::Show { item, button } => {
+                    let display = self
+                        .display
+                        .get_or_insert_with(|| Arc::new(SimpleInventory::new(b.container_slots)));
+                    display.set_stack(index, item);
+                    let slot = PluginPreviewSlot(NormalSlot::new(display.clone(), index));
+                    slot.set_id(index);
+                    b.slots[index] = Arc::new(slot);
+                    if b.slot_rules.len() <= index {
+                        b.slot_rules.resize(b.container_slots, None);
+                    }
+                    b.slot_rules[index] = Some(SlotRule {
+                        take: false,
+                        put: false,
+                        button,
+                        return_on_close: false,
+                    });
+                }
+                DisplaySlotPatch::Reset => {
+                    if let Some(display) = &self.display {
+                        display.set_stack(index, ItemStack::EMPTY.clone());
+                    }
+                    let slot = NormalSlot::new(self.inventory.clone(), index);
+                    slot.set_id(index);
+                    b.slots[index] = Arc::new(slot);
+                    if index < b.slot_rules.len() {
+                        b.slot_rules[index] = self.base_slot_rules.get(index).copied().flatten();
+                    }
+                }
+            }
+        }
+        self.send_content_updates();
+        Ok(())
+    }
+
     #[must_use]
     pub fn new(
         sync_id: u8,
@@ -163,7 +335,11 @@ impl PluginScreenHandler {
         behaviour.container_slots = inventory.size();
 
         let mut handler = Self {
+            gui_id: 0,
             inventory: inventory.clone(),
+            base_slot_rules: Vec::new(),
+            lifetime: None,
+            display: None,
             behaviour,
         };
 
@@ -214,11 +390,39 @@ impl Slot for PluginPreviewSlot {
     }
 }
 
+impl PluginScreenHandler {
+    pub(crate) fn take_refunds(&mut self) -> Vec<ItemStack> {
+        let rules = std::mem::take(&mut self.behaviour.slot_rules);
+        let mut refunds = Vec::new();
+        {
+            let mut slots = self
+                .inventory
+                .slots
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.lifetime = None;
+            for (item, rule) in slots.iter_mut().zip(rules) {
+                if rule.is_some_and(|rule| rule.return_on_close) && !item.is_empty() {
+                    refunds.push(std::mem::replace(item, ItemStack::EMPTY.clone()));
+                }
+            }
+        }
+        let mut cursor = self
+            .behaviour
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !cursor.is_empty() {
+            refunds.push(std::mem::replace(&mut *cursor, ItemStack::EMPTY.clone()));
+        }
+        self.inventory.on_close();
+        refunds
+    }
+}
+
 impl ScreenHandler for PluginScreenHandler {
     fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
-        let items = self.take_cursor_items();
-        self.inventory.on_close();
-        items
+        self.take_refunds()
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -247,7 +451,7 @@ impl ScreenHandler for PluginScreenHandler {
             let container_slots = self.get_behaviour().container_slots as i32;
 
             if slot_index < container_slots {
-                if !self.get_behaviour().allow_grab_items {
+                if !self.get_behaviour().can_grab_from_slot(slot_index as usize) {
                     return ItemStack::EMPTY.clone();
                 }
                 if !self.insert_item(
@@ -259,13 +463,8 @@ impl ScreenHandler for PluginScreenHandler {
                 ) {
                     return ItemStack::EMPTY.clone();
                 }
-            } else {
-                if !self.get_behaviour().allow_put_items {
-                    return ItemStack::EMPTY.clone();
-                }
-                if !self.insert_item(&mut slot_stack, 0, container_slots, false) {
-                    return ItemStack::EMPTY.clone();
-                }
+            } else if !self.insert_item(&mut slot_stack, 0, container_slots, false) {
+                return ItemStack::EMPTY.clone();
             }
 
             if slot_stack.is_empty() {
@@ -300,7 +499,7 @@ mod tests {
 
     use super::*;
 
-    struct TestPlayer(Arc<PlayerInventory>);
+    struct TestPlayer(Arc<PlayerInventory>, bool);
 
     impl InventoryPlayer for TestPlayer {
         fn as_any(&self) -> &dyn Any {
@@ -311,10 +510,10 @@ mod tests {
             self.0.clone()
         }
         fn has_infinite_materials(&self) -> bool {
-            false
+            self.1
         }
         fn is_creative(&self) -> bool {
-            false
+            self.1
         }
         fn experience_level(&self) -> i32 {
             0
@@ -359,7 +558,7 @@ mod tests {
         ));
         let plugin_inventory = Arc::new(PluginInventory::new(PluginGui::inventory_size(screen)));
         let handler = PluginScreenHandler::new(1, screen, &inventory, &plugin_inventory, grab, put);
-        (TestPlayer(inventory), handler)
+        (TestPlayer(inventory, false), handler)
     }
 
     fn set_cursor(handler: &PluginScreenHandler, stack: ItemStack) {
@@ -377,6 +576,139 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    #[test]
+    fn private_page_preserves_shared_slots_and_blocks_creative_clone() {
+        let (mut player, mut first) = handler(WindowType::Generic9x1, false, false);
+        player.1 = true;
+        first.inventory.set_stack(0, ItemStack::new(1, &Item::COAL));
+        let other = PluginScreenHandler::new(
+            2,
+            WindowType::Generic9x1,
+            &player.0,
+            &first.inventory,
+            false,
+            false,
+        );
+        assert!(
+            first
+                .patch_display(vec![(
+                    0,
+                    DisplaySlotPatch::Show {
+                        item: ItemStack::new(1, &Item::DIAMOND),
+                        button: Some(9),
+                    }
+                )])
+                .is_ok()
+        );
+        assert_eq!(
+            slot_binding(&first, first.behaviour.slots[0].as_ref()),
+            (false, None)
+        );
+        assert_eq!(
+            first
+                .behaviour
+                .slot_rules
+                .first()
+                .copied()
+                .flatten()
+                .and_then(|rule| rule.button),
+            Some(9)
+        );
+        assert_eq!(
+            slot_binding(&other, other.behaviour.slots[0].as_ref()),
+            (false, Some(0))
+        );
+        assert_eq!(
+            first.behaviour.slots[0].get_stack().item.id,
+            Item::DIAMOND.id
+        );
+        assert_eq!(other.behaviour.slots[0].get_stack().item.id, Item::COAL.id);
+        first.on_slot_click(0, 2, SlotActionType::Clone, &player);
+        assert!(cursor(&first).is_empty());
+        assert!(
+            first
+                .patch_display(vec![(0, DisplaySlotPatch::Reset)])
+                .is_ok()
+        );
+        assert_eq!(
+            slot_binding(&first, first.behaviour.slots[0].as_ref()),
+            (false, Some(0))
+        );
+        assert_eq!(first.behaviour.slots[0].get_stack().item.id, Item::COAL.id);
+        first.behaviour.allow_put_items = true;
+        assert_eq!(
+            first.patch_display(vec![(
+                1,
+                DisplaySlotPatch::Show {
+                    item: ItemStack::new(1, &Item::DIAMOND),
+                    button: None,
+                }
+            )]),
+            Err(DisplayPatchError::InteractiveSlot)
+        );
+    }
+
+    #[test]
+    fn closed_view_cannot_modify_a_reopened_menu() {
+        let (player, mut menu) = handler(WindowType::Generic9x1, true, true);
+        menu.lifetime = Some(Arc::new(()));
+        let old = menu.view_inventory().unwrap();
+        menu.on_closed(&player);
+        menu.lifetime = Some(Arc::new(()));
+        let current = menu.view_inventory().unwrap();
+        current.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+        assert!(old.remove_stack(0).is_empty());
+        old.clear();
+        old.set_stack(0, ItemStack::new(2, &Item::COAL));
+        assert_eq!(menu.inventory.get_stack(0).item_count, 1);
+    }
+
+    #[test]
+    fn closing_returns_only_owned_input_and_output_once() {
+        let (player, mut handler) = handler(WindowType::Generic9x1, false, false);
+        handler.behaviour.slot_rules = vec![
+            Some(SlotRule {
+                take: true,
+                put: true,
+                button: None,
+                return_on_close: true,
+            }),
+            Some(SlotRule {
+                take: false,
+                put: false,
+                button: Some(7),
+                return_on_close: false,
+            }),
+            Some(SlotRule {
+                take: true,
+                put: false,
+                button: None,
+                return_on_close: true,
+            }),
+        ];
+        handler
+            .inventory
+            .set_stack(1, ItemStack::new(1, &Item::COAL));
+        handler
+            .inventory
+            .set_stack(2, ItemStack::new(2, &Item::DIAMOND));
+        player.0.set_stack(9, ItemStack::new(4, &Item::COBBLESTONE));
+        handler.on_slot_click(9, 0, SlotActionType::QuickMove, &player);
+        assert_eq!(handler.inventory.get_stack(0).item_count, 4);
+        handler.on_slot_click(1, 0, SlotActionType::Pickup, &player);
+        assert!(cursor(&handler).is_empty());
+        for item in handler.on_closed(&player) {
+            player.0.offer_or_drop_stack(item, &player);
+        }
+        assert!(handler.on_closed(&player).is_empty());
+        assert_eq!(player.0.count_item(&Item::COBBLESTONE), 4);
+        assert_eq!(player.0.count_item(&Item::DIAMOND), 2);
+        assert_eq!(player.0.count_item(&Item::COAL), 0);
+        assert_eq!(handler.inventory.get_stack(1).item_count, 1);
+        assert!(handler.inventory.get_stack(0).is_empty());
+        assert!(handler.inventory.get_stack(2).is_empty());
     }
 
     #[test]

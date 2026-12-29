@@ -5,16 +5,14 @@
 //! any ender chest block. The inventory syncs across all ender chests
 //! for that player.
 //!
-//! # Viewer Tracking
-//!
-//! Ender chests track when players open and close them to properly
-//! manage the viewer count for animation purposes.
+//! Lid viewers belong to the block that was opened, so the screen handler tracks them.
 
 use std::any::Any;
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::{
     inventory::{Clearable, Inventory},
+    transaction::TransactionGate,
     viewer::ViewerCountTracker,
 };
 use pumpkin_data::item_stack::ItemStack;
@@ -27,9 +25,8 @@ use pumpkin_data::item_stack::ItemStack;
 pub struct EnderChestInventory {
     /// The 27 item slots in the ender chest.
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
+    pub gate: TransactionGate,
     /// Viewer count tracker for lid animation.
-    ///
-    /// Tracks how many players have the ender chest open to animate the lid.
     pub tracker: Mutex<Option<Arc<ViewerCountTracker>>>,
 }
 
@@ -48,13 +45,12 @@ impl EnderChestInventory {
     pub fn new() -> Self {
         Self {
             items: RwLock::new(std::array::from_fn(|_| ItemStack::EMPTY.clone())),
+            gate: TransactionGate::default(),
             tracker: Mutex::new(None),
         }
     }
 
     /// Sets the viewer count tracker for this inventory.
-    ///
-    /// Used to animate the ender chest lid based on viewers.
     pub fn set_tracker(&self, tracker: Arc<ViewerCountTracker>) {
         let old = self
             .tracker
@@ -72,19 +68,6 @@ impl EnderChestInventory {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_some()
-    }
-
-    /// Checks if the given tracker is associated with this inventory.
-    pub fn is_tracker(&self, tracker: &Arc<ViewerCountTracker>) -> bool {
-        if let Some(value) = self
-            .tracker
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            return Arc::ptr_eq(value, tracker);
-        }
-        false
     }
 }
 
@@ -167,6 +150,10 @@ impl Inventory for EnderChestInventory {
         }
     }
 
+    fn transaction_gates<'a>(&'a self, gates: &mut Vec<&'a TransactionGate>) {
+        gates.push(&self.gate);
+    }
+
     fn mark_dirty(&self) {}
 
     fn as_any(&self) -> &dyn Any {
@@ -194,7 +181,6 @@ mod tests {
         let ec = EnderChestInventory::new();
         assert_eq!(ec.size(), 27);
         assert!(ec.is_empty());
-        assert!(!ec.has_tracker());
     }
 
     #[test]
@@ -236,32 +222,5 @@ mod tests {
 
         ec.clear();
         assert!(ec.is_empty());
-    }
-
-    #[test]
-    fn tracker_lifecycle() {
-        let ec = EnderChestInventory::new();
-        let tracker1 = Arc::new(ViewerCountTracker::new());
-        let tracker2 = Arc::new(ViewerCountTracker::new());
-
-        ec.set_tracker(tracker1.clone());
-        assert!(ec.has_tracker());
-        assert!(ec.is_tracker(&tracker1));
-        assert!(!ec.is_tracker(&tracker2));
-
-        ec.on_open();
-        assert_eq!(tracker1.get_viewer_count(), 1);
-
-        // Setting a new tracker while one is open should close the old tracker
-        ec.set_tracker(tracker2.clone());
-        assert_eq!(tracker1.get_viewer_count(), 0);
-        assert!(ec.is_tracker(&tracker2));
-
-        ec.on_open();
-        assert_eq!(tracker2.get_viewer_count(), 1);
-
-        ec.on_close();
-        assert_eq!(tracker2.get_viewer_count(), 0);
-        assert!(!ec.has_tracker());
     }
 }

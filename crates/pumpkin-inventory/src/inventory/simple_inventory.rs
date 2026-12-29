@@ -3,9 +3,12 @@ use pumpkin_data::item_stack::ItemStack;
 use std::any::Any;
 use std::sync::RwLock;
 
+use crate::transaction::TransactionGate;
+
 pub struct SimpleInventory {
     pub stacks: RwLock<Vec<ItemStack>>,
     size: usize,
+    pub gate: TransactionGate,
 }
 
 impl SimpleInventory {
@@ -14,6 +17,7 @@ impl SimpleInventory {
         Self {
             stacks: RwLock::new(vec![ItemStack::EMPTY.clone(); size]),
             size,
+            gate: TransactionGate::default(),
         }
     }
 }
@@ -88,6 +92,10 @@ impl Inventory for SimpleInventory {
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
         crate::update_locked_stack(&self.stacks, slot, update)
+    }
+
+    fn transaction_gates<'a>(&'a self, gates: &mut Vec<&'a TransactionGate>) {
+        gates.push(&self.gate);
     }
 
     fn as_any(&self) -> &dyn Any {

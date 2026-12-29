@@ -8,7 +8,7 @@ impl BedrockClient {
                 if player.open_vehicle_inventory() {
                     return;
                 }
-                if self.inventory_opened.load(Ordering::Relaxed) {
+                if self.inventory_opened.load(Ordering::Relaxed) || player.client_close_pending() {
                     return;
                 }
                 self.inventory_opened.store(true, Ordering::Relaxed);

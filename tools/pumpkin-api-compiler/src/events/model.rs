@@ -152,7 +152,10 @@ impl<'a> ResolvedEvent<'a> {
         if !matches!(self.core.writeback, Writeback::Replace) {
             return Err(format!("{name}: extensions need replace writeback"));
         }
-        let field = self.wire_field(name, ty, conversion, sources);
+        let mut field = self.wire_field(name, ty, conversion, sources);
+        field.writable &= !self.core.fields.iter().any(|source| {
+            source.read_only_extension && field.sources.contains(&source.name.as_str())
+        });
         match self.extensions.iter_mut().find(|e| e.name == extension) {
             Some(group) => group.fields.push(field),
             None => self.extensions.push(Extension {

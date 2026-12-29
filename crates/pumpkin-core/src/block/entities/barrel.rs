@@ -18,6 +18,7 @@ use std::{
 
 use crate::block::viewer::{ViewerCountListener, ViewerCountTracker, ViewerCountTrackerExt};
 use crate::world::{BlockFlags, World};
+use pumpkin_inventory::transaction::TransactionGate;
 use pumpkin_inventory::{Clearable, Inventory, sync_write_items_to_nbt};
 
 use super::BlockEntity;
@@ -27,6 +28,7 @@ pub struct BarrelBlockEntity {
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
+    pub gate: TransactionGate,
 
     // Viewer
     viewers: ViewerCountTracker,
@@ -51,6 +53,7 @@ impl BlockEntity for BarrelBlockEntity {
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
+            gate: TransactionGate::default(),
             viewers: ViewerCountTracker::at(position),
             metadata: super::ContainerMetadata::from_nbt(nbt),
         };
@@ -180,6 +183,7 @@ impl BarrelBlockEntity {
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
+            gate: TransactionGate::default(),
             viewers: ViewerCountTracker::at(position),
             metadata: super::ContainerMetadata::default(),
         }
@@ -290,6 +294,10 @@ impl Inventory for BarrelBlockEntity {
     fn mark_dirty(&self) {
         self.dirty.store(true, Ordering::Relaxed);
         self.comparator_dirty.store(true, Ordering::Relaxed);
+    }
+
+    fn transaction_gates<'a>(&'a self, gates: &mut Vec<&'a TransactionGate>) {
+        gates.push(&self.gate);
     }
 
     fn as_any(&self) -> &dyn Any {

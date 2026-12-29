@@ -88,6 +88,20 @@ fn projections_and_writeback() {
         events::FieldDefault::Air
     );
     assert!(!field("inventory-click", "cursor").writable);
+    assert!(
+        event("inventory-click")
+            .extensions
+            .iter()
+            .flat_map(|e| &e.fields)
+            .all(|field| !field.writable)
+    );
+    assert!(
+        event("player-teleport")
+            .extensions
+            .iter()
+            .flat_map(|e| &e.fields)
+            .any(|field| field.writable)
+    );
     assert!(!field("entity-dye", "color").writable);
     assert!(event("entity-dye").defaults.contains_key("color"));
     assert_eq!(
@@ -259,6 +273,7 @@ fn old_join_handler_preserves_new_fields() {
         default: None,
         hidden: false,
         extension: None,
+        read_only_extension: false,
         name: "first_join".into(),
         docs: None,
         ty: Type::Named {

@@ -23,6 +23,7 @@ interface player {
     use %world.{ray-trace-block-result};
     use %world.{ray-trace-entity-result};
     use gui.{gui};
+    use gui.{inventory-view};
     use inventory.{inventory};
     use inventory.{player-inventory};
     use item-stack.{item-stack};
@@ -1200,6 +1201,12 @@ interface player {
         respawn: async func();
         /// Opens a GUI for the player.
         open-gui: async func(gui-ref: gui);
+        /// Opens a shared GUI and returns this player's view unless opening was cancelled.
+        @since(version = 0.3.0)
+        try-open-gui: async func(gui-ref: borrow<gui>) -> option<inventory-view>;
+        /// Returns the current container or personal inventory view.
+        @since(version = 0.3.0)
+        inventory-view: func() -> option<inventory-view>;
         /// Closes the player's currently open container or GUI screen.
         close-inventory: async func();
         /// Returns whether the player currently has an external container or GUI screen open.

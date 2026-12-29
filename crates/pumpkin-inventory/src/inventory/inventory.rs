@@ -8,6 +8,8 @@ use std::{
     sync::Arc,
 };
 
+use crate::transaction::TransactionGate;
+
 pub trait Inventory: Send + Sync + Clearable {
     fn size(&self) -> usize;
 
@@ -39,6 +41,9 @@ pub trait Inventory: Send + Sync + Clearable {
         }
         changed
     }
+
+    /// Collects the gates of the storages behind this inventory that support checked transactions.
+    fn transaction_gates<'a>(&'a self, _gates: &mut Vec<&'a TransactionGate>) {}
 
     fn on_open(&self) {
         self.change_viewers(true, &mut |_| {});

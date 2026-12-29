@@ -261,7 +261,7 @@ macro_rules! event_kinds {
     (
         by_value { $($vrecord:ident => $vvariant:ident, $vget:ident, $vset:ident;)* }
         by_ref { $($rrecord:ident => $rvariant:ident, $rget:ident, $rset:ident;)* }
-        extensions { $($erecord:ident => $eget:ident, $eset:ident, $etype:ident;)* }
+        extensions { $($erecord:ident => $eget:ident, $eset:ident, $etype:ident $(, $borrow:tt)?;)* }
     ) => {
         $(
             pub use crate::host::event::$vrecord;
@@ -310,7 +310,7 @@ macro_rules! event_kinds {
                 /// # Errors
                 /// Returns [`EventAccessError`] for a read-only notification.
                 pub fn $eset(&self, data: crate::host::event::$etype) -> Result<(), EventAccessError> {
-                    self.event.$eset(data).map_err(|()| EventAccessError)
+                    self.event.$eset($($borrow)? data).map_err(|()| EventAccessError)
                 }
             }
         )*

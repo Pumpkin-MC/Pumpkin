@@ -11,6 +11,7 @@ use crate::entity_equipment::EntityEquipment;
 use crate::screen_handler::InventoryPlayer;
 
 use crate::inventory::{Clearable, Inventory};
+use crate::transaction::TransactionGate;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -42,6 +43,7 @@ pub struct PlayerInventory {
     ///
     /// This is separate from the main inventory and is rendered on the player model.
     pub entity_equipment: Arc<Mutex<EntityEquipment>>,
+    pub gate: TransactionGate,
 }
 
 impl PlayerInventory {
@@ -51,6 +53,8 @@ impl PlayerInventory {
     const HOTBAR_SIZE: usize = 9;
     /// Slot index for the off-hand (40).
     pub const OFF_HAND_SLOT: usize = 40;
+    /// Main storage, armor and off-hand.
+    pub const TOTAL_SIZE: usize = Self::OFF_HAND_SLOT + 1;
 
     /// Creates a new player inventory.
     ///
@@ -67,6 +71,7 @@ impl PlayerInventory {
             equipment_slots,
             selected_slot: AtomicU8::new(0),
             entity_equipment,
+            gate: TransactionGate::default(),
         }
     }
 
@@ -324,6 +329,8 @@ impl PlayerInventory {
     /// # Returns
     /// `true` if any items were inserted, `false` otherwise.
     pub fn insert_stack_anywhere(&self, stack: &mut ItemStack) -> bool {
+        // Slot selection and insertion must see the same contents during refunds.
+        let _interaction = self.gate.interact();
         self.insert_stack(-1, stack)
     }
 
@@ -446,6 +453,43 @@ impl PlayerInventory {
         }
     }
 
+    /// Brings `previous` up to date and returns the slot, old and new stack of every change.
+    pub fn update_snapshot(
+        &self,
+        previous: &mut [ItemStack; Self::TOTAL_SIZE],
+    ) -> Vec<(usize, ItemStack, ItemStack)> {
+        let mut changes = Vec::new();
+        let mut compare = |slot: usize, old: &mut ItemStack, new: &ItemStack| {
+            if !old.is_same_stack(new) {
+                changes.push((slot, std::mem::replace(old, new.clone()), new.clone()));
+            }
+        };
+        let (main, equipment) = previous.split_at_mut(Self::MAIN_SIZE);
+        {
+            let current = self
+                .main_inventory
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (slot, (old, new)) in main.iter_mut().zip(current.iter()).enumerate() {
+                compare(slot, old, new);
+            }
+        }
+        let current = self
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (slot, old) in (Self::MAIN_SIZE..).zip(equipment) {
+            let new = self
+                .equipment_slots
+                .get(&slot)
+                .and_then(|slot_type| current.equipment.get(slot_type))
+                .unwrap_or(ItemStack::EMPTY);
+            compare(slot, old, new);
+        }
+        drop(current);
+        changes
+    }
+
     /// Sets the item in the specified slot (synchronously).
     pub fn set_slot(&self, slot: usize, stack: ItemStack) {
         if slot < Self::MAIN_SIZE {
@@ -508,19 +552,23 @@ impl PlayerInventory {
     pub fn offer(&self, stack: ItemStack, notify_client: bool, player: &dyn InventoryPlayer) {
         let mut stack = stack;
         while !stack.is_empty() {
+            let interaction = self.gate.interact();
             let mut room_for_stack = self.get_occupied_slot_with_room_for_stack(&stack);
             if room_for_stack == -1 {
                 room_for_stack = self.get_empty_slot();
             }
 
             if room_for_stack == -1 {
+                drop(interaction);
                 player.drop_item(stack, false);
                 break;
             }
 
             let items_fit =
                 stack.get_max_stack_size() - self.get_stack(room_for_stack as usize).item_count;
-            if self.insert_stack(room_for_stack, &mut stack.split(items_fit)) && notify_client {
+            let inserted = self.insert_stack(room_for_stack, &mut stack.split(items_fit));
+            drop(interaction);
+            if inserted && notify_client {
                 player.enqueue_slot_set_packet(&CSetPlayerInventory::new(
                     i32::from(room_for_stack).into(),
                     &self.get_stack(room_for_stack as usize).into(),
@@ -654,6 +702,10 @@ impl Inventory for PlayerInventory {
     }
 
     fn mark_dirty(&self) {}
+
+    fn transaction_gates<'a>(&'a self, gates: &mut Vec<&'a TransactionGate>) {
+        gates.push(&self.gate);
+    }
 
     fn as_any(&self) -> &dyn Any {
         self
