@@ -2505,6 +2505,8 @@ impl PluginManager {
 
     fn block_on_dispatch(server: &Arc<Server>, dispatch: Pin<&mut dyn Future<Output = ()>>) {
         let dispatch = || {
+            // TODO: a task a handler spawns and awaits is not refused, it leaves the plugin's call
+            // chain; plugins need a spawn helper that keeps it.
             let _guard = BLOCKING_DISPATCH_GUARD.get().and_then(|guard| guard());
             server.runtime.block_on(dispatch);
         };
