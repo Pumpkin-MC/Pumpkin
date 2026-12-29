@@ -937,26 +937,30 @@ mod tests {
     };
     use pumpkin_util::math::position::BlockPos;
 
-    #[test]
-    fn data_pack_recipe_cooks_with_its_own_time_count_and_experience() {
-        let server = TestServer::new();
-        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    fn add_smelting_recipe(server: &TestServer, result: &str, count: u8) {
         server
             .recipe_manager
             .add_recipe(DynamicRecipe::Cooking(OwnedCookingRecipeType::Smelting(
                 std::sync::Arc::new(OwnedCookingRecipe {
-                    recipe_id: "test:diamonds".into(),
+                    recipe_id: "test:sticks".into(),
                     category: RecipeCategoryTypes::Misc,
                     group: None,
                     ingredient: OwnedRecipeIngredient::Simple("minecraft:stick".into()),
                     cooking_time: 3,
                     experience: 1.5,
                     result: OwnedRecipeResult {
-                        item_id: "minecraft:diamond".into(),
-                        count: 2,
+                        item_id: format!("minecraft:{result}"),
+                        count,
                     },
                 }),
             )));
+    }
+
+    #[test]
+    fn data_pack_recipe_cooks_with_its_own_time_count_and_experience() {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        add_smelting_recipe(&server, "diamond", 2);
         let furnace = FurnaceBlockEntity::new(BlockPos::new(0, 64, 0));
         furnace.set_stack(0, ItemStack::new(2, &Item::STICK));
         furnace.set_lit_time_remaining(100);
@@ -972,6 +976,24 @@ mod tests {
         assert_eq!((output.item, output.item_count), (&Item::DIAMOND, 4));
         let recipes = server.recipe_manager.as_ref();
         assert_eq!(furnace.extract_experience_from_recipes(recipes), 3);
+    }
+
+    #[test]
+    fn result_larger_than_a_stack_does_not_cook() {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        add_smelting_recipe(&server, "diamond_sword", 2);
+        let furnace = FurnaceBlockEntity::new(BlockPos::new(0, 64, 0));
+        furnace.set_stack(0, ItemStack::new(1, &Item::STICK));
+        furnace.set_stack(1, ItemStack::new(1, &Item::COAL));
+
+        for _ in 0..5 {
+            furnace.tick(&world);
+        }
+
+        assert_eq!(furnace.get_input_item().item_count, 1);
+        assert_eq!(furnace.get_fuel_item().item_count, 1);
+        assert!(furnace.get_output_item().is_empty());
     }
 
     #[test]

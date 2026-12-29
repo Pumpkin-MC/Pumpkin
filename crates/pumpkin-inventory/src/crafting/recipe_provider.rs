@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::{
+    data_component_impl::{DataComponentImpl, MaxStackSizeImpl, get},
     item::Item,
     recipes::{CookingRecipe, CookingRecipeKind},
 };
@@ -51,14 +52,21 @@ impl GenericCookingRecipe {
         }
     }
 
-    /// The cooked item and its count, or none when the result is no known item.
+    /// The cooked item and its count, or none when the item is unknown or the count does not fit
+    /// in one stack, as in vanilla `ItemStackTemplate#create`.
     #[must_use]
     pub fn result(&self) -> Option<(&'static Item, u8)> {
         let count = match self {
             Self::Vanilla(recipe) => recipe.result.count,
             Self::Dynamic(recipe) => recipe.result.count,
         };
-        Item::from_registry_key(self.result_id()).map(|item| (item, count))
+        let item = Item::from_registry_key(self.result_id())?;
+        let max_count = item
+            .components
+            .iter()
+            .find(|(id, _)| *id == MaxStackSizeImpl::get_enum())
+            .map_or(1, |(_, component)| get::<MaxStackSizeImpl>(*component).size);
+        (1..=max_count).contains(&count).then_some((item, count))
     }
 }
 

@@ -114,6 +114,8 @@ impl BlockEntity for CampfireBlockEntity {
 
             let recipe = world.get_cooking_recipe(stack.item, CookingRecipeKind::CampfireCooking);
 
+            // TODO: fire the event without this lock. A handler that reads the campfire's NBT
+            // deadlocks.
             let total = {
                 let mut total = self.cooking_total_times[slot]
                     .lock()
@@ -154,7 +156,7 @@ impl BlockEntity for CampfireBlockEntity {
                 continue;
             }
 
-            // A data pack reload can take the recipe away. The item then drops as it is.
+            // Without a recipe or a valid result the item drops as it is.
             let mut result = recipe.and_then(|recipe| recipe.result()).map_or_else(
                 || stack.clone(),
                 |(item, count)| ItemStack::new(count, item),
