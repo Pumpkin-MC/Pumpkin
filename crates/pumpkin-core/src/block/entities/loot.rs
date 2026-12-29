@@ -54,6 +54,13 @@ pub fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: O
     if dispatch_contains(key) {
         return;
     }
+    let reservation = match entity.loot_unpack_gate() {
+        Some(gate) => match gate.try_reserve_dispatch() {
+            Some(guard) => Some(guard),
+            None => return,
+        },
+        None => None,
+    };
     let cancelled_key = entity.loot_table_key().filter(|loot_key| {
         let _dispatch = LootEventDispatch::enter(key);
         world.cancelled_by_plugin(|| LootGenerateEvent::new(loot_key.clone()))
@@ -69,6 +76,7 @@ pub fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: O
         unpacked = Some(loot_key);
         items
     });
+    drop(reservation);
     // Outside the loot lock: advancement handlers must not run while it is held.
     // TODO vanilla `CriteriaTriggers.GENERATE_LOOT` runs before `setLootTable(null)` and `LootTable.fill`.
     if let (Some(player), Some(loot_key)) = (player, unpacked) {
@@ -106,6 +114,10 @@ pub fn unpack_loot_fields<const N: usize>(
     let Some(pending_key) = pending_key else {
         return false;
     };
+    // Non-waiting per-container reservation; readers that see it return the unopened state.
+    let Some(dispatch_reservation) = gate.try_reserve_dispatch() else {
+        return false;
+    };
     let cancelled_key = Some(pending_key).filter(|loot_key| {
         let _dispatch = LootEventDispatch::enter(key);
         world.cancelled_by_plugin(|| LootGenerateEvent::new(loot_key.clone()))
@@ -117,6 +129,7 @@ pub fn unpack_loot_fields<const N: usize>(
             generate_container_loot(world, position, player, &loot_key, seed)
         }
     });
+    drop(dispatch_reservation);
     let Some(loot_key) = unpacked else {
         return false;
     };

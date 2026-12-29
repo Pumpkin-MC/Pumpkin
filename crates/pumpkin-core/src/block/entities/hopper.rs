@@ -163,6 +163,10 @@ impl BlockEntity for HopperBlockEntity {
             .is_some()
     }
 
+    fn loot_unpack_gate(&self) -> Option<&LootUnpackGate> {
+        Some(&self.loot_gate)
+    }
+
     fn is_ticking(&self) -> bool {
         true
     }
@@ -262,9 +266,13 @@ impl BlockEntity for HopperBlockEntity {
     fn collect_pick_item_components(&self, stack: &mut ItemStack) {
         self.loot_gate.wait();
         self.metadata.collect_item_components(stack);
-        if let Some(loot_table) = self.loot_table_key() {
+        let loot_guard = self
+            .loot_table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(loot_table) = loot_guard.as_ref() {
             stack.set_data_component(ContainerLootImpl {
-                loot_table,
+                loot_table: loot_table.clone(),
                 seed: self.loot_table_seed.load(Ordering::Relaxed),
             });
         }

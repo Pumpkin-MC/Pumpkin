@@ -111,6 +111,10 @@ pub trait BlockEntity: Any + Send + Sync {
         None
     }
 
+    fn loot_unpack_gate(&self) -> Option<&crate::world::loot::LootUnpackGate> {
+        None
+    }
+
     fn write_internal(&self, nbt: &mut NbtCompound) {
         nbt.put_string("id", self.resource_location().to_string());
         let position = self.get_position();

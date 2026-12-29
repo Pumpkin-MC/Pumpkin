@@ -653,6 +653,7 @@ struct LootGateState {
 pub struct LootUnpackGate {
     state: std::sync::Mutex<LootGateState>,
     finished: std::sync::Condvar,
+    dispatch_reserved: std::sync::atomic::AtomicBool,
 }
 
 impl LootUnpackGate {
@@ -691,10 +692,33 @@ impl LootUnpackGate {
         drop(state);
         Some(LootUnpackGuard { gate: self })
     }
+
+    /// Reserves an event dispatch for this container without making workers wait on the gate.
+    pub fn try_reserve_dispatch(&self) -> Option<LootDispatchGuard<'_>> {
+        if self
+            .dispatch_reserved
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return None;
+        }
+        Some(LootDispatchGuard { gate: self })
+    }
 }
 
 struct LootUnpackGuard<'a> {
     gate: &'a LootUnpackGate,
+}
+
+pub struct LootDispatchGuard<'a> {
+    gate: &'a LootUnpackGate,
+}
+
+impl Drop for LootDispatchGuard<'_> {
+    fn drop(&mut self) {
+        self.gate
+            .dispatch_reserved
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 impl Drop for LootUnpackGuard<'_> {
@@ -726,15 +750,15 @@ pub fn unpack_loot_fields_with_gate<const N: usize>(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()?;
     let generated = generate(key.clone(), seed);
+    let mut table = loot_table
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     {
         let mut slots = items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         place_items_in_slots(&mut *slots, generated, seed);
     };
-    let mut table = loot_table
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if table.as_deref() == Some(key.as_str()) {
         *table = None;
     }

@@ -181,6 +181,10 @@ macro_rules! impl_block_entity_for_chest {
                     .is_some()
             }
 
+            fn loot_unpack_gate(&self) -> Option<&$crate::world::loot::LootUnpackGate> {
+                Some(&self.loot_gate)
+            }
+
             fn apply_item_components(&self, stack: &ItemStack) {
                 self.loot_gate.wait();
                 self.metadata.apply_item_components(stack);
