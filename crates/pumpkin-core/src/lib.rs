@@ -60,6 +60,8 @@ pub mod entity;
 pub mod error;
 pub mod item;
 pub mod logging;
+#[cfg(feature = "monitoring")]
+mod monitoring;
 pub mod net;
 pub mod plugin;
 pub mod server;
@@ -395,6 +397,9 @@ impl PumpkinServer {
                 server.spawn_task(lan_broadcast.start(server.clone(), addr));
             }
         }
+
+        #[cfg(feature = "monitoring")]
+        monitoring::start(&server).await;
 
         Ticker::spawn(server.clone()).map_err(ServerSetupError::TickerSpawn)?;
 

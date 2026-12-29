@@ -327,6 +327,8 @@ notify = { version = "9.0.0", default-features = false, features = [
 ] }
 
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+metrics = "0.24"
+metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
 xxhash-rust = { version = "0.8", default-features = false, features = [
     "xxh64",
 ] }
