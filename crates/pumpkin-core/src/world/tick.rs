@@ -126,33 +126,28 @@ pub(super) enum ChunkTick {
 }
 
 impl ChunkTick {
-    pub(super) fn run(world: &Arc<World>, active: &FxHashSet<Vector2<i32>>, speed: i64) {
-        let mut data = std::mem::take(
-            &mut *world
-                .tick_data
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        let unloads = world.level.hold_unloads();
-        world.level.get_tick_data(&mut data, active, speed);
-        Self::apply_batch(world, Self::iter(&data).take(data.block_ticks.len()));
-        // A block callback can schedule a fluid tick for this turn.
-        world.level.collect_fluid_ticks(&mut data, active);
-        for &pos in &data.chunks_waiting_for_entities {
-            world.request_entity_chunk(pos);
-        }
+    pub(super) fn run(world: &Arc<World>, ticks: &TickData, active: &TickingChunks) {
+        world.request_tick_entities(ticks);
+        Self::run_scheduled(world, ticks, active);
+        Self::apply_batch(world, ticks.random_ticks.iter().copied().map(Self::Random));
+    }
+
+    fn run_scheduled(world: &Arc<World>, ticks: &TickData, active: &TickingChunks) {
         Self::apply_batch(
             world,
-            data.fluid_ticks
-                .iter()
-                .map(|tick| Self::Fluid(tick.position, tick.value, None)),
+            Self::iter(ticks).take(ticks.block_ticks.len() + ticks.fluid_ticks.len()),
         );
-        drop(unloads);
-        Self::apply_batch(world, data.random_ticks.iter().copied().map(Self::Random));
-        *world
-            .tick_data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = data;
+        if !ticks.block_ticks.is_empty() && ticks.fluid_ticks.is_empty() {
+            let fluids = world.collect_tick_fluids(active);
+            Self::apply_batch(world, Self::iter(&fluids));
+        }
+    }
+
+    const fn chunk(&self) -> Vector2<i32> {
+        match self {
+            Self::Block(pos, ..) | Self::Fluid(pos, ..) => pos.chunk_position(),
+            Self::Random(tick) => tick.position.chunk_position(),
+        }
     }
 
     pub(super) fn apply_batch(world: &Arc<World>, ticks: impl Iterator<Item = Self> + Clone) {
@@ -248,6 +243,163 @@ impl ChunkTick {
             });
         let random = data.random_ticks.iter().copied().map(Self::Random);
         blocks.chain(fluids).chain(random)
+    }
+}
+
+use super::TickingChunks;
+use pumpkin_world::region::DeferredRegions;
+impl World {
+    pub(super) fn ticking_chunks(&self, deferred: &DeferredRegions) -> TickingChunks {
+        TickingChunks {
+            area: self
+                .active_chunks
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+            deferred: (!deferred.is_empty()).then(|| Arc::new(deferred.clone())),
+        }
+    }
+}
+
+impl World {
+    fn request_tick_entities(self: &Arc<Self>, data: &TickData) {
+        for &pos in &data.chunks_waiting_for_entities {
+            self.request_entity_chunk(pos);
+        }
+    }
+
+    fn collect_tick_fluids(self: &Arc<Self>, active: &TickingChunks) -> TickData {
+        let data = self.level.collect_chunk_fluids(
+            &active.area,
+            active
+                .deferred
+                .as_deref()
+                .unwrap_or(&DeferredRegions::default()),
+        );
+        self.request_tick_entities(&data);
+        data
+    }
+
+    /// Finish block callbacks before collecting fluids they may have scheduled.
+    pub(super) async fn apply_chunk_ticks(
+        self: &Arc<Self>,
+        ticks: TickData,
+        active: &TickingChunks,
+    ) -> Result<(), super::region::RegionAccessError> {
+        self.request_tick_entities(&ticks);
+        let regional = self
+            .server
+            .upgrade()
+            .is_some_and(|server| server.advanced_config.world.region_tick_scheduler);
+        if regional {
+            let mut ticks = ticks;
+            if !ticks.block_ticks.is_empty() && ticks.fluid_ticks.is_empty() {
+                self.run_chunk_tick_batches(
+                    ChunkTick::iter(&ticks).take(ticks.block_ticks.len()),
+                    ChunkTick::chunk,
+                    |world, batch| ChunkTick::apply_batch(world, batch.iter().cloned()),
+                )
+                .await?;
+                let active = active.clone();
+                let mut fluids = self
+                    .run_simulation(move |world| world.collect_tick_fluids(&active))
+                    .await?;
+                fluids.random_ticks = std::mem::take(&mut ticks.random_ticks);
+                ticks = fluids;
+            }
+            return self
+                .run_chunk_tick_batches(
+                    ChunkTick::iter(&ticks),
+                    ChunkTick::chunk,
+                    |world, batch| {
+                        ChunkTick::apply_batch(world, batch.iter().cloned());
+                    },
+                )
+                .await;
+        }
+
+        // Keep the global priority order for scheduled blocks and fluids.
+        let random = if ticks.block_ticks.is_empty() && ticks.fluid_ticks.is_empty() {
+            ticks.random_ticks
+        } else {
+            let active = active.clone();
+            self.run_simulation(move |world| {
+                ChunkTick::run_scheduled(&world, &ticks, &active);
+                ticks.random_ticks
+            })
+            .await?
+        };
+        self.run_chunk_tick_batches(
+            random.into_iter().map(ChunkTick::Random),
+            ChunkTick::chunk,
+            |world, batch| {
+                ChunkTick::apply_batch(world, batch.iter().cloned());
+            },
+        )
+        .await
+    }
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    use pumpkin_data::{dimension::Dimension, fluid::Fluid};
+    use pumpkin_world::{
+        chunk::ChunkData,
+        tick::{ActiveChunks, TickPriority},
+    };
+
+    #[tokio::test]
+    async fn cancelling_dispatch_while_the_chunk_is_busy_restores_its_updates()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        let chunk = pos.chunk_position();
+        world
+            .level
+            .loaded_chunks
+            .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        world
+            .level
+            .get_entity_chunk(chunk)
+            .await
+            .live
+            .store(true, std::sync::atomic::Ordering::Release);
+        world.level.queue_entity_tick_update(chunk);
+        world.level.maintain_regions_for([chunk]).await?;
+        let route = world.regions().region_at(chunk).ok_or("missing region")?;
+        let held = world.regions().owner(route)?.begin(route).await?;
+        world
+            .level
+            .schedule_block_tick(&Block::REPEATER, pos, 0, TickPriority::Normal);
+        world
+            .level
+            .schedule_fluid_tick(&Fluid::WATER, pos, 0, TickPriority::Low);
+        let active = Arc::new(std::iter::once(chunk).collect::<ActiveChunks>());
+        let area = TickingChunks {
+            area: active.clone(),
+            deferred: None,
+        };
+        let collect = || {
+            world
+                .level
+                .collect_chunk_ticks(&active, 0, &DeferredRegions::default())
+        };
+        let mut dispatch = Box::pin(world.apply_chunk_ticks(collect(), &area));
+        assert!(futures::poll!(&mut dispatch).is_pending());
+        assert!(!world.level.is_block_tick_scheduled(&pos, &Block::REPEATER));
+        assert!(world.level.is_fluid_tick_scheduled(&pos, &Fluid::WATER));
+        drop(dispatch);
+        assert!(world.level.is_block_tick_scheduled(&pos, &Block::REPEATER));
+        assert!(world.level.is_fluid_tick_scheduled(&pos, &Fluid::WATER));
+        drop(held);
+        world.apply_chunk_ticks(collect(), &area).await?;
+        let empty = collect();
+        assert!(empty.block_ticks.is_empty() && empty.fluid_ticks.is_empty());
+        server.shutdown().await;
+        Ok(())
     }
 }
 

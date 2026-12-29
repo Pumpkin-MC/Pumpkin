@@ -886,7 +886,11 @@ impl ScheduledQueues {
                 if !Arc::ptr_eq(live.value(), &entry.chunk) {
                     return None;
                 }
-                live.block_ticks.drain_due(entry.block_time, next, out)
+                let (head, saved) = live.block_ticks.drain_due(entry.block_time, next, out);
+                if saved {
+                    live.mark_dirty(true);
+                }
+                head
             });
         self.fluids
             .merge(&mut ticks.fluid_ticks, |index, next, out| {
@@ -895,7 +899,11 @@ impl ScheduledQueues {
                 if !Arc::ptr_eq(live.value(), &entry.chunk) {
                     return None;
                 }
-                live.fluid_ticks.drain_due(entry.fluid_time, next, out)
+                let (head, saved) = live.fluid_ticks.drain_due(entry.fluid_time, next, out);
+                if saved {
+                    live.mark_dirty(true);
+                }
+                head
             });
         for entry in self.chunks {
             if entry.chunk.block_ticks.has_ticks() || entry.chunk.fluid_ticks.has_ticks() {

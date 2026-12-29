@@ -1310,16 +1310,17 @@ impl Level {
         merge.merge(out, |index, next, ticks| {
             let chunk = self.loaded_chunks.get(&chunks[index])?;
             let before = ticks.len();
-            let head = queue(chunk.value(), None).drain_due(now, next, ticks);
-            if ticks.len() > before {
-                // A save can snapshot the queue between clock advancement and removal.
+            let (head, saved) = queue(chunk.value(), None).drain_due(now, next, ticks);
+            if saved {
                 chunk.mark_dirty(true);
-                if let Some(sources) = &mut sources {
-                    sources.extend(std::iter::repeat_n(
-                        Arc::downgrade(chunk.value()),
-                        ticks.len() - before,
-                    ));
-                }
+            }
+            if ticks.len() > before
+                && let Some(sources) = &mut sources
+            {
+                sources.extend(std::iter::repeat_n(
+                    Arc::downgrade(chunk.value()),
+                    ticks.len() - before,
+                ));
             }
             head
         });

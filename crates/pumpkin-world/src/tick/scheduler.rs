@@ -161,30 +161,37 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
     }
 
     /// Vanilla `drainFromCurrentContainer` leaves unselected ticks scheduled for deduplication.
+    /// Returns the next head and whether removing ticks changed a saved queue.
     pub(crate) fn drain_due(
         &self,
         now: i64,
         next_best: Option<(TickPriority, i64)>,
         out: &mut Vec<OrderedTick<&'a T>>,
-    ) -> Option<(TickPriority, i64)> {
+    ) -> (Option<(TickPriority, i64)>, bool) {
         let mut inner = self.lock();
-        while out.len() < MAX_SCHEDULED_TICKS_PER_TICK {
-            let Reverse(head) = inner.queue.peek()?;
-            if head.trigger_tick > now {
-                break;
-            }
+        // A save may have run since due_head advanced the clock.
+        let saved = inner.snapshotted;
+        let before = out.len();
+        let mut next = None;
+        while out.len() < MAX_SCHEDULED_TICKS_PER_TICK
+            && let Some(Reverse(head)) = inner.queue.peek()
+            && head.trigger_tick <= now
+        {
             let key = (head.priority, head.sub_tick_order);
             if next_best.is_some_and(|best| key > best) {
-                return Some(key);
+                next = Some(key);
+                break;
             }
-            let Reverse(tick) = inner.queue.pop()?;
+            let Some(Reverse(tick)) = inner.queue.pop() else {
+                break;
+            };
             inner.queued_ticks.remove(&(tick.position, tick.value));
             out.push(tick);
-            if inner.queued_ticks.is_empty() {
-                inner.snapshotted = false;
-            }
         }
-        None
+        if inner.queued_ticks.is_empty() {
+            inner.snapshotted = false;
+        }
+        (next, saved && out.len() > before)
     }
 
     /// Vanilla `startTickingChunk` for a chunk that may not run its ticks yet: saved ticks
@@ -254,9 +261,9 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
 
     pub(crate) fn append_due(&self, out: &mut Vec<OrderedTick<&'a T>>) -> (bool, bool) {
         let now = self.next_tick();
-        let saved = self.saved_ticks_will_change(now, true);
+        let mut saved = self.saved_ticks_will_change(now, true);
         if self.due_head(now).is_some() {
-            self.drain_due(now, None, out);
+            saved |= self.drain_due(now, None, out).1;
         }
         (self.has_ticks(), saved)
     }
