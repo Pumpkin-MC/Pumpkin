@@ -28,12 +28,15 @@ pub struct FireballEntity {
 
 impl FireballEntity {
     fn explode(&self) {
-        self.get_entity().world.load().explode_from(
-            self,
-            self.get_entity().pos.load(),
+        let world = self.get_entity().world.load();
+        let explosion = crate::world::Explosion::new(
             self.get_explosion_power(),
-            crate::world::ExplosionInteraction::Mob,
-        );
+            self.get_entity().pos.load(),
+            world.get_block_interaction(crate::world::ExplosionInteraction::Mob),
+        )
+        .with_source(self)
+        .with_fire(world.level_info.load().game_rules.mob_griefing);
+        world.run_explosion(&explosion);
     }
 
     #[must_use]

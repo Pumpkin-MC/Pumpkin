@@ -103,6 +103,7 @@ impl super::EnchantmentEntityEffectExt for ExplodeEffect {
             world.get_block_interaction(self.block_interaction),
         )
         .with_damage_calculator(calculator)
+        .with_fire(self.create_fire)
         .with_particles_and_sound(
             self.small_particle.unwrap_or(Particle::Explosion),
             self.large_particle.unwrap_or(Particle::ExplosionEmitter),
