@@ -224,6 +224,12 @@ impl Nbt {
         writer.write_all(&self.try_write().map_err(io::Error::other)?)
     }
 
+    /// Writes a named document using Bedrock's fixed-width little-endian NBT.
+    pub fn write_to_writer_le<W: Write>(self, writer: W) -> io::Result<()> {
+        self.write_named(&mut serializer::LeNbtWriteHelper::new(writer))
+            .map_err(io::Error::other)
+    }
+
     /// Writes this document in the Bedrock network representation.
     pub fn write_to_writer_bedrock<W: Write>(self, mut writer: W) -> io::Result<()> {
         writer.write_all(&self.try_write_bedrock().map_err(io::Error::other)?)
