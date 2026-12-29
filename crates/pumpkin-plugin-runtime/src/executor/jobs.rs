@@ -40,7 +40,7 @@ impl JobRegion {
         })
     }
 
-    async fn scope<F: Future>(self, work: F) -> F::Output {
+    pub(super) async fn scope<F: Future>(self, work: F) -> F::Output {
         RegionContext::scope_optional(self.context, work).await
     }
 }

@@ -2187,6 +2187,48 @@ async fn interleaved_component_calls_keep_their_own_region_origins() {
 }
 
 #[tokio::test]
+async fn async_import_keeps_its_region_after_the_guest_returns() -> wasmtime::Result<()> {
+    use pumpkin_scheduler::{RegionContext, RegionDomainId, RegionOwner, RegionRoute};
+
+    let policy = ReentryPolicy::new();
+    let driver = TestStore::with_policy(test_store(), policy.clone()).await;
+    let owner = RegionOwner::new(
+        RegionRoute {
+            id: RegionDomainId::new(9405),
+            generation: 1,
+        },
+        (),
+    );
+    let session = owner.begin(owner.route()).await?;
+    let handle = driver.handle();
+    let import = session
+        .context()
+        .scope(driver.call_guest(move |_| {
+            Box::pin(async move {
+                let mut import = Box::pin(async move {
+                    handle
+                        .in_active_context(async {
+                            tokio::task::yield_now().await;
+                            let region = RegionContext::current().expect("missing import region");
+                            drop(region.retain()?);
+                            assert!(handle.active_region_context().is_some());
+                            assert!(policy.inherited_context()?.is_some());
+                            Ok::<_, wasmtime::Error>(())
+                        })
+                        .await?
+                });
+                assert!(futures::poll!(&mut import).is_pending());
+                Ok(import)
+            })
+        }))
+        .await?;
+    drop(session);
+    import.await?;
+    drop(timeout(Duration::from_secs(2), owner.begin(owner.route())).await??);
+    driver.shutdown(|_| Box::pin(async { Ok(()) })).await
+}
+
+#[tokio::test]
 async fn expired_region_is_rejected_while_guest_admission_is_busy() -> wasmtime::Result<()> {
     use pumpkin_scheduler::{RegionDomainId, RegionOwner, RegionRoute, SchedulerError};
 
