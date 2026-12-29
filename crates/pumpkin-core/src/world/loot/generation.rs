@@ -58,13 +58,16 @@ enum Kind<'a> {
 }
 
 impl Kind<'_> {
-    fn items(&self) -> impl Iterator<Item = &str> {
-        let (tag, items): (&[&str], &[Cow<'static, str>]) = match self {
-            Self::Tag(name, _) => (Item::get_tag_values(name).unwrap_or_default(), &[]),
-            Self::Items(items, _) => (&[], items),
-            _ => (&[], &[]),
-        };
-        tag.iter().copied().chain(items.iter().map(Cow::as_ref))
+    fn items(&self) -> Vec<String> {
+        match self {
+            Self::Tag(name, _) => Item::get_tag_values(name)
+                .unwrap_or_default()
+                .iter()
+                .map(str::to_owned)
+                .collect(),
+            Self::Items(items, _) => items.iter().map(ToString::to_string).collect(),
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -1117,7 +1120,7 @@ fn resolve_enchantment_options(
                 format!("minecraft:{raw_tag}")
             };
             if let Some(names) = tag::get_tag_values(RegistryKey::Enchantment, &tag_key) {
-                for name in names {
+                for name in names.iter() {
                     if let Some(enc) = Enchantment::from_name(name) {
                         result.push(enc);
                     }

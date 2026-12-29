@@ -34,7 +34,7 @@ use crate::world::raid::Raid;
 
 #[must_use]
 pub fn is_raider(entity_type: &'static EntityType) -> bool {
-    entity_type.has_tag(&tag::EntityType::MINECRAFT_RAIDERS)
+    entity_type.has_built_in_tag(&tag::EntityType::MINECRAFT_RAIDERS)
 }
 
 /// Vanilla `HurtByTargetGoal(this, Raider.class).setAlertOthers()`.

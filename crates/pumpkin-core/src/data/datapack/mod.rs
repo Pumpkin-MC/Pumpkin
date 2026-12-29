@@ -283,6 +283,7 @@ impl DatapackManager {
             info!("Loaded {environment_count} environment(s)");
         }
         let mut all_trade_registry = TradeRegistry::new();
+        let mut pack_tags = tag_loader::PackTags::default();
         let mut acc = PackContentAccumulators {
             test_instances: &mut all_test_instances,
             damage_types: &mut all_damage_type_defs,
@@ -290,6 +291,7 @@ impl DatapackManager {
             dimension_definitions: dimension_definitions.as_deref_mut(),
             trade_registry: &mut all_trade_registry,
             worldgen: &mut worldgen,
+            tags: &mut pack_tags,
         };
 
         load_enabled_packs(
@@ -384,6 +386,7 @@ impl DatapackManager {
         for (namespace, path) in worldgen.processors {
             let _ = structure_loader::load_processor_lists_from_dir(&namespace, &path);
         }
+        pumpkin_data::loaded_tags::load(pack_tags.resolve(&self.dynamic_registry_manager));
 
         *self
             .loaded_packs
@@ -1803,6 +1806,7 @@ struct PackContentAccumulators<'a> {
     dynamic_registries: &'a mut HashMap<String, HashMap<String, RegistryEntryData>>,
     dimension_definitions: Option<&'a mut HashMap<String, serde_json::Value>>,
     trade_registry: &'a mut TradeRegistry,
+    tags: &'a mut tag_loader::PackTags,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -1903,7 +1907,7 @@ fn load_enabled_packs(
         };
 
         let (description, pack_format, known_packs) = read_pack_mcmeta(&pack_path);
-        let counts = load_pack_contents(&pack_path, acc);
+        let counts = load_pack_contents(&pack_path, id, acc);
         info!(
             "Loaded {kind} '{name}': {} test instance(s), {} damage type(s), {} structure(s), {} template pool(s), {} processor list(s), {} dynamic registry entry/entries, {} trade set(s), {} trade(s)",
             counts.test_instances,
@@ -2064,12 +2068,13 @@ fn stage_archive_resources(path: &Path) -> Result<tempfile::TempDir, Box<dyn std
 #[allow(clippy::too_many_lines)]
 fn load_pack_contents(
     pack_path: &Path,
+    source: &str,
     acc: &mut PackContentAccumulators<'_>,
 ) -> PackContentCounts {
     if pack_path.is_file() {
         return match stage_archive_resources(pack_path) {
             Ok(directory) => {
-                let counts = load_pack_contents(directory.path(), acc);
+                let counts = load_pack_contents(directory.path(), source, acc);
                 acc.worldgen.archives.push(directory);
                 counts
             }
@@ -2127,6 +2132,10 @@ fn load_pack_contents(
                     );
                 }
 
+                let tags_dir = ns_path.join("tags");
+                if tags_dir.is_dir() {
+                    acc.tags.load_dir(&namespace, &tags_dir, source);
+                }
                 // Load damage types
                 for dt_sub in ["damage_type", "damage_types"] {
                     let dt_dir = ns_path.join(dt_sub);
@@ -3311,6 +3320,7 @@ mod tests {
         let mut dynamic_registries = std::collections::HashMap::new();
         let mut dimensions = std::collections::HashMap::new();
         let mut trade_registry = super::TradeRegistry::new();
+        let mut tags = super::tag_loader::PackTags::default();
         let mut acc = super::PackContentAccumulators {
             test_instances: &mut test_instances,
             damage_types: &mut damage_types,
@@ -3318,6 +3328,7 @@ mod tests {
             dimension_definitions: Some(&mut dimensions),
             trade_registry: &mut trade_registry,
             worldgen: &mut super::WorldgenPaths::default(),
+            tags: &mut tags,
         };
         let mut loaded = Vec::new();
         let enabled = ["file/b".to_owned(), "file/a".to_owned()];
@@ -3369,10 +3380,13 @@ mod tests {
         let mut registries = std::collections::HashMap::new();
         let mut trades = super::TradeRegistry::new();
         let mut worldgen = super::WorldgenPaths::default();
+        let mut tags = super::tag_loader::PackTags::default();
         let counts = super::load_pack_contents(
             &path,
+            "test",
             &mut super::PackContentAccumulators {
                 worldgen: &mut worldgen,
+                tags: &mut tags,
                 test_instances: &mut tests,
                 damage_types: &mut damage,
                 dynamic_registries: &mut registries,
@@ -3419,10 +3433,13 @@ mod tests {
         let mut registries = std::collections::HashMap::new();
         let mut trades = super::TradeRegistry::new();
         let mut worldgen = super::WorldgenPaths::default();
+        let mut tags = super::tag_loader::PackTags::default();
         super::load_pack_contents(
             pack.path(),
+            "test",
             &mut super::PackContentAccumulators {
                 worldgen: &mut worldgen,
+                tags: &mut tags,
                 test_instances: &mut tests,
                 damage_types: &mut damage,
                 dynamic_registries: &mut registries,
@@ -3494,6 +3511,7 @@ mod tests {
         let mut damage_types = std::collections::HashMap::new();
         let mut dynamic_registries = std::collections::HashMap::new();
         let mut trade_registry = super::TradeRegistry::new();
+        let mut tags = super::tag_loader::PackTags::default();
 
         let mut acc = super::PackContentAccumulators {
             test_instances: &mut test_instances,
@@ -3502,9 +3520,10 @@ mod tests {
             dimension_definitions: None,
             trade_registry: &mut trade_registry,
             worldgen: &mut super::WorldgenPaths::default(),
+            tags: &mut tags,
         };
 
-        let mut counts = super::load_pack_contents(&datapack_path, &mut acc);
+        let mut counts = super::load_pack_contents(&datapack_path, "vanilla", &mut acc);
         counts.structures = acc
             .worldgen
             .structures
@@ -3601,6 +3620,7 @@ mod tests {
             let mut damage_types = std::collections::HashMap::new();
             let mut dynamic_registries = std::collections::HashMap::new();
             let mut trade_registry = super::TradeRegistry::new();
+            let mut tags = super::tag_loader::PackTags::default();
 
             let mut acc = super::PackContentAccumulators {
                 test_instances: &mut test_instances,
@@ -3609,9 +3629,10 @@ mod tests {
                 dimension_definitions: None,
                 trade_registry: &mut trade_registry,
                 worldgen: &mut super::WorldgenPaths::default(),
+                tags: &mut tags,
             };
 
-            let counts = super::load_pack_contents(&pack_path, &mut acc);
+            let counts = super::load_pack_contents(&pack_path, "trade_rebalance", &mut acc);
             assert!(counts.trades > 0, "trade rebalance must load trades");
             assert!(
                 counts.trade_tags > 0,

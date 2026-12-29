@@ -18,7 +18,7 @@ pub struct AxeItem;
 
 impl ItemMetadata for AxeItem {
     fn ids() -> Box<[u16]> {
-        tag::Item::MINECRAFT_AXES.1.into()
+        tag::Item::MINECRAFT_AXES.built_in_ids().into()
     }
 }
 
@@ -57,7 +57,7 @@ impl ItemBehaviour for AxeItem {
             }
 
             let mut other_chest = None;
-            if block.has_tag(&tag::Block::MINECRAFT_DOORS) {
+            if block.has_built_in_tag(&tag::Block::MINECRAFT_DOORS) {
                 let door_props = OakDoorLikeProperties::from_state_id(current_state_id);
                 let other_half_pos = match door_props.half {
                     DoubleBlockHalf::Lower => location.up(),
@@ -74,7 +74,7 @@ impl ItemBehaviour for AxeItem {
                         BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE,
                     );
                 }
-            } else if block.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS) {
+            } else if block.has_built_in_tag(&tag::Block::MINECRAFT_COPPER_CHESTS) {
                 let chest_props = ChestLikeProperties::from_state_id(current_state_id);
                 if chest_props.r#type != ChestType::Single {
                     let neighbor_dir = match chest_props.r#type {

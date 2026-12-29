@@ -2414,6 +2414,7 @@ mod tests {
         assert_eq!(cached.data.lock().unwrap().len(), 1);
     }
 
+    // TODO: this fails at times, in full runs more often than alone: a chunk fetch times out.
     #[tokio::test]
     async fn saved_structure_pieces_do_not_require_the_start_chunk_loaded() {
         use pumpkin_nbt::tag::NbtTag;

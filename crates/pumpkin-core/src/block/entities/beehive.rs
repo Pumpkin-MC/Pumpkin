@@ -170,7 +170,7 @@ impl BlockEntity for BeehiveBlockEntity {
             return;
         }
         let state = world.get_block_state_id(&self.position);
-        if !Block::from_state_id(state).has_tag(&tag::Block::MINECRAFT_BEEHIVES) {
+        if !Block::from_state_id(state).has_built_in_tag(&tag::Block::MINECRAFT_BEEHIVES) {
             return;
         }
         self.tick_occupants(world, state);

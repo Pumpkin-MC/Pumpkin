@@ -235,7 +235,7 @@ async fn smithing_and_stonecutting_report_selected_recipe_and_original_inputs()
         .iter()
         .position(|recipe| recipe.recipe_id == "minecraft:stone_bricks_from_stone_stonecutting")
         .ok_or("Missing stonecutting recipe")?;
-    stonecutter.set_selected_recipe(u8::try_from(index)?);
+    stonecutter.set_selected_recipe(Some(index));
     let result = stonecutter.output_inventory.get_stack(0);
     assert_eq!(result.item, &Item::STONE_BRICKS);
     stonecutter.get_behaviour().slots[1].on_take_item(player.as_ref(), &result);

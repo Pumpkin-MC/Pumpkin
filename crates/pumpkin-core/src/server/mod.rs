@@ -9,6 +9,7 @@ use crate::entity::player::CustomScoreboard;
 use crate::entity::player::simulated_player::SimulatedPlayer;
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
+use crate::net::java::JavaClient;
 use crate::net::{ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig};
 use crate::plugin::PluginManager;
 use crate::plugin::loader::PluginLoader;
@@ -1108,6 +1109,7 @@ impl Server {
                 info
             })
         };
+        self.broadcast_tags();
         if let Err(error) = self.save_world_info() {
             error!("Failed to save world info: {error}");
         }
@@ -1152,6 +1154,52 @@ impl Server {
         );
 
         Ok(())
+    }
+
+    /// The registries and tags a client is configured with, both of the same load: the tags
+    /// name elements by their id in those registries.
+    pub(crate) fn synced_registries_and_tags(
+        &self,
+    ) -> (
+        Vec<pumpkin_data::registry::Registry>,
+        pumpkin_data::loaded_tags::Snapshot,
+    ) {
+        let _reloading = lock_off_worker(&self.datapack_reload);
+        (
+            self.datapack_manager.get_all_synced_registries(),
+            pumpkin_data::loaded_tags::snapshot(),
+        )
+    }
+
+    /// The data pack recipes a joining Bedrock client gets, with the tags of the same load.
+    pub(crate) fn bedrock_crafting_data(
+        &self,
+    ) -> Vec<pumpkin_protocol::bedrock::client::BedrockRecipe> {
+        let _reloading = lock_off_worker(&self.datapack_reload);
+        crate::net::bedrock::recipe::crafting_data(&self.recipe_manager)
+    }
+
+    /// Sends the loaded tags to a joining client, never after those of a newer load.
+    pub(crate) fn send_tags(&self, client: &JavaClient) {
+        let _reloading = lock_off_worker(&self.datapack_reload);
+        let tags = pumpkin_data::loaded_tags::snapshot();
+        client.try_send_packet(&pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(
+            &tags,
+        ));
+    }
+
+    /// Sends the loaded tags to every Java player (vanilla `PlayerList.reloadResources`).
+    fn broadcast_tags(&self) {
+        let tags = pumpkin_data::loaded_tags::snapshot();
+        let packet = pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(&tags);
+        let Ok(data) = JavaClient::encode_packet(&packet) else {
+            return;
+        };
+        for player in self.player_list() {
+            if let ClientPlatform::Java(java_client) = player.client.as_ref() {
+                java_client.try_enqueue_packet(data.clone());
+            }
+        }
     }
 
     #[must_use]
@@ -2337,6 +2385,26 @@ fn world_folder(name: &Path) -> PathBuf {
     folder
 }
 
+/// Locks `mutex`. A tokio worker that has to wait hands its other tasks to another thread.
+fn lock_off_worker<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+
+    if let Ok(guard) = mutex.try_lock() {
+        return guard;
+    }
+    let lock = || {
+        mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    // The other runtimes have no thread to hand them to, and `block_in_place` panics there.
+    if Handle::try_current().is_ok_and(|h| h.runtime_flavor() == RuntimeFlavor::MultiThread) {
+        tokio::task::block_in_place(lock)
+    } else {
+        lock()
+    }
+}
+
 #[cfg(test)]
 mod worldgen_tests {
     use super::{Path, world_folder};
@@ -2773,5 +2841,36 @@ mod tests {
             fs::remove_dir_all(&root).unwrap();
         }
         server.shutdown().await;
+    }
+
+    #[test]
+    fn waiting_for_a_lock_leaves_the_worker_to_other_tasks() -> std::io::Result<()> {
+        use std::sync::{Arc, Mutex, PoisonError, mpsc};
+        use std::time::Duration;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()?;
+        let mutex = Arc::new(Mutex::new(()));
+        // Released before the runtime, which waits for its worker when it is dropped.
+        let held = mutex.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let (started, waits) = mpsc::channel();
+        let waiting = mutex.clone();
+        let waiter = runtime.spawn(async move {
+            let _ = started.send(());
+            drop(super::lock_off_worker(&waiting));
+        });
+        assert!(waits.recv_timeout(Duration::from_secs(10)).is_ok());
+        let (ran, other) = mpsc::channel();
+        runtime.spawn(async move {
+            let _ = ran.send(());
+        });
+        assert!(other.recv_timeout(Duration::from_secs(10)).is_ok());
+
+        assert!(!waiter.is_finished());
+        drop(held);
+        assert!(runtime.block_on(waiter).is_ok());
+        Ok(())
     }
 }
