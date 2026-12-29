@@ -121,6 +121,7 @@ impl<'a> ResolvedEvent<'a> {
                 if !self
                     .fields
                     .iter()
+                    .chain(self.extensions.iter().flat_map(|e| &e.fields))
                     .any(|f| f.writable && f.sources.contains(&field.as_str()))
                 {
                     return Err(format!("invalid writeback field {field}"));
@@ -150,14 +151,9 @@ impl<'a> ResolvedEvent<'a> {
         sources: Vec<&'a str>,
     ) -> Result<(), String> {
         let mut field = self.wire_field(name, ty, conversion, sources);
-        let is_read_only = self.core.fields.iter().any(|source| {
+        field.writable &= !self.core.fields.iter().any(|source| {
             source.read_only_extension && field.sources.contains(&source.name.as_str())
         });
-        field.writable = !is_read_only
-            && field
-                .sources
-                .iter()
-                .all(|s| !self.defaults.contains_key(*s));
         match self.extensions.iter_mut().find(|e| e.name == extension) {
             Some(group) => group.fields.push(field),
             None => self.extensions.push(Extension {

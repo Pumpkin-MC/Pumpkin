@@ -149,8 +149,19 @@ fn writeback_annotations() {
         Writeback::Only(vec!["cancelled".into()])
     );
     assert_eq!(policy(r#"#[event(writeback = "selective")] struct Tick { first: i32, #[event(writable)] next: i32 }"#).unwrap(), Writeback::Only(vec!["next".into()]));
+    assert_eq!(
+        policy(
+            r#"#[cancellable] #[event(writeback = "selective")] struct Tick {
+                #[event(extension = "details")] source: i32,
+                #[event(writable_extension = "details")] output: i32,
+            }"#,
+        )
+        .unwrap(),
+        Writeback::Only(vec!["output".into(), "cancelled".into()])
+    );
     for source in [
         "#[event(cancel_only)] struct Tick {}",
+        r#"#[cancellable] #[event(cancel_only)] struct Tick { #[event(writable_extension = "details")] value: i32 }"#,
         "#[event()] struct Tick {}",
         r#"struct Tick { #[event(hidden = "unknown")] field: bool }"#,
         r#"struct Tick { #[event(default = "none")] #[event(writable)] field: bool }"#,

@@ -102,6 +102,18 @@ fn projections_and_writeback() {
             .flat_map(|e| &e.fields)
             .any(|field| field.writable)
     );
+    let crafter = event("crafter-craft");
+    assert!(!field("crafter-craft", "result").writable);
+    assert_eq!(
+        crafter
+            .extensions
+            .iter()
+            .flat_map(|e| &e.fields)
+            .filter(|field| field.writable)
+            .map(|field| field.name.as_str())
+            .collect::<Vec<_>>(),
+        ["output"]
+    );
     assert!(!field("entity-dye", "color").writable);
     assert!(event("entity-dye").defaults.contains_key("color"));
     assert_eq!(
