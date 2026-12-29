@@ -191,12 +191,9 @@ impl TestServer {
     async fn close(server: &Arc<Server>, cleanup: &Cleanup<'_>) -> Vec<Arc<Level>> {
         cleanup.run(|| server.plugin_manager.release_test_plugins());
         cleanup.run(|| server.stop());
-        // A failed plugin test can leave a hook waiting for a notification forever.
-        let drained =
-            tokio::time::timeout(std::time::Duration::from_secs(5), server.await_tasks()).await;
-        cleanup.run(|| drained.expect("server tasks did not stop before level shutdown"));
-        // A timed-out task can still run while levels shut down. Finish any publication
-        // in progress and reject new worlds before taking the snapshot.
+        // FixtureWorker bounds the owner's wait. Keep the levels and directory alive
+        // on this worker until even slow server tasks finish publishing worlds.
+        server.await_tasks().await;
         server.close_world_creation();
         server
             .worlds
@@ -215,6 +212,10 @@ async fn server_drains_tasks_before_closing_levels() {
     let creating = server.clone();
     let task = server.spawn_task(async move {
         stopped.cancelled().await;
+        // Cross the former drain timeout on the fixture's private runtime.
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(6)).await;
+        tokio::time::resume();
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         assert!(!world.level.cancel_token.is_cancelled());
         assert!(world.level.level_folder.root_folder.exists());
@@ -287,9 +288,7 @@ async fn failed_setup_closes_prepared_levels_before_removing_the_directory() {
 async fn server_drains_queued_generation_before_removing_the_world() {
     use crossbeam::channel;
     use pumpkin_util::math::vector2::Vector2;
-    use pumpkin_data::loaded_tags::{self, ResolvedTag};
-use pumpkin_data::tag::{self, RegistryKey, Tag};
-use pumpkin_world::{
+    use pumpkin_world::{
         chunk_system::{ChunkLoading, StagedChunkEnum},
         generation::{
             generator::{CustomChunkGenerator, WorldGenerator},

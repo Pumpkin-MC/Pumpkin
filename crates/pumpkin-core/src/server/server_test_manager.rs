@@ -2188,12 +2188,12 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
-    async fn forced_chunk_waits_for_entities_then_becomes_ready()
-    -> Result<(), Box<dyn std::error::Error>> {
-        // Keep level tasks on this test's current-thread runtime.
+    async fn forced_chunk_waits_for_entities_then_becomes_ready() {
         // The first readiness check must run before the entity task can make progress.
-        let folder = tempfile::tempdir()?;
-        let world = create_world(&folder);
+        TestWorld::run_on_level(check_forced_chunk_readiness).await;
+    }
+
+    async fn check_forced_chunk_readiness(world: Arc<World>) {
         let chunk = Vector2::new(0, 0);
         world
             .level
@@ -2216,13 +2216,12 @@ mod tests {
                 tokio::task::yield_now().await;
             }
         })
-        .await?;
+        .await
+        .expect("forced chunk did not become ready");
         assert!(world.level.clean_memory().is_empty());
 
         drop(adapter);
         assert_eq!(world.level.clean_memory(), vec![chunk]);
-        world.level.shutdown().await;
-        Ok(())
     }
 
     #[tokio::test]

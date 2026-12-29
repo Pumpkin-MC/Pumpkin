@@ -403,13 +403,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wake_up_resumes_at_an_unloaded_nest() -> Result<(), Box<dyn std::error::Error>> {
+    async fn wake_up_resumes_at_an_unloaded_nest() {
+        TestWorld::run_on_level(check_unloaded_nest).await;
+    }
+
+    async fn check_unloaded_nest(world: Arc<World>) {
         use pumpkin_world::chunk::ChunkData;
 
-        // Keep level tasks on this test's current-thread runtime.
-        // The nest must be installed before the chunk request can run.
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
         world.level_info.rcu(|info| {
             let mut info = (**info).clone();
             info.game_rules.mob_griefing = false;
@@ -450,15 +450,16 @@ mod tests {
             Block::INFESTED_STONE.default_state.id,
             BlockFlags::FORCE_STATE,
         );
-        let scan = goal.pending.as_mut().ok_or("missing chunk request")?;
-        tokio::time::timeout(std::time::Duration::from_secs(5), &mut scan.request.task).await??;
+        let scan = goal.pending.as_mut().expect("missing chunk request");
+        tokio::time::timeout(std::time::Duration::from_secs(5), &mut scan.request.task)
+            .await
+            .expect("chunk request timed out")
+            .expect("chunk request failed");
         goal.tick(silverfish.as_ref());
         assert!(silverfish.has_global_tick_reach());
         assert_eq!(world.get_block(&nest), &Block::INFESTED_STONE);
         goal.tick(silverfish.as_ref());
         assert_eq!(world.get_block(&nest), &Block::STONE);
-        world.level.shutdown().await;
-        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
