@@ -513,6 +513,14 @@ async fn player_world_change_waits_for_destination_ownership()
         .ok_or("Missing destination owner")?;
     let owner = destination.regions().owner(route)?;
     let held = owner.begin(route).await?;
+    let stale = super::entity_tracker::TrackingBatch {
+        players: vec![player.clone()],
+        entities: source
+            .entity_tracker
+            .get_tracked_entity(player.entity_id())
+            .into_iter()
+            .collect(),
+    };
     let mut transfer = std::pin::pin!(player.teleport_world(
         destination.clone(),
         Vector3::new(2056.0, 64.0, 8.0),
@@ -536,6 +544,14 @@ async fn player_world_change_waits_for_destination_ownership()
             .get_player_by_uuid(player.gameprofile.id)
             .is_some()
     );
+    let dirty = &player.get_entity().velocity_dirty;
+    dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    source
+        .run_shared_gameplay(move |world| {
+            super::entity_tracker::TrackingBatch::apply(&world, vec![stale]);
+        })
+        .await?;
+    assert!(dirty.load(std::sync::atomic::Ordering::Relaxed));
     server.shutdown().await;
     Ok(())
 }
@@ -784,6 +800,49 @@ async fn load_player_regions(
         .level
         .maintain_regions_for(chunks.iter().copied())
         .await
+}
+
+#[tokio::test]
+async fn chunk_updates_sum_region_counts_and_keep_unrouted_updates_together()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support::regional_server;
+    use pumpkin_util::math::vector2::Vector2;
+
+    let folder = tempfile::tempdir()?;
+    let server = regional_server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let [a, b, c, d] = [0, 1, 256, 257].map(|x| Vector2::new(x, 0));
+    load_player_regions(&world, &[a, b, c, d]).await?;
+    let total = world
+        .run_counted_chunk_updates(
+            vec![a, c, b, d, a],
+            |pos| *pos,
+            move |_, chunks| {
+                if chunks == [a, b, a] {
+                    7
+                } else {
+                    assert_eq!(chunks, [c, d]);
+                    11
+                }
+            },
+        )
+        .await?;
+    assert_eq!(total, 18);
+
+    let updates = [a, Vector2::new(128, 0), c];
+    let total = world
+        .run_counted_chunk_updates(
+            updates.to_vec(),
+            |pos| *pos,
+            move |_, chunks| {
+                assert_eq!(chunks, updates);
+                9
+            },
+        )
+        .await?;
+    assert_eq!(total, 9);
+    server.shutdown().await;
+    Ok(())
 }
 
 #[tokio::test]
