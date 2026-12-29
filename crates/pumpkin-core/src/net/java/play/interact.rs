@@ -135,7 +135,7 @@ impl JavaClient {
                             if !interacted {
                                 interacted = server
                                     .item_registry
-                                    .use_on_entity(&mut stack, player, event.target.clone());
+                                    .use_on_entity(&mut stack, player, &event.target);
                             }
                             if interacted || !stack.are_equal(&before) {
                                 player.trigger_interacted_with_entity(

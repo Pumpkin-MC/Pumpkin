@@ -29,7 +29,7 @@ pub(crate) fn should_defer_use_on_stat(target: &Block) -> bool {
     target == &Block::DECORATED_POT
         || target == &Block::VAULT
         || target == &Block::CHISELED_BOOKSHELF
-        || target.has_tag(&tag::Block::MINECRAFT_WOODEN_SHELVES)
+        || target.has_built_in_tag(&tag::Block::MINECRAFT_WOODEN_SHELVES)
 }
 
 pub(crate) enum SignApplicator<'a> {
@@ -69,8 +69,10 @@ impl ItemRegistry {
         item: &Item,
         target: impl FnOnce() -> &'static Block,
     ) -> bool {
-        use pumpkin_data::tag::{self, Taggable};
-        self.sign_applicator(item).is_none() || !target().has_tag(&tag::Block::MINECRAFT_ALL_SIGNS)
+        self.sign_applicator(item).is_none()
+            || !pumpkin_data::tag::Block::MINECRAFT_ALL_SIGNS
+                .built_in_ids()
+                .contains(&target().id.as_u16())
     }
 
     pub fn on_use(&self, stack: &ItemStack, player: &Player, hand: Hand) {
@@ -250,19 +252,22 @@ impl ItemRegistry {
         &self,
         stack: &mut ItemStack,
         player: &Player,
-        entity: Arc<dyn EntityBase>,
+        entity: &Arc<dyn EntityBase>,
     ) -> bool {
-        if let Some(mob) = entity.get_mob()
-            && equip_on_target(mob, player, stack)
-        {
-            return true;
+        let used = entity
+            .get_mob()
+            .is_some_and(|mob| equip_on_target(mob, player, stack))
+            || self
+                .get_pumpkin_item(stack.item.id)
+                .is_some_and(|item| item.use_on_entity(stack, player, entity.clone()));
+        if used && entity.get_living_entity().is_some() {
+            player.world().game_event(
+                Some(player),
+                pumpkin_data::game_event::GameEvent::EntityInteract,
+                entity.get_entity().pos.load(),
+            );
         }
-
-        let pumpkin_item = self.get_pumpkin_item(stack.item.id);
-        if let Some(pumpkin_item) = pumpkin_item {
-            return pumpkin_item.use_on_entity(stack, player, entity);
-        }
-        false
+        used
     }
 
     pub fn can_mine(&self, item: &Item, player: &Player) -> bool {

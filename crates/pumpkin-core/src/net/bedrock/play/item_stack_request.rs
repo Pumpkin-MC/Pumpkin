@@ -398,7 +398,7 @@ impl BedrockClient {
                             let count = count.min(source_stack.item_count);
                             if count > 0 {
                                 let dropped_stack = source_stack.copy_with_count(count);
-                                player.drop_item(dropped_stack);
+                                player.throw_item(dropped_stack);
 
                                 source_stack.decrement(count);
                                 let source_stack = if source_stack.is_empty() {
@@ -545,42 +545,17 @@ impl BedrockClient {
                                     result = 1;
                                     break;
                                 }
-                                let available = handler.get_available_recipes(&input_stack);
-                                let server = player.world().server.upgrade();
-                                let recipe_idx =
-                                    crate::net::bedrock::recipe::stonecutter_output_for_recipe_id(
-                                        server.as_deref().map(|s| s.recipe_manager.as_ref()),
-                                        recipe_id.0,
-                                    )
-                                    .and_then(|(out_id, out_aux)| {
-                                        available.iter().position(|r| {
-                                            let item_id = r
-                                                .result_id
-                                                .strip_prefix("minecraft:")
-                                                .unwrap_or(&r.result_id);
-                                            pumpkin_data::item::Item::from_registry_key(item_id)
-                                                .and_then(|item| {
-                                                    pumpkin_data::item::JavaToBedrockItemMapping::from_java_item_id(
-                                                        item.id,
-                                                    )
-                                                })
-                                                .is_some_and(|m| {
-                                                    m.bedrock_item.id == out_id
-                                                        && m.bedrock_data == out_aux
-                                                })
-                                        })
-                                    })
-                                    .or_else(|| {
-                                        ((recipe_id.0 as usize) < available.len())
-                                            .then_some(recipe_id.0 as usize)
-                                    });
-
-                                let Some(idx) = recipe_idx else {
+                                let available = handler.recipes_for_input();
+                                let Some(idx) = crate::net::bedrock::recipe::stonecutter_choice(
+                                    &self.stonecutter_recipes.load(),
+                                    recipe_id.0,
+                                    &available,
+                                ) else {
                                     result = 1;
                                     break;
                                 };
 
-                                handler.set_selected_recipe(idx as u8);
+                                handler.set_selected_recipe(Some(idx));
                                 handler.update_output();
 
                                 let output_slot = handler.get_behaviour().slots[1].clone();
@@ -846,6 +821,8 @@ impl BedrockClient {
                                     .as_any_mut()
                                     .downcast_mut::<LoomScreenHandler>()
                             {
+                                // TODO: map Bedrock's short pattern codes (`bo`) to pattern names, and
+                                // reject patterns that are not in `selectable_patterns`.
                                 loom.select_pattern(&pattern_id);
                                 let result_stack = loom.output_inventory.get_stack(0);
                                 record_preview_update(

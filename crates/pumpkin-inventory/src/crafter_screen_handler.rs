@@ -299,11 +299,12 @@ impl ScreenHandler for CrafterScreenHandler {
         &mut self.behaviour
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
+    fn on_closed(&mut self, player: &dyn InventoryPlayer) -> Vec<ItemStack> {
+        let items = self.take_cursor_items();
         if !self.is_spectator && !player.is_spectator() {
             self.container.on_close();
         }
+        items
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {

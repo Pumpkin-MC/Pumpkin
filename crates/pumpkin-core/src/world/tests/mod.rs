@@ -2655,7 +2655,7 @@ async fn watching_during_entity_unload_restores_mobs_once() -> Result<(), Box<dy
     );
     drop(save);
 
-    // Pause the unload at the first read of the uncached entity chunk.
+    // Pause after detaching the mob and before writing its chunk record.
     assert!(futures::poll!(&mut unload).is_pending());
     world.level.mark_chunks_as_newly_watched(&[pos]);
     world.level.spawn_entity_generation(pos);

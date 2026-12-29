@@ -215,7 +215,7 @@ pub fn is_valid_vibration(
     listenable: &tag::Tag,
     can_trigger_avoid_vibration: bool,
 ) -> bool {
-    if !listenable.0.contains(&event.name()) {
+    if !listenable.values().contains(event.name()) {
         return false;
     }
     if let Some(source) = context.source_entity {
@@ -224,8 +224,8 @@ pub fn is_valid_vibration(
         }
         if source.is_stepping_carefully()
             && tag::GameEvent::MINECRAFT_IGNORE_VIBRATIONS_SNEAKING
-                .0
-                .contains(&event.name())
+                .values()
+                .contains(event.name())
         {
             if can_trigger_avoid_vibration && let Some(player) = source.get_player() {
                 player.trigger_advancement(AdvancementTrigger::AvoidVibration);

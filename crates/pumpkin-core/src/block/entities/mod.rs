@@ -77,6 +77,9 @@ pub trait BlockEntity: Any + Send + Sync {
     fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self
     where
         Self: Sized;
+    fn viewer_tracker(&self) -> Option<&crate::block::viewer::ViewerCountTracker> {
+        None
+    }
     fn is_ticking(&self) -> bool {
         false
     }
@@ -939,6 +942,7 @@ mod test {
             "trial_spawner",
             "vault",
             "potent_sulfur",
+            "sculk_catalyst",
             "sculk_sensor",
             "calibrated_sculk_sensor",
             "sculk_shrieker",

@@ -50,7 +50,7 @@ pub struct ButtonBlock;
 
 impl BlockBehaviour for ButtonBlock {
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
-        if Self::press(args.world, args.position) {
+        if Self::press(args.world, args.position, Some(args.player.as_ref())) {
             BlockActionResult::Success
         } else {
             BlockActionResult::Consume
@@ -59,7 +59,7 @@ impl BlockBehaviour for ButtonBlock {
 
     fn explode(&self, args: ExplodeArgs<'_>) {
         if args.explosion.can_trigger_blocks(args.world) {
-            Self::press(args.world, args.position);
+            Self::press(args.world, args.position, None);
         }
     }
 
@@ -67,7 +67,7 @@ impl BlockBehaviour for ButtonBlock {
         if !is_stone_button(args.block) {
             let entity_type = args.entity.get_entity().entity_type;
             if is_abstract_arrow(entity_type) {
-                Self::press(args.world, args.position);
+                Self::press(args.world, args.position, Some(args.entity));
             }
         }
     }
@@ -175,9 +175,13 @@ impl ButtonBlock {
     /// Presses the button, unless it is already pressed. Returns whether it was
     /// pressed, so callers can tell the two cases apart the way vanilla's
     /// `ButtonBlock::useWithoutItem` does.
-    pub(crate) fn press(world: &Arc<World>, block_pos: &BlockPos) -> bool {
+    pub(crate) fn press(
+        world: &Arc<World>,
+        block_pos: &BlockPos,
+        source: Option<&dyn crate::entity::EntityBase>,
+    ) -> bool {
         let (block, state) = world.get_block_and_state_id(block_pos);
-        if !block.has_tag(&tag::Block::MINECRAFT_BUTTONS) {
+        if !block.has_built_in_tag(&tag::Block::MINECRAFT_BUTTONS) {
             return false;
         }
 
@@ -202,7 +206,11 @@ impl ButtonBlock {
         let delay = if is_stone_button(block) { 20 } else { 30 };
         world.schedule_block_tick(block, *block_pos, delay, TickPriority::Normal);
         world.play_block_sound(get_sound(block, true), SoundCategory::Blocks, *block_pos);
-        world.emit_game_event(GameEvent::BlockActivate.name(), block_pos.to_centered_f64());
+        world.game_event(
+            source,
+            GameEvent::BlockActivate,
+            block_pos.to_centered_f64(),
+        );
 
         true
     }

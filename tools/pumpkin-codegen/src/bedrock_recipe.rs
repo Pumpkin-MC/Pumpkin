@@ -348,6 +348,7 @@ struct StonecutterMeta {
     network_id: u32,
     output_item_id: i16,
     output_aux_value: u32,
+    output_count: u16,
 }
 
 fn write_empty_ingredient<W: Write>(writer: &mut W) -> Result<(), Error> {
@@ -656,6 +657,7 @@ pub fn build() -> TokenStream {
                 network_id: net_id,
                 output_item_id: output.legacy_id,
                 output_aux_value: output.damage,
+                output_count: output.count,
             });
         }
         write_shapeless_entry(
@@ -863,11 +865,13 @@ pub fn build() -> TokenStream {
         let network_id = entry.network_id;
         let output_item_id = entry.output_item_id;
         let output_aux_value = entry.output_aux_value;
+        let output_count = entry.output_count;
         quote! {
             StonecutterRecipe {
                 network_id: #network_id,
                 output_item_id: #output_item_id,
                 output_aux_value: #output_aux_value,
+                output_count: #output_count,
             }
         }
     });
@@ -878,6 +882,7 @@ pub fn build() -> TokenStream {
             pub network_id: u32,
             pub output_item_id: i16,
             pub output_aux_value: u32,
+            pub output_count: u16,
         }
 
         pub const SHAPED_COUNT: u32 = #shaped_count;
