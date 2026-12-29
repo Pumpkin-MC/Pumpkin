@@ -7,7 +7,7 @@ use crate::biome::BiomeSupplier;
 use crate::generation::biome_coords;
 use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
 
-use super::{StructureQueryFailed, VanillaGenerator, WorldGenerator};
+use super::{StructureQueryFailed, WorldGenerator};
 
 /// Finds the closest position whose sampled biome id is contained in
 /// `targets`, mirroring vanilla's `BiomeSource.findClosestBiome3d`.
@@ -29,90 +29,72 @@ pub fn find_closest_biome_3d<S: BuildHasher>(
     horizontal_step: i32,
     vertical_step: i32,
 ) -> Option<(BlockPos, u8)> {
-    let search = |min_y: i32,
-                  max_y: i32,
-                  biome_at: &mut dyn FnMut(
-        i32,
-        i32,
-        i32,
-    ) -> Result<Option<u8>, StructureQueryFailed>| {
-        search_rings(
-            origin,
-            targets,
-            (horizontal_radius, horizontal_step),
-            &out_from_origin(origin.0.y, min_y, max_y, vertical_step),
-            biome_at,
-        )
-        .ok()
-        .flatten()
-    };
-    // Plugin generators sample their biomes through the worker's biome query.
-    let custom = |generator: &dyn super::CustomChunkGenerator| {
-        let dimension = generator.dimension();
-        // `level.getMinY() + 1` to `level.getMaxY() + 1` in vanilla.
-        let min_y = dimension.min_y + 1;
-        search(min_y, dimension.min_y + dimension.height, &mut |x, y, z| {
-            generator.biome_id_at(x, y, z)
-        })
-    };
-    match world_gen {
+    let (vanilla, custom) = match world_gen {
         WorldGenerator::Flat(flat) => {
-            // Superflat worlds use a single fixed biome everywhere, matching
-            // the resolution in `FlatGenerator::step_to_biomes`.
             let name = flat.biome.strip_prefix("minecraft:").unwrap_or(&flat.biome);
             let biome = Biome::from_name(name).unwrap_or(&Biome::PLAINS);
-            targets.contains(&biome.id).then_some((origin, biome.id))
+            return targets.contains(&biome.id).then_some((origin, biome.id));
         }
-        WorldGenerator::Noise(generator) => find_in_noise_world(generator, targets, search),
-        WorldGenerator::Hybrid(hybrid) if hybrid.uses_vanilla_biomes_only() => hybrid
-            .vanilla
-            .as_deref()
-            .and_then(|generator| find_in_noise_world(generator, targets, search)),
-        // Overlays can only be asked for their biomes by generating a whole chunk.
-        WorldGenerator::Hybrid(hybrid) if hybrid.has_biome_overlay() => None,
-        WorldGenerator::Hybrid(hybrid) => hybrid.biome_base().and_then(custom),
-        WorldGenerator::Custom(generator) => custom(generator.as_ref()),
-    }
-}
-
-fn find_in_noise_world<S: BuildHasher>(
-    generator: &VanillaGenerator,
-    targets: &HashSet<u8, S>,
-    search: impl Fn(
-        i32,
-        i32,
-        &mut dyn FnMut(i32, i32, i32) -> Result<Option<u8>, StructureQueryFailed>,
-    ) -> Option<(BlockPos, u8)>,
-) -> Option<(BlockPos, u8)> {
-    // Vanilla intersects the request with `BiomeSource#possibleBiomes` first,
-    // so asking for a biome that cannot generate in this dimension returns
-    // immediately instead of scanning the whole search radius.
-    if !targets
-        .iter()
-        .any(|id| generator.possible_biomes.contains(&u16::from(*id)))
-    {
+        WorldGenerator::Noise(generator) => (Some(generator.as_ref()), None),
+        WorldGenerator::Custom(generator) => (None, Some(generator.as_ref())),
+        // A structure query cannot tell how an overlay edits the previous phase's output.
+        WorldGenerator::Hybrid(hybrid)
+            if hybrid.has_biome_overlay() || hybrid.phases.biomes.is_skip() =>
+        {
+            return None;
+        }
+        WorldGenerator::Hybrid(hybrid) => (hybrid.vanilla.as_deref(), hybrid.biome_base()),
+    };
+    // A missing query gives no information about which cells the generator replaced.
+    if custom.is_some_and(|generator| !generator.supports_biome_query()) {
         return None;
     }
+    // Only a custom query can produce IDs outside the vanilla source's possible biomes.
+    if custom.is_none() {
+        let possible = &vanilla?.possible_biomes;
+        if !targets.iter().any(|id| possible.contains(&u16::from(*id))) {
+            return None;
+        }
+    }
 
-    let supplier = &generator.biome_supplier;
-    let mut sampler = MultiNoiseSampler::generate(&generator.base_router.multi_noise);
-
-    // `level.getMinY() + 1` to `level.getMaxY() + 1` in vanilla.
-    let min_y = i32::from(generator.settings.shape.min_y) + 1;
-    let max_y =
-        i32::from(generator.settings.shape.min_y) + i32::from(generator.settings.shape.height);
-    search(min_y, max_y, &mut |x, y, z| {
-        Ok(Some(
-            supplier
-                .biome(
-                    biome_coords::from_block(x),
-                    biome_coords::from_block(y),
-                    biome_coords::from_block(z),
-                    &mut sampler,
-                )
-                .id,
-        ))
-    })
+    let mut noise = vanilla.map(|generator| {
+        (
+            &generator.biome_supplier,
+            MultiNoiseSampler::generate(&generator.base_router.multi_noise),
+        )
+    });
+    let dimension = world_gen.dimension();
+    let ys = out_from_origin(
+        origin.0.y,
+        dimension.min_y + 1,
+        dimension.min_y + dimension.height,
+        vertical_step,
+    );
+    search_rings(
+        origin,
+        targets,
+        (horizontal_radius, horizontal_step),
+        &ys,
+        &mut |x, y, z| {
+            if let Some(generator) = custom
+                && let Some(id) = generator.biome_id_at(x, y, z)?
+            {
+                return Ok(Some(id));
+            }
+            Ok(noise.as_mut().map(|(supplier, sampler)| {
+                supplier
+                    .biome(
+                        biome_coords::from_block(x),
+                        biome_coords::from_block(y),
+                        biome_coords::from_block(z),
+                        sampler,
+                    )
+                    .id
+            }))
+        },
+    )
+    .ok()
+    .flatten()
 }
 
 /// Probes the columns of square rings around `origin`, nearest ring first, at each of `ys`.
@@ -198,7 +180,10 @@ mod test {
     use rustc_hash::FxHashSet;
 
     use super::super::flat::FlatGenerator;
-    use super::super::{GeneratorInit, VanillaGenerator, WorldGenerator};
+    use super::super::{
+        CustomChunkGenerator, GeneratorInit, GeneratorPhases, HybridChunkGenerator, PhaseMode,
+        StructureQueryFailed, VanillaGenerator, WorldGenerator,
+    };
     use super::{find_closest_biome_3d, out_from_origin};
 
     fn targets(biomes: &[&Biome]) -> FxHashSet<u8> {
@@ -235,6 +220,72 @@ mod test {
         .expect("a desert should be within range");
         assert_eq!(biome, Biome::DESERT.id);
         assert_eq!(pos, BlockPos::new(-96, 4, 32));
+    }
+
+    #[test]
+    fn hybrid_delegates_only_unmodified_samples() {
+        struct PartialBiomes {
+            supports_query: bool,
+        }
+        impl CustomChunkGenerator for PartialBiomes {
+            fn dimension(&self) -> &Dimension {
+                &Dimension::OVERWORLD
+            }
+            fn seed(&self) -> u64 {
+                13579
+            }
+            fn supports_biome_query(&self) -> bool {
+                self.supports_query
+            }
+            fn biome_id_at(
+                &self,
+                x: i32,
+                _: i32,
+                _: i32,
+            ) -> Result<Option<u8>, StructureQueryFailed> {
+                match x {
+                    -96 => Ok(None),
+                    -64 => Ok(Some(Biome::CRIMSON_FOREST.id)),
+                    _ => Err(StructureQueryFailed),
+                }
+            }
+        }
+
+        let world_gen = |supports_query| {
+            WorldGenerator::Hybrid(Box::new(HybridChunkGenerator::new(
+                Some(std::sync::Arc::new(VanillaGenerator::new(
+                    Seed(13579),
+                    Dimension::OVERWORLD,
+                ))),
+                Some(std::sync::Arc::new(PartialBiomes { supports_query })),
+                GeneratorPhases {
+                    biomes: PhaseMode::Custom,
+                    ..Default::default()
+                },
+            )))
+        };
+        let search = |world_gen: &WorldGenerator, x, biome: &Biome| {
+            find_closest_biome_3d(
+                world_gen,
+                BlockPos::new(x, 4, 32),
+                &targets(&[biome]),
+                0,
+                32,
+                64,
+            )
+        };
+        assert_eq!(search(&world_gen(false), -96, &Biome::DESERT), None);
+        let generator = world_gen(true);
+        assert_eq!(
+            search(&generator, -96, &Biome::DESERT),
+            Some((BlockPos::new(-96, 4, 32), Biome::DESERT.id))
+        );
+        assert_eq!(
+            search(&generator, -64, &Biome::CRIMSON_FOREST),
+            Some((BlockPos::new(-64, 4, 32), Biome::CRIMSON_FOREST.id))
+        );
+        // The same vanilla biome cell as -96, but the worker failed here.
+        assert_eq!(search(&generator, -95, &Biome::DESERT), None);
     }
 
     #[test]

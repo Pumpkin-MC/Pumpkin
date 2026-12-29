@@ -1,7 +1,7 @@
 use crate::generation::structure::placement::StructureStartLookup;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use pumpkin_data::block_properties::is_air;
+use pumpkin_data::block_properties::{BLOCK_ENTITY_TYPES, is_air};
 use pumpkin_data::chunk::DoublePerlinNoiseParameters;
 use pumpkin_data::fluid::{Fluid, FluidState};
 use pumpkin_data::structures::{
@@ -23,7 +23,7 @@ use super::{
     GlobalRandomConfig, biome_coords,
     blender::{Blender, BlenderImpl},
     feature::placed_features::PLACED_FEATURES,
-    feature_order::select_features,
+    feature_order::FeatureSelection,
     generator::FeatureSteps,
     noise::router::{
         multi_noise_sampler::MultiNoiseSampler, proto_noise_router::DoublePerlinNoiseBuilder,
@@ -86,6 +86,14 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
 
     fn get_chunk_mut(&mut self, chunk_x: i32, chunk_z: i32) -> Option<&mut ProtoChunk>;
     fn get_chunk(&self, chunk_x: i32, chunk_z: i32) -> Option<&ProtoChunk>;
+
+    fn collect_biomes(&self, chunk_x: i32, chunk_z: i32, present: &mut [bool; 256]) {
+        if let Some(chunk) = self.get_chunk(chunk_x, chunk_z) {
+            for &id in &chunk.flat_biome_map {
+                present[usize::from(id)] = true;
+            }
+        }
+    }
 
     fn try_get_proto_chunk(&self, chunk_x: i32, chunk_z: i32) -> Option<&ProtoChunk>;
 
@@ -309,6 +317,20 @@ impl WorldgenPhaseSnapshot {
     ) {
         let local_y = y - i32::from(chunk.bottom_y());
         self.save_section(chunk, (local_y >> 4) as usize);
+        // Replacing a container must not resurrect its old contents. Append so rollback
+        // can still restore the original entry by truncating the pending list.
+        let pos = BlockPos::new(x, y, z);
+        if !chunk.pending_block_entities.is_empty()
+            && let Some(id) =
+                BLOCK_ENTITY_TYPES.get(usize::from(state.id.to_block().block_entity_type))
+            && chunk.get_block_state(&pos.0).to_block_id() != state.id.to_block_id()
+            && chunk
+                .pending_block_entities
+                .iter()
+                .any(|nbt| ProtoChunk::entity_at(nbt, pos))
+        {
+            chunk.add_empty_block_entity(pos, format!("minecraft:{id}"));
+        }
         chunk.set_block_state(x, y, z, state);
     }
 
@@ -880,13 +902,17 @@ impl ProtoChunk {
             });
         }
         if !found {
-            let mut nbt = NbtCompound::new();
-            nbt.put_string("id", id.to_owned());
-            nbt.put_int("x", pos.0.x);
-            nbt.put_int("y", pos.0.y);
-            nbt.put_int("z", pos.0.z);
-            self.add_block_entity(nbt);
+            self.add_empty_block_entity(pos, id.to_owned());
         }
+    }
+
+    fn add_empty_block_entity(&mut self, pos: BlockPos, id: String) {
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("id", id);
+        nbt.put_int("x", pos.0.x);
+        nbt.put_int("y", pos.0.y);
+        nbt.put_int("z", pos.0.z);
+        self.add_block_entity(nbt);
     }
 
     fn entity_at(nbt: &NbtCompound, pos: BlockPos) -> bool {
@@ -1766,16 +1792,13 @@ impl ProtoChunk {
     ) -> Option<u8> {
         let biome_pos = self.get_terrain_gen_biome_pos(x, y, z);
 
-        if biome_pos.x >> 2 == self.x && biome_pos.z >> 2 == self.z {
-            return Some(self.get_biome_id(biome_pos.x, biome_pos.y, biome_pos.z));
-        }
-
         surface_biomes.get_biome_id(biome_pos.x, biome_pos.y, biome_pos.z)
     }
 
     #[must_use]
     pub fn get_terrain_gen_biome(&self, x: i32, y: i32, z: i32) -> &'static Biome {
-        Biome::from_id(self.get_terrain_gen_biome_id(x, y, z)).unwrap_or(&Biome::PLAINS)
+        crate::biome::worldgen_biome(self.get_terrain_gen_biome_id(x, y, z))
+            .unwrap_or(&Biome::PLAINS)
     }
 
     #[expect(clippy::too_many_lines)]
@@ -2000,18 +2023,14 @@ impl ProtoChunk {
 
         // Vanilla gathers every biome stored in the 3x3 chunk neighborhood before selecting the
         // globally ordered feature set.
-        let mut possible_biomes = Vec::new();
+        let mut present = [false; 256];
         for chunk_x in center_x - 1..=center_x + 1 {
             for chunk_z in center_z - 1..=center_z + 1 {
-                if let Some(chunk) = cache.get_chunk(chunk_x, chunk_z) {
-                    for &biome_id in &chunk.flat_biome_map {
-                        if !possible_biomes.contains(&biome_id) {
-                            possible_biomes.push(biome_id);
-                        }
-                    }
-                }
+                cache.collect_biomes(chunk_x, chunk_z, &mut present);
             }
         }
+        let features =
+            FeatureSelection::new((u8::MIN..=u8::MAX).filter(|&id| present[usize::from(id)]));
 
         let start_block_x = chunk_pos::start_block_x(center_x);
         let start_block_z = chunk_pos::start_block_z(center_z);
@@ -2043,7 +2062,7 @@ impl ProtoChunk {
                 continue;
             }
 
-            let selected = select_features(&possible_biomes, step);
+            let selected = features.select(step);
 
             for (global_index, feature_enum) in selected {
                 if let Some(feature) = PLACED_FEATURES.get(&feature_enum) {

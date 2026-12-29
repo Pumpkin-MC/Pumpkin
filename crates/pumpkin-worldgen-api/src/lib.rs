@@ -299,7 +299,7 @@ pub struct BlockSwap {
 pub struct StructurePlacement<'a> {
     pub rotation: BlockRotation,
     pub mirror: BlockMirror,
-    /// Leaves the world's blocks where the template has air.
+    /// Skips `minecraft:air` as vanilla's block ignore processor does.
     pub ignore_air: bool,
     pub ignore_entities: bool,
     /// Chance (`0.0..=1.0`) each block is placed, rolled per position from `seed`.
@@ -493,11 +493,19 @@ pub fn get_tag_block_states(tag: &str) -> Option<Vec<BlockStateId>> {
     let len =
         unsafe { sys::get_tag_block_states(tag.as_ptr(), tag.len(), core::ptr::null_mut(), 0) };
     let mut states = vec![0; usize::try_from(len).ok()?];
-    // SAFETY: `states` has room for `states.len()` entries.
-    unsafe {
-        sys::get_tag_block_states(tag.as_ptr(), tag.len(), states.as_mut_ptr(), states.len())
-    };
-    Some(states)
+    loop {
+        // A datapack reload can change the membership between the two calls.
+        // SAFETY: the host writes at most states.len() entries.
+        let count = unsafe {
+            sys::get_tag_block_states(tag.as_ptr(), tag.len(), states.as_mut_ptr(), states.len())
+        };
+        let count = usize::try_from(count).ok()?;
+        if count <= states.len() {
+            states.truncate(count);
+            return Some(states);
+        }
+        states.resize(count, 0);
+    }
 }
 
 /// The network ID of a vanilla (`"minecraft:plains"` or `"plains"`) or plugin-registered biome.
@@ -579,7 +587,7 @@ impl WorldgenChunkBuffer {
     /// `with_modifiers` its placement modifiers (count, height range, biome filter and so on)
     /// pick the positions; without them its configured feature is placed at the origin.
     ///
-    /// Returns whether anything was placed, or `None` for an unknown name.
+    /// Returns whether a block state changed, or `None` for an unknown name.
     #[expect(
         clippy::must_use_candidate,
         reason = "callers usually place features for their effect"

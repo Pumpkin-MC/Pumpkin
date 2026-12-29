@@ -23,6 +23,7 @@ pub struct Cache {
     pub size: i32,
     pub chunks: Vec<Chunk>,
     surface_biomes: Option<Box<SurfaceBiomeNeighborhood>>,
+    feature_changed: Option<bool>,
 }
 
 struct SurfaceBiomePalette {
@@ -111,7 +112,7 @@ impl SurfaceBiomeNeighborhood {
     }
 
     pub(crate) fn push_chunk(&mut self, chunk: &Chunk) -> bool {
-        let Some(palette) = SurfaceBiomePalette::from_chunk(chunk) else {
+        let Some(mut palette) = SurfaceBiomePalette::from_chunk(chunk) else {
             return false;
         };
         let dx = palette.chunk_x - self.center_x;
@@ -123,7 +124,15 @@ impl SurfaceBiomeNeighborhood {
         if slot.is_some() {
             return false;
         }
-        for &b in &palette.biomes {
+        // Translate only the surface snapshot. The stored palette keeps custom IDs.
+        let mut donors = [None; 256];
+        for id in &mut palette.biomes {
+            if Biome::from_id(*id).is_none() {
+                *id = *donors[usize::from(*id)].get_or_insert_with(|| {
+                    crate::biome::custom::features_from(*id).map_or(*id, |biome| biome.id)
+                });
+            }
+            let b = *id;
             let word = (b >> 6) as usize;
             let bit = 1u64 << (b & 63);
             if (self.present_biomes[word] & bit) == 0 {
@@ -240,6 +249,29 @@ impl GenerationCache for Cache {
         }
     }
 
+    fn collect_biomes(&self, chunk_x: i32, chunk_z: i32, present: &mut [bool; 256]) {
+        let dx = chunk_x - self.x;
+        let dz = chunk_z - self.z;
+        if dx < 0 || dx >= self.size || dz < 0 || dz >= self.size {
+            return;
+        }
+        match &self.chunks[(dx * self.size + dz) as usize] {
+            Chunk::Proto(chunk) => chunk.collect_biomes(chunk_x, chunk_z, present),
+            Chunk::Level(chunk) => {
+                let sections = chunk
+                    .section
+                    .biome_sections
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for section in sections.iter() {
+                    for id in section.used_values() {
+                        present[usize::from(id)] = true;
+                    }
+                }
+            }
+        }
+    }
+
     fn try_get_proto_chunk(&self, chunk_x: i32, chunk_z: i32) -> Option<&ProtoChunk> {
         let dx = chunk_x - self.x;
         let dz = chunk_z - self.z;
@@ -292,8 +324,15 @@ impl GenerationCache for Cache {
     }
     fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
         // Vanilla ImposterProtoChunk exposes finished neighbors for reads only.
+        let tracking = self.feature_changed == Some(false);
         if let Some(chunk) = self.get_chunk_mut(pos.x >> 4, pos.z >> 4) {
+            let changed = tracking
+                && chunk.contains_feature_position(BlockPos(*pos))
+                && chunk.get_block_state(pos) != block_state.id;
             chunk.set_block_state(pos.x, pos.y, pos.z, block_state);
+            if changed {
+                self.feature_changed = Some(true);
+            }
         }
     }
 
@@ -497,6 +536,14 @@ impl GenerationCache for Cache {
 }
 
 impl Cache {
+    /// Some vanilla generators report success even when every block was skipped.
+    #[must_use]
+    pub fn track_feature_changes(&mut self, place: impl FnOnce(&mut Self)) -> bool {
+        self.feature_changed = Some(false);
+        place(self);
+        self.feature_changed.take() == Some(true)
+    }
+
     pub fn advance_all(
         &mut self,
         stage: StagedChunkEnum,
@@ -580,6 +627,7 @@ impl Cache {
             size,
             chunks: Vec::with_capacity((size * size) as usize),
             surface_biomes: None,
+            feature_changed: None,
         }
     }
 
@@ -810,10 +858,14 @@ mod tests {
         use pumpkin_util::math::position::BlockPos;
 
         let chunk = ChunkData::empty_sync(-1, 0);
+        chunk.section.set_relative_biome(3, 0, 2, Biome::DESERT.id);
         let pos = BlockPos::new(-1, 64, 8);
         chunk.set_block_absolute_y(15, 64, 8, Block::STONE.default_state.id);
         let mut cache = super::Cache::new(-1, 0, 1);
         cache.chunks.push(Chunk::Level(chunk));
+        let mut present = [false; 256];
+        cache.collect_biomes(-1, 0, &mut present);
+        assert!(present[usize::from(Biome::DESERT.id)]);
         cache.set_block_state(&pos.0, Block::CAVE_AIR.default_state);
         assert_eq!(cache.get_block_state(&pos.0), Block::STONE.default_state.id);
     }

@@ -23,8 +23,7 @@ use pumpkin_util::random::{RandomGenerator, RandomImpl, hash_block_pos};
 use pumpkin_world::ProtoChunk;
 use pumpkin_world::chunk_system::generation_cache::Cache;
 use pumpkin_world::chunk_system::{Chunk, StagedChunkEnum};
-use pumpkin_world::generation::feature::configured_features::CONFIGURED_FEATURES;
-use pumpkin_world::generation::feature::placed_features::{Feature, PLACED_FEATURES};
+use pumpkin_world::generation::feature::placed_features::PLACED_FEATURES;
 use pumpkin_world::generation::generator::{
     CustomChunkGenerator, FeatureSteps, StructureQueryFailed, VanillaFeatures, VanillaGenerator,
 };
@@ -337,18 +336,6 @@ fn is_block_in_tag(state_id: u32, tag: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The default states of every block in a block tag.
-fn tag_block_states(tag: &str) -> Option<Vec<u16>> {
-    let names = pumpkin_data::Block::get_tag_values(tag)?;
-    Some(
-        names
-            .iter()
-            .filter_map(|name| block_by_name(name))
-            .map(|block| block.default_state.id.as_u16())
-            .collect(),
-    )
-}
-
 /// The highest `y` in a column whose block counts for `kind`, or one below the column if none
 /// does. `state_at` reads the block at a `y` relative to `bottom_y`.
 fn top_y(
@@ -473,9 +460,7 @@ impl HostWorldgenChunkBuffer {
         self.run_vanilla_steps(FeatureSteps::ALL)
     }
 
-    /// Places `key` with its origin at `(dx, y, dz)` from the center chunk's origin. Only works
-    /// during `features`. Writes into chunks that finished generating can't be undone, the same
-    /// as vanilla decoration.
+    /// Places a single vanilla feature within the writable region of the current phase.
     fn place_feature(
         &mut self,
         key: PlacedFeatureKey,
@@ -483,14 +468,23 @@ impl HostWorldgenChunkBuffer {
         seed: u64,
         with_modifiers: bool,
     ) -> bool {
+        let Target::Region(cache, portal, _) = self.borrows.target_mut() else {
+            return false;
+        };
+        let Some(index) = Self::neighbor_index(cache, dx.div_euclid(16), dz.div_euclid(16)) else {
+            return false;
+        };
+        let Some(Chunk::Proto(origin)) = cache.chunks.get(index) else {
+            return false;
+        };
+        if local_y(origin, y).is_none() {
+            return false;
+        }
         let pos = BlockPos::new(
             chunk_pos::start_block_x(self.x) + dx,
             y,
             chunk_pos::start_block_z(self.z) + dz,
         );
-        let Target::Region(cache, portal, _) = self.borrows.target_mut() else {
-            return false;
-        };
         let Some(placed) = PLACED_FEATURES.get(&key) else {
             return false;
         };
@@ -511,15 +505,12 @@ impl HostWorldgenChunkBuffer {
             (center.generation_bottom_y(), center.generation_height())
         };
         let mut random = RandomGenerator::Worldgen(WorldgenRandom::from_seed(seed));
-        if with_modifiers {
-            return placed.generate(cache, portal, min_y, height, key, &mut random, pos);
-        }
-        let configured = match &placed.feature {
-            Feature::Named(name) => CONFIGURED_FEATURES.get(name),
-            Feature::Inlined(feature) => Some(feature.as_ref()),
-        };
-        configured.is_some_and(|feature| {
-            feature.generate(cache, portal, min_y, height, key, &mut random, pos)
+        cache.track_feature_changes(|cache| {
+            if with_modifiers {
+                placed.generate(cache, portal, min_y, height, key, &mut random, pos);
+            } else if let Some(feature) = placed.configured_feature() {
+                feature.generate(cache, portal, min_y, height, key, &mut random, pos);
+            }
         })
     }
 
@@ -829,6 +820,7 @@ impl HostWorldgenChunkBuffer {
         else {
             return Err("no block entity at these coordinates".to_string());
         };
+        let id = format!("minecraft:{block_entity}");
         let mut nbt = proto
             .pending_block_entities
             .iter()
@@ -838,10 +830,11 @@ impl HostWorldgenChunkBuffer {
                     && nbt.get_int("y") == Some(y)
                     && nbt.get_int("z") == Some(world_z)
             })
+            .filter(|nbt| nbt.get_string("id") == Some(id.as_str()))
             .cloned()
             .unwrap_or_else(|| {
                 let mut nbt = NbtCompound::new();
-                nbt.put_string("id", format!("minecraft:{block_entity}"));
+                nbt.put_string("id", id);
                 nbt.put_int("x", world_x);
                 nbt.put_int("y", y);
                 nbt.put_int("z", world_z);
@@ -961,23 +954,23 @@ impl HostWorldgenChunkBuffer {
             };
             let swapped = options
                 .swaps
-                .iter()
-                .find(|&&(from, _)| from == block_state.id)
-                .map(|&(_, to)| pumpkin_data::BlockState::from_id(to));
+                .get(&block_state.id)
+                .copied()
+                .map(pumpkin_data::BlockState::from_id);
             let keeps_nbt = swapped.is_none_or(|to| {
                 pumpkin_data::Block::from_state_id(to.id)
                     == pumpkin_data::Block::from_state_id(block_state.id)
             });
             let block_state = swapped.unwrap_or(block_state);
-            if !options.keeps_block(start_x + rel_x, target_y, start_z + rel_z) {
-                continue;
-            }
             if let Some((proto, snapshot)) =
                 self.neighbor_chunk_mut(rel_x.div_euclid(16), rel_z.div_euclid(16))
                 && local_y(proto, target_y).is_some()
             {
                 let world_x = start_x + rel_x;
                 let world_z = start_z + rel_z;
+                if !options.keeps_block(world_x, target_y, world_z) {
+                    continue;
+                }
                 snapshot.set_block_state(proto, world_x, target_y, world_z, block_state);
                 if let Some(be_nbt) = block.nbt.as_ref().filter(|_| keeps_nbt) {
                     let mut nbt = be_nbt.clone();
@@ -1078,7 +1071,7 @@ struct TemplateOptions {
     ignore_entities: bool,
     integrity: f32,
     seed: u64,
-    swaps: Vec<(BlockStateId, BlockStateId)>,
+    swaps: rustc_hash::FxHashMap<BlockStateId, BlockStateId>,
 }
 
 impl Default for TemplateOptions {
@@ -1088,7 +1081,7 @@ impl Default for TemplateOptions {
             ignore_entities: false,
             integrity: 1.0,
             seed: 0,
-            swaps: Vec::new(),
+            swaps: rustc_hash::FxHashMap::default(),
         }
     }
 }
@@ -1117,6 +1110,35 @@ fn transform_yaw(yaw: f32, rotation: Rotation, mirror: Mirror) -> f32 {
         Mirror::None => wrapped,
     };
     rotated + mirrored - yaw
+}
+
+fn place_structure_nbt(
+    caller: &mut WorkerCaller<'_>,
+    origin: (i32, i32, i32),
+    (nbt_ptr, nbt_len): (u32, u32),
+    rotation: Rotation,
+    mirror: Mirror,
+    options: &TemplateOptions,
+    (err_ptr, err_cap): (u32, u32),
+) -> wasmtime::Result<i32> {
+    charge(caller, nbt_len as usize)?;
+    let (mem, _) = memory_and_chunk(caller)?;
+    let (template, decompressed_bytes) =
+        parse_structure_template(guest_bytes(mem, nbt_ptr, nbt_len as usize)?);
+    // Charge decompressed bytes even if parsing failed so gzip bombs cannot bypass fuel.
+    charge(caller, decompressed_bytes)?;
+    if let Ok(template) = &template {
+        charge(
+            caller,
+            template.blocks.len() + template.entity_info_list.len(),
+        )?;
+    }
+    let (mem, buf) = memory_and_chunk(caller)?;
+    let result = template.and_then(|template| {
+        buf.ok_or_else(|| "no chunk is being generated".to_string())
+            .map(|buf| buf.place_structure_template(origin, &template, rotation, mirror, options))
+    });
+    status_or_error(mem, result, err_ptr, err_cap)
 }
 
 /// Reads a structure template from `.nbt` bytes (gzipped or uncompressed) under a strict
@@ -1369,22 +1391,35 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
          out_ptr: u32,
          out_cap: u32|
          -> wasmtime::Result<i32> {
+            charge(&mut caller, tag_len as usize)?;
             let (mem, _) = memory_and_chunk(&mut caller)?;
-            let Some(states) = tag_block_states(guest_str(mem, tag_ptr, tag_len)?) else {
+            let tag = guest_str(mem, tag_ptr, tag_len)?;
+            let Some(ids) =
+                pumpkin_data::tag::get_tag_ids(pumpkin_data::tag::RegistryKey::Block, tag)
+            else {
                 return Ok(-1);
             };
-            let write_len = states.len().min(out_cap as usize);
+            let write_len = ids.len().min(out_cap as usize);
+            charge(&mut caller, write_len)?;
+            let (mem, _) = memory_and_chunk(&mut caller)?;
             let out = guest_bytes_mut(mem, out_ptr, write_len * 2)?;
-            for (dst, state) in out.as_chunks_mut::<2>().0.iter_mut().zip(&states) {
-                *dst = state.to_le_bytes();
+            for (dst, &id) in out.as_chunks_mut::<2>().0.iter_mut().zip(ids.iter()) {
+                let block = pumpkin_data::BlockId::new(id)
+                    .ok_or_else(|| wasmtime::Error::msg("invalid block ID in tag"))?;
+                *dst = pumpkin_data::Block::from_id(block)
+                    .default_state
+                    .id
+                    .as_u16()
+                    .to_le_bytes();
             }
-            Ok(i32::try_from(states.len()).unwrap_or(i32::MAX))
+            Ok(i32::try_from(ids.len()).unwrap_or(i32::MAX))
         },
     )?;
     linker.func_wrap(
         HOST_MODULE,
         "get_biome_id_by_name",
         |mut caller: WorkerCaller<'_>, ptr: u32, len: u32| -> wasmtime::Result<i32> {
+            charge(&mut caller, len as usize)?;
             let (mem, _) = memory_and_chunk(&mut caller)?;
             Ok(pumpkin_world::biome::id_by_name(guest_str(mem, ptr, len)?).map_or(-1, i32::from))
         },
@@ -1467,7 +1502,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
                     "invalid place_feature flags {flags:#x}"
                 )));
             }
-            charge(&mut caller, FEATURE_PLACEMENT_UNITS)?;
+            charge(&mut caller, FEATURE_PLACEMENT_UNITS + name_len as usize)?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
             let Some(key) = PlacedFeatureKey::from_name(guest_str(mem, name_ptr, name_len)?) else {
                 return Ok(-1);
@@ -1921,32 +1956,15 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
          -> wasmtime::Result<i32> {
             let rotation = rotation_from_abi(rotation)?;
             let mirror = mirror_from_abi(mirror)?;
-            charge(&mut caller, nbt_len as usize)?;
-            let (mem, _) = memory_and_chunk(&mut caller)?;
-            let (template, decompressed_bytes) =
-                parse_structure_template(guest_bytes(mem, nbt_ptr, nbt_len as usize)?);
-            // Charge decompressed bytes even if parsing failed so gzip bombs cannot bypass fuel.
-            charge(&mut caller, decompressed_bytes)?;
-            if let Ok(template) = &template {
-                charge(
-                    &mut caller,
-                    template.blocks.len() + template.entity_info_list.len(),
-                )?;
-            }
-            let (mem, buf) = memory_and_chunk(&mut caller)?;
-            let result = template.and_then(|template| {
-                buf.ok_or_else(|| "no chunk is being generated".to_string())
-                    .map(|buf| {
-                        buf.place_structure_template(
-                            (dx, y, dz),
-                            &template,
-                            rotation,
-                            mirror,
-                            &TemplateOptions::default(),
-                        )
-                    })
-            });
-            status_or_error(mem, result, err_ptr, err_cap)
+            place_structure_nbt(
+                &mut caller,
+                (dx, y, dz),
+                (nbt_ptr, nbt_len),
+                rotation,
+                mirror,
+                &TemplateOptions::default(),
+                (err_ptr, err_cap),
+            )
         },
     )?;
 
@@ -1976,20 +1994,21 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
                     "invalid place_structure_nbt_ex flags {flags:#x}"
                 )));
             }
-            charge(&mut caller, nbt_len as usize + swap_count as usize)?;
+            charge(&mut caller, swap_count as usize)?;
             let (mem, _) = memory_and_chunk(&mut caller)?;
-            let swaps = guest_bytes(mem, swaps_ptr, guest_len(swap_count, BLOCK_SWAP_SIZE)?)?
-                .as_chunks::<BLOCK_SWAP_SIZE>()
-                .0
-                .iter()
-                .map(|e| {
-                    Some((
-                        BlockStateId::new(u16::from_le_bytes([e[0], e[1]]))?,
-                        BlockStateId::new(u16::from_le_bytes([e[2], e[3]]))?,
-                    ))
-                })
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| wasmtime::Error::msg("invalid block state in structure swaps"))?;
+            let bytes = guest_bytes(mem, swaps_ptr, guest_len(swap_count, BLOCK_SWAP_SIZE)?)?;
+            let mut swaps = rustc_hash::FxHashMap::default();
+            for &[from_lo, from_hi, to_lo, to_hi] in bytes.as_chunks::<BLOCK_SWAP_SIZE>().0 {
+                let (Some(from), Some(to)) = (
+                    BlockStateId::new(u16::from_le_bytes([from_lo, from_hi])),
+                    BlockStateId::new(u16::from_le_bytes([to_lo, to_hi])),
+                ) else {
+                    return Err(wasmtime::Error::msg(
+                        "invalid block state in structure swaps",
+                    ));
+                };
+                swaps.entry(from).or_insert(to);
+            }
             let options = TemplateOptions {
                 ignore_air: flags & STRUCTURE_IGNORE_AIR != 0,
                 ignore_entities: flags & STRUCTURE_IGNORE_ENTITIES != 0,
@@ -2001,30 +2020,15 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
                 seed: seed as u64,
                 swaps,
             };
-            let (template, decompressed_bytes) =
-                parse_structure_template(guest_bytes(mem, nbt_ptr, nbt_len as usize)?);
-            // Charge decompressed bytes even if parsing failed so gzip bombs cannot bypass fuel.
-            charge(&mut caller, decompressed_bytes)?;
-            if let Ok(template) = &template {
-                charge(
-                    &mut caller,
-                    template.blocks.len() + template.entity_info_list.len(),
-                )?;
-            }
-            let (mem, buf) = memory_and_chunk(&mut caller)?;
-            let result = template.and_then(|template| {
-                buf.ok_or_else(|| "no chunk is being generated".to_string())
-                    .map(|buf| {
-                        buf.place_structure_template(
-                            (dx, y, dz),
-                            &template,
-                            rotation,
-                            mirror,
-                            &options,
-                        )
-                    })
-            });
-            status_or_error(mem, result, err_ptr, err_cap)
+            place_structure_nbt(
+                &mut caller,
+                (dx, y, dz),
+                (nbt_ptr, nbt_len),
+                rotation,
+                mirror,
+                &options,
+                (err_ptr, err_cap),
+            )
         },
     )?;
     linker.func_wrap(
@@ -2554,6 +2558,13 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
             .and_then(|y| i32::try_from(y).ok()))
     }
 
+    fn supports_biome_query(&self) -> bool {
+        matches!(
+            self.instance_pre.module().get_export("wg_structure_biome"),
+            Some(wasmtime::ExternType::Func(_))
+        )
+    }
+
     fn biome_id_at(&self, x: i32, y: i32, z: i32) -> Result<Option<u8>, StructureQueryFailed> {
         Ok(self
             .query("structure_biome", WORKER_QUERY_FUEL_BUDGET, |worker| {
@@ -2748,6 +2759,7 @@ mod tests {
             (func $place (param i32 i32 i32 i32 i32 i64 i32) (result i32)))
           (memory (export "memory") 1)
           (data (i32.const 0) "minecraft:ore_iron_middle")
+          (data (i32.const 32) "minecraft:void_start_platform")
           (global $trap (mut i32) (i32.const 0))
           (func (export "wg_alloc") (param $size i32) (param $align i32) (result i32)
             (i32.const 1024))
@@ -2760,6 +2772,10 @@ mod tests {
                       (call $place (i32.const 0) (i32.const 25) (i32.const 8) (i32.const 64)
                         (i32.const 8) (i64.const 7) (i32.const 0))
                       (i32.const 1))
+                  (then unreachable))
+                ;; The void platform generator returns true even if all writes are above build height.
+                (if (call $place (i32.const 32) (i32.const 29) (i32.const 8) (i32.const 319)
+                      (i32.const 8) (i64.const 7) (i32.const 0))
                   (then unreachable))
                 (if (global.get $trap) (then unreachable))))))
     "#;
@@ -2872,6 +2888,65 @@ mod tests {
 
     fn chunk(worker: &Arc<SyncWasmWorldgen>) -> ProtoChunk {
         ProtoChunk::new(0, 0, &WorldGenerator::Custom(worker.clone()))
+    }
+
+    #[test]
+    fn loot_updates_only_reuse_the_latest_matching_block_entity() -> wasmtime::Result<()> {
+        let guest = r#"
+            (module
+              (import "pumpkin" "set_block_entity_loot_table"
+                (func $loot (param i32 i32 i32 i32 i32 i64 i32 i32) (result i32)))
+              (memory (export "memory") 1)
+              (data (i32.const 0) "minecraft:empty")
+              (func (export "wg_generate_phase") (param i32)
+                (drop (call $loot (i32.const 0) (i32.const 64) (i32.const 0)
+                  (i32.const 0) (i32.const 15) (i64.const 42) (i32.const 0) (i32.const 0)))))
+        "#;
+        let worker = Arc::new(SyncWasmWorldgen::with_engine(
+            Engine::new(&SyncWasmWorldgen::engine_config())?,
+            guest.as_bytes(),
+            Dimension::OVERWORLD,
+            0,
+            Vec::new(),
+        )?);
+        let mut chunk = chunk(&worker);
+        chunk.set_structure_chest_loot(
+            Vector3::new(0, 64, 0),
+            "minecraft:chests/shipwreck_supply",
+            1,
+        );
+        chunk.pending_block_entities[0].put_string("CustomName", "Old".to_string());
+        let chest = pumpkin_data::Block::CHEST.default_state;
+        chunk.set_block_state(0, 64, 0, chest);
+        let mut snapshot = WorldgenPhaseSnapshot::new(&chunk);
+        snapshot.set_block_state(&mut chunk, 0, 64, 0, pumpkin_data::Block::AIR.default_state);
+        snapshot.set_block_state(&mut chunk, 0, 64, 0, chest);
+        assert!(worker.invoke_phase(WorldgenPhase::Noise, &mut chunk, None, None));
+        assert_eq!(
+            chunk
+                .pending_block_entities
+                .last()
+                .and_then(|nbt| nbt.get_string("CustomName")),
+            None
+        );
+        snapshot.restore(&mut chunk, None);
+
+        for (block, id, name) in [
+            (pumpkin_data::Block::CHEST, "minecraft:chest", Some("Old")),
+            (pumpkin_data::Block::BARREL, "minecraft:barrel", None),
+            (pumpkin_data::Block::CHEST, "minecraft:chest", None),
+        ] {
+            chunk.set_block_state(0, 64, 0, block.default_state);
+            assert!(worker.invoke_phase(WorldgenPhase::Noise, &mut chunk, None, None));
+            let latest = chunk
+                .pending_block_entities
+                .last()
+                .ok_or_else(|| wasmtime::Error::msg("missing loot NBT"))?;
+            assert_eq!(latest.get_string("id"), Some(id));
+            assert_eq!(latest.get_string("CustomName"), name);
+            assert_eq!(latest.get_string("LootTable"), Some("minecraft:empty"));
+        }
+        Ok(())
     }
 
     #[test]

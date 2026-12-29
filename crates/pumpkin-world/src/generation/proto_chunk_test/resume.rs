@@ -13,6 +13,53 @@ use pumpkin_util::world_seed::Seed;
 use super::surface_biomes;
 
 #[test]
+fn void_donor_places_the_start_platform_without_replacing_the_stored_biome() {
+    use crate::biome::custom;
+    use crate::generation::generator::FeatureSteps;
+    use pumpkin_data::{Block, chunk::Biome};
+    use pumpkin_util::math::vector3::Vector3;
+
+    custom::register(235, "pumpkin_test:void");
+    assert!(custom::set_features_from(
+        "pumpkin_test:void",
+        &Biome::THE_VOID
+    ));
+    let world_gen = get_world_gen(
+        Seed(42),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let WorldGenerator::Noise(generator) = &*world_gen else {
+        unreachable!()
+    };
+    let mut proto = ProtoChunk::new(0, 0, &world_gen);
+    proto.flat_biome_map.fill(235);
+    let mut neighborhood = SurfaceBiomeNeighborhood::new(0, 0);
+    let mut chunk = Chunk::Proto(Box::new(proto));
+    assert!(neighborhood.push_chunk(&chunk));
+    let center = chunk.get_proto_chunk_mut();
+    assert_eq!(neighborhood.single_biome(), Some(Biome::THE_VOID.id));
+    assert_eq!(
+        center.get_terrain_gen_biome_id_from_neighborhood(&neighborhood, 8, 64, 8),
+        Some(Biome::THE_VOID.id)
+    );
+    ProtoChunk::generate_feature_steps(
+        center,
+        &super::stage_parity::TestBlockRegistry,
+        &generator.random_config,
+        FeatureSteps::from_bits(1 << 10).unwrap(),
+    );
+    let pos = Vector3::new(8, i32::from(center.bottom_y()) + 3, 8);
+    assert_eq!(
+        center.get_block_state(&pos),
+        Block::COBBLESTONE.default_state.id
+    );
+    assert_eq!(center.get_terrain_gen_biome_id(8, 64, 8), 235);
+}
+
+#[test]
 fn terrain_biome_lookup_crosses_chunk_boundary() {
     use pumpkin_data::chunk::Biome;
 

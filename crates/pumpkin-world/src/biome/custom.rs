@@ -31,19 +31,25 @@ pub fn replace<'a>(entries: impl Iterator<Item = (u8, &'a str)>) {
     let mut current = CUSTOM_BIOMES
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut biomes = CustomBiomes::default();
-    for (id, name) in entries {
-        insert(&mut biomes, id, name);
-        // Plugins set these at runtime, so a reload must not drop them.
-        if let Some(&biome) = current
-            .ids
-            .get(name)
-            .and_then(|old_id| current.features_from.get(old_id))
-        {
-            biomes.features_from.insert(id, biome);
+    current.replace(entries);
+}
+
+impl CustomBiomes {
+    fn replace<'a>(&mut self, entries: impl Iterator<Item = (u8, &'a str)>) {
+        let mut biomes = Self::default();
+        for (id, name) in entries {
+            insert(&mut biomes, id, name);
+            // Plugins set these at runtime, so a reload must not drop them.
+            if let Some(&biome) = self
+                .ids
+                .get(name)
+                .and_then(|old_id| self.features_from.get(old_id))
+            {
+                biomes.features_from.insert(id, biome);
+            }
         }
+        *self = biomes;
     }
-    *current = biomes;
 }
 
 pub(crate) fn direct_bits() -> u8 {
@@ -69,6 +75,9 @@ fn insert(biomes: &mut CustomBiomes, id: u8, name: &str) {
         && old_id != id
     {
         biomes.names.remove(&old_id);
+        if let Some(donor) = biomes.features_from.remove(&old_id) {
+            biomes.features_from.insert(id, donor);
+        }
     }
 }
 
@@ -83,14 +92,17 @@ pub fn name(id: u8) -> Option<Box<str>> {
         .cloned()
 }
 
-/// Makes worldgen decorate the runtime biome `id` with the features of `biome`, and treat it as
-/// `biome` wherever it needs vanilla biome data.
-pub fn set_features_from(id: u8, biome: &'static Biome) {
-    CUSTOM_BIOMES
+/// Resolves the name and binds the donor under one lock so reloads cannot reassign the ID in between.
+#[must_use]
+pub fn set_features_from(name: &str, biome: &'static Biome) -> bool {
+    let mut biomes = CUSTOM_BIOMES
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .features_from
-        .insert(id, biome);
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(&id) = biomes.ids.get(name) else {
+        return false;
+    };
+    biomes.features_from.insert(id, biome);
+    true
 }
 
 /// The vanilla biome set with [`set_features_from`] for the runtime biome `id`.
@@ -113,4 +125,19 @@ pub fn id(name: &str) -> Option<u8> {
         .ids
         .get(name)
         .copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reload_moves_donors_with_biome_names() {
+        let mut biomes = CustomBiomes::default();
+        biomes.replace(std::iter::once((237, "test:valley")));
+        biomes.features_from.insert(237, &Biome::DESERT);
+        biomes.replace([(237, "test:other"), (238, "test:valley")].into_iter());
+        assert_eq!(biomes.features_from.get(&238), Some(&&Biome::DESERT));
+        assert!(!biomes.features_from.contains_key(&237));
+    }
 }

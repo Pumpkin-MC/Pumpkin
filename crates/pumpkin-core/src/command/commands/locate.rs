@@ -280,25 +280,26 @@ impl CommandExecutor for LocateStructureExecutor {
     }
 }
 
+pub(super) fn biome_targets(searched: &ResourceOrTag) -> FxHashSet<u8> {
+    match searched {
+        ResourceOrTag::Resource(id) => pumpkin_world::biome::id_by_name(&id.to_string())
+            .into_iter()
+            .collect(),
+        ResourceOrTag::Tag(id) => tag::get_tag_ids(RegistryKey::WorldgenBiome, &id.to_string())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|&id| u8::try_from(id).ok())
+            .collect(),
+    }
+}
+
 struct LocateBiomeExecutor;
 
 impl CommandExecutor for LocateBiomeExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let searched = context.get_argument::<ResourceOrTag>(ARG_BIOME)?.clone();
 
-        let targets: FxHashSet<u8> = match &searched {
-            ResourceOrTag::Resource(id) => pumpkin_world::biome::id_by_name(&id.to_string())
-                .into_iter()
-                .collect(),
-            ResourceOrTag::Tag(id) => {
-                tag::get_tag_values(RegistryKey::WorldgenBiome, &id.to_string())
-                    .unwrap_or_default()
-                    .iter()
-                    .filter_map(Biome::from_name)
-                    .map(|biome| biome.id)
-                    .collect()
-            }
-        };
+        let targets = biome_targets(&searched);
 
         let not_found = || {
             BIOME_NOT_FOUND_ERROR_TYPE

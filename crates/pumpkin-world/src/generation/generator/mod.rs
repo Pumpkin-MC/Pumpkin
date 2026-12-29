@@ -187,9 +187,15 @@ pub trait CustomChunkGenerator: Send + Sync {
         Ok(None)
     }
 
+    /// Workers with no biome query export can skip probing individual samples.
+    fn supports_biome_query(&self) -> bool {
+        true
+    }
+
     /// Raw ID of the biome this generator puts at block `(x, y, z)`, for biome searches.
+    /// Return `None` to delegate this sample to the vanilla source, if present.
     fn biome_id_at(&self, _x: i32, _y: i32, _z: i32) -> Result<Option<u8>, StructureQueryFailed> {
-        Ok(None)
+        Err(StructureQueryFailed)
     }
 }
 

@@ -1170,12 +1170,12 @@ impl Server {
     /// biome wherever it needs vanilla biome data. Applies to chunks generated afterwards.
     #[api(since = "0.3.0")]
     pub fn set_custom_biome_features(&self, id: &str, features_from: &str) -> Result<(), String> {
-        let raw_id = pumpkin_world::biome::custom::id(id.trim())
-            .ok_or_else(|| format!("{id} is not a registered custom biome"))?;
         let biome = pumpkin_world::biome::id_by_name(features_from)
             .and_then(pumpkin_data::chunk::Biome::from_id)
             .ok_or_else(|| format!("{features_from} is not a vanilla biome"))?;
-        pumpkin_world::biome::custom::set_features_from(raw_id, biome);
+        if !pumpkin_world::biome::custom::set_features_from(id.trim(), biome) {
+            return Err(format!("{id} is not a registered custom biome"));
+        }
         Ok(())
     }
 

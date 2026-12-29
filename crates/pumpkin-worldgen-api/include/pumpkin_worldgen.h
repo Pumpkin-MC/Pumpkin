@@ -186,7 +186,7 @@ bool pumpkin_run_vanilla_feature_steps(uint32_t step_mask);
 /* Run the placed feature's placement modifiers instead of placing at the origin. */
 #define PUMPKIN_PLACE_FEATURE_WITH_MODIFIERS UINT32_C(1)
 /* Places a vanilla placed feature during PUMPKIN_PHASE_FEATURES with its origin at (dx, y, dz)
- * from the chunk origin. Returns 1 if anything was placed, 0 if not, -1 for an unknown name.
+ * from the chunk origin. Returns 1 if a block state changed, 0 if not, -1 for an unknown name.
  * Unknown flag bits trap. */
 PUMPKIN_IMPORT(place_feature)
 int32_t pumpkin_place_feature(const char *name, size_t name_len, int32_t dx, int32_t y,

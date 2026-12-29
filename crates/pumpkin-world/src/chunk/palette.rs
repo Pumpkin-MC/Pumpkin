@@ -550,15 +550,19 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
 
     /// Returns whether any stored value matches the predicate.
     #[must_use]
-    pub fn contains_matching(&self, mut predicate: impl FnMut(V) -> bool) -> bool {
-        match self {
-            Self::Homogeneous(value) => predicate(*value),
-            Self::Heterogeneous(data) => data
-                .palette
-                .iter()
-                .zip(&data.counts)
-                .any(|(&value, &count)| count > 0 && predicate(value)),
-        }
+    pub fn contains_matching(&self, predicate: impl FnMut(V) -> bool) -> bool {
+        self.used_values().any(predicate)
+    }
+
+    pub(crate) fn used_values(&self) -> impl Iterator<Item = V> + '_ {
+        let (values, counts): (&[V], &[u16]) = match self {
+            Self::Homogeneous(value) => (std::slice::from_ref(value), &[1]),
+            Self::Heterogeneous(data) => (&data.palette, &data.counts),
+        };
+        values
+            .iter()
+            .zip(counts)
+            .filter_map(|(&value, &count)| (count > 0).then_some(value))
     }
 
     pub fn iter(&self) -> Box<dyn Iterator<Item = V> + '_> {
