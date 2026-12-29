@@ -736,9 +736,13 @@ pub(crate) enum RidingTeleport {
     Accepted(u64),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 enum TeleportKind {
-    Arrival { generation: i32, revision: u64 },
+    Arrival {
+        generation: i32,
+        revision: u64,
+        yaw_turn: Option<f32>,
+    },
     LegacyRotation,
     Login,
     Correction,
@@ -6744,13 +6748,9 @@ impl Player {
         }
     }
 
-    #[expect(clippy::too_many_arguments)]
     pub(crate) fn transfer_with_vehicle(
         &self,
-        new_world: Arc<World>,
-        position: Vector3<f64>,
-        yaw: Option<f32>,
-        pitch: Option<f32>,
+        transition: TeleportTransition,
         cause: TeleportCause,
         vehicle_id: Option<i32>,
         mut origin: VehicleTransfer,
@@ -6762,11 +6762,7 @@ impl Player {
             .filter(|registered| std::ptr::eq(registered.as_ref(), self))?;
         Some(async move {
             player
-                .teleport_world_with_vehicle(
-                    TeleportTransition::absolute(new_world, position, yaw, pitch),
-                    cause,
-                    Some(origin),
-                )
+                .teleport_world_with_vehicle(transition, cause, Some(origin))
                 .await;
         })
     }
@@ -6931,16 +6927,25 @@ impl Player {
             yaw,
             pitch,
             missing_respawn_block,
-            ..
+            portal_ticket,
+            relative_rotation,
         } = transition;
         let current_world = self.living_entity.entity.world.load_full();
         // Compare plugin changes against the look the arrival would deliver,
         // including any forced turn still waiting for the legacy writer.
         let entity = &self.living_entity.entity;
         let (current_yaw, current_pitch) = self.position_look();
-        let (requested_yaw, requested_pitch) = (yaw, pitch);
-        let yaw = yaw.unwrap_or(current_yaw);
-        let pitch = pitch.unwrap_or(current_pitch);
+        let yaw_turn = yaw.filter(|_| relative_rotation);
+        let (requested_yaw, requested_pitch) = if relative_rotation {
+            (
+                yaw.map(|turn| current_yaw + turn),
+                pitch.map(|turn| current_pitch + turn),
+            )
+        } else {
+            (yaw, pitch)
+        };
+        let yaw = requested_yaw.unwrap_or(current_yaw);
+        let pitch = requested_pitch.unwrap_or(current_pitch);
 
         let Some(server) = new_world.server.upgrade() else {
             return false;
@@ -7019,6 +7024,8 @@ impl Player {
                     return false;
                 }
                 let source_generation = self.wake_for_teleport(source_generation);
+                // Events see absolute angles. Only keep the portal turn when plugins left it intact.
+                let yaw_turn = yaw_turn.filter(|_| yaw == requested_yaw);
 
                 // Exclude boarding on either side until the destination owns the player.
                 let transfer = {
@@ -7191,12 +7198,18 @@ impl Player {
                 if !at_destination() {
                     return false;
                 }
+                let yaw = yaw_turn.map(|turn| rider.yaw.load() + turn).or(yaw);
+                let portal_velocity = (cause == TeleportCause::NetherPortal)
+                    .then(|| rider.nether_portal_velocity(self.known_movement(), yaw));
                 {
                     let _pending = self.awaiting_teleport.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     let _vehicle = rider.vehicle.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if self.teleport_id_count.load(Ordering::Acquire) == arrival_generation
                         && rider.riding_revision() == arrival_revision
                     {
+                        if let Some(velocity) = portal_velocity {
+                            rider.velocity.store(velocity);
+                        }
                         rider.set_pos(position);
                         if self.riding_teleport.load() != (RidingTeleport::PlacingArrival { turned: true }) {
                             rider.set_rotation(yaw.unwrap_or_else(|| rider.yaw.load()), pitch.unwrap_or_else(|| rider.pitch.load()));
@@ -7224,15 +7237,15 @@ impl Player {
 
                 if at_destination() {
                     let teleport = player.commit_requested_teleport(
-                        position, yaw, pitch, TeleportKind::Arrival { generation: arrival_generation, revision: arrival_revision }, Some(cause),
+                        position, yaw, pitch, TeleportKind::Arrival { generation: arrival_generation, revision: arrival_revision, yaw_turn }, Some(cause),
                     );
-                    if teleport.is_some() && cause == TeleportCause::EndPortal && current_world.dimension != Dimension::THE_END {
+                    if teleport.is_some() && (cause == TeleportCause::NetherPortal || (cause == TeleportCause::EndPortal && current_world.dimension != Dimension::THE_END)) {
                         if let Some(client) = player.client.java() {
                             client.try_send_packet(&pumpkin_protocol::java::client::play::CWorldEvent::new(
                                 pumpkin_data::world::WorldEvent::SoundPortalTravel as i32, BlockPos::ZERO, 0, false,
                             ));
                         }
-                        new_world.place_portal_ticket(BlockPos::floored_v(position));
+                        new_world.place_portal_ticket(portal_ticket.unwrap_or_else(||BlockPos::floored_v(position)));
                     }
                     if let (Some(origin), Some(committed)) = (mount.as_ref(), teleport)
                         && let Some(vehicle_id) = origin.destination_vehicle
@@ -7718,6 +7731,7 @@ impl Player {
             TeleportKind::Arrival {
                 generation,
                 revision,
+                ..
             } => (generation, revision),
             _ => (owner.load(Ordering::Acquire), entity.riding_revision()),
         };
@@ -7969,7 +7983,15 @@ impl Player {
         } = *committed;
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
-                let keep_delta = cause == Some(TeleportCause::EndGateway)
+                let rotate_delta = cause == Some(TeleportCause::NetherPortal);
+                let yaw_turn = match kind {
+                    TeleportKind::Arrival { yaw_turn, .. } if !self.needs_legacy_rotation() => {
+                        yaw_turn
+                    }
+                    _ => None,
+                };
+                let keep_delta = rotate_delta
+                    || cause == Some(TeleportCause::EndGateway)
                     || (cause == Some(TeleportCause::EndPortal)
                         && world.dimension == Dimension::THE_END);
                 self.send_requested_java_teleport(
@@ -7980,6 +8002,8 @@ impl Player {
                     pitch,
                     legacy_rotation.then_some(revision),
                     keep_delta,
+                    rotate_delta,
+                    yaw_turn,
                 );
                 if kind == TeleportKind::Independent {
                     if world.entity_tracker.unlink_pending(entity.entity_id)
@@ -8033,19 +8057,22 @@ impl Player {
         pitch: Option<f32>,
         rotation_revision: Option<u64>,
         keep_delta: bool,
+        rotate_delta: bool,
+        yaw_turn: Option<f32>,
     ) {
         client.reset_flying_ticks();
         let packet = CPlayerPosition::new(
             teleport_id.into(),
             position,
             Vector3::new(0.0, 0.0, 0.0),
-            yaw.unwrap_or(0.0),
+            yaw_turn.or(yaw).unwrap_or(0.0),
             pitch.unwrap_or(0.0),
             [
                 keep_delta.then_some(PositionFlag::DeltaX),
                 keep_delta.then_some(PositionFlag::DeltaY),
                 keep_delta.then_some(PositionFlag::DeltaZ),
-                yaw.is_none().then_some(PositionFlag::YRot),
+                rotate_delta.then_some(PositionFlag::RotateDelta),
+                (yaw_turn.is_some() || yaw.is_none()).then_some(PositionFlag::YRot),
                 pitch.is_none().then_some(PositionFlag::XRot),
             ]
             .into_iter()

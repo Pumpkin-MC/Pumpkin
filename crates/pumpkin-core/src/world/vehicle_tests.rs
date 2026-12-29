@@ -9540,6 +9540,7 @@ async fn check_passenger_teleport(remount: PortalRemount) -> TestResult {
             pitch: None,
             relative_rotation: false,
             missing_respawn_block: false,
+            portal_ticket: None,
         },
     );
 
@@ -9843,10 +9844,7 @@ async fn check_delayed_rider(case: DelayedRider) -> TestResult {
     assert!(target.spawn_entity(cart.clone()));
     let transfer = player
         .transfer_with_vehicle(
-            target.clone(),
-            CENTER,
-            None,
-            None,
+            super::portal::TeleportTransition::absolute(target.clone(), CENTER, None, None),
             super::TeleportCause::NetherPortal,
             matches!(
                 case,
@@ -10218,7 +10216,7 @@ async fn check_donkey_portal_motion(leave: bool) -> TestResult {
     let destination = world_in_dimension(&other, Dimension::THE_NETHER);
     activate_origin_chunk(&world);
     let origin = BlockPos::floored_v(CENTER);
-    NetherPortal::build_portal_frame(&world, origin, HorizontalAxis::X, false);
+    NetherPortal::build_portal_frame(&world, origin, HorizontalAxis::X);
     assert!(
         NetherPortal::get_on_axis(&world, &origin, HorizontalAxis::X)
             .is_some_and(|portal| portal.was_already_valid())
@@ -11800,6 +11798,7 @@ async fn check_portal_seat(case: PortalRider) -> TestResult {
                 pitch: None,
                 relative_rotation: false,
                 missing_respawn_block: false,
+                portal_ticket: None,
             },
         );
     }
@@ -12007,6 +12006,7 @@ async fn check_player_teleport_seat(
                 pitch: None,
                 relative_rotation: false,
                 missing_respawn_block: false,
+                portal_ticket: None,
             },
         );
     }

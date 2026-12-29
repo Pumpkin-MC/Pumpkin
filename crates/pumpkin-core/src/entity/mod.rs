@@ -13,7 +13,7 @@ use crate::{
     world::{
         Explosion, World,
         entity_tracker::{TrackedEntity, UnlinkDispatch, ViewerSession},
-        portal::{NetherPortal, PortalProcessor, PortalType, SourcePortalInfo},
+        portal::{PortalProcessor, PortalType, TeleportTransition},
     },
 };
 use arc_swap::ArcSwap;
@@ -237,6 +237,13 @@ pub const fn equipment_break_status(slot: &EquipmentSlot) -> EntityStatus {
 }
 
 impl dyn EntityBase + '_ {
+    pub(crate) fn is_living_or_vehicle(&self) -> bool {
+        let kind = self.get_entity().entity_type;
+        self.get_living_entity().is_some()
+            || kind.boat.is_some()
+            || vehicle::minecart::is_minecart(kind)
+    }
+
     pub(crate) fn is_client_authoritative(&self) -> bool {
         self.get_entity().entity_type == &EntityType::PLAYER
             || self
@@ -5141,7 +5148,6 @@ impl Entity {
                 let world_clone = self.world.load_full();
                 let portal_type = portal_processor.portal_type;
                 let dest_world_opt = portal_processor.destination_world.clone();
-                let src_portal = portal_processor.source_portal.clone();
                 let entry_pos = portal_processor.entry_position;
                 let entity_id = self.entity_id;
 
@@ -5173,7 +5179,6 @@ impl Entity {
                                 dest_world_opt,
                                 entity_arc.as_ref(),
                                 entry_pos,
-                                src_portal.as_ref(),
                                 gateway_request,
                             )
                             .await;
@@ -5235,12 +5240,16 @@ impl Entity {
     fn begin_cargo_portal(
         source_world: &Arc<World>,
         entity_arc: &Arc<dyn EntityBase>,
-        destination: &Arc<World>,
+        transition: &TeleportTransition,
     ) -> Option<u64> {
+        let destination = &transition.new_world;
         let entity = entity_arc.get_entity();
         let cargo = !Arc::ptr_eq(source_world, destination)
             && entity_arc.get_player().is_none()
-            && (carries_transfer_cargo(entity_arc.as_ref())
+            && ((transition.portal_ticket.is_some()
+                && entity.has_passengers()
+                && entity_arc.is_living_or_vehicle())
+                || carries_transfer_cargo(entity_arc.as_ref())
                 || entity
                     .get_indirect_passengers()
                     .any(|rider| carries_transfer_cargo(rider.as_ref())));
@@ -5302,10 +5311,10 @@ impl Entity {
         source_world: &Arc<World>,
         entity_arc: &Arc<dyn EntityBase>,
         cause: TeleportCause,
-        transition: crate::world::portal::TeleportTransition,
+        transition: TeleportTransition,
     ) {
         let entity = entity_arc.get_entity();
-        let epoch = Self::begin_cargo_portal(source_world, entity_arc, &transition.new_world);
+        let epoch = Self::begin_cargo_portal(source_world, entity_arc, &transition);
         let revision = entity.riding_revision();
         let can_enter = || {
             entity.riding_revision() == revision
@@ -5313,19 +5322,26 @@ impl Entity {
                 && entity_arc.can_use_portal()
                 && Arc::ptr_eq(&entity.world.load(), source_world)
         };
-        if !can_enter() {
-            return;
-        }
-        let dest_world = transition.new_world;
-        if !Self::can_teleport(entity_arc.as_ref(), source_world, &dest_world) {
+        let dest_world = &transition.new_world;
+        if !can_enter()
+            || !source_world.is_allowed_to_enter_portal(dest_world)
+            || !Self::can_teleport(entity_arc.as_ref(), source_world, dest_world)
+        {
             return;
         }
         // Breaking blocks for the platform can run plugins that move or mount the entrant.
         if cause == TeleportCause::EndPortal
             && source_world.dimension != Dimension::THE_END
             && !entity_arc.is_spectator()
-            && (!entity.prepare_end_platform(&dest_world, transition.position) || !can_enter())
+            && (!entity.prepare_end_platform(dest_world, transition.position) || !can_enter())
         {
+            return;
+        }
+
+        if let Some(player) = entity_arc.get_player()
+            && !Arc::ptr_eq(source_world, dest_world)
+        {
+            player.schedule_portal_transfer(transition, cause, revision);
             return;
         }
 
@@ -5333,35 +5349,15 @@ impl Entity {
         let (old_yaw, old_pitch) = Self::teleport_look(entity_arc.as_ref());
         let old_pos = entity.pos.load();
         // A relative turn applies to this rotation, not the one before the lookup.
-        let (yaw, pitch, yaw_delta, pitch_delta) = if transition.relative_rotation {
-            (
-                transition.yaw.map(|turn| old_yaw + turn),
-                transition.pitch.map(|turn| old_pitch + turn),
-                transition.yaw,
-                transition.pitch,
-            )
-        } else {
-            (
-                transition.yaw,
-                transition.pitch,
-                transition.yaw.map(|yaw| yaw - old_yaw),
-                transition.pitch.map(|pitch| pitch - old_pitch),
-            )
+        let rotation = |angle: Option<f32>, old: f32| {
+            if transition.relative_rotation {
+                (angle.map(|turn| old + turn), angle)
+            } else {
+                (angle, angle.map(|new| new - old))
+            }
         };
-
-        if let Some(player) = entity_arc.get_player()
-            && !Arc::ptr_eq(source_world, &dest_world)
-        {
-            let destination = crate::world::portal::TeleportTransition {
-                new_world: dest_world,
-                yaw,
-                pitch,
-                relative_rotation: false,
-                ..transition
-            };
-            player.schedule_portal_transfer(destination, cause, revision);
-            return;
-        }
+        let (yaw, yaw_delta) = rotation(transition.yaw, old_yaw);
+        let (pitch, pitch_delta) = rotation(transition.pitch, old_pitch);
 
         if let Some(epoch) = epoch {
             if let Some(position) = entity.teleport_event_destination(transition.position, cause) {
@@ -5369,9 +5365,13 @@ impl Entity {
                     source_world,
                     entity_arc,
                     cause,
-                    &crate::world::portal::TeleportTransition::absolute(
-                        dest_world, position, yaw, pitch,
-                    ),
+                    &TeleportTransition {
+                        position,
+                        yaw,
+                        pitch,
+                        relative_rotation: false,
+                        ..transition
+                    },
                     revision,
                     epoch,
                     None,
@@ -5390,22 +5390,30 @@ impl Entity {
             return;
         };
 
-        if matches!(cause, TeleportCause::EndPortal | TeleportCause::EndGateway)
-            && entity_arc.get_player().is_none()
-        {
-            dest_world.place_portal_ticket(BlockPos::floored_v(position));
+        if entity_arc.get_player().is_some() {
+            return;
+        }
+        if matches!(
+            cause,
+            TeleportCause::NetherPortal | TeleportCause::EndPortal | TeleportCause::EndGateway
+        ) {
+            dest_world.place_portal_ticket(
+                transition
+                    .portal_ticket
+                    .unwrap_or_else(|| BlockPos::floored_v(position)),
+            );
         }
 
         // Vanilla `teleportSameDimension`. A player's riders stay seated and follow it,
         // as vanilla `ServerPlayer.teleport` leaves them be.
-        if entity_arc.get_player().is_none() && Arc::ptr_eq(source_world, &dest_world) {
+        if Arc::ptr_eq(source_world, dest_world) {
             Self::teleport_passengers_with_vehicle(
                 entity,
                 old_pos,
                 position,
                 yaw_delta,
                 pitch_delta,
-                &dest_world,
+                dest_world,
                 cause,
             );
         }
@@ -5441,10 +5449,7 @@ impl Entity {
         };
         let Some(moved) = entity.transfer_to_world(
             source,
-            target,
-            transition.position,
-            transition.yaw,
-            transition.pitch,
+            transition,
             cause,
             TransferOrigin::Approved {
                 revision,
@@ -5468,8 +5473,15 @@ impl Entity {
                 None,
                 || rider.transfer_current(revision, epoch),
             );
-        } else if matches!(cause, TeleportCause::EndPortal | TeleportCause::EndGateway) {
-            target.place_portal_ticket(BlockPos::floored_v(transition.position));
+        } else if matches!(
+            cause,
+            TeleportCause::NetherPortal | TeleportCause::EndPortal | TeleportCause::EndGateway
+        ) {
+            target.place_portal_ticket(
+                transition
+                    .portal_ticket
+                    .unwrap_or_else(|| BlockPos::floored_v(transition.position)),
+            );
         }
     }
 
@@ -5612,29 +5624,6 @@ impl Entity {
             }
             current.entry_position = pos;
             current.inside_portal_this_tick = true;
-        }
-        if portal_type == PortalType::Nether
-            && let Some(current) = manager.as_mut()
-            && current.source_portal.is_none()
-        {
-            let (block, state) = world.get_block_and_state_id(&pos);
-            if block == &pumpkin_data::Block::NETHER_PORTAL {
-                let axis =
-                    pumpkin_data::block_properties::NetherPortalLikeProperties::from_state_id(
-                        state,
-                    )
-                    .axis;
-                if let Some(portal) = NetherPortal::get_on_axis(&world, &pos, axis)
-                    && portal.was_already_valid()
-                {
-                    current.set_source_portal(SourcePortalInfo {
-                        lower_corner: portal.lower_corner(),
-                        axis: portal.axis(),
-                        width: portal.width(),
-                        height: portal.height(),
-                    });
-                }
-            }
         }
         true
     }
@@ -7099,21 +7088,17 @@ impl Entity {
     ) -> Option<Teleported> {
         let current_world = self.world.load_full();
         if !Arc::ptr_eq(&current_world, world) {
+            let transition = TeleportTransition::absolute(world.clone(), position, yaw, pitch);
             return self
-                .transfer_to_world(
-                    &current_world,
-                    world,
-                    position,
-                    yaw,
-                    pitch,
-                    cause,
-                    TransferOrigin::Direct,
-                )
+                .transfer_to_world(&current_world, &transition, cause, TransferOrigin::Direct)
                 .map(Teleported::ToWorld);
         }
 
         if cause == TeleportCause::EndGateway && self.entity_type == &EntityType::ENDER_PEARL {
             self.set_velocity(Vector3::default());
+        } else if cause == TeleportCause::NetherPortal {
+            self.velocity
+                .store(self.nether_portal_velocity(self.known_movement(), yaw));
         }
         self.portal_epoch.fetch_add(1, Ordering::AcqRel);
         self.cancel_gateway();
@@ -7152,6 +7137,13 @@ impl Entity {
             world.broadcast_to_chunk(chunk_pos, &packet);
         }
         Some(Teleported::WithinWorld)
+    }
+
+    // PositionMoveRotation.calculateAbsolute rotates the incoming motion by old yaw minus new.
+    fn nether_portal_velocity(&self, movement: Vector3<f64>, yaw: Option<f32>) -> Vector3<f64> {
+        yaw.map_or(movement, |yaw| {
+            y_rot(movement, (self.yaw.load() - yaw).to_radians())
+        })
     }
 
     fn apply_teleport_transform(
@@ -7254,23 +7246,20 @@ impl Entity {
     /// Vanilla `Entity.teleportCrossDimension`: clones this non-player entity into `dest_world`
     /// from NBT, marks the old instance removed with `RemovalReason::ChangedDimension`, and
     /// recursively transfers any passengers.
-    #[expect(clippy::too_many_arguments)]
     fn transfer_to_world(
         &self,
         source_world: &Arc<World>,
-        dest_world: &Arc<World>,
-        position: Vector3<f64>,
-        yaw: Option<f32>,
-        pitch: Option<f32>,
+        transition: &TeleportTransition,
         cause: TeleportCause,
         origin: TransferOrigin<'_>,
     ) -> Option<Arc<dyn EntityBase>> {
         self.transfer_admitted(
             source_world,
-            dest_world,
-            position,
-            yaw,
-            pitch,
+            &transition.new_world,
+            transition.position,
+            transition.portal_ticket,
+            transition.yaw,
+            transition.pitch,
             cause,
             origin,
             &mut rustc_hash::FxHashMap::default(),
@@ -7283,6 +7272,7 @@ impl Entity {
         source_world: &Arc<World>,
         dest_world: &'a Arc<World>,
         position: Vector3<f64>,
+        portal_ticket: Option<BlockPos>,
         yaw: Option<f32>,
         pitch: Option<f32>,
         cause: TeleportCause,
@@ -7314,12 +7304,10 @@ impl Entity {
                     cause,
                     crate::world::portal::PortalDestination::RetryCargo {
                         vehicle,
-                        transition: crate::world::portal::TeleportTransition::absolute(
-                            dest_world.clone(),
-                            position,
-                            yaw,
-                            pitch,
-                        ),
+                        transition: TeleportTransition {
+                            portal_ticket,
+                            ..TeleportTransition::absolute(dest_world.clone(), position, yaw, pitch)
+                        },
                         revision,
                         epoch,
                     },
@@ -7560,13 +7548,19 @@ impl Entity {
             let passenger_pitch = pitch_delta.map(|delta| pitch + delta);
             if passenger.get_player().is_some() {
                 if let Some(origin) = origin {
-                    player_passengers.push((
-                        passenger,
+                    let mut destination = TeleportTransition::absolute(
+                        dest_world.clone(),
                         passenger_position,
                         passenger_yaw,
                         passenger_pitch,
-                        origin,
-                    ));
+                    );
+                    destination.portal_ticket = portal_ticket;
+                    if cause == TeleportCause::NetherPortal {
+                        destination.relative_rotation = true;
+                        destination.yaw = yaw_delta;
+                        destination.pitch = pitch_delta;
+                    }
+                    player_passengers.push((passenger, destination, origin));
                 }
             } else {
                 let epoch = passenger_entity.portal_epoch.load(Ordering::Acquire);
@@ -7580,6 +7574,7 @@ impl Entity {
                     source_world,
                     dest_world,
                     exit,
+                    portal_ticket,
                     passenger_yaw,
                     passenger_pitch,
                     cause,
@@ -7592,12 +7587,13 @@ impl Entity {
                 ) {
                     new_passengers.push(new_passenger);
                 } else if retry.get() {
-                    let transition = crate::world::portal::TeleportTransition::absolute(
+                    let mut transition = TeleportTransition::absolute(
                         dest_world.clone(),
                         exit,
                         passenger_yaw,
                         passenger_pitch,
                     );
+                    transition.portal_ticket = portal_ticket;
                     deferred.push((passenger_entity.entity_id, transition, revision, epoch));
                 }
             }
@@ -7613,6 +7609,11 @@ impl Entity {
         };
         let transferred = replacement.and_then(|new_entity| {
             let new_base = new_entity.get_entity();
+            if cause == TeleportCause::NetherPortal {
+                new_base
+                    .velocity
+                    .store(self.nether_portal_velocity(old_arc.known_movement(), yaw));
+            }
             new_base.apply_teleport_transform(position, yaw, pitch);
             new_base.last_pos.store(position);
             match new_entity.get_mob() {
@@ -7657,19 +7658,10 @@ impl Entity {
                 );
             }
         }
-        for (passenger, passenger_position, passenger_yaw, passenger_pitch, origin) in
-            player_passengers
-        {
+        for (passenger, destination, origin) in player_passengers {
             if let Some(player) = passenger.get_player()
-                && let Some(transfer) = player.transfer_with_vehicle(
-                    dest_world.clone(),
-                    passenger_position,
-                    passenger_yaw,
-                    passenger_pitch,
-                    cause,
-                    vehicle_id,
-                    origin,
-                )
+                && let Some(transfer) =
+                    player.transfer_with_vehicle(destination, cause, vehicle_id, origin)
             {
                 player.spawn_task(transfer);
             }
@@ -12632,7 +12624,8 @@ mod cross_dimension_teleport_tests {
 
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::entity::EntityType;
-    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_data::game_rules::{GameRule, GameRuleValue};
+    use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
     use uuid::Uuid;
 
     use super::{Entity, RemovalReason};
@@ -12804,6 +12797,7 @@ mod cross_dimension_teleport_tests {
                 pitch: None,
                 relative_rotation: true,
                 missing_respawn_block: false,
+                portal_ticket: None,
             },
         );
 
@@ -12855,6 +12849,52 @@ mod cross_dimension_teleport_tests {
         assert_eq!(*flags & (1i64 << entity_data_flag::RIDING), 0);
         source.level.shutdown().await;
         destination.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn entering_the_nether_needs_the_gamerule_and_keeps_the_exit_loaded() -> TestResult {
+        let overworld_dir = tempfile::tempdir()?;
+        let nether_dir = tempfile::tempdir()?;
+        let overworld = world_in_dimension(&overworld_dir, Dimension::OVERWORLD.clone());
+        let nether = world_in_dimension(&nether_dir, Dimension::THE_NETHER.clone());
+
+        let start = Vector3::new(0.5, 64.0, 0.5);
+        let exit = BlockPos::new(200, 64, 0);
+        let cow = from_type(&EntityType::COW, start, &overworld, Uuid::new_v4());
+        assert!(overworld.add_entity_silent(cow.clone()));
+        cow.get_entity()
+            .velocity
+            .store(Vector3::new(0.0, 0.25, 0.5));
+        let enter = |allowed: bool| {
+            overworld.set_game_rule(
+                &GameRule::AllowEnteringNetherUsingPortals,
+                GameRuleValue::Bool(allowed),
+            );
+            let mut transition =
+                TeleportTransition::absolute(nether.clone(), start, Some(90.0), None);
+            transition.relative_rotation = true;
+            transition.portal_ticket = Some(exit);
+            Entity::complete_portal_teleport(
+                &overworld,
+                &cow,
+                TeleportCause::NetherPortal,
+                transition,
+            );
+        };
+
+        enter(false);
+        assert!(nether.entities.load().is_empty());
+        assert!(!nether.has_portal_ticket(exit.chunk_position()));
+
+        enter(true);
+        assert_eq!(nether.entities.load().len(), 1);
+        assert!(nether.has_portal_ticket(exit.chunk_position()));
+        let movement = nether.entities.load()[0].get_entity().velocity.load();
+        assert!((movement - Vector3::new(-0.5, 0.25, 0.0)).length() < 1.0e-6);
+
+        overworld.level.shutdown().await;
+        nether.level.shutdown().await;
         Ok(())
     }
 

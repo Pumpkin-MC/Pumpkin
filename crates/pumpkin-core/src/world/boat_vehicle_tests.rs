@@ -9601,10 +9601,7 @@ async fn delayed_vehicle_transfer_yields_to_a_source_world_teleport() -> TestRes
     // Hold the same future that the carrier hands to the client's task queue.
     let transfer = player
         .transfer_with_vehicle(
-            nether.clone(),
-            destination,
-            None,
-            None,
+            super::portal::TeleportTransition::absolute(nether.clone(), destination, None, None),
             TeleportCause::Unknown,
             Some(cart.get_entity().entity_id),
             crate::entity::player::VehicleTransfer::capture(
@@ -9762,10 +9759,7 @@ async fn vehicle_transfer_cannot_remove_a_replacement_session() -> TestResult {
     let target = CENTER.add_raw(10.0, 0.0, 0.0);
     let transfer = player
         .transfer_with_vehicle(
-            nether.clone(),
-            target,
-            None,
-            None,
+            super::portal::TeleportTransition::absolute(nether.clone(), target, None, None),
             TeleportCause::Unknown,
             None,
             crate::entity::player::VehicleTransfer::capture(
@@ -9840,10 +9834,7 @@ async fn bedrock_vehicle_arrival_respects_a_dimension_listener_teleport() -> Tes
         .register_blocking::<PacketSentEvent, _>(listener.clone(), EventPriority::Normal, None);
     player
         .transfer_with_vehicle(
-            nether.clone(),
-            CENTER,
-            None,
-            None,
+            super::portal::TeleportTransition::absolute(nether.clone(), CENTER, None, None),
             TeleportCause::Unknown,
             Some(123),
             crate::entity::player::VehicleTransfer::capture(
@@ -12594,10 +12585,7 @@ async fn check_bedrock_arrival(action: ArrivalAction) -> TestResult {
     };
     player
         .transfer_with_vehicle(
-            nether.clone(),
-            CENTER,
-            None,
-            None,
+            super::portal::TeleportTransition::absolute(nether.clone(), CENTER, None, None),
             TeleportCause::Unknown,
             Some(123),
             crate::entity::player::VehicleTransfer::capture(
