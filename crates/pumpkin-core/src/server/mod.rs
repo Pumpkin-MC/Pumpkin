@@ -1132,7 +1132,7 @@ impl Server {
             ClientPlatform::Bedrock(client) => {
                 if let Some(data) = self.serialize_bedrock_crafting_data_for_player(client, player)
                 {
-                    client.try_enqueue_packet(data);
+                    client.enqueue_crafting_data(data);
                 }
             }
             ClientPlatform::SimulatedPlayer(_) => {}
@@ -1147,7 +1147,6 @@ impl Server {
     ) -> Vec<bytes::Bytes> {
         use pumpkin_protocol::java::client::play::{
             CRecipeBookAddFiltered, CRecipeBookSettings, CUpdateRecipes,
-            build_vanilla_visibility_mask,
         };
         let version = client.version.load();
         if version < pumpkin_util::version::JavaMinecraftVersion::V_1_21_2 {
@@ -1169,14 +1168,14 @@ impl Server {
         {
             packets.push(data);
         }
-        let visibility = recipe::dynamic_recipe_visibility_for_player(&recipes, self, player)
-            .unwrap_or_else(|| vec![true; recipes.len()]);
-        let mut add = CRecipeBookAddFiltered::new(true, &recipes, &visibility);
-        let vanilla_mask;
-        if disabled.has_any_disabled() {
-            vanilla_mask = build_vanilla_visibility_mask(|id| !disabled.is_disabled(id));
-            add = add.with_vanilla_visibility(&vanilla_mask);
-        }
+        let (vanilla_mask, visibility) = player.recipe_book_visibility(
+            self,
+            &recipes,
+            &disabled,
+            &player.get_discovered_recipes(),
+        );
+        let add = CRecipeBookAddFiltered::new(true, &recipes, &visibility)
+            .with_vanilla_visibility(&vanilla_mask);
         if let Ok(data) = client.serialize_packet(&add) {
             packets.push(data);
         }
@@ -1204,7 +1203,7 @@ impl Server {
         &self,
         client: &crate::net::bedrock::BedrockClient,
         player: &crate::entity::player::Player,
-    ) -> Option<bytes::Bytes> {
+    ) -> Option<crate::net::bedrock::recipe::CraftingData> {
         let _reloading = lock_off_worker(&self.datapack_reload);
         crate::net::bedrock::recipe::serialize_crafting_data_for_player(client, self, player)
     }

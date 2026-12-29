@@ -24,12 +24,9 @@ pub trait CookingBlockEntityBase:
     fn get_lit_time_remaining(&self) -> u16;
     fn get_lit_total_time(&self) -> u16;
 
-    /// Track that a recipe was used (for XP calculation on extraction)
-    /// Uses the result item ID as the recipe identifier
+    /// Records the matched recipe for experience and discovery on extraction.
     fn add_recipe_used(&self, recipe: &ResolvedCookingRecipe);
-    /// Extract and reset accumulated experience, returning the total as an integer
-    /// Calculates XP from tracked recipes and clears the `recipes_used` map
-    fn extract_experience_from_recipes(&self) -> i32;
+    fn extract_experience_from_recipes(&self) -> (i32, Vec<String>);
 
     fn get_input_item(&self) -> ItemStack;
     fn get_fuel_item(&self) -> ItemStack;
@@ -130,7 +127,7 @@ macro_rules! impl_cooking_block_entity_base {
                 }
             }
 
-            fn extract_experience_from_recipes(&self) -> i32 {
+            fn extract_experience_from_recipes(&self) -> (i32, Vec<String>) {
                 // Calculate total XP from tracked recipes and clear the map (vanilla behavior)
                 let mut recipes = self
                     .recipes_used
@@ -141,12 +138,13 @@ macro_rules! impl_cooking_block_entity_base {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let mut total_xp: f32 = 0.0;
-                for (recipe_id, count) in recipes.iter() {
+                let mut used = Vec::with_capacity(recipes.len());
+                for (recipe_id, count) in recipes.drain() {
                     let xp = self
                         .recipe_manager
                         .get()
                         .and_then(|rm| {
-                            let normalized = $crate::server::recipe::normalize_recipe_id(recipe_id);
+                            let normalized = $crate::server::recipe::normalize_recipe_id(&recipe_id);
                             rm.get_dynamic_recipes_internal().iter().find_map(|r| match r {
                                 pumpkin_protocol::codec::recipe::DynamicRecipe::Cooking(
                                     pumpkin_protocol::codec::recipe::OwnedCookingRecipeType::Smelting(c)
@@ -161,15 +159,15 @@ macro_rules! impl_cooking_block_entity_base {
                                 _ => None,
                             })
                         })
-                        .or_else(|| dynamic_xp.get(recipe_id).copied())
-                        .or_else(|| pumpkin_data::recipes::get_recipe_experience(recipe_id));
+                        .or_else(|| dynamic_xp.get(&recipe_id).copied())
+                        .or_else(|| pumpkin_data::recipes::get_recipe_experience(&recipe_id));
                     if let Some(xp) = xp {
-                        total_xp += xp * (*count as f32);
+                        total_xp += xp * (count as f32);
+                        used.push(recipe_id);
                     }
                 }
-                recipes.clear();
                 dynamic_xp.clear();
-                total_xp.floor() as i32
+                (total_xp.floor() as i32, used)
             }
 
             fn can_accept_recipe_output(
@@ -295,7 +293,7 @@ macro_rules! impl_experience_container_for_cooking {
         impl $crate::block::entities::furnace_like_block_entity::ExperienceContainer
             for $struct_name
         {
-            fn extract_experience(&self) -> i32 {
+            fn extract_experience_and_recipes(&self) -> (i32, Vec<String>) {
                 // Delegate to the CookingBlockEntityBase method
                 self.extract_experience_from_recipes()
             }

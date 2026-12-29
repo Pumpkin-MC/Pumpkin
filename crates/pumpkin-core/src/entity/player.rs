@@ -312,6 +312,7 @@ use pumpkin_data::{
     Block, BlockId, BlockState, BlockStateId, screen::WindowType, tag, translation,
 };
 use pumpkin_inventory::beacon_screen_handler::BeaconScreenHandler;
+use pumpkin_inventory::crafting::crafting_screen_handler::ResultSlot;
 use pumpkin_inventory::furnace_like::furnace_like_screen_handler::FurnaceLikeScreenHandler;
 use pumpkin_inventory::generic_container_screen_handler::GenericContainerScreenHandler;
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
@@ -322,6 +323,7 @@ use pumpkin_inventory::screen_handler::{
     ClickType, InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerFactory,
     ScreenHandlerListener, SharedScreenHandler,
 };
+use pumpkin_inventory::smithing_table_screen_handler::SmithingTableScreenHandler;
 use pumpkin_inventory::sync_handler::SyncHandler;
 use pumpkin_inventory::transaction::begin_interaction;
 use pumpkin_macros::send_cancellable;
@@ -723,6 +725,11 @@ enum CloseScreenOutcome {
     Busy,
 }
 
+enum RecipeAward {
+    Crafted(String),
+    Smelted(Vec<String>),
+}
+
 #[repr(C)]
 pub struct Player {
     /// The underlying living entity object that represents the player.
@@ -786,6 +793,7 @@ pub struct Player {
     pub stats: std::sync::Mutex<statistics::Statistics>,
     recipe_permissions_dirty: AtomicBool,
     recipe_permissions: ArcSwap<rustc_hash::FxHashMap<String, bool>>,
+    crafted_recipes: Mutex<Vec<RecipeAward>>,
     pub discovered_recipes: std::sync::Mutex<rustc_hash::FxHashSet<String>>,
     /// Preserved non-`recipes` keys from the player's `recipeBook` NBT compound (`isGuiOpen`, etc.).
     recipe_book_extra_nbt: std::sync::Mutex<Option<NbtCompound>>,
@@ -1038,6 +1046,40 @@ impl Player {
         Some(skin)
     }
 
+    // Result slots run under the menu lock. Discovery and advancement listeners can reopen menus.
+    pub(crate) fn award_crafted_recipes(self: &Arc<Self>, server: &Arc<Server>) {
+        let recipes = std::mem::take(
+            &mut *self
+                .crafted_recipes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if recipes.is_empty() {
+            return;
+        }
+        let trigger = |recipe_id| {
+            self.trigger_advancement(advancement::trigger::AdvancementTrigger::RecipeCrafted {
+                recipe_id,
+            });
+        };
+        for award in recipes {
+            match award {
+                RecipeAward::Crafted(id) => {
+                    trigger(id.clone());
+                    self.discover_recipe(server, &id);
+                }
+                // AbstractFurnaceBlockEntity awards the entire batch before triggering criteria.
+                RecipeAward::Smelted(ids) => {
+                    self.discover_recipes(server, &ids);
+                    for id in ids {
+                        trigger(id);
+                    }
+                }
+            }
+        }
+        self.trigger_advancement(advancement::trigger::AdvancementTrigger::InventoryChanged);
+    }
+
     fn can_discover_recipe(&self, server: &Server, normalized_id: &str) -> bool {
         if !server
             .recipe_manager
@@ -1062,56 +1104,21 @@ impl Player {
     /// Unlocks a single recipe in this player's recipe book, firing `PlayerRecipeDiscoverEvent`
     /// and syncing `CRecipeBookAddFiltered` to Java clients when `send_recipes` is enabled.
     pub fn discover_recipe(self: &Arc<Self>, server: &Arc<Server>, id: &str) -> bool {
-        let normalized = crate::server::recipe::normalize_recipe_id(id);
-        if !self.can_discover_recipe(server, &normalized) {
-            return false;
-        }
-        let already_discovered = self
-            .discovered_recipes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&normalized);
-        if already_discovered {
-            return false;
-        }
-
-        let event = crate::plugin::api::events::player::player_recipe_discover::PlayerRecipeDiscoverEvent::new(
-            Arc::clone(self),
-            normalized,
-        );
-        let event = server.plugin_manager.fire_blocking(server, event);
-        if event.cancelled {
-            return false;
-        }
-
-        let final_id = crate::server::recipe::normalize_recipe_id(&event.recipe_id);
-        if !self.can_discover_recipe(server, &final_id) {
-            return false;
-        }
-
-        let inserted = self
-            .discovered_recipes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(final_id.clone());
-        if !inserted {
-            return false;
-        }
-
-        if server.advanced_config.recipe.send_recipes {
-            self.send_recipe_book_discover_batch(server, &[final_id]);
-        }
-        true
+        self.discover_recipes(server, &[id]) != 0
     }
 
     /// Unlocks multiple recipes in this player's recipe book, firing `PlayerRecipeDiscoverEvent`
     /// per newly-discoverable recipe and sending one batched `CRecipeBookAddFiltered` packet.
-    pub fn discover_recipes(self: &Arc<Self>, server: &Arc<Server>, ids: &[String]) -> u32 {
+    pub fn discover_recipes(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        ids: &[impl AsRef<str>],
+    ) -> u32 {
         let mut seen = rustc_hash::FxHashSet::default();
         let mut accepted = Vec::new();
 
         for raw_id in ids {
-            let normalized = crate::server::recipe::normalize_recipe_id(raw_id);
+            let normalized = crate::server::recipe::normalize_recipe_id(raw_id.as_ref());
             if !seen.insert(normalized.clone()) {
                 continue;
             }
@@ -1162,6 +1169,12 @@ impl Player {
 
         if newly_inserted.is_empty() {
             return 0;
+        }
+
+        for id in &newly_inserted {
+            self.trigger_advancement(advancement::trigger::AdvancementTrigger::RecipeUnlocked {
+                recipe_id: id.clone(),
+            });
         }
 
         if server.advanced_config.recipe.send_recipes {
@@ -1267,15 +1280,14 @@ impl Player {
         ids
     }
 
-    fn send_recipe_book_discover_batch(&self, server: &Server, newly_discovered: &[String]) {
-        if newly_discovered.is_empty() {
-            return;
-        }
-        let target_set: rustc_hash::FxHashSet<&str> =
-            newly_discovered.iter().map(String::as_str).collect();
-        let all_dynamic = server.recipe_manager.get_dynamic_recipes_internal();
-        let disabled_vanilla = server.recipe_manager.get_disabled_vanilla_recipes();
-
+    pub(crate) fn recipe_book_visibility(
+        &self,
+        server: &Server,
+        all_dynamic: &[crate::server::recipe::DynamicRecipe],
+        disabled_vanilla: &crate::server::recipe::DisabledVanillaRecipes,
+        ids: &[String],
+    ) -> (Vec<bool>, Vec<bool>) {
+        let target_set: rustc_hash::FxHashSet<&str> = ids.iter().map(String::as_str).collect();
         let vanilla_mask =
             pumpkin_protocol::java::client::play::build_vanilla_visibility_mask(|id| {
                 !disabled_vanilla.is_disabled(id) && target_set.contains(id)
@@ -1290,6 +1302,15 @@ impl Player {
                 })
             })
             .collect();
+
+        (vanilla_mask, dynamic_mask)
+    }
+
+    fn send_recipe_book_discover_batch(&self, server: &Server, newly_discovered: &[String]) {
+        let all_dynamic = server.recipe_manager.get_dynamic_recipes_internal();
+        let disabled_vanilla = server.recipe_manager.get_disabled_vanilla_recipes();
+        let (vanilla_mask, dynamic_mask) =
+            self.recipe_book_visibility(server, &all_dynamic, &disabled_vanilla, newly_discovered);
 
         if !vanilla_mask.iter().any(|&v| v) && !dynamic_mask.iter().any(|&v| v) {
             return;
@@ -1447,6 +1468,7 @@ impl Player {
             stats: std::sync::Mutex::new(statistics::Statistics::default()),
             recipe_permissions_dirty: AtomicBool::new(false),
             recipe_permissions: ArcSwap::default(),
+            crafted_recipes: Mutex::default(),
             discovered_recipes: std::sync::Mutex::new(rustc_hash::FxHashSet::default()),
             recipe_book_extra_nbt: std::sync::Mutex::new(None),
             scoreboard_values: AtomicCell::new(None),
@@ -4108,11 +4130,7 @@ impl Player {
             }
         }
 
-        if self.recipe_permissions_dirty.swap(false, Ordering::AcqRel)
-            && let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id)
-        {
-            server.sync_recipes_for_player(&player);
-        }
+        self.sync_pending_recipes(server);
         self.close_pending_screen();
         if let Ok(current_screen_handler_guard) = self.current_screen_handler.try_lock() {
             let current_screen_handler = current_screen_handler_guard.clone();
@@ -5401,6 +5419,14 @@ impl Player {
     pub fn invalidate_recipe_permissions(&self) {
         self.recipe_permissions.store(Arc::default());
         self.recipe_permissions_dirty.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn sync_pending_recipes(&self, server: &Server) {
+        if self.recipe_permissions_dirty.swap(false, Ordering::AcqRel)
+            && let Some(player) = self.world().get_online_player_by_uuid(self.gameprofile.id)
+        {
+            server.sync_recipes_for_player(&player);
+        }
     }
 
     // Permission callbacks may touch inventories. Resolve them before taking menu locks.
@@ -10108,17 +10134,8 @@ impl Player {
             && server.plugin_manager.has_handlers::<PrepareSmithingEvent>();
         let craft_preview_before = prepare_craft.then(|| {
             let result = screen_handler.get_behaviour().slots[0].get_cloned_stack();
-            let grid_len = screen_handler
-                .as_any()
-                .downcast_ref::<pumpkin_inventory::crafting::crafting_screen_handler::CraftingTableScreenHandler>()
-                .map(|h| h.result_slot.inventory.size())
-                .or_else(|| {
-                    screen_handler
-                        .as_any()
-                        .downcast_ref::<pumpkin_inventory::player::player_screen_handler::PlayerScreenHandler>()
-                        .map(|h| h.result_slot.inventory.size())
-                })
-                .unwrap_or(0);
+            let grid_len =
+                ResultSlot::from_handler(&*screen_handler).map_or(0, |slot| slot.inventory.size());
             let matrix: Vec<ItemStack> = (1..=grid_len)
                 .map(|idx| screen_handler.get_behaviour().slots[idx].get_cloned_stack())
                 .collect();
@@ -10219,44 +10236,25 @@ impl Player {
             SlotActionType::Throw => InventoryChangeCause::Drop,
             _ => InventoryChangeCause::PlayerClick,
         };
-        let extract_craft_preview = |handler: &dyn ScreenHandler| -> Option<(
-            String,
-            ItemStack,
-            Vec<Option<ItemStack>>,
-            bool,
-        )> {
+        let extract_craft_preview = |handler: &dyn ScreenHandler| {
             let next = handler.get_behaviour().slots[0].get_cloned_stack();
             if next.is_empty() {
                 return None;
             }
-            let result_slot = handler
-                    .as_any()
-                    .downcast_ref::<pumpkin_inventory::crafting::crafting_screen_handler::CraftingTableScreenHandler>()
-                    .map(|h| &h.result_slot)
-                    .or_else(|| {
-                        handler
-                            .as_any()
-                            .downcast_ref::<pumpkin_inventory::player::player_screen_handler::PlayerScreenHandler>()
-                            .map(|h| &h.result_slot)
-                    });
-            let (recipe_id, is_repair, matrix) = if let Some(rs) = result_slot {
-                let matched = rs.match_recipe();
-                let rid = matched
-                    .as_ref()
-                    .and_then(|m| m.recipe_id.clone())
-                    .unwrap_or_else(|| next.item.registry_key.to_string());
-                let is_rep = matched.as_ref().is_some_and(|m| m.is_repair);
-                let mat = (0..rs.inventory.size())
-                    .map(|idx| {
-                        let s = rs.inventory.get_stack(idx);
-                        (!s.is_empty()).then_some(s)
-                    })
-                    .collect();
-                (rid, is_rep, mat)
-            } else {
-                (next.item.registry_key.to_string(), false, Vec::new())
-            };
-            Some((recipe_id, next, matrix, is_repair))
+            let rs = ResultSlot::from_handler(handler)?;
+            let matched = rs.match_recipe();
+            let recipe_id = matched
+                .as_ref()
+                .and_then(|m| m.recipe_id.clone())
+                .unwrap_or_else(|| next.item.registry_key.to_string());
+            let is_repair = matched.as_ref().is_some_and(|m| m.is_repair);
+            let matrix = (0..rs.inventory.size())
+                .map(|idx| {
+                    let s = rs.inventory.get_stack(idx);
+                    (!s.is_empty()).then_some(s)
+                })
+                .collect::<Vec<_>>();
+            Some((recipe_id, next, matrix, is_repair, rs.preview_revision()))
         };
         let craft_preview_after = craft_preview_before.and_then(|(prev_result, prev_matrix)| {
             let preview = extract_craft_preview(&*screen_handler)?;
@@ -10274,9 +10272,16 @@ impl Player {
             }
             Some(preview)
         });
+        let extract_smithing_preview = |handler: &dyn ScreenHandler| {
+            let table = handler
+                .as_any()
+                .downcast_ref::<SmithingTableScreenHandler>()?;
+            let next = table.output_inventory.get_stack(0);
+            (!next.is_empty()).then(|| (next, table.preview_revision()))
+        };
         let smithing_preview_after = smithing_preview_before.and_then(|prev| {
-            let next = screen_handler.get_behaviour().slots[3].get_cloned_stack();
-            (!next.is_empty() && (slot == 3 || !prev.is_same_stack(&next))).then_some(next)
+            extract_smithing_preview(&*screen_handler)
+                .filter(|(next, _)| slot == 3 || !prev.is_same_stack(next))
         });
         let anvil_after = anvil_before.and_then(|(prev_stack, prev_cost)| {
             let anvil = screen_handler
@@ -10305,7 +10310,7 @@ impl Player {
         if let Some(mut next_preview) = craft_preview_after {
             let mut last_taken = first_crafted.unwrap_or_else(|| ItemStack::EMPTY.clone());
             for iteration in 1..=pumpkin_inventory::screen_handler::MAX_RECIPE_TAKES {
-                let (recipe_id, computed_result, matrix, is_repair) = next_preview;
+                let (recipe_id, computed_result, matrix, is_repair, revision) = next_preview;
                 let prep_craft_event = PrepareItemCraftEvent::new(self.clone(), recipe_id)
                     .with_details(Some(computed_result.clone()), matrix, is_repair);
                 let prep_craft = server
@@ -10320,33 +10325,36 @@ impl Player {
                     .as_ref()
                     .is_none_or(|stack| !stack.is_same_stack(&computed_result));
                 let post_event_stack = final_result.unwrap_or_else(|| ItemStack::EMPTY.clone());
-                if changed && self.active_view_id() == view_id {
-                    let mut handler = screen_handler_arc
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if handler.get_behaviour().view_id == view_id {
-                        if let Some(table) = handler.as_any().downcast_ref::<pumpkin_inventory::crafting::crafting_screen_handler::CraftingTableScreenHandler>() {
-                            table.result_slot.set_preview_result(post_event_stack.clone());
-                        } else if let Some(player_handler) = handler.as_any().downcast_ref::<pumpkin_inventory::player::player_screen_handler::PlayerScreenHandler>() {
-                            player_handler.result_slot.set_preview_result(post_event_stack.clone());
-                        }
-                        handler.send_content_updates();
-                    }
-                }
-                if !repeat_craft
-                    || last_taken.is_empty()
-                    || post_event_stack.is_empty()
-                    || post_event_stack.get_item().id != last_taken.get_item().id
-                    || self.active_view_id() != view_id
-                    || self.client.closed()
-                {
+                if (!changed && !repeat_craft) || self.active_view_id() != view_id {
                     break;
                 }
                 let next = {
                     let mut handler = screen_handler_arc
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let slot_inventories = handler.get_behaviour().inventories();
+                    let _gates = begin_interaction(&slot_inventories);
+                    let Some(result_slot) = ResultSlot::from_handler(&*handler) else {
+                        break;
+                    };
                     if handler.get_behaviour().view_id != view_id
+                        || result_slot.preview_revision() != revision
+                        || !computed_result
+                            .is_same_stack(&handler.get_behaviour().slots[0].get_cloned_stack())
+                    {
+                        break;
+                    }
+                    if changed {
+                        if !result_slot.set_preview_result(revision, post_event_stack.clone()) {
+                            break;
+                        }
+                        handler.send_content_updates();
+                    }
+                    if !repeat_craft
+                        || last_taken.is_empty()
+                        || post_event_stack.is_empty()
+                        || post_event_stack.get_item().id != last_taken.get_item().id
+                        || self.active_view_id() != view_id
                         || iteration == pumpkin_inventory::screen_handler::MAX_RECIPE_TAKES
                         || !handler.get_behaviour().slots[0].can_repeat_take()
                         || !handler.get_behaviour().can_grab_from_slot(0)
@@ -10354,8 +10362,6 @@ impl Player {
                     {
                         break;
                     }
-                    let slot_inventories = handler.get_behaviour().inventories();
-                    let _gates = begin_interaction(&slot_inventories);
                     last_taken = take_result(&mut *handler, 0);
                     handler.send_content_updates();
                     if last_taken.is_empty() {
@@ -10372,7 +10378,7 @@ impl Player {
         if let Some(mut next_smithing) = smithing_preview_after {
             let mut last_taken = first_smithed.unwrap_or_else(|| ItemStack::EMPTY.clone());
             for iteration in 1..=pumpkin_inventory::screen_handler::MAX_RECIPE_TAKES {
-                let computed_result = next_smithing;
+                let (computed_result, revision) = next_smithing;
                 let prep_smith_event = PrepareSmithingEvent::new(self.clone(), None)
                     .with_result(Some(computed_result.clone()));
                 let prep_smith = server
@@ -10385,35 +10391,39 @@ impl Player {
                 let post_event_stack = prep_smith
                     .result
                     .unwrap_or_else(|| ItemStack::EMPTY.clone());
-                if changed && self.active_view_id() == view_id {
-                    let mut handler = screen_handler_arc
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if handler.get_behaviour().view_id == view_id
-                        && let Some(smithing_handler) = handler
-                            .as_any()
-                            .downcast_ref::<pumpkin_inventory::smithing_table_screen_handler::SmithingTableScreenHandler>()
-                    {
-                        smithing_handler
-                            .output_inventory
-                            .set_stack(0, post_event_stack.clone());
-                        handler.send_content_updates();
-                    }
-                }
-                if !repeat_smithing
-                    || last_taken.is_empty()
-                    || post_event_stack.is_empty()
-                    || post_event_stack.get_item().id != last_taken.get_item().id
-                    || self.active_view_id() != view_id
-                    || self.client.closed()
-                {
+                if (!changed && !repeat_smithing) || self.active_view_id() != view_id {
                     break;
                 }
                 let next = {
                     let mut handler = screen_handler_arc
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let slot_inventories = handler.get_behaviour().inventories();
+                    let _gates = begin_interaction(&slot_inventories);
+                    let Some(result_slot) = handler
+                        .as_any()
+                        .downcast_ref::<SmithingTableScreenHandler>()
+                    else {
+                        break;
+                    };
                     if handler.get_behaviour().view_id != view_id
+                        || result_slot.preview_revision() != revision
+                        || !computed_result
+                            .is_same_stack(&handler.get_behaviour().slots[3].get_cloned_stack())
+                    {
+                        break;
+                    }
+                    if changed {
+                        if !result_slot.set_preview_result(revision, post_event_stack.clone()) {
+                            break;
+                        }
+                        handler.send_content_updates();
+                    }
+                    if !repeat_smithing
+                        || last_taken.is_empty()
+                        || post_event_stack.is_empty()
+                        || post_event_stack.get_item().id != last_taken.get_item().id
+                        || self.active_view_id() != view_id
                         || iteration == pumpkin_inventory::screen_handler::MAX_RECIPE_TAKES
                         || !handler.get_behaviour().slots[3].can_repeat_take()
                         || !handler.get_behaviour().can_grab_from_slot(3)
@@ -10421,15 +10431,12 @@ impl Player {
                     {
                         break;
                     }
-                    let slot_inventories = handler.get_behaviour().inventories();
-                    let _gates = begin_interaction(&slot_inventories);
                     last_taken = take_result(&mut *handler, 3);
                     handler.send_content_updates();
                     if last_taken.is_empty() {
                         break;
                     }
-                    let preview = handler.get_behaviour().slots[3].get_cloned_stack();
-                    (!preview.is_empty()).then_some(preview)
+                    extract_smithing_preview(&*handler)
                 };
                 let Some(preview) = next else {
                     break;
@@ -10497,6 +10504,7 @@ impl Player {
                 ),
             );
         }
+        self.award_crafted_recipes(server);
         self.flush_inventory_slot_changes(server);
     }
 
@@ -11487,6 +11495,9 @@ impl EntityBase for Player {
                     .collect(),
             ),
         );
+        if recipe_book.get_list("toBeDisplayed").is_none() {
+            recipe_book.put("toBeDisplayed", NbtTag::List(Vec::new()));
+        }
         nbt.put_compound("recipeBook", recipe_book);
     }
 
@@ -12700,15 +12711,19 @@ impl InventoryPlayer for Player {
     }
 
     fn use_grindstone(&self, xp_amount: i32) {
-        if let Some(pos) = self.open_container_pos.load() {
-            let world = self.world();
-            if xp_amount > 0 {
-                crate::entity::experience_orb::ExperienceOrbEntity::spawn(
-                    &world,
-                    pos.to_centered_f64(),
-                    xp_amount as u32,
-                );
-            }
+        let world = self.world();
+        let block = self.open_container_pos.load();
+        if xp_amount > 0 {
+            let position = block
+                .as_ref()
+                .map_or_else(|| self.position(), BlockPos::to_centered_f64);
+            crate::entity::experience_orb::ExperienceOrbEntity::spawn(
+                &world,
+                position,
+                xp_amount as u32,
+            );
+        }
+        if let Some(pos) = block {
             world.sync_world_event(pumpkin_data::world::WorldEvent::SoundGrindstoneUsed, pos, 0);
         }
     }
@@ -12721,21 +12736,20 @@ impl InventoryPlayer for Player {
         );
     }
 
-    fn on_recipe_crafted(&self, item: &pumpkin_data::item_stack::ItemStack) {
-        let key = item.item.registry_key.to_string();
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::RecipeCrafted {
-                recipe_id: format!("minecraft:{key}"),
-            },
-        );
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::RecipeUnlocked {
-                recipe_id: format!("minecraft:{key}"),
-            },
-        );
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::InventoryChanged,
-        );
+    fn on_recipe_crafted(&self, recipe_id: &str) {
+        self.crafted_recipes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(RecipeAward::Crafted(
+                crate::server::recipe::normalize_recipe_id(recipe_id),
+            ));
+    }
+
+    fn on_recipes_smelted(&self, recipes: Vec<String>) {
+        self.crafted_recipes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(RecipeAward::Smelted(recipes));
     }
 
     fn on_brewed_potion(&self) {
@@ -13512,6 +13526,7 @@ mod tests {
             },
         };
         use pumpkin_data::dimension::Dimension;
+        use pumpkin_protocol::{java::client::play::CRecipeBookAdd, ser::NetworkReadExt};
 
         struct CancelTorch;
         impl EventRwHandler<PlayerRecipeDiscoverEvent> for CancelTorch {
@@ -13547,22 +13562,15 @@ mod tests {
         assert!(!player.has_discovered_recipe("minecraft:torch"));
 
         // Batched discover skips already-discovered and cancelled entries.
-        let added = player.discover_recipes(
-            &server,
-            &[
-                "stick".to_string(),
-                "torch".to_string(),
-                "oak_planks".to_string(),
-                "crafting_table".to_string(),
-            ],
-        );
+        let added =
+            player.discover_recipes(&server, &["stick", "torch", "oak_planks", "crafting_table"]);
         assert_eq!(added, 2);
         assert_eq!(
             player.get_discovered_recipes(),
-            vec![
-                "minecraft:crafting_table".to_string(),
-                "minecraft:oak_planks".to_string(),
-                "minecraft:stick".to_string(),
+            [
+                "minecraft:crafting_table",
+                "minecraft:oak_planks",
+                "minecraft:stick"
             ]
         );
 
@@ -13588,6 +13596,7 @@ mod tests {
         let saved_book = saved
             .get_compound("recipeBook")
             .ok_or("missing recipeBook compound")?;
+        assert!(saved_book.get_list("toBeDisplayed").is_some());
         assert_eq!(saved_book.get_bool("isGuiOpen"), Some(true));
         assert_eq!(saved_book.get_bool("isFilteringCraftable"), Some(true));
 
@@ -13603,11 +13612,18 @@ mod tests {
         player.read_custom_nbt(&saved);
         assert_eq!(
             player.get_discovered_recipes(),
-            vec![
-                "minecraft:oak_planks".to_string(),
-                "minecraft:stick".to_string(),
-            ]
+            ["minecraft:oak_planks", "minecraft:stick"]
         );
+        let client = player.client.java().ok_or("missing Java client")?;
+        for joining in [true, false] {
+            let packets = server.java_recipe_packets(client, &player, joining);
+            let mut book = packets.last().ok_or("missing recipe book")?.as_ref();
+            assert_eq!(
+                book.get_var_int()?.0,
+                CRecipeBookAdd::to_id(CURRENT_MC_VERSION)
+            );
+            assert_eq!(book.get_var_int()?.0, 2);
+        }
         player.read_custom_nbt(&NbtCompound::new());
         assert!(player.get_discovered_recipes().is_empty());
 

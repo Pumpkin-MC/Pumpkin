@@ -17,6 +17,7 @@ impl JavaClient {
         use pumpkin_data::screen::WindowType;
         use pumpkin_inventory::{
             Inventory,
+            crafting::crafting_screen_handler::ResultSlot,
             crafting::recipe_provider::{IngredientRef, RecipeProvider},
             transaction::begin_interaction,
         };
@@ -66,16 +67,6 @@ impl JavaClient {
             }
         };
 
-        let mut click_event = crate::plugin::api::events::player::player_recipe_book_click::PlayerRecipeBookClickEvent::new(
-            player.clone(),
-            format!("display_{}", packet.recipe_display_id.0),
-            use_max,
-        );
-        click_event = server.plugin_manager.fire_blocking(server, click_event);
-        if click_event.cancelled {
-            return;
-        }
-
         // Count crafting display IDs.
         let crafting_display_count = RECIPES_CRAFTING
             .iter()
@@ -84,6 +75,15 @@ impl JavaClient {
         let cooking_display_count = RECIPES_COOKING.len();
         let all_dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
 
+        let dynamic_recipe = target_id
+            .checked_sub(crafting_display_count + cooking_display_count)
+            .and_then(|offset| {
+                pumpkin_protocol::java::client::play::resolve_dynamic_recipe_by_display_offset(
+                    &all_dynamic_recipes,
+                    offset,
+                )
+            });
+        let recipe_id;
         let is_cooking_window = matches!(
             window_type,
             Some(WindowType::Furnace | WindowType::BlastFurnace | WindowType::Smoker)
@@ -101,12 +101,7 @@ impl JavaClient {
             }
             if target_id < crafting_display_count + cooking_display_count {
                 let cooking_recipe = &RECIPES_COOKING[target_id - crafting_display_count];
-                if server
-                    .recipe_manager
-                    .is_vanilla_recipe_disabled(cooking_recipe.recipe_id())
-                {
-                    return;
-                }
+                recipe_id = cooking_recipe.recipe_id();
                 let ingredient = match (window_type, cooking_recipe) {
                     (Some(WindowType::Furnace), CookingRecipeType::Smelting(r))
                     | (Some(WindowType::BlastFurnace), CookingRecipeType::Blasting(r))
@@ -115,18 +110,11 @@ impl JavaClient {
                 };
                 ingredient_slots[0] = Some(IngredientRef::Vanilla(ingredient));
             } else {
-                let dynamic_offset = target_id - crafting_display_count - cooking_display_count;
-                let Some(recipe) =
-                    pumpkin_protocol::java::client::play::resolve_dynamic_recipe_by_display_offset(
-                        &all_dynamic_recipes,
-                        dynamic_offset,
-                    )
-                else {
+                let Some(recipe) = dynamic_recipe else {
                     return;
                 };
-                if !crate::server::recipe::can_player_use_dynamic_recipe(recipe, server, player) {
-                    return;
-                }
+                let Some(id) = recipe.recipe_id() else { return };
+                recipe_id = id;
                 let DynamicRecipe::Cooking(cooking) = recipe else {
                     return;
                 };
@@ -159,13 +147,7 @@ impl JavaClient {
                 found
             });
             let Some(recipe) = recipe else { return };
-            if server
-                .recipe_manager
-                .is_vanilla_recipe_disabled(recipe.recipe_id())
-            {
-                return;
-            }
-
+            recipe_id = recipe.recipe_id();
             match recipe {
                 CraftingRecipeTypes::CraftingShaped { pattern, key, .. } => {
                     if pattern.len() > grid_width
@@ -214,18 +196,11 @@ impl JavaClient {
             if target_id < crafting_display_count + cooking_display_count {
                 return;
             }
-            let dynamic_offset = target_id - crafting_display_count - cooking_display_count;
-            let Some(recipe) =
-                pumpkin_protocol::java::client::play::resolve_dynamic_recipe_by_display_offset(
-                    &all_dynamic_recipes,
-                    dynamic_offset,
-                )
-            else {
+            let Some(recipe) = dynamic_recipe else {
                 return;
             };
-            if !crate::server::recipe::can_player_use_dynamic_recipe(recipe, server, player) {
-                return;
-            }
+            let Some(id) = recipe.recipe_id() else { return };
+            recipe_id = id;
             let DynamicRecipe::Crafting(crafting) = recipe else {
                 return;
             };
@@ -276,6 +251,36 @@ impl JavaClient {
                     }
                 }
             }
+        }
+
+        let can_place = || {
+            player.has_discovered_recipe(recipe_id)
+                && dynamic_recipe.map_or_else(
+                    || !server.recipe_manager.is_vanilla_recipe_disabled(recipe_id),
+                    |recipe| {
+                        crate::server::recipe::can_player_use_dynamic_recipe(recipe, server, player)
+                    },
+                )
+        };
+        if !can_place() {
+            return;
+        }
+
+        let mut click_event = crate::plugin::api::events::player::player_recipe_book_click::PlayerRecipeBookClickEvent::new(
+            player.clone(),
+            format!("display_{}", packet.recipe_display_id.0),
+            use_max,
+        );
+        click_event = server.plugin_manager.fire_blocking(server, click_event);
+        if click_event.cancelled
+            || !can_place()
+            || (dynamic_recipe.is_some()
+                && !Arc::ptr_eq(
+                    &all_dynamic_recipes,
+                    &server.recipe_manager.get_dynamic_recipes(),
+                ))
+        {
+            return;
         }
 
         // A recipe listener may have replaced the menu, even with the same container ID.
@@ -371,43 +376,38 @@ impl JavaClient {
             let mut handler = screen_handler_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let result = if is_cooking_window {
-                None
-            } else {
-                let current_view_id = handler.get_behaviour().view_id;
-                let result_slot = handler
-                    .as_any()
-                    .downcast_ref::<pumpkin_inventory::crafting::crafting_screen_handler::CraftingTableScreenHandler>()
-                    .map(|h| &h.result_slot)
-                    .or_else(|| {
-                        handler
-                            .as_any()
-                            .downcast_ref::<pumpkin_inventory::player::player_screen_handler::PlayerScreenHandler>()
-                            .map(|h| &h.result_slot)
-                    });
-                result_slot.and_then(|rs| {
-                    rs.refill_output();
-                    let next = handler.get_behaviour().slots[0].get_cloned_stack();
-                    if next.is_empty() {
-                        return None;
-                    }
-                    let matched = rs.match_recipe();
-                    let recipe_id = matched
-                        .as_ref()
-                        .and_then(|m| m.recipe_id.clone())
-                        .unwrap_or_else(|| next.item.registry_key.to_string());
-                    let is_repair = matched.as_ref().is_some_and(|m| m.is_repair);
-                    let matrix = (0..rs.inventory.size())
-                        .map(|idx| {
-                            let s = rs.inventory.get_stack(idx);
-                            (!s.is_empty()).then_some(s)
-                        })
-                        .collect();
-                    Some((current_view_id, recipe_id, next, matrix, is_repair))
-                })
-            };
+            if !is_cooking_window && let Some(slot) = ResultSlot::from_handler(&*handler) {
+                slot.refill_output();
+            }
+            // Grid listeners may rebuild the preview during synchronization.
             handler.send_content_updates();
-            result
+            ResultSlot::from_handler(&*handler).and_then(|rs| {
+                let current_view_id = handler.get_behaviour().view_id;
+                let next = handler.get_behaviour().slots[0].get_cloned_stack();
+                if next.is_empty() {
+                    return None;
+                }
+                let matched = rs.match_recipe();
+                let recipe_id = matched
+                    .as_ref()
+                    .and_then(|m| m.recipe_id.clone())
+                    .unwrap_or_else(|| next.item.registry_key.to_string());
+                let is_repair = matched.as_ref().is_some_and(|m| m.is_repair);
+                let matrix = (0..rs.inventory.size())
+                    .map(|idx| {
+                        let s = rs.inventory.get_stack(idx);
+                        (!s.is_empty()).then_some(s)
+                    })
+                    .collect();
+                Some((
+                    current_view_id,
+                    recipe_id,
+                    next,
+                    matrix,
+                    is_repair,
+                    rs.preview_revision(),
+                ))
+            })
         };
 
         drop(gates);
@@ -418,7 +418,8 @@ impl JavaClient {
             player.drop_item(stack);
         }
 
-        if let Some((view_id, recipe_id, computed_result, matrix, is_repair)) = prep_craft {
+        if let Some((view_id, recipe_id, computed_result, matrix, is_repair, revision)) = prep_craft
+        {
             let prep_event =
                 crate::plugin::api::events::inventory::prepare_item_craft::PrepareItemCraftEvent::new(
                     player.clone(),
@@ -435,12 +436,14 @@ impl JavaClient {
                 let mut handler = screen_handler_arc
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if handler.get_behaviour().view_id == view_id {
-                    if let Some(table) = handler.as_any().downcast_ref::<pumpkin_inventory::crafting::crafting_screen_handler::CraftingTableScreenHandler>() {
-                        table.result_slot.set_preview_result(post_event_stack);
-                    } else if let Some(player_handler) = handler.as_any().downcast_ref::<pumpkin_inventory::player::player_screen_handler::PlayerScreenHandler>() {
-                        player_handler.result_slot.set_preview_result(post_event_stack);
-                    }
+                let inventories = handler.get_behaviour().inventories();
+                let _gates = begin_interaction(&inventories);
+                if handler.get_behaviour().view_id == view_id
+                    && computed_result
+                        .is_same_stack(&handler.get_behaviour().slots[0].get_cloned_stack())
+                    && let Some(slot) = ResultSlot::from_handler(&*handler)
+                    && slot.set_preview_result(revision, post_event_stack)
+                {
                     handler.send_content_updates();
                 }
             }
@@ -504,7 +507,7 @@ mod tests {
             .inventory
             .set_held_item(ItemStack::new(1, &Item::OAK_LOG));
         let mut packet = SPlaceRecipe {
-            container_id: 1,
+            container_id: 0,
             recipe_display_id: display.into(),
             use_max_items: false,
         };
@@ -513,6 +516,19 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_slot(1);
+        client.handle_place_recipe(&server, &player, &packet);
+        assert!(!listener.0.load(Ordering::Relaxed));
+
+        assert!(slot.get_stack().is_empty());
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_player(&player);
+        player.check_inventory_advancements();
+        assert!(player.has_discovered_recipe("oak_planks"));
+        assert!(!player.has_discovered_recipe("birch_planks"));
+        packet.container_id = 1;
         client.handle_place_recipe(&server, &player, &packet);
         assert!(!listener.0.load(Ordering::Relaxed));
 

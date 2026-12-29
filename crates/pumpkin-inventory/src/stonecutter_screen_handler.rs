@@ -489,7 +489,10 @@ impl Slot for StonecutterOutputSlot {
             stack.item.id as i32,
             stack.item_count as i32,
         );
-        player.on_recipe_crafted(stack);
+        let index = self.state.selected_recipe_index.load(Ordering::Relaxed);
+        if let Some(choice) = self.state.recipes_for_input().get(index as usize) {
+            player.on_recipe_crafted(&choice.recipe_id);
+        }
         let remaining = self.state.input_inventory.remove_stack_specific(0, 1);
         if !remaining.is_empty() {
             self.state

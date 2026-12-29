@@ -115,7 +115,10 @@ impl CommandExecutor for RecipeExecutor {
             ERROR_RECIPE_NOT_FOUND.create_without_context(TextComponent::text(recipe.clone()))
         })?;
         let ids = if self.all {
-            collect_all_active_recipe_ids(server)
+            match self.action {
+                RecipeAction::Give => collect_all_active_recipe_ids(server),
+                RecipeAction::Take => Vec::new(),
+            }
         } else {
             let id = normalize_recipe_id(&recipe);
             let known = matches!(self.action, RecipeAction::Take)
@@ -132,6 +135,9 @@ impl CommandExecutor for RecipeExecutor {
         targets.retain(|player| {
             let changed = match self.action {
                 RecipeAction::Give => player.discover_recipes(server, &ids),
+                RecipeAction::Take if self.all => {
+                    player.undiscover_recipes(server, &player.get_discovered_recipes())
+                }
                 RecipeAction::Take => player.undiscover_recipes(server, &ids),
             };
             total += changed;

@@ -24,6 +24,7 @@ use super::recipe_provider::{GenericRecipe, RecipeProvider};
 use super::recipes::{RecipeFinderScreenHandler, RecipeInputInventory};
 use crate::crafting::crafting_inventory::CraftingInventory;
 use crate::player::player_inventory::PlayerInventory;
+use crate::player::player_screen_handler::PlayerScreenHandler;
 use crate::screen_handler::{
     InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerListener,
 };
@@ -61,6 +62,8 @@ pub struct ResultSlot {
 }
 
 struct CraftingPreview {
+    revision: u64,
+    prepared: bool,
     inputs: Vec<ItemStack>,
     recipe: Option<RecipeResult>,
     // The prepare event may replace the displayed stack without changing the recipe.
@@ -1311,6 +1314,8 @@ impl ResultSlot {
             inventory,
             id: AtomicU8::new(0),
             preview: Mutex::new(CraftingPreview {
+                revision: 0,
+                prepared: false,
                 inputs: Vec::new(),
                 recipe: None,
                 output: ItemStack::EMPTY.clone(),
@@ -1325,12 +1330,53 @@ impl ResultSlot {
         match_crafting_recipe(&*self.inventory, self.recipe_provider.as_deref())
     }
 
-    /// Overrides the cached preview output stack (used by `PrepareItemCraftEvent`).
-    pub fn set_preview_result(&self, stack: ItemStack) {
+    #[must_use]
+    pub fn from_handler(handler: &dyn ScreenHandler) -> Option<&Self> {
+        handler
+            .as_any()
+            .downcast_ref::<CraftingTableScreenHandler>()
+            .map(|h| h.result_slot.as_ref())
+            .or_else(|| {
+                handler
+                    .as_any()
+                    .downcast_ref::<PlayerScreenHandler>()
+                    .map(|h| h.result_slot.as_ref())
+            })
+    }
+
+    #[must_use]
+    pub fn preview_revision(&self) -> u64 {
         self.preview
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .output = stack;
+            .revision
+    }
+
+    /// A prepare listener may have rebuilt the grid in the same view.
+    #[must_use]
+    pub fn set_preview_result(&self, revision: u64, stack: ItemStack) -> bool {
+        let Some(current) = self.match_recipe() else {
+            return false;
+        };
+        let mut preview = self
+            .preview
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if preview.revision != revision || !self.matches_preview(&current, &preview) {
+            return false;
+        }
+        preview.revision = preview.revision.wrapping_add(1);
+        preview.output = stack;
+        preview.prepared = true;
+        true
+    }
+
+    #[must_use]
+    pub fn preview_prepared(&self) -> bool {
+        self.preview
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .prepared
     }
 
     pub fn refill_output(&self) -> ItemStack {
@@ -1345,10 +1391,13 @@ impl ResultSlot {
         } else {
             Vec::new()
         };
-        *self
+        let mut preview = self
             .preview
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = CraftingPreview {
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *preview = CraftingPreview {
+            revision: preview.revision.wrapping_add(1),
+            prepared: false,
             inputs,
             recipe,
             output: output.clone(),
@@ -1422,7 +1471,6 @@ impl Slot for ResultSlot {
             stack.item.id as i32,
             stack.item_count as i32,
         );
-        player.on_recipe_crafted(stack);
         let (matched_recipe, inputs) = {
             let mut preview = self
                 .preview
@@ -1430,6 +1478,12 @@ impl Slot for ResultSlot {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             (preview.recipe.take(), std::mem::take(&mut preview.inputs))
         };
+        if let Some(id) = matched_recipe
+            .as_ref()
+            .and_then(|recipe| recipe.recipe_id.as_deref())
+        {
+            player.on_recipe_crafted(id);
+        }
         for i in 0..self.inventory.size() {
             let ingredient = self.inventory.get_stack(i);
             if ingredient.is_empty() {
@@ -2452,9 +2506,22 @@ mod tests {
         handler.send_content_updates();
         assert_eq!(grid_stack(&handler, 0).item.id, Item::OAK_PLANKS.id);
 
-        handler
-            .result_slot
-            .set_preview_result(ItemStack::EMPTY.clone());
+        let revision = handler.result_slot.preview_revision();
+        set_slot(&handler, 1, ItemStack::new(1, &Item::OAK_WOOD));
+        handler.send_content_updates();
+        assert!(
+            !handler
+                .result_slot
+                .set_preview_result(revision, ItemStack::EMPTY.clone())
+        );
+        assert_eq!(grid_stack(&handler, 0).item.id, Item::OAK_PLANKS.id);
+
+        let revision = handler.result_slot.preview_revision();
+        assert!(
+            handler
+                .result_slot
+                .set_preview_result(revision, ItemStack::EMPTY.clone())
+        );
         handler.send_content_updates();
         assert!(
             grid_stack(&handler, 0).is_empty(),

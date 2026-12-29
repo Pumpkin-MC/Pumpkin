@@ -1,3 +1,4 @@
+use super::{BedrockClient, OutgoingPacket};
 use bytes::Bytes;
 use pumpkin_data::item::{Item, JavaToBedrockItemMapping};
 use pumpkin_data::loaded_tags;
@@ -115,6 +116,59 @@ pub struct SentBedrockStonecutterEntry {
     pub recipe_id: String,
 }
 
+pub struct CraftingData {
+    data: Bytes,
+    stonecutter: Vec<SentBedrockStonecutterEntry>,
+}
+
+impl BedrockClient {
+    // Order publication with the primary packet, after observers have run.
+    fn queue_crafting_data(
+        &self,
+        packet: OutgoingPacket,
+        len: usize,
+        stonecutter: Vec<SentBedrockStonecutterEntry>,
+    ) -> bool {
+        let mut sent = self
+            .sent_stonecutter_recipes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.queue_outgoing(packet, len) {
+            return false;
+        }
+        *sent = stonecutter;
+        true
+    }
+
+    pub(crate) fn enqueue_crafting_data(&self, crafting: CraftingData) {
+        if self.is_closed() {
+            return;
+        }
+        let (primary, extras) = self.translate_outgoing(crafting.data, true);
+        if let Some(data) = primary {
+            let Some(len) = self.reserve_bytes(data.len()) else {
+                return;
+            };
+            let packet = OutgoingPacket::normal(data, self.sub_client_id, self.id);
+            if !self.queue_crafting_data(packet, len, crafting.stonecutter) {
+                return;
+            }
+        }
+        self.queue_extra_packets(extras);
+    }
+
+    pub(crate) async fn send_crafting_data(&self, crafting: CraftingData) {
+        if self.is_closed() {
+            return;
+        }
+        let translated = self.translate_outgoing_async(crafting.data, true).await;
+        self.send_and_wait_translated(translated, |packet, len| {
+            self.queue_crafting_data(packet, len, crafting.stonecutter)
+        })
+        .await;
+    }
+}
+
 /// Serializes a full `CCraftingData` packet (`clean_recipes = true`) tailored to `player`,
 /// omitting disabled vanilla recipes and permission-restricted dynamic recipes.
 #[must_use]
@@ -122,7 +176,7 @@ pub fn serialize_crafting_data_for_player(
     client: &crate::net::bedrock::BedrockClient,
     server: &crate::server::Server,
     player: &crate::entity::player::Player,
-) -> Option<Bytes> {
+) -> Option<CraftingData> {
     let recipes = server.recipe_manager.get_dynamic_recipes_internal();
     let visible = filter_dynamic_recipes_for_player(&recipes, server, player);
     let (dynamic, sent_stonecutter) = {
@@ -145,11 +199,10 @@ pub fn serialize_crafting_data_for_player(
         )
         .ok()?
     };
-    let data = client.serialize_packet(&packet).ok()?;
-    client
-        .sent_stonecutter_recipes
-        .store(std::sync::Arc::new(sent_stonecutter));
-    Some(data)
+    Some(CraftingData {
+        data: client.serialize_packet(&packet).ok()?,
+        stonecutter: sent_stonecutter,
+    })
 }
 
 /// Resolves a Bedrock stonecutter `recipe_network_id` against the choices currently available
@@ -164,7 +217,10 @@ pub fn resolve_stonecutter_choice_for_player(
 ) -> Option<usize> {
     let disabled = server.map(|s| s.recipe_manager.get_disabled_vanilla_recipes());
     resolve_stonecutter_choice(
-        &client.sent_stonecutter_recipes.load(),
+        &client
+            .sent_stonecutter_recipes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
         disabled.as_ref(),
         recipe_id,
         available,

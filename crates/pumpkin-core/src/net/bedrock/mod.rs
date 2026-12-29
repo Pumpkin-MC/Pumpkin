@@ -247,8 +247,7 @@ pub struct BedrockClient {
     pub client_cache_supported: AtomicBool,
     pub(crate) next_recipe_network_id: std::sync::Mutex<u32>,
     /// Dynamic stonecutter entries last sent to this client, preserving recipe identity across reloads.
-    pub(crate) sent_stonecutter_recipes:
-        ArcSwap<Vec<crate::net::bedrock::recipe::SentBedrockStonecutterEntry>>,
+    pub(crate) sent_stonecutter_recipes: std::sync::Mutex<Vec<recipe::SentBedrockStonecutterEntry>>,
     pub blob_cache: std::sync::Mutex<blob_cache::BlobCache>,
     pub streaming_packs: std::sync::Mutex<HashMap<String, BedrockStreamingPack>>,
     /// An notifier that is triggered when this client is closed.
@@ -315,7 +314,7 @@ impl BedrockClient {
             next_recipe_network_id: std::sync::Mutex::new(
                 pumpkin_data::bedrock_recipe::NEXT_RECIPE_NETWORK_ID,
             ),
-            sent_stonecutter_recipes: ArcSwap::default(),
+            sent_stonecutter_recipes: std::sync::Mutex::default(),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
             close_token: CancellationToken::new(),
@@ -385,7 +384,7 @@ impl BedrockClient {
             next_recipe_network_id: std::sync::Mutex::new(
                 pumpkin_data::bedrock_recipe::NEXT_RECIPE_NETWORK_ID,
             ),
-            sent_stonecutter_recipes: ArcSwap::default(),
+            sent_stonecutter_recipes: std::sync::Mutex::default(),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
             close_token: CancellationToken::new(),
@@ -1224,37 +1223,40 @@ impl BedrockClient {
         self.queue_outgoing(packet, packet_len);
     }
 
-    async fn send_and_wait_translated(&self, (packet_data, extras): (Option<Bytes>, Vec<Bytes>)) {
+    async fn send_and_wait_translated(
+        &self,
+        (packet_data, extras): TranslatedPacket,
+        queue_primary: impl FnOnce(OutgoingPacket, usize) -> bool,
+    ) {
         if self.is_closed() {
             return;
         }
-        let mut packets = Vec::with_capacity(usize::from(packet_data.is_some()) + extras.len());
-        if let Some(packet_data) = packet_data {
-            packets.push(packet_data);
-        }
-        packets.extend(extras);
-        let Some(last_packet) = packets.pop() else {
+        let mut primary = packet_data.is_some().then_some(queue_primary);
+        let mut queue = |packet: OutgoingPacket| {
+            let Some(len) = self.reserve_bytes(packet.data.len()) else {
+                return false;
+            };
+            match primary.take() {
+                Some(send) => send(packet, len),
+                None => self.queue_outgoing(packet, len),
+            }
+        };
+        let mut packets = packet_data.into_iter().chain(extras);
+        let Some(last_packet) = packets.next_back() else {
             return;
         };
         for packet in packets {
-            let Some(packet_len) = self.reserve_bytes(packet.len()) else {
-                return;
-            };
-            if !self.queue_outgoing(
-                OutgoingPacket::normal(packet, self.sub_client_id, self.id),
-                packet_len,
-            ) {
+            if !queue(OutgoingPacket::normal(packet, self.sub_client_id, self.id)) {
                 return;
             }
         }
-        let Some(last_len) = self.reserve_bytes(last_packet.len()) else {
-            return;
-        };
         let (tx, rx) = oneshot::channel();
-        if self.queue_outgoing(
-            OutgoingPacket::priority(last_packet, self.sub_client_id, self.id, tx),
-            last_len,
-        ) && !self.is_in_writer_callback()
+        if queue(OutgoingPacket::priority(
+            last_packet,
+            self.sub_client_id,
+            self.id,
+            tx,
+        )) && !self.is_in_writer_callback()
         {
             let _ = rx.await;
         }
@@ -1265,7 +1267,8 @@ impl BedrockClient {
             return;
         }
         let translated = self.translate_outgoing_async(packet_data, true).await;
-        self.send_and_wait_translated(translated).await;
+        self.send_and_wait_translated(translated, |packet, len| self.queue_outgoing(packet, len))
+            .await;
     }
 
     fn is_registered_in_parent(&self) -> bool {

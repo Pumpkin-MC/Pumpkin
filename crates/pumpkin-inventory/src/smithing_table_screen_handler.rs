@@ -1,5 +1,5 @@
 use std::any::Any;
-use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::crafting::recipe_provider::RecipeProvider;
@@ -167,6 +167,7 @@ impl SmithingTableScreenHandler {
             recipe_provider: recipe_provider.clone(),
             has_recipe_error: has_recipe_error.clone(),
             preview: Mutex::new(None),
+            revision: AtomicU64::new(0),
         });
         let mut handler = Self {
             behaviour,
@@ -212,12 +213,47 @@ impl SmithingTableScreenHandler {
             .any(|slot| !slot.has_stack() && slot.can_insert(stack))
     }
 
+    #[must_use]
+    pub fn preview_prepared(&self) -> bool {
+        self.result_slot
+            .preview
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|preview| preview.prepared)
+    }
+
+    #[must_use]
+    pub fn preview_revision(&self) -> u64 {
+        self.result_slot.revision.load(Ordering::Relaxed)
+    }
+
+    #[must_use]
+    pub fn set_preview_result(&self, revision: u64, stack: ItemStack) -> bool {
+        if let Some(preview) = self
+            .result_slot
+            .preview
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+            && self.preview_revision() == revision
+            && self.result_slot.matches_preview(preview)
+        {
+            self.result_slot.revision.fetch_add(1, Ordering::Relaxed);
+            preview.prepared = true;
+            self.output_inventory.set_stack(0, stack);
+            return true;
+        }
+        false
+    }
+
     pub fn update_output(&self) {
         self.result_slot.update_output();
     }
 }
 
 struct SmithingPreview {
+    prepared: bool,
     inputs: [ItemStack; 3],
     recipe_id: String,
     output: ItemStack,
@@ -231,6 +267,7 @@ pub struct SmithingOutputSlot {
     recipe_provider: Option<Arc<dyn RecipeProvider>>,
     has_recipe_error: Arc<AtomicI32>,
     preview: Mutex<Option<SmithingPreview>>,
+    revision: AtomicU64,
 }
 
 impl SmithingOutputSlot {
@@ -407,6 +444,17 @@ impl SmithingOutputSlot {
         None
     }
 
+    fn matches_preview(&self, previous: &SmithingPreview) -> bool {
+        previous
+            .inputs
+            .iter()
+            .enumerate()
+            .all(|(i, input)| input.is_same_stack(&self.input_inventory.get_stack(i)))
+            && self.assemble(&previous.inputs).is_some_and(|(id, output)| {
+                id == previous.recipe_id && output.is_same_stack(&previous.output)
+            })
+    }
+
     fn update_output(&self) {
         let inputs = std::array::from_fn(|i| self.input_inventory.get_stack(i));
         let complete = inputs.iter().all(|s| !s.is_empty());
@@ -415,6 +463,7 @@ impl SmithingOutputSlot {
         if complete && let Some((recipe_id, output)) = self.assemble(&inputs) {
             result = output.clone();
             preview = Some(SmithingPreview {
+                prepared: false,
                 inputs,
                 recipe_id,
                 output,
@@ -422,7 +471,9 @@ impl SmithingOutputSlot {
         }
         self.has_recipe_error
             .store(i32::from(complete && result.is_empty()), Ordering::Relaxed);
-        *self.preview.lock().unwrap_or_else(PoisonError::into_inner) = preview;
+        let mut cached = self.preview.lock().unwrap_or_else(PoisonError::into_inner);
+        self.revision.fetch_add(1, Ordering::Relaxed);
+        *cached = preview;
         self.inventory.set_stack(self.index, result);
     }
 }
@@ -541,16 +592,9 @@ impl Slot for SmithingOutputSlot {
             return false;
         }
         let preview = self.preview.lock().unwrap_or_else(PoisonError::into_inner);
-        let valid = preview.as_ref().is_some_and(|previous| {
-            previous
-                .inputs
-                .iter()
-                .enumerate()
-                .all(|(i, input)| input.is_same_stack(&self.input_inventory.get_stack(i)))
-                && self.assemble(&previous.inputs).is_some_and(|(id, output)| {
-                    id == previous.recipe_id && output.is_same_stack(&previous.output)
-                })
-        });
+        let valid = preview
+            .as_ref()
+            .is_some_and(|previous| self.matches_preview(previous));
         if !valid {
             self.inventory
                 .set_stack(self.index, ItemStack::EMPTY.clone());
@@ -569,7 +613,14 @@ impl Slot for SmithingOutputSlot {
             stack.item.id as i32,
             stack.item_count as i32,
         );
-        player.on_recipe_crafted(stack);
+        let preview = self
+            .preview
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(preview) = preview {
+            player.on_recipe_crafted(&preview.recipe_id);
+        }
         self.input_inventory.remove_stack_specific(0, 1);
         self.input_inventory.remove_stack_specific(1, 1);
         self.input_inventory.remove_stack_specific(2, 1);

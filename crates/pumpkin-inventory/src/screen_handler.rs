@@ -253,7 +253,10 @@ pub trait InventoryPlayer: Send + Sync {
     fn on_enchanted_item(&self, _levels: i32) {}
 
     /// Called when the player takes a crafted item from a crafting result slot.
-    fn on_recipe_crafted(&self, _item: &ItemStack) {}
+    fn on_recipe_crafted(&self, _recipe_id: &str) {}
+
+    /// Called with all recipes accumulated since the previous furnace result take.
+    fn on_recipes_smelted(&self, _recipes: Vec<String>) {}
 
     /// Called when the player takes a brewed potion from a brewing stand potion slot.
     fn on_brewed_potion(&self) {}

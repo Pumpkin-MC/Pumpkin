@@ -1694,6 +1694,7 @@ impl World {
         });
         for player in self.players_in_credits.load().iter() {
             player.process_inbound_packets();
+            player.sync_pending_recipes(server);
         }
         let packet_elapsed = t_packets.elapsed();
         // Vanilla `ServerLevel.tick` is handling the tick from its start through `runBlockEvents`.
@@ -2908,7 +2909,7 @@ impl World {
         if server.advanced_config.recipe.send_recipes
             && let Some(data) = server.serialize_bedrock_crafting_data_for_player(client, &player)
         {
-            client.send_game_packet(data).await;
+            client.send_crafting_data(data).await;
         }
 
         player.on_screen_handler_opened(&player.player_screen_handler);

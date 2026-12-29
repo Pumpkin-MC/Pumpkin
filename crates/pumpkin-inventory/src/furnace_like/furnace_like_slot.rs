@@ -165,12 +165,14 @@ impl Slot for FurnaceOutputSlot {
             stack.item.id as i32,
             stack.item_count as i32,
         );
-        // Extract accumulated experience and award to player
-        let experience = self.experience_container.extract_experience();
+        let (experience, recipes) = self.experience_container.extract_experience_and_recipes();
         debug!("FurnaceOutputSlot: extracted experience = {experience}");
         if experience > 0 {
             debug!("FurnaceOutputSlot: awarding {experience} xp to player");
             player.award_experience(experience);
+        }
+        if !recipes.is_empty() {
+            player.on_recipes_smelted(recipes);
         }
         self.mark_dirty();
     }

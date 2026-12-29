@@ -32,7 +32,7 @@ pub struct FurnaceBlockEntity {
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
 
     /// Tracks recipes used for XP calculation (vanilla `RecipesUsed` NBT format)
-    /// Maps result item ID -> craft count
+    /// Maps recipe ID -> craft count
     pub recipes_used: StdMutex<HashMap<String, u32>>,
     /// Tracks XP values for dynamic cooking recipes crafted in this furnace
     pub dynamic_recipe_xp: StdMutex<HashMap<String, f32>>,
@@ -142,7 +142,9 @@ mod tests {
         assert!(furnace.get_input_item().is_empty());
 
         // 2 crafts * 1.5 XP = 3 XP extracted and cleared.
-        assert_eq!(furnace.extract_experience_from_recipes(), 3);
-        assert_eq!(furnace.extract_experience_from_recipes(), 0);
+        let (experience, recipes) = furnace.extract_experience_from_recipes();
+        assert_eq!(experience, 3);
+        assert_eq!(recipes, ["test_plugin:smelt_dirt"]);
+        assert_eq!(furnace.extract_experience_from_recipes(), (0, Vec::new()));
     }
 }

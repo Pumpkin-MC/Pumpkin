@@ -184,25 +184,6 @@ pub fn can_player_use_dynamic_recipe(
         .is_none_or(|node| player.can_use_recipe_permission(server, node))
 }
 
-/// Returns a per-index visibility mask for `dynamic_recipes` when any recipe requires a permission,
-/// or `None` when every recipe is unconditionally visible.
-#[must_use]
-pub fn dynamic_recipe_visibility_for_player(
-    dynamic_recipes: &[DynamicRecipe],
-    server: &crate::server::Server,
-    player: &crate::entity::player::Player,
-) -> Option<Vec<bool>> {
-    if !dynamic_recipes.iter().any(|r| r.permission().is_some()) {
-        return None;
-    }
-    Some(
-        dynamic_recipes
-            .iter()
-            .map(|recipe| can_player_use_dynamic_recipe(recipe, server, player))
-            .collect(),
-    )
-}
-
 /// Returns the subset of `dynamic_recipes` visible to `player`, borrowing the input slice
 /// directly when no recipe requires a permission check.
 #[must_use]
