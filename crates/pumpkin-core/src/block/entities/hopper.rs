@@ -1,5 +1,5 @@
 use crate::block::blocks::chests::chest_container;
-use crate::block::blocks::composter::ComposterBlock;
+use crate::block::blocks::composter::{ComposterBlock, ComposterInputContainer};
 use crate::block::entities::BlockEntity;
 use crate::entity::EntityBase;
 use crate::entity::item::ItemEntity;
@@ -679,6 +679,10 @@ impl HopperBlockEntity {
         direction: Option<BlockDirection>,
     ) {
         if !Self::can_place_item_in_container(to, stack, slot, direction) {
+            return;
+        }
+        if let Some(input) = to.as_any().downcast_ref::<ComposterInputContainer>() {
+            input.offer(stack);
             return;
         }
         // Vanilla `wasEmpty` only matters for a hopper target. Read under the same lock as the

@@ -349,6 +349,25 @@ impl BlockTicksThisTick {
     }
 }
 
+// A replacement can queue the same state while a refresh reads the chunk.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PendingBlockChange {
+    state: BlockStateId,
+    revision: usize,
+}
+
+impl PendingBlockChange {
+    fn record(updates: &mut FxHashMap<BlockPos, Self>, pos: BlockPos, state: BlockStateId) {
+        updates
+            .entry(pos)
+            .and_modify(|change| {
+                change.state = state;
+                change.revision = change.revision.wrapping_add(1);
+            })
+            .or_insert(Self { state, revision: 0 });
+    }
+}
+
 type BlockChanges = Vec<(BlockPos, BlockStateId)>;
 
 // Keep this private field the size of the original Vec in the native World layout.
@@ -416,7 +435,7 @@ pub struct World {
     /// Block ticks of the running tick, for `will_block_tick_this_tick`.
     block_ticks_this_tick: std::sync::Mutex<BlockTicksThisTick>,
     /// A map of unsent block changes, keyed by block position.
-    unsent_block_changes: std::sync::Mutex<FxHashMap<BlockPos, BlockStateId>>,
+    unsent_block_changes: std::sync::Mutex<FxHashMap<BlockPos, PendingBlockChange>>,
     spawning_chunks: std::sync::Mutex<Vec<(Vector2<i32>, Arc<ChunkData>)>>,
     block_change_buffer: std::sync::Mutex<BlockChangeBuffer>,
     /// Persisted vanilla POI storage for portals, test controllers, and other block POIs.
@@ -2129,10 +2148,7 @@ impl World {
     }
 
     pub fn register_block_change(&self, position: BlockPos, block_state_id: BlockStateId) {
-        self.unsent_block_changes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(position, block_state_id);
+        self.queue_block_updates(&[(position, block_state_id)]);
     }
 
     fn block_updates(&self) -> std::sync::MutexGuard<'_, BlockChangeBuffer> {
@@ -2174,7 +2190,7 @@ impl World {
                 let updates = lock_updates();
                 (updates.get(&position).copied(), self.block_update_epoch())
             };
-            let Some(expected) = pending.or(placed) else {
+            let Some(expected) = pending.map(|change| change.state).or(placed) else {
                 return;
             };
             let Some(current) = read_state() else {
@@ -2191,7 +2207,7 @@ impl World {
             }
             // A listener can send an intermediate state and silently restore the original.
             if expected != current || (pending.is_none() && observed_epoch != epoch) {
-                updates.insert(position, current);
+                PendingBlockChange::record(&mut updates, position, current);
             }
             return;
         }
@@ -2206,7 +2222,7 @@ impl World {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (pos, state_id) in changes {
-            guard.insert(*pos, *state_id);
+            PendingBlockChange::record(&mut guard, *pos, *state_id);
         }
     }
 
@@ -2239,7 +2255,7 @@ impl World {
                 if !pending.is_empty() {
                     let mut buffer = self.block_updates();
                     buffer.epoch = buffer.epoch.wrapping_add(1);
-                    changes.extend(pending.drain());
+                    changes.extend(pending.drain().map(|(pos, change)| (pos, change.state)));
                 }
             }
             if !changes.is_empty() {

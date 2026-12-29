@@ -399,12 +399,58 @@ impl Inventory for ComposterEmptyContainer {
     }
 }
 
-struct ComposterInputContainer {
+pub(crate) struct ComposterInputContainer {
     state_id: BlockStateId,
     world: Arc<World>,
     pos: BlockPos,
     stack: Mutex<ItemStack>,
     changed: AtomicBool,
+}
+
+impl ComposterInputContainer {
+    // Merging into the temporary slot first would empty the caller's remainder
+    // even if the composter changed during InventoryMoveItemEvent.
+    pub(crate) fn offer(&self, stack: &mut ItemStack) {
+        self.insert(stack, |staged, offered| {
+            if !staged.is_empty() {
+                return false;
+            }
+            offered.decrement(1);
+            true
+        });
+    }
+
+    fn insert(
+        &self,
+        stack: &mut ItemStack,
+        debit: impl FnOnce(&mut ItemStack, &mut ItemStack) -> bool,
+    ) {
+        let result = ComposterBlock::try_insert_item(
+            None,
+            self.state_id,
+            &self.world,
+            stack,
+            &self.pos,
+            |offered| {
+                let mut staged = self
+                    .stack
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if self.changed.load(Ordering::Relaxed) || !debit(&mut staged, offered) {
+                    return false;
+                }
+                self.changed.store(true, Ordering::Relaxed);
+                true
+            },
+        );
+        if let Some(state) = result {
+            self.world.sync_world_event(
+                WorldEvent::ComposterFill,
+                self.pos,
+                i32::from(state != self.state_id),
+            );
+        }
+    }
 }
 
 impl Clearable for ComposterInputContainer {
@@ -511,30 +557,15 @@ impl Inventory for ComposterInputContainer {
     }
 
     fn mark_dirty(&self) {
-        let mut contents = {
-            let mut guard = self
-                .stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.is_empty() {
-                return;
-            }
-            std::mem::replace(&mut *guard, ItemStack::EMPTY.clone())
-        };
-        if contents.get_data_component::<CompostableImpl>().is_some() {
-            self.changed.store(true, Ordering::Relaxed);
-            let new_state_id = ComposterBlock::insert_item(
-                None,
-                self.state_id,
-                &self.world,
-                &mut contents,
-                &self.pos,
-            );
-            self.world.sync_world_event(
-                WorldEvent::ComposterFill,
-                self.pos,
-                i32::from(new_state_id != self.state_id),
-            );
+        let mut contents = self.get_stack(0);
+        if !contents.is_empty() {
+            self.insert(&mut contents, |staged, expected| {
+                if staged.uid != expected.uid || !staged.are_equal(expected) {
+                    return false;
+                }
+                staged.decrement(1);
+                true
+            });
         }
     }
 

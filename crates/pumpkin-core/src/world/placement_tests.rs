@@ -73,6 +73,7 @@ use crate::plugin::api::events::player::player_statistic_increment::PlayerStatis
 use crate::plugin::api::events::world::generic_game::GenericGameEvent;
 
 use crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent;
+use crate::plugin::api::events::inventory::inventory_move_item::InventoryMoveItemEvent;
 use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -210,7 +211,7 @@ async fn placement_preserves_a_newer_state_of_the_same_block_and_its_source() ->
             .lock()
             .unwrap()
             .get(&TARGET)
-            .copied(),
+            .map(|change| change.state),
         Some(updated)
     );
     server.shutdown().await;
@@ -444,6 +445,106 @@ async fn placement_refresh_rechecks_the_cell_when_a_flush_drains_its_pending_upd
     );
     client.clear_player();
     client.close().await;
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn placement_refresh_preserves_equal_value_rewrites() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = placement_world(&server);
+    let (client, _observer, mut packets) = bedrock_builder(&server, &world).await?;
+    let air = BlockStateId::AIR;
+    let snow = Block::SNOW.default_state.id;
+    for batch in [false, true] {
+        world.set_block_state(&TARGET, air, BlockFlags::empty());
+        world.register_block_change(TARGET, snow);
+        let mut reads = 0;
+        world.refresh_pending_block_update_with(
+            TARGET,
+            Some(air),
+            world.block_update_epoch(),
+            || {
+                let current = world.get_block_state_id_if_loaded(&TARGET);
+                reads += 1;
+                if reads == 1 {
+                    assert_eq!(current, Some(air));
+                    world.set_block_state(&TARGET, snow, BlockFlags::empty());
+                    if batch {
+                        world.queue_block_updates(&[(TARGET, snow)]);
+                    } else {
+                        world.register_block_change(TARGET, snow);
+                    }
+                }
+                current
+            },
+        );
+        assert!(reads > 0);
+        world.flush_block_updates();
+        assert_eq!(
+            last_bedrock_update(&mut packets, TARGET)?,
+            Some(BlockState::to_be_network_id(snow))
+        );
+    }
+    client.clear_player();
+    client.close().await;
+    server.shutdown().await;
+    Ok(())
+}
+
+struct ReplaceComposterOnTransfer(AtomicBool);
+
+impl EventRwHandler<InventoryMoveItemEvent> for ReplaceComposterOnTransfer {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut InventoryMoveItemEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if self.0.swap(false, Ordering::Relaxed) {
+                assert_eq!(event.target_pos, SUPPORT);
+                event.world.set_block_state(
+                    &SUPPORT,
+                    Block::STONE.default_state.id,
+                    BlockFlags::empty(),
+                );
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hopper_restores_rejected_composter_input_and_retries() -> TestResult {
+    use crate::block::entities::{BlockEntity, hopper::HopperBlockEntity};
+    use pumpkin_data::block_properties::ComposterLikeProperties;
+    use pumpkin_inventory::Inventory;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = placement_world(&server);
+    let empty = Block::COMPOSTER.default_state.id;
+    world.set_block_state(&SUPPORT, empty, BlockFlags::empty());
+    world.set_block_state(&TARGET, Block::HOPPER.default_state.id, BlockFlags::empty());
+    let hopper = Arc::new(HopperBlockEntity::new(TARGET));
+    world.add_block_entity(hopper.clone());
+    let source = ItemStack::new(2, &Item::HAY_BLOCK);
+    hopper.set_stack(0, source.clone());
+    server.plugin_manager.register_blocking(
+        Arc::new(ReplaceComposterOnTransfer(AtomicBool::new(true))),
+        EventPriority::Normal,
+        None,
+    );
+    hopper.tick(&world);
+    assert_eq!(world.get_block(&SUPPORT), &Block::STONE);
+    assert!(hopper.get_stack(0).are_equal(&source));
+    world.set_block_state(&SUPPORT, empty, BlockFlags::empty());
+    hopper.tick(&world);
+    assert_eq!(
+        ComposterLikeProperties::from_state_id(world.get_block_state_id(&SUPPORT)).level,
+        1
+    );
+    assert_eq!(hopper.get_stack(0).item_count, 1);
     server.shutdown().await;
     Ok(())
 }
