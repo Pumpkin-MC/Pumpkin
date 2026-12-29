@@ -448,19 +448,16 @@ impl DynamicRecipe {
             Self::SmithingTransform(r) => Some(r.result.to_item_stack()),
             Self::Brewing(r) => {
                 let item = Item::from_registry_key(&r.output_item)?;
+                // A bottle conversion with no fixed base potion inherits it from the input.
+                let name = r.output_potion.as_deref().or(r.input_potion.as_deref())?;
+                let potion = OwnedBrewingRecipe::potion(name)?;
                 let mut stack = ItemStack::new(1, item);
-                if let Some(name) = r.output_potion.as_deref().or(r.input_potion.as_deref())
-                    && let Some(potion) = OwnedBrewingRecipe::potion(name)
-                {
-                    stack.set_data_component(
-                        pumpkin_data::data_component_impl::PotionContentsImpl {
-                            potion_id: Some(i32::from(potion.id)),
-                            custom_color: None,
-                            custom_effects: Vec::new(),
-                            custom_name: None,
-                        },
-                    );
-                }
+                stack.set_data_component(pumpkin_data::data_component_impl::PotionContentsImpl {
+                    potion_id: Some(i32::from(potion.id)),
+                    custom_color: None,
+                    custom_effects: Vec::new(),
+                    custom_name: None,
+                });
                 Some(stack)
             }
             Self::SmithingTrim(_) | Self::SpecialCrafting(_) => None,

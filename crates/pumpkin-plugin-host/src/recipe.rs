@@ -1378,7 +1378,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recipe_query_and_inspection_host_api() {
+    async fn recipe_query_and_inspection_host_api() -> Result<(), &'static str> {
         let manager = RecipeManager(Arc::new(pumpkin_core::server::RecipeManager::new()));
         let ctx = HostContext {
             server: None,
@@ -1454,5 +1454,31 @@ mod tests {
         let bottle = shared_stack(CoreItemStack::new(1, &Item::SPLASH_POTION));
         let matches = manager.get_recipes_for(&bottle).await;
         assert_eq!(matches.first().map(|recipe| recipe.id.as_str()), Some(id));
+        assert!(
+            manager
+                .get_recipe(id)
+                .is_some_and(|info| info.output.is_none())
+        );
+
+        let fixed = "test:brew_swiftness";
+        assert!(
+            manager
+                .register(&ctx, fixed.to_string(), brewing(Some("swiftness".into())))
+                .await
+                .is_ok()
+        );
+        let output = manager
+            .get_recipe(fixed)
+            .and_then(|info| info.output)
+            .ok_or("missing fixed brewing output")?;
+        assert_eq!(
+            output
+                .lock()
+                .await
+                .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
+                .and_then(|contents| contents.potion_id),
+            Some(i32::from(pumpkin_data::potion::Potion::SWIFTNESS.id))
+        );
+        Ok(())
     }
 }

@@ -736,25 +736,27 @@ impl RecipeManager {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut results = Vec::new();
-        for recipe in &store.datapack_recipes {
-            if let Some(info) = DynamicRecipeInfo::from_dynamic(None, recipe)
-                && info
+        let mut collect = |owner, recipe: &DynamicRecipe| {
+            let Some(info) = DynamicRecipeInfo::from_dynamic(owner, recipe) else {
+                return;
+            };
+            // A brewing recipe can have a fixed bottle type without a fixed potion.
+            let matches = match recipe {
+                DynamicRecipe::Brewing(r) => Item::from_registry_key(&r.output_item) == Some(item),
+                _ => info
                     .output
                     .as_ref()
-                    .is_some_and(|out| !out.is_empty() && out.item.id == item.id)
-            {
+                    .is_some_and(|out| !out.is_empty() && out.item.id == item.id),
+            };
+            if matches {
                 results.push(info);
             }
+        };
+        for recipe in &store.datapack_recipes {
+            collect(None, recipe);
         }
         for entry in &store.plugin_recipes {
-            if let Some(info) = DynamicRecipeInfo::from_dynamic(entry.owner.clone(), &entry.recipe)
-                && info
-                    .output
-                    .as_ref()
-                    .is_some_and(|out| !out.is_empty() && out.item.id == item.id)
-            {
-                results.push(info);
-            }
+            collect(entry.owner.clone(), &entry.recipe);
         }
         results
     }
