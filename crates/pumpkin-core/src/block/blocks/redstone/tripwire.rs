@@ -1,17 +1,19 @@
 use std::sync::Arc;
 
 use pumpkin_data::item::Item;
-use pumpkin_data::{Block, BlockDirection, BlockStateId, block_properties::HorizontalFacing};
+use pumpkin_data::{
+    Block, BlockDirection, BlockState, BlockStateId, block_properties::HorizontalFacing,
+};
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 use pumpkin_world::{tick::TickPriority, world::BlockFlags};
 
 use crate::{
     block::{
-        BlockBehaviour, BrokenArgs, GetInsideCollisionShapeArgs, GetStateForNeighborUpdateArgs,
+        BlockBehaviour, GetInsideCollisionShapeArgs, GetStateForNeighborUpdateArgs,
         OnEntityCollisionArgs, OnPlaceArgs, OnScheduledTickArgs, OnStateReplacedArgs, PlacedArgs,
     },
-    entity::EntityBase,
+    entity::{EntityBase, player::Player},
     world::World,
 };
 
@@ -91,25 +93,6 @@ impl BlockBehaviour for TripwireBlock {
         Self::update(args.world, args.position, args.state_id);
     }
 
-    fn broken(&self, args: BrokenArgs<'_>) {
-        let has_shears = args.player.inventory().held_item().get_item() == &Item::SHEARS;
-        if has_shears {
-            let mut props = TripwireProperties::from_state_id(args.state.id);
-            props.disarmed = true;
-            args.world.set_block_state(
-                args.position,
-                props.to_state_id(args.block),
-                BlockFlags::empty(),
-            );
-            args.world.game_event(
-                Some(args.player.as_ref()),
-                pumpkin_data::game_event::GameEvent::Shear,
-                args.position.to_centered_f64(),
-            );
-            // TODO: Deduct 1 durability from held shears (skip in Creative mode).
-        }
-    }
-
     fn get_state_for_neighbor_update(
         &self,
         args: GetStateForNeighborUpdateArgs<'_>,
@@ -160,7 +143,7 @@ impl BlockBehaviour for TripwireBlock {
     }
 
     fn on_state_replaced(&self, args: OnStateReplacedArgs<'_>) {
-        if args.moved || Block::from_state_id(args.old_state_id) == args.block {
+        if args.moved {
             return;
         }
         let mut props = TripwireProperties::from_state_id(args.old_state_id);
@@ -171,6 +154,43 @@ impl BlockBehaviour for TripwireBlock {
 }
 
 impl TripwireBlock {
+    /// Vanilla `TripWireBlock.playerWillDestroy`: shears disarm the wire before it is removed,
+    /// so the removal does not trip the hooks. Returns the state now in the world.
+    pub(crate) fn player_will_destroy(
+        world: &Arc<World>,
+        position: &BlockPos,
+        state: &'static BlockState,
+        cause: Option<&Arc<Player>>,
+    ) -> &'static BlockState {
+        let Some(player) = cause.filter(|player| {
+            state.id.to_block() == &Block::TRIPWIRE
+                && player.inventory().held_item().get_item() == &Item::SHEARS
+        }) else {
+            return state;
+        };
+        let mut props = TripwireProperties::from_state_id(state.id);
+        props.disarmed = true;
+        let disarmed = props.to_state_id(&Block::TRIPWIRE);
+        world.set_block_state(
+            position,
+            disarmed,
+            BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK,
+        );
+        // The write's shape updates can reconnect the wire, and the break rechecks the state.
+        let current = world.get_block_state(position);
+        world.game_event(
+            Some(player.as_ref()),
+            pumpkin_data::game_event::GameEvent::Shear,
+            position.to_centered_f64(),
+        );
+        // TODO: Deduct 1 durability from held shears (skip in Creative mode).
+        if current.id.to_block() == &Block::TRIPWIRE {
+            current
+        } else {
+            BlockState::from_id(disarmed)
+        }
+    }
+
     fn update(world: &Arc<World>, pos: &BlockPos, state_id: BlockStateId) {
         for dir in [BlockDirection::South, BlockDirection::West] {
             for i in 1..42 {
