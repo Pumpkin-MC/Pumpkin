@@ -380,13 +380,8 @@ pub struct OnPlaceArgs<'a> {
 
 impl OnPlaceArgs<'_> {
     fn replaces_water_source(&self) -> bool {
-        if matches!(self.replacing, BlockIsReplacing::Other) {
-            let (fluid, state) = pumpkin_data::fluid::Fluid::fluid_state_of(
-                self.world.get_block_state_id(self.position),
-            );
-            return *fluid == pumpkin_data::fluid::Fluid::WATER && state.is_source;
-        }
-        self.replacing.water_source()
+        let (fluid, state) = self.world.get_fluid_and_fluid_state(self.position);
+        fluid.matches_type(&pumpkin_data::fluid::Fluid::WATER) && state.is_source
     }
 }
 
