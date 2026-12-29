@@ -6,6 +6,8 @@ use pumpkin_util::{
     resource_location::{FromResourceLocation, ResourceLocation, ToResourceLocation},
 };
 
+mod active;
+pub use active::ActiveChunks;
 pub mod order;
 pub mod scheduler;
 
