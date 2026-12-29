@@ -12685,3 +12685,422 @@ async fn boat_contact_pass_still_ticks_portal_cooldown() -> TestResult {
     world.level.shutdown().await;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vehicle_use_preserves_consume_listener_teleport() -> TestResult {
+    use crate::plugin::api::events::player::player_item_consume::PlayerItemConsumeEvent;
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_protocol::java::server::play::SUseItem;
+
+    struct Turn;
+    impl EventRwHandler<PlayerItemConsumeEvent> for Turn {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerItemConsumeEvent,
+        ) -> BoxFuture<'a, ()> {
+            event.player.request_teleport(CENTER, 90.0, 15.0);
+            Box::pin(std::future::ready(()))
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (player, _peer) = java_rider(&server, &world, "Turn")?;
+    player.get_entity().set_pos(CENTER);
+    player
+        .inventory()
+        .set_held_item(ItemStack::new(1, &Item::OAK_BOAT));
+    server
+        .plugin_manager
+        .register_blocking(Arc::new(Turn), EventPriority::Normal, None);
+    player.client.java().ok_or("Java client")?.handle_use_item(
+        &player,
+        &SUseItem {
+            hand: 0.into(),
+            sequence: 1.into(),
+            yaw: 0.0,
+            pitch: 45.0,
+        },
+        &server,
+    );
+    assert!(player.is_awaiting_teleport());
+    assert_eq!(player.rotation(), (90.0, 15.0));
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spawn_egg_replacement_prevents_publication_on_both_editions() -> TestResult {
+    use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnEvent;
+    use pumpkin_data::{BlockDirection, item::Item, item_stack::ItemStack};
+    use pumpkin_protocol::java::server::play::SUseItemOn;
+    use pumpkin_util::math::position::BlockPos;
+
+    struct ReplaceOnce(AtomicBool);
+    impl EventRwHandler<CreatureSpawnEvent> for ReplaceOnce {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut CreatureSpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            if self.0.swap(false, Ordering::Relaxed) {
+                let inventory = event.player.as_ref().unwrap().inventory();
+                let held = inventory.held_item();
+                inventory.set_held_item(held.copy_with_count(held.item_count));
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    boat_placement_platform(&world).set_block_absolute_y(8, 63, 8, Block::STONE.default_state.id);
+    let (java, _peer) = java_rider(&server, &world, "EggJava")?;
+    let (bedrock, _packets) = bedrock_rider(&server, &world, "EggBed").await?;
+    let replace = Arc::new(ReplaceOnce(AtomicBool::new(false)));
+    server
+        .plugin_manager
+        .register_blocking(replace.clone(), EventPriority::Normal, None);
+    let pigs = || {
+        world
+            .entities
+            .load()
+            .iter()
+            .filter(|e| e.get_entity().entity_type == &EntityType::PIG)
+            .count()
+    };
+    let mut counts = Vec::new();
+    for player in [&java, &bedrock] {
+        player.get_entity().set_pos(BOAT_PLACEMENT_OFFSET);
+        let eggs = ItemStack::new(2, &Item::PIG_SPAWN_EGG);
+        player.inventory().set_held_item(eggs.clone());
+        let click = || -> TestResult {
+            if let Some(client) = player.client.java() {
+                client.handle_use_item_on(
+                    player,
+                    &SUseItemOn {
+                        hand: 0.into(),
+                        position: BlockPos::new(8, 63, 8),
+                        face: i32::from(BlockDirection::Up.to_index()).into(),
+                        cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+                        inside_block: false,
+                        is_against_world_border: false,
+                        sequence: 1.into(),
+                    },
+                    &server,
+                )?;
+            } else {
+                bedrock_boat_interaction(player, 0, &player.inventory().held_item(), 0)?;
+            }
+            Ok(())
+        };
+        let uses = || {
+            player.get_stat(
+                pumpkin_data::statistic::StatisticCategory::Used,
+                i32::from(eggs.item.id),
+            )
+        };
+        let start = pigs();
+        replace.0.store(true, Ordering::Relaxed);
+        click()?;
+        let replacement = player.inventory().held_item();
+        assert_ne!(replacement.uid, eggs.uid);
+        assert_eq!(replacement.item_count, 2);
+        let rejected = (pigs() - start, uses());
+        click()?;
+        assert_eq!(player.inventory().held_item().item_count, 1);
+        counts.push((rejected, (pigs() - start, uses())));
+    }
+    assert_eq!(counts, [((0, 0), (1, 1)); 2]);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_spawn_egg_checks_source_and_records_only_committed_vault_use() -> TestResult {
+    use pumpkin_data::{item::Item, item_stack::ItemStack, statistic::StatisticCategory};
+    use pumpkin_protocol::bedrock::server::inventory_transaction::TransactionData;
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let platform = boat_placement_platform(&world);
+    platform.set_block_absolute_y(8, 63, 8, Block::STONE.default_state.id);
+    let (player, _packets) = bedrock_rider(&server, &world, "EggSlot").await?;
+    player.get_entity().set_pos(BOAT_PLACEMENT_OFFSET);
+    let client = player.client.bedrock().ok_or("Bedrock client")?;
+    let eggs = ItemStack::new(3, &Item::PIG_SPAWN_EGG);
+    player.inventory().set_held_item(eggs.clone());
+    let click = |slot, stack: &ItemStack| {
+        let mut packet = bedrock_use_item_transaction(slot, stack, 0);
+        if let TransactionData::UseItem(data) = &mut packet.transaction_data {
+            data.item_in_hand_network_id = Some(stack.uid);
+        }
+        client.handle_inventory_action(&player, packet);
+    };
+    let outcome = || {
+        let pigs = world
+            .entities
+            .load()
+            .iter()
+            .filter(|e| e.get_entity().entity_type == &EntityType::PIG)
+            .count();
+        (
+            pigs,
+            player.inventory().held_item().item_count,
+            player.get_stat(StatisticCategory::Used, i32::from(eggs.item.id)),
+        )
+    };
+    click(1, &eggs);
+    click(0, &eggs.copy_with_count(3));
+    assert_eq!(outcome(), (0, 3, 0));
+    platform.set_block_absolute_y(8, 63, 8, Block::VAULT.default_state.id);
+    click(0, &eggs);
+    assert_eq!(outcome(), (1, 2, 1));
+    client.clear_player();
+    client.close().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn removing_boat_passenger_preserves_counted_mob_cap() -> TestResult {
+    use super::natural_spawner::SpawnState;
+    use crate::entity::passive::cow::CowEntity;
+
+    let folder = tempfile::tempdir()?;
+    let (_server, world) = vehicle_world(&folder).await?;
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    let cow = || CowEntity::new(Entity::new(world.clone(), CENTER, &EntityType::COW));
+    let free = cow();
+    let passenger = cow();
+    assert!(world.add_entity_silent(boat.clone()));
+    assert!(world.add_entity_silent(free.clone()));
+    assert!(world.add_entity_silent(passenger.clone()));
+    assert!(
+        boat.get_entity()
+            .add_passenger(boat.clone(), passenger.clone())
+    );
+    let category = EntityType::COW.category;
+    let chunks = (289 + category.max - 1) / category.max;
+    world.refresh_spawn_state(|| SpawnState::new(chunks, &world.entities, &world));
+    let available = || {
+        world
+            .spawn_state
+            .load()
+            .can_spawn_for_category_global(category)
+    };
+    assert!(!available());
+    world.remove_entity(passenger.as_ref());
+    assert!(!available());
+    assert!(boat.get_entity().add_passenger(boat.clone(), free.clone()));
+    world.remove_entity(free.as_ref());
+    assert!(available());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stale_bedrock_prediction_preserves_live_spawn_egg() -> TestResult {
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_protocol::bedrock::server::inventory_transaction::{
+        LegacySetItemSlot, TransactionData,
+    };
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    boat_placement_platform(&world).set_block_absolute_y(8, 63, 8, Block::STONE.default_state.id);
+    let (player, _packets) = bedrock_rider(&server, &world, "EggPred").await?;
+    player.get_entity().set_pos(BOAT_PLACEMENT_OFFSET);
+    let client = player.client.bedrock().ok_or("Bedrock client")?;
+    let eggs = ItemStack::new(2, &Item::PIG_SPAWN_EGG);
+    player.inventory().set_held_item(eggs.clone());
+    let click = |stack: &ItemStack, prediction| {
+        let mut packet = bedrock_use_item_transaction(0, stack, 0);
+        packet.legacy_request_id = (-5).into();
+        packet.legacy_set_item_slots.push(LegacySetItemSlot {
+            container_id: 28,
+            slots: vec![0],
+        });
+        if let TransactionData::UseItem(data) = &mut packet.transaction_data {
+            data.client_prediction = prediction;
+            data.item_in_hand_network_id = Some(stack.uid);
+        }
+        client.handle_inventory_action(&player, packet);
+    };
+    let before = world.entities.load().len();
+    click(&ItemStack::new(1, &Item::STICK), 1);
+    let held = player.inventory().held_item();
+    assert_eq!(
+        (held.uid, held.item_count, world.entities.load().len()),
+        (eggs.uid, 2, before)
+    );
+
+    // A valid source remains server-owned even without a client prediction.
+    for prediction in [0, 1] {
+        let held = player.inventory().held_item();
+        click(&held, prediction);
+        assert_eq!(
+            player.inventory().held_item().item_count,
+            held.item_count - 1
+        );
+        let entities = world.entities.load();
+        assert_eq!(
+            entities
+                .iter()
+                .filter(|e| e.get_entity().entity_type == &EntityType::PIG)
+                .count(),
+            usize::from(3 - held.item_count)
+        );
+        assert!(
+            entities
+                .iter()
+                .all(|e| e.get_entity().entity_type != &EntityType::ITEM)
+        );
+    }
+    client.clear_player();
+    client.close().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spawn_egg_air_use_counts_only_a_successful_fluid_hit() -> TestResult {
+    use pumpkin_data::{item::Item, item_stack::ItemStack, statistic::StatisticCategory};
+    use pumpkin_protocol::java::server::play::SUseItem;
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let chunk = boat_placement_platform(&world);
+    let (java, _peer) = java_rider(&server, &world, "EggFluidJ")?;
+    let (bedrock, _packets) = bedrock_rider(&server, &world, "EggFluidB").await?;
+    for player in [&java, &bedrock] {
+        player.get_entity().set_pos(Vector3::new(8.5, 64.0, 8.5));
+        player.get_entity().set_rotation(0.0, 90.0);
+        player
+            .inventory()
+            .set_held_item(ItemStack::new(2, &Item::PIG_SPAWN_EGG));
+        let uses = || player.get_stat(StatisticCategory::Used, i32::from(Item::PIG_SPAWN_EGG.id));
+        for (block, expected) in [(&Block::STONE, 0), (&Block::WATER, 1)] {
+            chunk.set_block_absolute_y(8, 63, 8, block.default_state.id);
+            if let Some(client) = player.client.java() {
+                client.handle_use_item(
+                    player,
+                    &SUseItem {
+                        hand: 0.into(),
+                        sequence: 1.into(),
+                        yaw: 0.0,
+                        pitch: 90.0,
+                    },
+                    &server,
+                );
+            } else {
+                bedrock_boat_interaction(player, 0, &player.inventory().held_item(), 1)?;
+            }
+            assert_eq!(uses(), expected);
+            assert_eq!(
+                i32::from(player.inventory().held_item().item_count),
+                2 - expected
+            );
+        }
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn java_egg_selected_by_stat_listener_counts_only_successful_spawn() -> TestResult {
+    use crate::plugin::api::events::{
+        entity::creature_spawn::CreatureSpawnEvent,
+        player::player_statistic_increment::PlayerStatisticIncrementEvent,
+    };
+    use pumpkin_data::{
+        BlockDirection, item::Item, item_stack::ItemStack, statistic::StatisticCategory,
+    };
+    use pumpkin_protocol::java::server::play::SUseItemOn;
+    use pumpkin_util::math::position::BlockPos;
+
+    struct SelectEgg;
+    impl EventRwHandler<PlayerStatisticIncrementEvent> for SelectEgg {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerStatisticIncrementEvent,
+        ) -> BoxFuture<'a, ()> {
+            if event.statistic_id == format!("Used:{}", Item::STICK.id) {
+                event.player.inventory().set_selected_slot(1);
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+    struct CancelFirst(AtomicBool);
+    impl EventRwHandler<CreatureSpawnEvent> for CancelFirst {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut CreatureSpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            if self.0.swap(false, Ordering::Relaxed) {
+                event.cancelled = true;
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    boat_placement_platform(&world);
+    let (player, _peer) = java_rider(&server, &world, "SwitchEgg")?;
+    player.get_entity().set_pos(BOAT_PLACEMENT_OFFSET);
+    let client = player.client.java().ok_or("Java client")?;
+    player
+        .inventory()
+        .set_slot(0, ItemStack::new(1, &Item::STICK));
+    player
+        .inventory()
+        .set_slot(1, ItemStack::new(2, &Item::PIG_SPAWN_EGG));
+    server
+        .plugin_manager
+        .register_blocking(Arc::new(SelectEgg), EventPriority::Normal, None);
+    server.plugin_manager.register_blocking(
+        Arc::new(CancelFirst(AtomicBool::new(true))),
+        EventPriority::Normal,
+        None,
+    );
+    for expected in [0, 1] {
+        player.inventory().set_selected_slot(0);
+        client.handle_use_item_on(
+            &player,
+            &SUseItemOn {
+                hand: 0.into(),
+                position: BlockPos::new(8, 63, 8),
+                face: i32::from(BlockDirection::Up.to_index()).into(),
+                cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+                inside_block: false,
+                is_against_world_border: false,
+                sequence: (expected + 1).into(),
+            },
+            &server,
+        )?;
+        let pigs = world
+            .entities
+            .load()
+            .iter()
+            .filter(|e| e.get_entity().entity_type == &EntityType::PIG)
+            .count();
+        assert_eq!(player.inventory().get_selected_slot(), 1);
+        assert_eq!(
+            i32::from(player.inventory().held_item().item_count),
+            2 - expected
+        );
+        assert_eq!(i32::try_from(pigs)?, expected);
+        assert_eq!(
+            player.get_stat(StatisticCategory::Used, i32::from(Item::PIG_SPAWN_EGG.id)),
+            expected
+        );
+    }
+    world.level.shutdown().await;
+    Ok(())
+}

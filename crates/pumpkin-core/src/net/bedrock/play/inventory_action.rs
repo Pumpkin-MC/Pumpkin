@@ -197,7 +197,7 @@ impl VehicleBlockClick<'_> {
         }
 
         let face = *hit.face;
-        let result = server.item_registry.use_on_block_with_hand(
+        let result = server.item_registry.use_on_block_from_slot(
             &mut held,
             player,
             data.block_position,
@@ -205,7 +205,7 @@ impl VehicleBlockClick<'_> {
             data.click_position,
             block,
             server,
-            self.hand,
+            Some((self.hand, self.slot)),
         );
         if should_try_block_placement(&result)
             && let Some(placed_block) = pumpkin_data::Block::from_item_id(held.get_item().id)
@@ -305,7 +305,7 @@ impl BedrockClient {
         use_cart_in_air(player, hand, slot, &held, world).consumes_action()
     }
 
-    fn handle_vehicle_transaction(
+    fn handle_physical_item_transaction(
         player: &Arc<Player>,
         data: &UseItemTransactionData,
     ) -> Option<bool> {
@@ -333,13 +333,18 @@ impl BedrockClient {
         let protect_main_hand = data.action_type.0 == 0
             && matches!(hand, Hand::Left)
             && uses_vehicle(inventory.held_item().get_item().id);
-        if !vehicle_click && !protect_main_hand {
-            return None;
-        }
-        if descriptor.get_item().id != held.get_item().id
-            || !data.matches_source_slot(slot, held.uid)
+        // Reject stale egg clicks before legacy predictions can clear or drop the live slot.
+        let egg_click = data.action_type.0 == 0
+            && (pumpkin_data::entity::entity_from_egg(held.item.id).is_some()
+                || pumpkin_data::entity::entity_from_egg(descriptor.item.id).is_some());
+        if (vehicle_click || protect_main_hand || egg_click)
+            && (descriptor.get_item().id != held.get_item().id
+                || !data.matches_source_slot(slot, held.uid))
         {
             return Some(false);
+        }
+        if !vehicle_click && !protect_main_hand {
+            return None;
         }
 
         if data.action_type.0 == 1 {
@@ -403,24 +408,33 @@ impl BedrockClient {
         player.send_health();
     }
 
-    fn predicted_physical_source(player: &Player, packet: &SInventoryTransaction) -> Option<usize> {
+    fn protected_physical_source(player: &Player, packet: &SInventoryTransaction) -> Option<usize> {
         let TransactionData::UseItem(data) = &packet.transaction_data else {
             return None;
         };
-        if data.action_type.0 != 0 || data.client_prediction != 1 {
-            return None;
-        }
-        let world = player.world();
-        let server = world.server.upgrade()?;
-        let block = world.get_block(&data.block_position);
-        let stack = descriptor_to_stack(&data.item_in_hand);
-        if (stack.is_empty() || pumpkin_data::Block::from_item_id(stack.item.id).is_none())
-            && !server
-                .block_registry
-                .get_pumpkin_block(block.id)
-                .is_some_and(|behaviour| behaviour.requires_physical_item_source())
+        if data.action_type.0 != 0
+            || (packet.actions.is_empty() && packet.legacy_set_item_slots.is_empty())
         {
             return None;
+        }
+        let stack = descriptor_to_stack(&data.item_in_hand);
+        // A validated egg always commits through the live slot, even when
+        // the client lists a legacy slot without predicting the block use.
+        if pumpkin_data::entity::entity_from_egg(stack.item.id).is_none() {
+            if data.client_prediction != 1 {
+                return None;
+            }
+            let world = player.world();
+            let server = world.server.upgrade()?;
+            let block = world.get_block(&data.block_position);
+            if (stack.is_empty() || pumpkin_data::Block::from_item_id(stack.item.id).is_none())
+                && !server
+                    .block_registry
+                    .get_pumpkin_block(block.id)
+                    .is_some_and(|behaviour| behaviour.requires_physical_item_source())
+            {
+                return None;
+            }
         }
         let (window, slot) = match data.hand {
             HandSlot::Mainhand => (
@@ -438,9 +452,9 @@ impl BedrockClient {
     pub fn handle_inventory_action(&self, player: &Arc<Player>, packet: SInventoryTransaction) {
         tracing::debug!("handle_inventory_action: packet={:?}", packet);
         if let TransactionData::UseItem(data) = &packet.transaction_data
-            && let Some(accepted) = Self::handle_vehicle_transaction(player, data)
+            && let Some(accepted) = Self::handle_physical_item_transaction(player, data)
         {
-            // The interaction committed the source. The queued client changes are predictions.
+            // The interaction handled or rejected the source. Queued client changes are predictions.
             if !packet.actions.is_empty() || !packet.legacy_set_item_slots.is_empty() {
                 player.resync_player_inventory_screen();
             }
@@ -452,7 +466,7 @@ impl BedrockClient {
             );
             return;
         }
-        let predicted_source = Self::predicted_physical_source(player, &packet);
+        let protected_source = Self::protected_physical_source(player, &packet);
         let equipment_before = player.screen_equipment();
         let mut inventory_updated = false;
         let mut updates = Vec::new();
@@ -475,7 +489,7 @@ impl BedrockClient {
                 for &slot_id in &legacy_slot.slots {
                     if let Some(screen_slot) =
                         map_bedrock_slot_to_screen_handler(mapped_window_id, slot_id as u32)
-                        && predicted_source != Some(screen_slot)
+                        && protected_source != Some(screen_slot)
                     {
                         let current_stack = player_screen_handler
                             .get_slot(screen_slot)
@@ -529,7 +543,7 @@ impl BedrockClient {
             } else if let Some(window_id) = action.window_id {
                 if let Some(screen_slot) =
                     map_bedrock_slot_to_screen_handler(window_id, action.inventory_slot)
-                    && predicted_source != Some(screen_slot)
+                    && protected_source != Some(screen_slot)
                 {
                     let item_stack = descriptor_to_stack(&action.new_item);
 
@@ -612,7 +626,12 @@ impl BedrockClient {
                         return;
                     };
                     let mut held_item = inventory.get_slot(slot);
-                    if check_source {
+                    let spawn_egg =
+                        pumpkin_data::entity::entity_from_egg(held_item.item.id).is_some();
+                    if check_source
+                        || spawn_egg
+                        || pumpkin_data::entity::entity_from_egg(client_item_id).is_some()
+                    {
                         if client_item_id != held_item.item.id
                             || !data.matches_source_slot(slot, held_item.uid)
                         {
@@ -718,8 +737,8 @@ impl BedrockClient {
                             && server.item_registry.should_record_use_on(stack.item, || {
                                 world.get_block(&data.block_position)
                             });
-                        let deferred =
-                            record_use && crate::item::registry::should_defer_use_on_stat(block);
+                        let deferred = record_use
+                            && crate::item::registry::should_defer_use_on_stat(before.item, block);
                         if record_use && !deferred {
                             crate::item::record_item_use(player, stack.item);
                         }
@@ -727,7 +746,7 @@ impl BedrockClient {
                             return;
                         }
                         let block = world.get_block(&data.block_position);
-                        let item_result = server.item_registry.use_on_block_with_hand(
+                        let item_result = server.item_registry.use_on_block_from_slot(
                             &mut stack,
                             player,
                             data.block_position,
@@ -735,7 +754,7 @@ impl BedrockClient {
                             data.click_position,
                             block,
                             &server,
-                            hand,
+                            Some((hand, slot)),
                         );
 
                         if should_try_block_placement(&item_result) && source_is_current() {
@@ -770,6 +789,14 @@ impl BedrockClient {
                                 player.sync_hand_slot(slot, inventory.get_slot(slot));
                                 break 'fallback;
                             }
+                        }
+                        // A spawned mob already committed the egg in the live slot.
+                        // Spawner edits still change the local stack and need writeback.
+                        if spawn_egg && stack.are_equal(before) && item_result.consumes_action() {
+                            if deferred {
+                                crate::item::record_item_use(player, before.item);
+                            }
+                            break 'fallback;
                         }
                         if block_commits_source {
                             if !source_is_current() {
@@ -824,7 +851,7 @@ impl BedrockClient {
                         player.inventory().set_stack_in_hand(hand, held.clone());
                     }
                     if !held.is_empty() {
-                        crate::item::record_item_use(player, held.item);
+                        crate::item::record_air_use(player, held.item);
                     }
 
                     let event = PlayerInteractEvent::new(

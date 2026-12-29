@@ -191,13 +191,16 @@ impl JavaClient {
             && server
                 .item_registry
                 .should_record_use_on(before.item, || block);
-        let defer_item_stat = record_use && should_defer_use_on_stat(block);
+        let mut defer_item_stat = record_use && should_defer_use_on_stat(before.item, block);
         if record_use && !defer_item_stat {
             crate::item::record_item_use(player, before.item);
             let Some(refreshed) = refresh() else {
                 return Ok(());
             };
+            // A statistic listener can select an egg. Its use is still pending
+            // even though the original item's statistic has already been awarded.
             (slot_index, before, block) = refreshed;
+            defer_item_stat = pumpkin_data::entity::entity_from_egg(before.item.id).is_some();
         }
         let original_slot = Some(slot_index);
         let mut item = before.clone();
@@ -324,8 +327,15 @@ impl JavaClient {
             return Ok(());
         }
 
-        let item_result = server.item_registry.use_on_block_with_hand(
-            &mut item, player, position, face, cursor_pos, block, server, hand,
+        let item_result = server.item_registry.use_on_block_from_slot(
+            &mut item,
+            player,
+            position,
+            face,
+            cursor_pos,
+            block,
+            server,
+            Some((hand, slot_index)),
         );
 
         if should_try_block_placement(&item_result)

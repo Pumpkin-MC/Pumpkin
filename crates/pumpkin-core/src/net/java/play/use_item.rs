@@ -39,6 +39,7 @@ impl JavaClient {
         let boat = server.item_registry.boat_item(item_id);
         let is_cart = server.item_registry.minecart_item(item_id).is_some();
         let is_vehicle = boat.is_some() || is_cart;
+        let teleport = player.position_teleport_generation();
         let vehicle_world = is_vehicle.then(|| player.world());
         let vehicle_slot_type = crate::entity::hand_equipment_slot(hand);
         let vehicle_slot = inventory.equipment_slot_index(&vehicle_slot_type);
@@ -54,6 +55,7 @@ impl JavaClient {
                 && held.are_equal(&item_in_hand)
                 && vehicle_world.as_ref().is_none_or(|world| {
                     Arc::ptr_eq(world, &player.world())
+                        && player.position_teleport_generation() == teleport
                         && player.gamemode.load() != GameMode::Spectator
                         && player.living_entity.item_use_revision() == revision
                         && inventory.equipment_slot_index(&vehicle_slot_type) == vehicle_slot
@@ -70,6 +72,14 @@ impl JavaClient {
         } else if is_vehicle {
             let yaw = wrap_degrees(use_item.yaw);
             let pitch = wrap_degrees(use_item.pitch).clamp(-90.0, 90.0);
+            // Serialize the packet look with a same-world teleport accepted during use.
+            let _pending = player
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if player.position_teleport_generation() != teleport {
+                return;
+            }
             player.get_entity().set_rotation(yaw, pitch);
             (yaw, pitch)
         } else {
@@ -130,7 +140,7 @@ impl JavaClient {
                     }
                     return;
                 }
-                crate::item::record_item_use(player,held.item);
+                crate::item::record_air_use(player, held.item);
                 if player.living_entity.item_use_revision() != revision || !source_is_current(&inventory.get_stack_in_hand(hand)) {
                     return;
                 }

@@ -7303,6 +7303,10 @@ impl Player {
         }
     }
 
+    pub(crate) fn position_teleport_generation(&self) -> i32 {
+        self.position_teleport_id.load(Ordering::Acquire)
+    }
+
     pub fn next_teleport_id(&self) -> i32 {
         let _ =
             self.position_teleport_id

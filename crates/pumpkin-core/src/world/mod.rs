@@ -5466,6 +5466,17 @@ impl World {
         reason: crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason,
         player: Option<Arc<Player>>,
     ) -> bool {
+        self.spawn_creature_with(entity, reason, player, || true)
+    }
+
+    /// Commit the source only after both cancellable spawn events have passed.
+    pub(crate) fn spawn_creature_with(
+        self: &Arc<Self>,
+        entity: Arc<dyn EntityBase>,
+        reason: crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason,
+        player: Option<Arc<Player>>,
+        before_spawn: impl FnOnce() -> bool,
+    ) -> bool {
         let base = entity.get_entity();
         let mut event = crate::plugin::api::events::entity::creature_spawn::CreatureSpawnEvent::new(
             base.entity_id,
@@ -5481,7 +5492,7 @@ impl World {
         if event.cancelled {
             return false;
         }
-        self.spawn_entity(entity)
+        self.spawn_entity_with(entity, before_spawn)
     }
 
     pub(crate) fn try_vehicle_publication(
@@ -5939,24 +5950,22 @@ impl World {
         let base = entity.get_entity();
         let state = self.spawn_state.load_full();
         state.add_entity(self, entity.as_ref());
-        {
-            let mut registrations = self
-                .entity_registrations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if base.is_removed() || registrations.contains_key(&base.entity_uuid) {
-                drop(registrations);
-                state.remove_entity(self, entity.as_ref());
-                return false;
-            }
-            // A recount can replace the state during the first count.
-            let registered = self.spawn_state.load_full();
-            if !Arc::ptr_eq(&state, &registered) {
-                registered.add_entity(self, entity.as_ref());
-            }
-            registrations.insert(base.entity_uuid, base.entity_id);
-            self.publish_live_entity(entity);
+        let mut registrations = self
+            .entity_registrations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if base.is_removed() || registrations.contains_key(&base.entity_uuid) {
+            drop(registrations);
+            state.remove_entity(self, entity.as_ref());
+            return false;
         }
+        // A recount can replace the state during the first count.
+        let registered = self.spawn_state.load_full();
+        if !Arc::ptr_eq(&state, &registered) {
+            registered.add_entity(self, entity.as_ref());
+        }
+        registrations.insert(base.entity_uuid, base.entity_id);
+        self.publish_live_entity(entity);
         true
     }
 
@@ -6156,12 +6165,12 @@ impl World {
                 new_entities
             });
             self.regions().remove_member(base_entity.region_member());
-            if registrations.get(&base_entity.entity_uuid) == Some(&base_entity.entity_id) {
-                registrations.remove(&base_entity.entity_uuid);
-                Some(self.spawn_state.load_full())
-            } else {
-                None
-            }
+            (registrations.get(&base_entity.entity_uuid) == Some(&base_entity.entity_id)).then(
+                || {
+                    registrations.remove(&base_entity.entity_uuid);
+                    self.spawn_state.load_full()
+                },
+            )
         };
         // Debit the same roster the recount saw, even if a callback delayed removal.
         if let Some(state) = state {

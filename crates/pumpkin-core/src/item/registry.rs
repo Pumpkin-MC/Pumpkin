@@ -24,10 +24,11 @@ pub(crate) const fn should_try_block_placement(result: &BlockActionResult) -> bo
     matches!(result, BlockActionResult::Pass)
 }
 
-// These blocks award their own interaction statistics. Only a successful item fallback counts as use.
-pub(crate) fn should_defer_use_on_stat(target: &Block) -> bool {
+// Eggs count only successful uses. The listed blocks award their own interaction statistics.
+pub(crate) fn should_defer_use_on_stat(item: &Item, target: &Block) -> bool {
     use pumpkin_data::tag::{self, Taggable};
-    target == &Block::DECORATED_POT
+    pumpkin_data::entity::entity_from_egg(item.id).is_some()
+        || target == &Block::DECORATED_POT
         || target == &Block::VAULT
         || target == &Block::CHISELED_BOOKSHELF
         || target.has_built_in_tag(&tag::Block::MINECRAFT_WOODEN_SHELVES)
@@ -227,20 +228,13 @@ impl ItemRegistry {
         block: &Block,
         server: &Server,
     ) -> BlockActionResult {
-        self.use_on_block_with_hand(
-            stack,
-            player,
-            location,
-            face,
-            cursor_pos,
-            block,
-            server,
-            Hand::Right,
+        self.use_on_block_from_slot(
+            stack, player, location, face, cursor_pos, block, server, None,
         )
     }
 
     #[expect(clippy::too_many_arguments)]
-    pub(crate) fn use_on_block_with_hand(
+    pub(crate) fn use_on_block_from_slot(
         &self,
         stack: &mut ItemStack,
         player: &Player,
@@ -249,7 +243,7 @@ impl ItemRegistry {
         cursor_pos: Vector3<f32>,
         block: &Block,
         server: &Server,
-        hand: Hand,
+        source: Option<(Hand, usize)>,
     ) -> BlockActionResult {
         if let Some(cart) = self.minecart_item(stack.item.id) {
             return cart.use_on_block(stack, player, location, face, cursor_pos, block, server);
@@ -267,9 +261,19 @@ impl ItemRegistry {
 
         let pumpkin_item = self.get_pumpkin_item(stack.item.id);
         let result = if let Some(pumpkin_item) = pumpkin_item {
-            pumpkin_item.use_on_block_with_hand(
-                stack, player, location, face, cursor_pos, block, server, hand,
-            )
+            if pumpkin_item
+                .as_any()
+                .is::<super::items::spawn_egg::SpawnEggItem>()
+            {
+                super::items::spawn_egg::SpawnEggItem::use_egg_on_block(
+                    stack, player, location, face, source,
+                )
+            } else {
+                let hand = source.map_or(Hand::Right, |(hand, _)| hand);
+                pumpkin_item.use_on_block_with_hand(
+                    stack, player, location, face, cursor_pos, block, server, hand,
+                )
+            }
         } else if let Some(bt) = stack
             .get_data_component::<pumpkin_data::data_component_impl::BlockTransformerImpl>()
             .map(|b| b.transformer.clone())

@@ -265,7 +265,7 @@ impl SimulatedPlayer {
             .map(|_| ())
             .ok_or_else(|| format!("Block use was not handled at {position:?}"));
         } else {
-            let item_result = server.item_registry.use_on_block_with_hand(
+            let item_result = server.item_registry.use_on_block_from_slot(
                 &mut held,
                 &self.player,
                 *position,
@@ -273,7 +273,7 @@ impl SimulatedPlayer {
                 cursor_pos,
                 block,
                 &server,
-                hand,
+                Some((hand, slot_index)),
             );
             if in_world()
                 && should_try_block_placement(&item_result)
