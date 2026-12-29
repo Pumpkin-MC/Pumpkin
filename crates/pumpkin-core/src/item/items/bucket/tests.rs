@@ -123,7 +123,7 @@ async fn heavy_core_water_bucket_behaviour() -> Result<(), Box<dyn std::error::E
     let dispenser_pos = base.add(0, 0, 2);
     let dispenser_target = dispenser_pos.offset(BlockDirection::East.to_offset());
     world.set_block_state(&dispenser_target, dry, BlockFlags::empty());
-    world.set_block_state(&dispenser_target, wet, BlockFlags::empty());
+    let dispenser_state = world.get_block_state_id(&dispenser_pos);
     assert!(dispense_filled_bucket_at(
         &world,
         dispenser_pos,
@@ -131,6 +131,19 @@ async fn heavy_core_water_bucket_behaviour() -> Result<(), Box<dyn std::error::E
         &ItemStack::new(1, &Item::WATER_BUCKET),
     ));
     assert_eq!(world.get_block_state_id(&dispenser_target), wet);
+    assert_eq!(world.get_block_state_id(&dispenser_pos), dispenser_state);
+
+    let already_wet_dispenser_pos = base.add(0, 0, 4);
+    let already_wet_dispenser_target =
+        already_wet_dispenser_pos.offset(BlockDirection::East.to_offset());
+    world.set_block_state(&already_wet_dispenser_target, wet, BlockFlags::empty());
+    assert!(dispense_filled_bucket_at(
+        &world,
+        already_wet_dispenser_pos,
+        BlockDirection::East,
+        &ItemStack::new(1, &Item::WATER_BUCKET),
+    ));
+    assert_eq!(world.get_block_state_id(&already_wet_dispenser_target), wet);
     Ok(())
 }
 
