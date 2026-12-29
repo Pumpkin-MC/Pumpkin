@@ -17,6 +17,21 @@ use super::{
     },
 };
 
+pub(crate) enum DepthSamples<'a> {
+    Column2D(&'a [i64; 16]),
+    Volume3D(&'a [f32]),
+}
+
+pub(crate) struct ColumnarBiomeVolume<'a> {
+    pub(crate) size_y: usize,
+    pub(crate) temperature: &'a [i64; 16],
+    pub(crate) humidity: &'a [i64; 16],
+    pub(crate) continentalness: &'a [i64; 16],
+    pub(crate) erosion: &'a [i64; 16],
+    pub(crate) depth: DepthSamples<'a>,
+    pub(crate) weirdness: &'a [i64; 16],
+}
+
 enum SampledParameter {
     Column2D([i64; 16]),
     Volume3D(DensityBuffer),
@@ -110,6 +125,62 @@ impl<'a> MultiNoiseSampler<'a> {
         });
         self.volume = Some(volume);
         self.buffers = Some(buffers);
+    }
+
+    pub(crate) fn columnar_volume(
+        &self,
+        start_biome_x: i32,
+        min_biome_y: i32,
+        start_biome_z: i32,
+        biome_height: usize,
+    ) -> Option<ColumnarBiomeVolume<'_>> {
+        let volume = self.volume.as_ref()?;
+        let buffers = self.buffers.as_ref()?;
+        let biome_step = biome_coords::to_block(1);
+        if volume.size_x != 4
+            || volume.size_z != 4
+            || volume.size_y != biome_height
+            || volume.min_block_x != biome_coords::to_block(start_biome_x)
+            || volume.min_block_y != biome_coords::to_block(min_biome_y)
+            || volume.min_block_z != biome_coords::to_block(start_biome_z)
+            || volume.step_block_x != biome_step
+            || volume.step_block_y != biome_step
+            || volume.step_block_z != biome_step
+        {
+            return None;
+        }
+
+        let [
+            SampledParameter::Column2D(temperature),
+            SampledParameter::Column2D(humidity),
+            SampledParameter::Column2D(continentalness),
+            SampledParameter::Column2D(erosion),
+            depth,
+            SampledParameter::Column2D(weirdness),
+        ] = buffers
+        else {
+            return None;
+        };
+
+        let depth = match depth {
+            SampledParameter::Column2D(cols) => DepthSamples::Column2D(cols),
+            SampledParameter::Volume3D(buf) => {
+                if buf.len() < 16 * biome_height {
+                    return None;
+                }
+                DepthSamples::Volume3D(buf)
+            }
+        };
+
+        Some(ColumnarBiomeVolume {
+            size_y: biome_height,
+            temperature,
+            humidity,
+            continentalness,
+            erosion,
+            depth,
+            weirdness,
+        })
     }
 
     pub fn sample(&mut self, biome_x: i32, biome_y: i32, biome_z: i32) -> NoiseValuePoint {

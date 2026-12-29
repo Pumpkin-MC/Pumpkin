@@ -1,14 +1,19 @@
-use rustc_hash::FxHashSet;
-use sha2::{Digest, Sha256};
-#[cfg(target_arch = "x86_64")]
-use std::arch::x86_64::__m256i;
-use std::cell::RefCell;
+use std::cmp::Ordering;
+use std::ops::RangeInclusive;
 
 use pumpkin_data::chunk::{
-    Biome, FlatBiomeNode, NETHER_FLAT_BIOME_TREE, OVERWORLD_FLAT_BIOME_TREE, StaticFlatBiomeTree,
+    Biome, ExtraBiomeLeaf, FlatBiomeLeaf, NETHER_BIOME_LEAVES, OVERWORLD_BIOME_GRID,
+    OverworldBiomeGrid, QUANTIZATION_FACTOR,
 };
+use pumpkin_util::math::vector3::Vector3;
+use rustc_hash::FxHashSet;
+use sha2::{Digest, Sha256};
 
-use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
+use crate::generation::noise::router::multi_noise_sampler::{
+    ColumnarBiomeVolume, DepthSamples, MultiNoiseSampler,
+};
+use multi_noise::to_long;
+
 pub mod cached_chunk_resolver;
 pub mod custom;
 pub mod end;
@@ -23,317 +28,631 @@ pub use pumpkin_data::chunk::{
     Parameter, ParameterPoint, ParameterRange, TargetPoint, quantize_coord, unquantize_coord,
 };
 
+const COORD_CLAMP: i64 = 1_000_000_000;
+const MAX_INLINE_EXTRAS: usize = 8;
+
 #[inline]
-fn flat_node_squared_distance(node: &FlatBiomeNode, p: &[i32; 7]) -> i64 {
-    let d0 = (p[0] - i32::from(node.max[0]) + 1)
-        .max(i32::from(node.min[0]) - p[0])
-        .max(0) as i64;
-    let d1 = (p[1] - i32::from(node.max[1]) + 1)
-        .max(i32::from(node.min[1]) - p[1])
-        .max(0) as i64;
-    let d2 = (p[2] - i32::from(node.max[2]) + 1)
-        .max(i32::from(node.min[2]) - p[2])
-        .max(0) as i64;
-    let d3 = (p[3] - i32::from(node.max[3]) + 1)
-        .max(i32::from(node.min[3]) - p[3])
-        .max(0) as i64;
-    let d4 = (p[4] - i32::from(node.max[4]) + 1)
-        .max(i32::from(node.min[4]) - p[4])
-        .max(0) as i64;
-    let d5 = (p[5] - i32::from(node.max[5]) + 1)
-        .max(i32::from(node.min[5]) - p[5])
-        .max(0) as i64;
-    let d6 = (p[6] - i32::from(node.max[6]) + 1)
-        .max(i32::from(node.min[6]) - p[6])
-        .max(0) as i64;
-    d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4 + d5 * d5 + d6 * d6
+fn clamp_coord(value: i64) -> i32 {
+    value.clamp(-COORD_CLAMP, COORD_CLAMP) as i32
 }
 
-#[cfg(target_arch = "x86_64")]
-const _: () = {
-    assert!(std::mem::size_of::<FlatBiomeNode>() == 32);
-    assert!(std::mem::offset_of!(FlatBiomeNode, max) + 16 <= std::mem::size_of::<FlatBiomeNode>());
-};
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn flat_node_squared_distance_avx2(
-    node: &FlatBiomeNode,
-    pv: __m256i,
-    pv_plus_1: __m256i,
-    zero: __m256i,
-    mask7: __m256i,
-) -> i64 {
-    use std::arch::x86_64::{
-        __m128i, _mm_add_epi64, _mm_cvtsi128_si64, _mm_loadu_si128, _mm_unpackhi_epi64,
-        _mm256_add_epi64, _mm256_and_si256, _mm256_castsi256_si128, _mm256_cvtepi16_epi32,
-        _mm256_extracti128_si256, _mm256_max_epi32, _mm256_mul_epi32, _mm256_srli_epi64,
-        _mm256_sub_epi32,
+fn axis_distance(min: i16, max: i16, target: i32) -> i64 {
+    let above = target - i32::from(max) + 1;
+    let below = i32::from(min) - target;
+    i64::from(above.max(below).max(0))
+}
+
+#[inline]
+fn locate_axis(splits: &[i16], target: i32) -> (usize, i64) {
+    let cell_count = splits.len() - 1;
+    let lo = i32::from(splits[0]);
+    if target < lo {
+        return (0, i64::from(lo - target));
+    }
+    let hi = i32::from(splits[cell_count]);
+    if target >= hi {
+        return (cell_count - 1, i64::from(target - hi + 1));
+    }
+    let mut idx = 0usize;
+    for &split in &splits[1..cell_count] {
+        idx += usize::from(target >= i32::from(split));
+    }
+    (idx, 0)
+}
+
+#[inline]
+fn locate_surface_cell(
+    grid: &OverworldBiomeGrid,
+    t: i32,
+    h: i32,
+    c: i32,
+    e: i32,
+    w: i32,
+) -> (usize, i64, u8) {
+    let (i0, d0) = locate_axis(grid.t_splits, t);
+    let (i1, d1) = locate_axis(grid.h_splits, h);
+    let (i2, d2) = locate_axis(grid.c_splits, c);
+    let (i3, d3) = locate_axis(grid.e_splits, e);
+    let (i4, d4) = locate_axis(grid.w_splits, w);
+    let n1 = grid.h_splits.len() - 1;
+    let n2 = grid.c_splits.len() - 1;
+    let n3 = grid.e_splits.len() - 1;
+    let n4 = grid.w_splits.len() - 1;
+    let cell = (((i0 * n1 + i1) * n2 + i2) * n3 + i3) * n4 + i4;
+    let dist5 = d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4;
+    (cell, dist5, grid.surface_grid[cell])
+}
+
+#[inline]
+fn extra_leaf_dist5(leaf: &ExtraBiomeLeaf, t: i32, h: i32, c: i32, e: i32, w: i32) -> i64 {
+    let d0 = axis_distance(leaf.min[0], leaf.max[0], t);
+    let d1 = axis_distance(leaf.min[1], leaf.max[1], h);
+    let d2 = axis_distance(leaf.min[2], leaf.max[2], c);
+    let d3 = axis_distance(leaf.min[3], leaf.max[3], e);
+    let d5 = axis_distance(leaf.min[5], leaf.max[5], w);
+    d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3 + d5 * d5
+}
+
+#[inline]
+fn surface_depth_dist(depths: [i16; 2], depth: i32) -> (i64, i64) {
+    let d0 = axis_distance(depths[0], depths[0], depth);
+    let d1 = axis_distance(depths[1], depths[1], depth);
+    (d0 * d0, d1 * d1)
+}
+
+#[inline]
+fn surface_dfs_for_depth(
+    grid: &OverworldBiomeGrid,
+    cell: usize,
+    d0_sq: i64,
+    d1_sq: i64,
+    prev_dfs: Option<u16>,
+) -> (u16, bool) {
+    match d0_sq.cmp(&d1_sq) {
+        Ordering::Less => (grid.surface_dfs_0[cell], false),
+        Ordering::Greater => (grid.surface_dfs_1[cell], false),
+        Ordering::Equal => {
+            let a = grid.surface_dfs_0[cell];
+            let b = grid.surface_dfs_1[cell];
+            let chosen = if prev_dfs == Some(a) {
+                a
+            } else if prev_dfs == Some(b) {
+                b
+            } else {
+                a.min(b)
+            };
+            (chosen, a != b)
+        }
+    }
+}
+
+#[inline]
+fn overworld_grid_eval(
+    grid: &OverworldBiomeGrid,
+    p: &[i64; 7],
+    prev_dfs: Option<u16>,
+) -> (u8, u16, bool) {
+    let t = clamp_coord(p[0]);
+    let h = clamp_coord(p[1]);
+    let c = clamp_coord(p[2]);
+    let e = clamp_coord(p[3]);
+    let d = clamp_coord(p[4]);
+    let w = clamp_coord(p[5]);
+
+    let (cell, dist5, surf_biome) = locate_surface_cell(grid, t, h, c, e, w);
+    let (d0_sq, d1_sq) = surface_depth_dist(grid.surface_depths, d);
+    let mut best_dist = dist5 + d0_sq.min(d1_sq);
+    let mut best_biome = surf_biome;
+    let (mut best_dfs, mut tied) = surface_dfs_for_depth(grid, cell, d0_sq, d1_sq, prev_dfs);
+
+    for leaf in grid.extra_leaves {
+        let dd = axis_distance(leaf.min[4], leaf.max[4], d);
+        let dd_sq = dd * dd;
+        if dd_sq > best_dist {
+            continue;
+        }
+        let cand = dd_sq + extra_leaf_dist5(leaf, t, h, c, e, w);
+        if cand < best_dist {
+            best_dist = cand;
+            best_biome = leaf.biome_id;
+            best_dfs = leaf.dfs_idx;
+            tied = false;
+        } else if cand == best_dist {
+            tied = true;
+            if prev_dfs == Some(leaf.dfs_idx)
+                || (prev_dfs != Some(best_dfs) && leaf.dfs_idx < best_dfs)
+            {
+                best_biome = leaf.biome_id;
+                best_dfs = leaf.dfs_idx;
+            }
+        }
+    }
+
+    (best_biome, best_dfs, tied)
+}
+
+#[inline]
+fn overworld_grid_get_id(grid: &OverworldBiomeGrid, p: &[i64; 7]) -> u8 {
+    overworld_grid_eval(grid, p, None).0
+}
+
+#[inline]
+const fn prev_vanilla_cell(x: usize, y: usize, z: usize) -> Option<(usize, usize, usize)> {
+    if z > 0 {
+        return Some((x, y, z - 1));
+    }
+    if (y & 3) > 0 {
+        return Some((x, y - 1, 3));
+    }
+    if x > 0 {
+        return Some((x - 1, y + 3, 3));
+    }
+    if y >= 4 {
+        return Some((3, y - 1, 3));
+    }
+    None
+}
+
+#[inline]
+const fn columnar_point(vol: &ColumnarBiomeVolume<'_>, x: usize, y: usize, z: usize) -> [i64; 7] {
+    let col_index = x + z * 4;
+    let d = match vol.depth {
+        DepthSamples::Column2D(cols) => cols[col_index],
+        DepthSamples::Volume3D(buf) => to_long(buf[col_index * vol.size_y + y]),
     };
-    let base = std::ptr::from_ref(node).cast::<u8>();
-    // SAFETY: `base` has provenance over the entire 32-byte `FlatBiomeNode` (compile-time asserted above).
-    // Bytes 0..16 cover `min[0..7]` plus 2 trailing bytes masked off by `mask7`; bytes `offset_of!(max)..+16`
-    // cover `max[0..7]` plus 2 trailing bytes masked off by `mask7`.
-    #[expect(clippy::cast_ptr_alignment)]
-    let (min128, max128) = unsafe {
-        (
-            _mm_loadu_si128(base.cast::<__m128i>()),
-            _mm_loadu_si128(
-                base.add(std::mem::offset_of!(FlatBiomeNode, max))
-                    .cast::<__m128i>(),
-            ),
-        )
-    };
-    let minv = _mm256_cvtepi16_epi32(min128);
-    let maxv = _mm256_cvtepi16_epi32(max128);
-    let d = _mm256_max_epi32(
-        _mm256_max_epi32(
-            _mm256_sub_epi32(pv_plus_1, maxv),
-            _mm256_sub_epi32(minv, pv),
-        ),
-        zero,
-    );
-    let d = _mm256_and_si256(d, mask7);
-    let even_sq = _mm256_mul_epi32(d, d);
-    let odd = _mm256_srli_epi64(d, 32);
-    let odd_sq = _mm256_mul_epi32(odd, odd);
-    let sum4 = _mm256_add_epi64(even_sq, odd_sq);
-    let hi = _mm256_extracti128_si256(sum4, 1);
-    let lo = _mm256_castsi256_si128(sum4);
-    let sum2 = _mm_add_epi64(lo, hi);
-    let sum1 = _mm_add_epi64(sum2, _mm_unpackhi_epi64(sum2, sum2));
-    _mm_cvtsi128_si64(sum1)
+    [
+        vol.temperature[col_index],
+        vol.humidity[col_index],
+        vol.continentalness[col_index],
+        vol.erosion[col_index],
+        d,
+        vol.weirdness[col_index],
+        0,
+    ]
+}
+
+// Replays vanilla's (sec, x, y, z) lastResult tie-breaking only across contiguous tied cells.
+#[cold]
+#[inline(never)]
+fn resolve_columnar_tie(
+    grid: &OverworldBiomeGrid,
+    vol: &ColumnarBiomeVolume<'_>,
+    x: usize,
+    y: usize,
+    z: usize,
+) -> u8 {
+    let mut chain = Vec::new();
+    let mut cur = (x, y, z);
+    let mut prev_dfs = None;
+
+    loop {
+        let (cx, cy, cz) = cur;
+        let p = columnar_point(vol, cx, cy, cz);
+        let (biome_id, dfs, tied) = overworld_grid_eval(grid, &p, None);
+        if !tied {
+            if chain.is_empty() {
+                return biome_id;
+            }
+            prev_dfs = Some(dfs);
+            break;
+        }
+        chain.push(cur);
+        if let Some(prev) = prev_vanilla_cell(cx, cy, cz) {
+            cur = prev;
+        } else {
+            break;
+        }
+    }
+
+    let mut biome_id = 0u8;
+    for &(cx, cy, cz) in chain.iter().rev() {
+        let p = columnar_point(vol, cx, cy, cz);
+        let (resolved, dfs, _) = overworld_grid_eval(grid, &p, prev_dfs);
+        prev_dfs = Some(dfs);
+        biome_id = resolved;
+    }
+    biome_id
+}
+
+struct ColumnSurface {
+    col_index: usize,
+    coords: [i32; 5],
+    dist5: i64,
+    surf_biome: u8,
 }
 
 #[derive(Clone, Copy)]
-struct CachedFlatLeaf {
-    kind: FlatTreeKind,
-    node_idx: usize,
-    point: [i32; 7],
-    biome: &'static Biome,
+struct ActiveExtraLeaf {
+    l_dist5: i64,
+    min_d: i16,
+    max_d: i16,
+    biome_id: u8,
 }
 
 #[inline]
-fn flat_tree_get(
-    tree: &StaticFlatBiomeTree,
-    kind: FlatTreeKind,
+fn column_depth_bounds(depth: &DepthSamples<'_>, col_index: usize, size_y: usize) -> (i32, i32) {
+    match depth {
+        DepthSamples::Column2D(cols) => {
+            let d = clamp_coord(cols[col_index]);
+            (d, d)
+        }
+        DepthSamples::Volume3D(buf) => {
+            let depth_col = &buf[col_index * size_y..(col_index + 1) * size_y];
+            // Starting from 0.0f32 bounds NaN (to_long(NaN) == 0) as well as finite values.
+            let mut lo = 0.0f32;
+            let mut hi = 0.0f32;
+            for &df in depth_col {
+                lo = lo.min(df);
+                hi = hi.max(df);
+            }
+            (clamp_coord(to_long(lo)), clamp_coord(to_long(hi)))
+        }
+    }
+}
+
+#[inline]
+const fn isqrt_ceil(v: i64) -> i64 {
+    let r = (v as u64).isqrt() as i64;
+    if r * r < v { r + 1 } else { r }
+}
+
+// Conservative integer depth range inside [min_d, max_d] where `leaf` can tie or beat surface.
+#[inline]
+fn extra_leaf_depth_window(
+    depths: [i16; 2],
+    leaf: &ExtraBiomeLeaf,
+    col_dist5: i64,
+    l_dist5: i64,
+    min_d: i32,
+    max_d: i32,
+) -> Option<(i32, i32)> {
+    let delta = l_dist5 - col_dist5;
+    if delta < 0 {
+        return Some((min_d, max_d));
+    }
+
+    let s0 = i64::from(depths[0]);
+    let s1 = i64::from(depths[1]);
+    let l_min = i64::from(leaf.min[4]);
+    let l_max = i64::from(leaf.max[4]);
+    let r_ceil = isqrt_ceil(delta);
+    let min_d64 = i64::from(min_d);
+    let max_d64 = i64::from(max_d);
+
+    let (lo, hi) = if l_min >= s0 && l_max <= s1 {
+        let lo = if l_min > s0 {
+            s0.max(s0 - 1 + r_ceil).max((s0 + l_min - 1).div_euclid(2))
+        } else {
+            min_d64
+        };
+        let hi = if l_max < s1 {
+            (s1 - 1)
+                .min(s1 - r_ceil)
+                .min((s1 + l_max - 1).div_euclid(2))
+        } else {
+            max_d64
+        };
+        (lo, hi)
+    } else if l_min > s1 {
+        let ld = axis_distance(leaf.min[4], leaf.max[4], max_d);
+        let s1d = axis_distance(depths[1], depths[1], max_d);
+        if l_dist5 + ld * ld > col_dist5 + s1d * s1d {
+            return None;
+        }
+        let lo = s1.max(s1 - 1 + r_ceil).max((s1 + l_min - 1).div_euclid(2));
+        (lo, max_d64)
+    } else if l_max < s0 {
+        let ld = axis_distance(leaf.min[4], leaf.max[4], min_d);
+        let s0d = axis_distance(depths[0], depths[0], min_d);
+        if l_dist5 + ld * ld > col_dist5 + s0d * s0d {
+            return None;
+        }
+        let hi = (s0 - 1)
+            .min(s0 - r_ceil)
+            .min((s0 + l_max - 1).div_euclid(2));
+        (min_d64, hi)
+    } else {
+        (min_d64, max_d64)
+    };
+
+    let lo = lo.max(min_d64);
+    let hi = hi.min(max_d64);
+    if lo > hi {
+        None
+    } else {
+        Some((lo as i32, hi as i32))
+    }
+}
+
+#[inline]
+fn depth_window_to_f32(lo: i32, hi: i32) -> (f32, f32) {
+    let clamp = COORD_CLAMP as i32;
+    let factor = f64::from(QUANTIZATION_FACTOR);
+    let lo_f = if lo <= -clamp {
+        f32::NEG_INFINITY
+    } else {
+        (((f64::from(lo) - 1.0) / factor) as f32).next_down()
+    };
+    let hi_f = if hi >= clamp {
+        f32::INFINITY
+    } else {
+        (((f64::from(hi) + 1.0) / factor) as f32).next_up()
+    };
+    (lo_f, hi_f)
+}
+
+#[inline]
+fn resolve_column_depth(
+    depths: [i16; 2],
+    col: &ColumnSurface,
+    active: &[ActiveExtraLeaf],
+    d: i32,
+) -> Option<u8> {
+    let (d0_sq, d1_sq) = surface_depth_dist(depths, d);
+    let mut best_dist = col.dist5 + d0_sq.min(d1_sq);
+    let mut best_biome = col.surf_biome;
+    let mut tied = false;
+    for leaf in active {
+        let dd = axis_distance(leaf.min_d, leaf.max_d, d);
+        let cand = leaf.l_dist5 + dd * dd;
+        if cand < best_dist {
+            best_dist = cand;
+            best_biome = leaf.biome_id;
+            tied = false;
+        } else if cand == best_dist {
+            tied = true;
+        }
+    }
+    if tied { None } else { Some(best_biome) }
+}
+
+#[inline]
+fn apply_column_extra_leaves(
+    grid: &OverworldBiomeGrid,
+    vol: &ColumnarBiomeVolume<'_>,
+    col: &ColumnSurface,
+    x: usize,
+    x_slice: &mut [u8],
+    z: usize,
+) {
+    let size_y = vol.size_y;
+    let [t, h, c, e, w] = col.coords;
+    let (min_d, max_d) = column_depth_bounds(&vol.depth, col.col_index, size_y);
+
+    let mut active = [ActiveExtraLeaf {
+        l_dist5: 0,
+        min_d: 0,
+        max_d: 0,
+        biome_id: 0,
+    }; MAX_INLINE_EXTRAS];
+    let mut active_len = 0usize;
+    let mut overflow = false;
+    let mut win_lo = i32::MAX;
+    let mut win_hi = i32::MIN;
+
+    for leaf in grid.extra_leaves {
+        let l_dist5 = extra_leaf_dist5(leaf, t, h, c, e, w);
+        if let Some((lo, hi)) =
+            extra_leaf_depth_window(grid.surface_depths, leaf, col.dist5, l_dist5, min_d, max_d)
+        {
+            win_lo = win_lo.min(lo);
+            win_hi = win_hi.max(hi);
+            if active_len < MAX_INLINE_EXTRAS {
+                active[active_len] = ActiveExtraLeaf {
+                    l_dist5,
+                    min_d: leaf.min[4],
+                    max_d: leaf.max[4],
+                    biome_id: leaf.biome_id,
+                };
+                active_len += 1;
+            } else {
+                overflow = true;
+            }
+        }
+    }
+
+    if active_len == 0 {
+        return;
+    }
+
+    let active_slice = &active[..active_len];
+
+    match vol.depth {
+        DepthSamples::Column2D(cols) => {
+            let d = clamp_coord(cols[col.col_index]);
+            if !overflow
+                && let Some(biome_id) =
+                    resolve_column_depth(grid.surface_depths, col, active_slice, d)
+            {
+                if biome_id != col.surf_biome {
+                    for y in 0..size_y {
+                        x_slice[y * 4 + z] = biome_id;
+                    }
+                }
+            } else {
+                for y in 0..size_y {
+                    let biome_id = resolve_columnar_tie(grid, vol, x, y, z);
+                    if biome_id != col.surf_biome {
+                        x_slice[y * 4 + z] = biome_id;
+                    }
+                }
+            }
+        }
+        DepthSamples::Volume3D(buf) => {
+            let depth_col = &buf[col.col_index * size_y..(col.col_index + 1) * size_y];
+            let (lo_f, hi_f) = depth_window_to_f32(win_lo, win_hi);
+            let zero_in_window = (win_lo..=win_hi).contains(&0);
+
+            for (y, &df) in depth_col.iter().enumerate() {
+                // NaN maps to 0 via to_long; keep it in-window only when 0 is in [win_lo, win_hi].
+                let out_of_window = if zero_in_window {
+                    df < lo_f || df > hi_f
+                } else {
+                    !(lo_f..=hi_f).contains(&df)
+                };
+                if out_of_window {
+                    continue;
+                }
+                let biome_id = if overflow {
+                    let p = columnar_point(vol, x, y, z);
+                    let (id, _, tied) = overworld_grid_eval(grid, &p, None);
+                    if tied {
+                        resolve_columnar_tie(grid, vol, x, y, z)
+                    } else {
+                        id
+                    }
+                } else {
+                    resolve_column_depth(
+                        grid.surface_depths,
+                        col,
+                        active_slice,
+                        clamp_coord(to_long(df)),
+                    )
+                    .unwrap_or_else(|| resolve_columnar_tie(grid, vol, x, y, z))
+                };
+                if biome_id != col.surf_biome {
+                    x_slice[y * 4 + z] = biome_id;
+                }
+            }
+        }
+    }
+}
+
+fn fill_overworld_columnar(
+    grid: &OverworldBiomeGrid,
+    vol: &ColumnarBiomeVolume<'_>,
+    flat_biome_map: &mut [u8],
+) {
+    let size_y = vol.size_y;
+
+    for x in 0..4 {
+        let x_slice = &mut flat_biome_map[x * size_y * 4..(x + 1) * size_y * 4];
+        let cols: [ColumnSurface; 4] = std::array::from_fn(|z| {
+            let col_index = x + z * 4;
+            let t = clamp_coord(vol.temperature[col_index]);
+            let h = clamp_coord(vol.humidity[col_index]);
+            let c = clamp_coord(vol.continentalness[col_index]);
+            let e = clamp_coord(vol.erosion[col_index]);
+            let w = clamp_coord(vol.weirdness[col_index]);
+            let (_, dist5, surf_biome) = locate_surface_cell(grid, t, h, c, e, w);
+            ColumnSurface {
+                col_index,
+                coords: [t, h, c, e, w],
+                dist5,
+                surf_biome,
+            }
+        });
+        let surf_row = [
+            cols[0].surf_biome,
+            cols[1].surf_biome,
+            cols[2].surf_biome,
+            cols[3].surf_biome,
+        ];
+
+        if surf_row[0] == surf_row[1] && surf_row[0] == surf_row[2] && surf_row[0] == surf_row[3] {
+            x_slice.fill(surf_row[0]);
+        } else {
+            x_slice.as_chunks_mut::<4>().0.fill(surf_row);
+        }
+
+        for (z, col) in cols.iter().enumerate() {
+            apply_column_extra_leaves(grid, vol, col, x, x_slice, z);
+        }
+    }
+}
+
+#[inline]
+fn flat_leaf_squared_distance(leaf: &FlatBiomeLeaf, p: &[i32; 7]) -> i64 {
+    let d0 = axis_distance(leaf.min[0], leaf.max[0], p[0]);
+    let d1 = axis_distance(leaf.min[1], leaf.max[1], p[1]);
+    let d2 = axis_distance(leaf.min[2], leaf.max[2], p[2]);
+    let d3 = axis_distance(leaf.min[3], leaf.max[3], p[3]);
+    let d4 = axis_distance(leaf.min[4], leaf.max[4], p[4]);
+    let d5 = axis_distance(leaf.min[5], leaf.max[5], p[5]);
+    let d6 = axis_distance(leaf.min[6], leaf.max[6], p[6]);
+    d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4 + d5 * d5 + d6 * d6
+}
+
+#[inline]
+fn flat_leaf_squared_distance_below(
+    leaf: &FlatBiomeLeaf,
+    p: &[i32; 7],
+    upper_bound: i64,
+) -> Option<i64> {
+    let mut dist = 0i64;
+    for i in 0..7 {
+        let d = axis_distance(leaf.min[i], leaf.max[i], p[i]);
+        dist += d * d;
+        if dist >= upper_bound {
+            return None;
+        }
+    }
+    Some(dist)
+}
+
+#[inline]
+fn flat_leaves_get_id_with_cache(
+    leaves: &[FlatBiomeLeaf],
     p64: &[i64; 7],
-    cache: &mut Option<CachedFlatLeaf>,
-) -> &'static Biome {
-    let p: [i32; 7] = [
-        p64[0].clamp(-1_000_000_000, 1_000_000_000) as i32,
-        p64[1].clamp(-1_000_000_000, 1_000_000_000) as i32,
-        p64[2].clamp(-1_000_000_000, 1_000_000_000) as i32,
-        p64[3].clamp(-1_000_000_000, 1_000_000_000) as i32,
-        p64[4].clamp(-1_000_000_000, 1_000_000_000) as i32,
-        p64[5].clamp(-1_000_000_000, 1_000_000_000) as i32,
-        p64[6].clamp(-1_000_000_000, 1_000_000_000) as i32,
+    last_leaf: &mut Option<usize>,
+) -> u8 {
+    let p = [
+        clamp_coord(p64[0]),
+        clamp_coord(p64[1]),
+        clamp_coord(p64[2]),
+        clamp_coord(p64[3]),
+        clamp_coord(p64[4]),
+        clamp_coord(p64[5]),
+        clamp_coord(p64[6]),
     ];
-    if let Some(prev) = cache
-        && prev.kind == kind
-        && p == prev.point
-    {
-        return prev.biome;
-    }
-    let lb = flat_node_squared_distance(&tree.root_bounds, &p);
-    let (mut best_dist, mut best_idx) = if let Some(prev) = *cache
-        && prev.kind == kind
-    {
-        let node = &tree.nodes[prev.node_idx];
-        let dist = flat_node_squared_distance(node, &p);
-        if dist == lb {
-            if let Some(c) = cache {
-                c.point = p;
-            }
-            return prev.biome;
+
+    let (mut best_dist, mut best_idx, skip_idx) =
+        last_leaf.map_or((i64::MAX, 0, usize::MAX), |prev_idx| {
+            (
+                flat_leaf_squared_distance(&leaves[prev_idx], &p),
+                prev_idx,
+                prev_idx,
+            )
+        });
+    for (i, leaf) in leaves.iter().enumerate() {
+        if i == skip_idx {
+            continue;
         }
-        (dist, prev.node_idx)
-    } else {
-        (i64::MAX, 0)
-    };
-    #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: is_x86_feature_detected!("avx2") verified AVX2 support.
-        unsafe { flat_tree_search_avx2_entry(tree, &p, lb, &mut best_dist, &mut best_idx) };
-    } else {
-        flat_tree_search(
-            tree.nodes,
-            0,
-            tree.root_len,
-            &p,
-            lb,
-            &mut best_dist,
-            &mut best_idx,
-        );
+        if let Some(dist) = flat_leaf_squared_distance_below(leaf, &p, best_dist) {
+            best_dist = dist;
+            best_idx = i;
+        }
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    flat_tree_search(
-        tree.nodes,
-        0,
-        tree.root_len,
-        &p,
-        lb,
-        &mut best_dist,
-        &mut best_idx,
-    );
-    let biome_id = (!tree.nodes[best_idx].child_or_leaf) as u8;
-    let biome = Biome::from_id(biome_id).unwrap_or(&Biome::THE_VOID);
-    *cache = Some(CachedFlatLeaf {
-        kind,
-        node_idx: best_idx,
-        point: p,
-        biome,
-    });
-    biome
+    *last_leaf = Some(best_idx);
+    leaves[best_idx].biome_id
 }
 
 #[inline]
-fn flat_tree_search(
-    nodes: &[FlatBiomeNode],
-    start: usize,
-    len: usize,
-    p: &[i32; 7],
-    lb: i64,
-    best_dist: &mut i64,
-    best_node: &mut usize,
+fn fill_chunk_biomes_scalar(
+    start_biome: Vector3<i32>,
+    sections: RangeInclusive<i32>,
+    biome_height: usize,
+    biomes_per_section: i32,
+    noise: &mut MultiNoiseSampler<'_>,
+    flat_biome_map: &mut [u8],
+    mut lookup: impl FnMut(&[i64; 7]) -> u8,
 ) {
-    let children = &nodes[start..start + len];
-    for (i, node) in children.iter().enumerate() {
-        let dist = flat_node_squared_distance(node, p);
-        if dist >= *best_dist {
-            continue;
-        }
-        if node.child_or_leaf < 0 {
-            *best_dist = dist;
-            *best_node = start + i;
-            if dist == lb {
-                return;
-            }
-        } else {
-            flat_tree_search(
-                nodes,
-                node.child_or_leaf as usize,
-                node.len as usize,
-                p,
-                lb,
-                best_dist,
-                best_node,
-            );
-            if *best_dist == lb {
-                return;
+    let stride = biomes_per_section as usize;
+    for sec in sections {
+        let start_biome_y = sec * biomes_per_section;
+        for x in 0..biomes_per_section {
+            for y in 0..biomes_per_section {
+                let local_y = (start_biome_y + y - start_biome.y) as usize;
+                let row_base = biome_height * stride * x as usize + stride * local_y;
+                for z in 0..biomes_per_section {
+                    let point =
+                        noise.sample(start_biome.x + x, start_biome_y + y, start_biome.z + z);
+                    flat_biome_map[row_base + z as usize] = lookup(&point.convert_to_list());
+                }
             }
         }
     }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn flat_tree_search_avx2_entry(
-    tree: &StaticFlatBiomeTree,
-    p: &[i32; 7],
-    lb: i64,
-    best_dist: &mut i64,
-    best_node: &mut usize,
-) {
-    use std::arch::x86_64::{
-        __m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_set1_epi32, _mm256_setr_epi32,
-        _mm256_setzero_si256,
-    };
-    let p8 = [p[0], p[1], p[2], p[3], p[4], p[5], p[6], 0];
-    // SAFETY: p8 is an 8-element i32 array (32 bytes), and _mm256_loadu_si256 allows unaligned loads.
-    #[expect(clippy::cast_ptr_alignment)]
-    let pv = unsafe { _mm256_loadu_si256(p8.as_ptr().cast::<__m256i>()) };
-    let pv_plus_1 = _mm256_add_epi32(pv, _mm256_set1_epi32(1));
-    let zero = _mm256_setzero_si256();
-    let mask7 = _mm256_setr_epi32(-1, -1, -1, -1, -1, -1, -1, 0);
-    // SAFETY: Caller guarantees AVX2 is enabled on this CPU.
-    let _ = unsafe {
-        flat_tree_search_avx2(
-            tree.nodes,
-            0,
-            tree.root_len,
-            pv,
-            pv_plus_1,
-            zero,
-            mask7,
-            lb,
-            best_dist,
-            best_node,
-        )
-    };
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-#[expect(clippy::too_many_arguments)]
-unsafe fn flat_tree_search_avx2(
-    nodes: &[FlatBiomeNode],
-    start: usize,
-    len: usize,
-    pv: __m256i,
-    pv_plus_1: __m256i,
-    zero: __m256i,
-    mask7: __m256i,
-    lb: i64,
-    best_dist: &mut i64,
-    best_node: &mut usize,
-) -> bool {
-    let children = &nodes[start..start + len];
-    for (i, node) in children.iter().enumerate() {
-        // SAFETY: Caller guarantees AVX2 is enabled on this CPU.
-        let dist = unsafe { flat_node_squared_distance_avx2(node, pv, pv_plus_1, zero, mask7) };
-        if dist >= *best_dist {
-            continue;
-        }
-        if node.child_or_leaf < 0 {
-            *best_dist = dist;
-            *best_node = start + i;
-            if dist == lb {
-                return true;
-            }
-        } else {
-            // SAFETY: Caller guarantees AVX2 is enabled on this CPU.
-            if unsafe {
-                flat_tree_search_avx2(
-                    nodes,
-                    node.child_or_leaf as usize,
-                    node.len as usize,
-                    pv,
-                    pv_plus_1,
-                    zero,
-                    mask7,
-                    lb,
-                    best_dist,
-                    best_node,
-                )
-            } {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FlatTreeKind {
-    Overworld,
-    Nether,
-}
-
-thread_local! {
-    /// A shortcut; check if last used biome is what we should use.
-    ///
-    /// Keyed by the tree the leaf came from. `flat_tree_get` seeds its search distance from
-    /// this leaf and only accepts strictly closer nodes, so a leaf cached from one dimension's
-    /// tree would otherwise beat every node of another's and be returned unchanged. Vanilla
-    /// stores `lastResult` on the `RTree` itself rather than sharing one across all of them.
-    static LAST_FLAT_LEAF: RefCell<Option<CachedFlatLeaf>> =
-        const { RefCell::new(None) };
-}
-
-pub fn reset_last_biome_leaf() {
-    LAST_FLAT_LEAF.with_borrow_mut(|last_result| *last_result = None);
 }
 
 pub trait BiomeSupplier {
@@ -341,14 +660,23 @@ pub trait BiomeSupplier {
 }
 
 #[derive(Clone, Copy)]
+enum MultiNoiseSource {
+    OverworldGrid(&'static OverworldBiomeGrid),
+    FlatLeaves(&'static [FlatBiomeLeaf]),
+}
+
+#[derive(Clone, Copy)]
 pub struct MultiNoiseBiomeSupplier {
-    tree: StaticFlatBiomeTree,
-    flat_kind: FlatTreeKind,
+    source: MultiNoiseSource,
 }
 
 impl MultiNoiseBiomeSupplier {
-    pub const OVERWORLD: Self = Self::new(OVERWORLD_FLAT_BIOME_TREE, FlatTreeKind::Overworld);
-    pub const NETHER: Self = Self::new(NETHER_FLAT_BIOME_TREE, FlatTreeKind::Nether);
+    pub const OVERWORLD: Self = Self {
+        source: MultiNoiseSource::OverworldGrid(&OVERWORLD_BIOME_GRID),
+    };
+    pub const NETHER: Self = Self {
+        source: MultiNoiseSource::FlatLeaves(NETHER_BIOME_LEAVES),
+    };
 
     #[must_use]
     pub fn from_preset(preset: &str) -> Option<Self> {
@@ -360,52 +688,81 @@ impl MultiNoiseBiomeSupplier {
         }
     }
 
-    const fn new(tree: StaticFlatBiomeTree, flat_kind: FlatTreeKind) -> Self {
-        Self { tree, flat_kind }
+    #[inline]
+    fn biome_id_from_point(&self, point_list: &[i64; 7]) -> u8 {
+        match self.source {
+            MultiNoiseSource::OverworldGrid(grid) => overworld_grid_get_id(grid, point_list),
+            MultiNoiseSource::FlatLeaves(leaves) => {
+                let mut last_leaf = None;
+                flat_leaves_get_id_with_cache(leaves, point_list, &mut last_leaf)
+            }
+        }
     }
 
-    #[expect(clippy::too_many_arguments)]
     pub(crate) fn fill_chunk_biomes(
         &self,
-        start_biome_x: i32,
-        start_biome_z: i32,
-        bottom_section: i32,
-        top_section: i32,
-        min_biome_y: i32,
+        start_biome: Vector3<i32>,
+        sections: RangeInclusive<i32>,
+        biome_height: usize,
         biomes_per_section: i32,
         noise: &mut MultiNoiseSampler<'_>,
-        mut write_biome: impl FnMut(i32, i32, i32, u8),
+        flat_biome_map: &mut [u8],
     ) {
-        LAST_FLAT_LEAF.with_borrow_mut(|last_result| {
-            for sec in bottom_section..=top_section {
-                let start_biome_y = sec * biomes_per_section;
-                for x in 0..biomes_per_section {
-                    for y in 0..biomes_per_section {
-                        for z in 0..biomes_per_section {
-                            let point = noise.sample(
-                                start_biome_x + x,
-                                start_biome_y + y,
-                                start_biome_z + z,
-                            );
-                            let point_list = point.convert_to_list();
-                            let biome =
-                                flat_tree_get(&self.tree, self.flat_kind, &point_list, last_result);
-                            write_biome(x, start_biome_y + y - min_biome_y, z, biome.id);
-                        }
-                    }
-                }
+        let bottom_section = *sections.start();
+        let top_section = *sections.end();
+        if let MultiNoiseSource::OverworldGrid(grid) = self.source
+            && biomes_per_section == 4
+            && bottom_section <= top_section
+            && bottom_section * 4 == start_biome.y
+            && (top_section - bottom_section + 1) as usize * 4 == biome_height
+            && flat_biome_map.len() == biome_height * 16
+            && let Some(vol) =
+                noise.columnar_volume(start_biome.x, start_biome.y, start_biome.z, biome_height)
+        {
+            fill_overworld_columnar(grid, &vol, flat_biome_map);
+            return;
+        }
+
+        match self.source {
+            MultiNoiseSource::OverworldGrid(grid) => {
+                let mut prev_ow_dfs = None;
+                fill_chunk_biomes_scalar(
+                    start_biome,
+                    sections,
+                    biome_height,
+                    biomes_per_section,
+                    noise,
+                    flat_biome_map,
+                    |point_list| {
+                        let (id, dfs, _) = overworld_grid_eval(grid, point_list, prev_ow_dfs);
+                        prev_ow_dfs = Some(dfs);
+                        id
+                    },
+                );
             }
-        });
+            MultiNoiseSource::FlatLeaves(leaves) => {
+                let mut prev_flat_leaf = None;
+                fill_chunk_biomes_scalar(
+                    start_biome,
+                    sections,
+                    biome_height,
+                    biomes_per_section,
+                    noise,
+                    flat_biome_map,
+                    |point_list| {
+                        flat_leaves_get_id_with_cache(leaves, point_list, &mut prev_flat_leaf)
+                    },
+                );
+            }
+        }
     }
 }
 
 impl BiomeSupplier for MultiNoiseBiomeSupplier {
     fn biome(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> &'static Biome {
         let point = noise.sample(x, y, z);
-        let point_list = point.convert_to_list();
-        LAST_FLAT_LEAF.with_borrow_mut(|last_result| {
-            flat_tree_get(&self.tree, self.flat_kind, &point_list, last_result)
-        })
+        let biome_id = self.biome_id_from_point(&point.convert_to_list());
+        Biome::from_id(biome_id).unwrap_or(&Biome::THE_VOID)
     }
 }
 
@@ -454,13 +811,16 @@ impl ActiveBiomeSupplier {
     #[must_use]
     pub fn possible_biomes(&self) -> FxHashSet<u16> {
         match self {
-            Self::MultiNoise(supplier) => supplier
-                .tree
-                .nodes
-                .iter()
-                .filter(|node| node.child_or_leaf < 0)
-                .map(|node| u16::from((!node.child_or_leaf) as u8))
-                .collect(),
+            Self::MultiNoise(supplier) => match supplier.source {
+                MultiNoiseSource::OverworldGrid(grid) => grid
+                    .possible_biomes
+                    .iter()
+                    .map(|&id| u16::from(id))
+                    .collect(),
+                MultiNoiseSource::FlatLeaves(leaves) => {
+                    leaves.iter().map(|leaf| u16::from(leaf.biome_id)).collect()
+                }
+            },
             Self::End(_) => end::TheEndBiomeSupplier::POSSIBLE_BIOMES
                 .iter()
                 .map(|biome| u16::from(biome.id))
@@ -620,8 +980,8 @@ mod test {
         );
     }
 
-    /// A leaf cached from one dimension's biome tree must never seed another dimension's
-    /// search, or the Nether fills with overworld biomes (and their mobs and features).
+    /// Generating chunks in one dimension must never leak biome lookup state into another
+    /// dimension, or the Nether fills with overworld biomes (and their mobs and features).
     #[test]
     fn nether_chunks_only_contain_nether_biomes() {
         use crate::generation::generator::{GeneratorInit, VanillaGenerator, WorldGenerator};
@@ -650,8 +1010,8 @@ mod test {
             biomes
         };
 
-        // Warm the thread-local leaf cache with overworld leaves, then generate a Nether
-        // chunk on the same thread.
+        // Generate an Overworld chunk before a Nether chunk on the same thread to catch
+        // cross-dimension state leaks.
         let _ = fill(Dimension::OVERWORLD, 0, 0);
         let nether = fill(Dimension::THE_NETHER, 0, 0);
 
@@ -677,44 +1037,266 @@ mod test {
         );
     }
 
-    #[cfg(target_arch = "x86_64")]
-    #[test]
-    fn avx2_flat_biome_search_matches_scalar() {
-        if !std::arch::is_x86_feature_detected!("avx2") {
-            return;
+    fn load_vanilla_overworld_leaves() -> Vec<([(i64, i64); 7], u8)> {
+        #[derive(Deserialize)]
+        struct RawRange {
+            min: i64,
+            max: i64,
         }
-        for tree in [
-            &super::OVERWORLD_FLAT_BIOME_TREE,
-            &super::NETHER_FLAT_BIOME_TREE,
+        #[derive(Deserialize)]
+        #[serde(tag = "_type", rename_all = "lowercase")]
+        enum RawTree {
+            Leaf {
+                parameters: [RawRange; 7],
+                biome: String,
+            },
+            Branch {
+                #[serde(rename = "subTree")]
+                nodes: Vec<Self>,
+            },
+        }
+        #[derive(Deserialize)]
+        struct RawTrees {
+            overworld: RawTree,
+        }
+
+        fn collect(node: &RawTree, out: &mut Vec<([(i64, i64); 7], u8)>) {
+            match node {
+                RawTree::Leaf { parameters, biome } => {
+                    let stem = biome.strip_prefix("minecraft:").unwrap_or(biome);
+                    let id = Biome::from_name(stem).unwrap().id;
+                    let params = std::array::from_fn(|i| (parameters[i].min, parameters[i].max));
+                    out.push((params, id));
+                }
+                RawTree::Branch { nodes } => {
+                    for child in nodes {
+                        collect(child, out);
+                    }
+                }
+            }
+        }
+
+        let json_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/multi_noise_biome_tree.json");
+        let trees: RawTrees =
+            serde_json::from_str(&std::fs::read_to_string(json_path).unwrap()).unwrap();
+        let mut leaves = Vec::new();
+        collect(&trees.overworld, &mut leaves);
+        leaves
+    }
+
+    #[test]
+    fn overworld_grid_matches_vanilla_tree() {
+        let leaves = load_vanilla_overworld_leaves();
+
+        let brute_force = |p: &[i64; 7]| -> u8 {
+            let mut best_dist = i64::MAX;
+            let mut best_id = 0u8;
+            for (params, biome_id) in &leaves {
+                let mut dist = 0i64;
+                for (&(min, max), &coord) in params.iter().zip(p) {
+                    let d = (coord - max + 1).max(min - coord).max(0);
+                    dist += d * d;
+                }
+                if dist < best_dist {
+                    best_dist = dist;
+                    best_id = *biome_id;
+                }
+            }
+            best_id
+        };
+
+        // Boundary splits (+/-1), caves, deep dark, OOB, and exact Pythagorean distance ties.
+        let mut probes: Vec<[i64; 7]> = vec![
+            [-10000, -10000, -10000, -10000, 0, -10000, 0],
+            [10000, 10000, 10000, 10000, 10000, 10000, 0],
+            [-15000, 15000, -15000, 15000, 15000, -15000, 0],
+            [0, 8000, 0, 0, 5000, 0, 0],
+            [0, 0, 9000, 0, 5000, 0, 0],
+            [0, 0, 0, -5000, 11000, 0, 0],
+            // Exact ties: humidity=2000 at depth=4999/5000 (surface vs lush_caves, 25_000_000 each)
+            // and erosion=-1751 at depth=12499 (surface vs deep_dark, 6_250_000 each).
+            [-9000, 2000, 0, 0, 4999, 0, 0],
+            [9000, 2000, 0, 0, 4999, 0, 0],
+            [0, 2000, 0, 0, 5000, 0, 0],
+            [-9000, 0, 0, -1751, 12499, 0, 0],
+            [9000, 0, 0, -1751, 12499, 0, 0],
+            [0, 0, 0, -3750, 10499, 0, 0],
+            [0, 0, 0, -3750, 10500, 0, 0],
+            [0, 0, 0, -3751, 10500, 0, 0],
+        ];
+        for (ax, splits) in [
+            (0usize, super::OVERWORLD_BIOME_GRID.t_splits),
+            (1, super::OVERWORLD_BIOME_GRID.h_splits),
+            (2, super::OVERWORLD_BIOME_GRID.c_splits),
+            (3, super::OVERWORLD_BIOME_GRID.e_splits),
+            (5, super::OVERWORLD_BIOME_GRID.w_splits),
         ] {
-            for i in -64i32..64 {
-                let p = [
-                    i * 213,
-                    i * -179,
-                    i * 157 - 4000,
-                    i * -131 + 2500,
-                    i * 97,
-                    i * -241,
-                    0,
-                ];
-                let lb = super::flat_node_squared_distance(&tree.root_bounds, &p);
-                let (mut s_dist, mut s_idx) = (i64::MAX, 0usize);
-                super::flat_tree_search(
-                    tree.nodes,
-                    0,
-                    tree.root_len,
-                    &p,
-                    lb,
-                    &mut s_dist,
-                    &mut s_idx,
-                );
-                let (mut v_dist, mut v_idx) = (i64::MAX, 0usize);
-                // SAFETY: AVX2 checked above.
-                #[expect(clippy::semicolon_if_nothing_returned)]
-                unsafe {
-                    super::flat_tree_search_avx2_entry(tree, &p, lb, &mut v_dist, &mut v_idx)
-                };
-                assert_eq!((s_dist, s_idx), (v_dist, v_idx), "mismatch at i={i}");
+            for &s in splits {
+                for delta in [-1i64, 0, 1] {
+                    let mut p = [0i64; 7];
+                    p[ax] = i64::from(s) + delta;
+                    probes.push(p);
+                }
+            }
+        }
+        let mut state = 0x5EED_CAFE_BABE_1234u64;
+        for _ in 0..256 {
+            let mut next = || -> i64 {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                ((state >> 32) as i64 % 26_001) - 13_000
+            };
+            probes.push([next(), next(), next(), next(), next(), next(), 0]);
+        }
+
+        for p in probes {
+            let got = super::overworld_grid_get_id(&super::OVERWORLD_BIOME_GRID, &p);
+            let want = brute_force(&p);
+            assert_eq!(got, want, "grid mismatch at {p:?}");
+        }
+    }
+
+    #[test]
+    fn overworld_columnar_fill_matches_sequential_eval() {
+        use crate::generation::biome_coords;
+        use crate::generation::generator::{GeneratorInit, VanillaGenerator, WorldGenerator};
+        use pumpkin_util::world_seed::Seed;
+
+        let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
+            Seed(42),
+            Dimension::OVERWORLD,
+        )));
+        let WorldGenerator::Noise(generator) = &world_gen else {
+            unreachable!()
+        };
+        let min_biome_y = biome_coords::from_block(generator.settings.shape.min_y as i32);
+        let biome_height = biome_coords::from_block(generator.settings.shape.height as i32);
+        let section_count = biome_height / 4;
+        for (chunk_x, chunk_z) in [(-2, -1), (0, 0), (5, -3), (12, 9)] {
+            let mut chunk = ProtoChunk::new(chunk_x, chunk_z, &world_gen);
+            let mut sampler = MultiNoiseSampler::generate(&generator.base_router.multi_noise);
+            chunk.populate_biomes(generator, &mut sampler);
+
+            let mut point_sampler = MultiNoiseSampler::generate(&generator.base_router.multi_noise);
+            let start_bx = chunk_x * 4;
+            let start_bz = chunk_z * 4;
+            let mut prev_dfs = None;
+            for sec in 0..section_count {
+                for x in 0..4 {
+                    for dy in 0..4 {
+                        let y = sec * 4 + dy;
+                        for z in 0..4 {
+                            let p = point_sampler
+                                .sample(start_bx + x, min_biome_y + y, start_bz + z)
+                                .convert_to_list();
+                            let (expected_id, dfs, _) = super::overworld_grid_eval(
+                                &super::OVERWORLD_BIOME_GRID,
+                                &p,
+                                prev_dfs,
+                            );
+                            prev_dfs = Some(dfs);
+                            let actual = chunk.get_biome(x, min_biome_y + y, z);
+                            assert_eq!(
+                                actual.id, expected_id,
+                                "columnar fill mismatch at chunk ({chunk_x},{chunk_z}) local ({x},{y},{z})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overworld_columnar_tie_replays_last_result() {
+        use crate::generation::noise::router::multi_noise_sampler::{
+            ColumnarBiomeVolume, DepthSamples,
+        };
+
+        let grid = &super::OVERWORLD_BIOME_GRID;
+        let size_y = 8usize;
+        // At t=-9000, h=2000, c=e=w=0, d=4999: surface (dfs < 3420) and lush_caves (dfs = 3420)
+        // tie at dist=25_000_000. Columns (0,1) and (3,3) use h=7500 so they resolve strictly to
+        // lush_caves and flip their tied successors via vanilla lastResult replay.
+        let t = [-9000i64; 16];
+        let mut h = [2000i64; 16];
+        h[4] = 7500; // col (x=0, z=1)
+        h[15] = 7500; // col (x=3, z=3)
+        let zero = [0i64; 16];
+
+        let mut depths = vec![0.0f32; 16 * size_y];
+        let idx = |x: usize, y: usize, z: usize| (x + z * 4) * size_y + y;
+        depths[idx(0, 0, 0)] = 0.4999; // tie at (0,0,0): no predecessor -> surface
+        depths[idx(0, 0, 1)] = 0.5000; // strictly lush_caves
+        depths[idx(0, 0, 2)] = 0.4999; // tie preceded by (0,0,1) -> lush_caves
+        depths[idx(3, 3, 3)] = 0.5000; // last cell of section 0: strictly lush_caves
+        depths[idx(0, 4, 0)] = 0.4999; // first cell of section 1: tie preceded by (3,3,3) -> lush_caves
+
+        let vol_3d = ColumnarBiomeVolume {
+            size_y,
+            temperature: &t,
+            humidity: &h,
+            continentalness: &zero,
+            erosion: &zero,
+            depth: DepthSamples::Volume3D(&depths),
+            weirdness: &zero,
+        };
+        let mut map_3d = vec![0u8; size_y * 16];
+        super::fill_overworld_columnar(grid, &vol_3d, &mut map_3d);
+
+        let mut prev_dfs = None;
+        for sec in 0..2 {
+            for x in 0..4 {
+                for dy in 0..4 {
+                    let y = sec * 4 + dy;
+                    for z in 0..4 {
+                        let p = super::columnar_point(&vol_3d, x, y, z);
+                        let (want, dfs, _) = super::overworld_grid_eval(grid, &p, prev_dfs);
+                        prev_dfs = Some(dfs);
+                        assert_eq!(
+                            map_3d[x * size_y * 4 + y * 4 + z],
+                            want,
+                            "3D tie mismatch at ({x},{y},{z})"
+                        );
+                    }
+                }
+            }
+        }
+        assert_ne!(map_3d[0], Biome::LUSH_CAVES.id);
+        assert_eq!(map_3d[2], Biome::LUSH_CAVES.id);
+        assert_eq!(map_3d[4 * 4], Biome::LUSH_CAVES.id);
+
+        // 2D depth column with exact ties preceded by both surface and lush_caves columns.
+        let d2d = [4999i64; 16];
+        let vol_2d = ColumnarBiomeVolume {
+            size_y,
+            temperature: &t,
+            humidity: &h,
+            continentalness: &zero,
+            erosion: &zero,
+            depth: DepthSamples::Column2D(&d2d),
+            weirdness: &zero,
+        };
+        let mut map_2d = vec![0u8; size_y * 16];
+        super::fill_overworld_columnar(grid, &vol_2d, &mut map_2d);
+        let mut prev_dfs = None;
+        for sec in 0..2 {
+            for x in 0..4 {
+                for dy in 0..4 {
+                    let y = sec * 4 + dy;
+                    for z in 0..4 {
+                        let p = super::columnar_point(&vol_2d, x, y, z);
+                        let (want, dfs, _) = super::overworld_grid_eval(grid, &p, prev_dfs);
+                        prev_dfs = Some(dfs);
+                        assert_eq!(
+                            map_2d[x * size_y * 4 + y * 4 + z],
+                            want,
+                            "2D tie mismatch at ({x},{y},{z})"
+                        );
+                    }
+                }
             }
         }
     }

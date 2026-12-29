@@ -1,5 +1,8 @@
 use heck::ToPascalCase;
-use std::{collections::BTreeMap, fs};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+};
 
 use heck::ToShoutySnakeCase;
 use proc_macro2::{Literal, Span, TokenStream};
@@ -261,112 +264,321 @@ enum BiomeTree {
     },
 }
 
-struct FlatNode {
+struct FlatLeafData {
     min: [i16; 7],
     max: [i16; 7],
-    child_or_leaf: i16,
-    len: u16,
+    biome_id: u8,
 }
 
-impl FlatNode {
+impl FlatLeafData {
     fn into_token_stream(self) -> TokenStream {
         let min = self.min.map(Literal::i16_unsuffixed);
         let max = self.max.map(Literal::i16_unsuffixed);
-        let child_or_leaf = Literal::i16_unsuffixed(self.child_or_leaf);
-        let len = Literal::u16_unsuffixed(self.len);
+        let biome_id = Literal::u8_unsuffixed(self.biome_id);
         quote! {
-            FlatBiomeNode::new([#(#min),*], [#(#max),*], #child_or_leaf, #len)
+            FlatBiomeLeaf::new([#(#min),*], [#(#max),*], #biome_id)
         }
     }
 }
 
+struct ExtraLeafData {
+    min: [i16; 6],
+    max: [i16; 6],
+    biome_id: u8,
+    dfs_idx: u16,
+}
+
+impl ExtraLeafData {
+    fn into_token_stream(self) -> TokenStream {
+        let min = self.min.map(Literal::i16_unsuffixed);
+        let max = self.max.map(Literal::i16_unsuffixed);
+        let biome_id = Literal::u8_unsuffixed(self.biome_id);
+        let dfs_idx = Literal::u16_unsuffixed(self.dfs_idx);
+        quote! {
+            ExtraBiomeLeaf::new([#(#min),*], [#(#max),*], #biome_id, #dfs_idx)
+        }
+    }
+}
+
+struct OverworldGridData {
+    splits: [Vec<i16>; 5],
+    surface_depths: [i16; 2],
+    surface_grid: Vec<u8>,
+    surface_dfs_0: Vec<u16>,
+    surface_dfs_1: Vec<u16>,
+    extra_leaves: Vec<ExtraLeafData>,
+    possible_biomes: Vec<u8>,
+}
+
 impl BiomeTree {
-    fn flatten(&self, biome_ids: &BTreeMap<String, u8>) -> (Vec<FlatNode>, usize, FlatNode) {
-        fn flatten_children(
-            children: &[BiomeTree],
+    fn build_overworld_grid(&self, biome_ids: &BTreeMap<String, u8>) -> OverworldGridData {
+        struct RawLeaf {
+            dfs_idx: usize,
+            min: [i16; 6],
+            max: [i16; 6],
+            biome_id: u8,
+        }
+
+        fn collect_leaves(
+            node: &BiomeTree,
             biome_ids: &BTreeMap<String, u8>,
-            out: &mut Vec<FlatNode>,
-        ) -> usize {
-            let start = out.len();
-            out.resize_with(start + children.len(), || FlatNode {
-                min: [0; 7],
-                max: [0; 7],
-                child_or_leaf: 0,
-                len: 0,
-            });
-            for (i, child) in children.iter().enumerate() {
-                let params = match child {
-                    BiomeTree::Leaf { parameters, .. } | BiomeTree::Branch { parameters, .. } => {
-                        parameters
+            out: &mut Vec<RawLeaf>,
+        ) {
+            match node {
+                BiomeTree::Leaf { parameters, biome } => {
+                    assert!(
+                        parameters[6].min == 0 && parameters[6].max == 0,
+                        "Overworld biome leaf {biome} has non-zero offset [{}, {}]",
+                        parameters[6].min,
+                        parameters[6].max
+                    );
+                    let min = std::array::from_fn(|d| {
+                        i16::try_from(parameters[d].min)
+                            .expect("biome parameter min out of i16 range")
+                    });
+                    let max = std::array::from_fn(|d| {
+                        i16::try_from(parameters[d].max)
+                            .expect("biome parameter max out of i16 range")
+                    });
+                    for d in 0..6 {
+                        assert!(min[d] <= max[d], "biome parameter min > max on axis {d}");
                     }
-                };
-                let min = std::array::from_fn(|d| {
-                    i16::try_from(params[d].min).expect("biome parameter min out of i16 range")
-                });
-                let max = std::array::from_fn(|d| {
-                    i16::try_from(params[d].max).expect("biome parameter max out of i16 range")
-                });
-                match child {
-                    BiomeTree::Leaf { biome, .. } => {
-                        let stem = biome.strip_prefix("minecraft:").unwrap_or(biome);
-                        let biome_id = *biome_ids
-                            .get(stem)
-                            .unwrap_or_else(|| panic!("Unknown biome in biome tree: {biome}"));
-                        out[start + i] = FlatNode {
-                            min,
-                            max,
-                            child_or_leaf: !i16::from(biome_id),
-                            len: 0,
-                        };
-                    }
-                    BiomeTree::Branch {
-                        nodes: grand_children,
-                        ..
-                    } => {
-                        let child_start = flatten_children(grand_children, biome_ids, out);
-                        out[start + i] = FlatNode {
-                            min,
-                            max,
-                            child_or_leaf: i16::try_from(child_start)
-                                .expect("flat biome node index out of i16 range"),
-                            len: u16::try_from(grand_children.len())
-                                .expect("flat biome branch len out of u16 range"),
-                        };
+                    let stem = biome.strip_prefix("minecraft:").unwrap_or(biome);
+                    let biome_id = *biome_ids
+                        .get(stem)
+                        .unwrap_or_else(|| panic!("Unknown biome in biome tree: {biome}"));
+                    let dfs_idx = out.len();
+                    out.push(RawLeaf {
+                        dfs_idx,
+                        min,
+                        max,
+                        biome_id,
+                    });
+                }
+                BiomeTree::Branch { nodes, .. } => {
+                    for child in nodes {
+                        collect_leaves(child, biome_ids, out);
                     }
                 }
             }
-            start
         }
 
-        let Self::Branch {
-            nodes: root_children,
-            ..
-        } = self
-        else {
-            panic!("BiomeTree root must be a Branch");
-        };
-        let mut out = Vec::new();
-        flatten_children(root_children, biome_ids, &mut out);
-        assert!(!out.is_empty(), "BiomeTree must contain at least one node");
-        let mut root_min = [i16::MAX; 7];
-        let mut root_max = [i16::MIN; 7];
-        for node in &out {
-            for d in 0..7 {
-                assert!(
-                    node.min[d] <= node.max[d],
-                    "biome parameter min > max on axis {d}"
-                );
-                root_min[d] = root_min[d].min(node.min[d]);
-                root_max[d] = root_max[d].max(node.max[d]);
+        const SURFACE_AXES: [usize; 5] = [0, 1, 2, 3, 5];
+
+        let mut leaves = Vec::new();
+        collect_leaves(self, biome_ids, &mut leaves);
+        assert!(!leaves.is_empty(), "Overworld BiomeTree has no leaves");
+        assert!(
+            leaves.len() <= usize::from(u16::MAX),
+            "Overworld BiomeTree leaf count exceeds u16 range: {}",
+            leaves.len()
+        );
+
+        let mut depth_counts: BTreeMap<(i16, i16), usize> = BTreeMap::new();
+        for leaf in &leaves {
+            *depth_counts.entry((leaf.min[4], leaf.max[4])).or_insert(0) += 1;
+        }
+        let surface_depth_layers: Vec<i16> = depth_counts
+            .iter()
+            .filter_map(|(&(d_min, d_max), &count)| (d_min == d_max && count > 1).then_some(d_min))
+            .collect();
+        assert_eq!(
+            surface_depth_layers.len(),
+            2,
+            "Expected exactly 2 Overworld surface depth layers, found {surface_depth_layers:?}"
+        );
+        let surface_depths = [surface_depth_layers[0], surface_depth_layers[1]];
+        assert!(
+            surface_depths[0] < surface_depths[1],
+            "Surface depth layers must be strictly ordered"
+        );
+
+        let mut layer0 = Vec::new();
+        let mut layer1 = Vec::new();
+        let mut extra_raw = Vec::new();
+        for leaf in &leaves {
+            let depth = (leaf.min[4], leaf.max[4]);
+            if depth == (surface_depths[0], surface_depths[0]) {
+                layer0.push(leaf);
+            } else if depth == (surface_depths[1], surface_depths[1]) {
+                layer1.push(leaf);
+            } else {
+                extra_raw.push(leaf);
             }
         }
-        let root_bounds = FlatNode {
-            min: root_min,
-            max: root_max,
-            child_or_leaf: 0,
-            len: 0,
-        };
-        (out, root_children.len(), root_bounds)
+
+        let splits: [Vec<i16>; 5] = std::array::from_fn(|ax| {
+            let param_ax = SURFACE_AXES[ax];
+            let mut endpoints = BTreeSet::new();
+            for leaf in &layer0 {
+                assert!(
+                    leaf.min[param_ax] < leaf.max[param_ax],
+                    "Degenerate Overworld surface interval on axis {param_ax}"
+                );
+                endpoints.insert(leaf.min[param_ax]);
+                endpoints.insert(leaf.max[param_ax]);
+            }
+            let sorted: Vec<i16> = endpoints.into_iter().collect();
+            assert!(
+                sorted.len() >= 2,
+                "Overworld surface axis {param_ax} must have at least 2 endpoints"
+            );
+            sorted
+        });
+        let dims: [usize; 5] = std::array::from_fn(|ax| splits[ax].len() - 1);
+        let grid_len: usize = dims.iter().product();
+
+        let mut surface_grid_opt = vec![None; grid_len];
+        let mut surface_dfs_0 = vec![0u16; grid_len];
+        for leaf in &layer0 {
+            let dfs_idx = u16::try_from(leaf.dfs_idx).expect("leaf DFS index out of u16 range");
+            let bounds: [(usize, usize); 5] = std::array::from_fn(|ax| {
+                let param_ax = SURFACE_AXES[ax];
+                let a = splits[ax]
+                    .binary_search(&leaf.min[param_ax])
+                    .expect("layer0 min missing from splits");
+                let b = splits[ax]
+                    .binary_search(&leaf.max[param_ax])
+                    .expect("layer0 max missing from splits");
+                (a, b)
+            });
+            for i0 in bounds[0].0..bounds[0].1 {
+                for i1 in bounds[1].0..bounds[1].1 {
+                    for i2 in bounds[2].0..bounds[2].1 {
+                        for i3 in bounds[3].0..bounds[3].1 {
+                            for i4 in bounds[4].0..bounds[4].1 {
+                                let cell = (((i0 * dims[1] + i1) * dims[2] + i2) * dims[3] + i3)
+                                    * dims[4]
+                                    + i4;
+                                assert!(
+                                    surface_grid_opt[cell].is_none(),
+                                    "Overlapping Overworld surface leaves at cell {cell}"
+                                );
+                                surface_grid_opt[cell] = Some(leaf.biome_id);
+                                surface_dfs_0[cell] = dfs_idx;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let surface_grid: Vec<u8> = surface_grid_opt
+            .into_iter()
+            .enumerate()
+            .map(|(cell, biome)| {
+                biome.unwrap_or_else(|| panic!("Uncovered Overworld surface cell {cell}"))
+            })
+            .collect();
+
+        let mut layer1_seen = vec![false; grid_len];
+        let mut surface_dfs_1 = vec![0u16; grid_len];
+        for leaf in &layer1 {
+            let dfs_idx = u16::try_from(leaf.dfs_idx).expect("leaf DFS index out of u16 range");
+            let bounds: [(usize, usize); 5] = std::array::from_fn(|ax| {
+                let param_ax = SURFACE_AXES[ax];
+                assert!(
+                    leaf.min[param_ax] < leaf.max[param_ax],
+                    "Degenerate Overworld layer1 interval on axis {param_ax}"
+                );
+                let a = splits[ax]
+                    .binary_search(&leaf.min[param_ax])
+                    .expect("layer1 min missing from splits");
+                let b = splits[ax]
+                    .binary_search(&leaf.max[param_ax])
+                    .expect("layer1 max missing from splits");
+                (a, b)
+            });
+            for i0 in bounds[0].0..bounds[0].1 {
+                for i1 in bounds[1].0..bounds[1].1 {
+                    for i2 in bounds[2].0..bounds[2].1 {
+                        for i3 in bounds[3].0..bounds[3].1 {
+                            for i4 in bounds[4].0..bounds[4].1 {
+                                let cell = (((i0 * dims[1] + i1) * dims[2] + i2) * dims[3] + i3)
+                                    * dims[4]
+                                    + i4;
+                                assert!(
+                                    !layer1_seen[cell],
+                                    "Overlapping Overworld layer1 leaves at cell {cell}"
+                                );
+                                assert_eq!(
+                                    surface_grid[cell], leaf.biome_id,
+                                    "Overworld surface depth layers disagree at cell {cell}"
+                                );
+                                layer1_seen[cell] = true;
+                                surface_dfs_1[cell] = dfs_idx;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            layer1_seen.iter().all(|&seen| seen),
+            "Incomplete Overworld layer1 coverage"
+        );
+
+        let extra_leaves: Vec<ExtraLeafData> = extra_raw
+            .into_iter()
+            .map(|leaf| ExtraLeafData {
+                min: leaf.min,
+                max: leaf.max,
+                biome_id: leaf.biome_id,
+                dfs_idx: u16::try_from(leaf.dfs_idx).expect("extra leaf DFS index out of u16"),
+            })
+            .collect();
+
+        let possible_biomes: Vec<u8> = surface_grid
+            .iter()
+            .copied()
+            .chain(extra_leaves.iter().map(|leaf| leaf.biome_id))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+
+        OverworldGridData {
+            splits,
+            surface_depths,
+            surface_grid,
+            surface_dfs_0,
+            surface_dfs_1,
+            extra_leaves,
+            possible_biomes,
+        }
+    }
+
+    fn collect_flat_leaves(&self, biome_ids: &BTreeMap<String, u8>) -> Vec<FlatLeafData> {
+        fn walk(node: &BiomeTree, biome_ids: &BTreeMap<String, u8>, out: &mut Vec<FlatLeafData>) {
+            match node {
+                BiomeTree::Leaf { parameters, biome } => {
+                    let min = std::array::from_fn(|d| {
+                        i16::try_from(parameters[d].min)
+                            .expect("biome parameter min out of i16 range")
+                    });
+                    let max = std::array::from_fn(|d| {
+                        i16::try_from(parameters[d].max)
+                            .expect("biome parameter max out of i16 range")
+                    });
+                    for d in 0..7 {
+                        assert!(min[d] <= max[d], "biome parameter min > max on axis {d}");
+                    }
+                    let stem = biome.strip_prefix("minecraft:").unwrap_or(biome);
+                    let biome_id = *biome_ids
+                        .get(stem)
+                        .unwrap_or_else(|| panic!("Unknown biome in biome tree: {biome}"));
+                    out.push(FlatLeafData { min, max, biome_id });
+                }
+                BiomeTree::Branch { nodes, .. } => {
+                    for child in nodes {
+                        walk(child, biome_ids, out);
+                    }
+                }
+            }
+        }
+
+        let mut out = Vec::new();
+        walk(self, biome_ids, &mut out);
+        assert!(!out.is_empty(), "BiomeTree must contain at least one leaf");
+        out
     }
 }
 
@@ -380,7 +592,7 @@ struct MultiNoiseBiomeSuppliers {
 }
 
 /// Generates the `TokenStream` for the `Biome` struct, its constants, lookup methods,
-/// and the pre-flattened multi-noise biome source trees.
+/// and the multi-noise biome lookup tables.
 pub fn build() -> TokenStream {
     let dir = std::path::Path::new("../../assets/datapack/data/minecraft/worldgen/biome");
     let mut biomes: BTreeMap<String, Biome> = BTreeMap::new();
@@ -576,23 +788,66 @@ pub fn build() -> TokenStream {
         all_variants.extend(quote! { &Self::#format_name, });
     }
 
-    let (overworld_flat_nodes, overworld_root_len, overworld_root_bounds) =
-        biome_trees.overworld.flatten(&biome_ids);
-    let overworld_node_count = overworld_flat_nodes.len();
-    let overworld_flat_tokens: Vec<_> = overworld_flat_nodes
-        .into_iter()
-        .map(FlatNode::into_token_stream)
+    let overworld_grid = biome_trees.overworld.build_overworld_grid(&biome_ids);
+    let ow_t_splits: Vec<_> = overworld_grid.splits[0]
+        .iter()
+        .copied()
+        .map(Literal::i16_unsuffixed)
         .collect();
-    let overworld_root_bounds = overworld_root_bounds.into_token_stream();
+    let ow_h_splits: Vec<_> = overworld_grid.splits[1]
+        .iter()
+        .copied()
+        .map(Literal::i16_unsuffixed)
+        .collect();
+    let ow_c_splits: Vec<_> = overworld_grid.splits[2]
+        .iter()
+        .copied()
+        .map(Literal::i16_unsuffixed)
+        .collect();
+    let ow_e_splits: Vec<_> = overworld_grid.splits[3]
+        .iter()
+        .copied()
+        .map(Literal::i16_unsuffixed)
+        .collect();
+    let ow_w_splits: Vec<_> = overworld_grid.splits[4]
+        .iter()
+        .copied()
+        .map(Literal::i16_unsuffixed)
+        .collect();
+    let ow_surface_depths = overworld_grid.surface_depths.map(Literal::i16_unsuffixed);
+    let ow_grid_len = overworld_grid.surface_grid.len();
+    let ow_surface_biomes: Vec<_> = overworld_grid
+        .surface_grid
+        .into_iter()
+        .map(Literal::u8_unsuffixed)
+        .collect();
+    let ow_surface_dfs_0: Vec<_> = overworld_grid
+        .surface_dfs_0
+        .into_iter()
+        .map(Literal::u16_unsuffixed)
+        .collect();
+    let ow_surface_dfs_1: Vec<_> = overworld_grid
+        .surface_dfs_1
+        .into_iter()
+        .map(Literal::u16_unsuffixed)
+        .collect();
+    let ow_extra_len = overworld_grid.extra_leaves.len();
+    let ow_extra_tokens: Vec<_> = overworld_grid
+        .extra_leaves
+        .into_iter()
+        .map(ExtraLeafData::into_token_stream)
+        .collect();
+    let ow_possible_biomes: Vec<_> = overworld_grid
+        .possible_biomes
+        .into_iter()
+        .map(Literal::u8_unsuffixed)
+        .collect();
 
-    let (nether_flat_nodes, nether_root_len, nether_root_bounds) =
-        biome_trees.nether.flatten(&biome_ids);
-    let nether_node_count = nether_flat_nodes.len();
-    let nether_flat_tokens: Vec<_> = nether_flat_nodes
+    let nether_leaves = biome_trees.nether.collect_flat_leaves(&biome_ids);
+    let nether_leaf_tokens: Vec<_> = nether_leaves
         .into_iter()
-        .map(FlatNode::into_token_stream)
+        .map(FlatLeafData::into_token_stream)
         .collect();
-    let nether_root_bounds = nether_root_bounds.into_token_stream();
     quote! {
         use crate::biome::de::Deserialize;
         use crate::entity_type::EntityType;
@@ -994,50 +1249,71 @@ pub fn build() -> TokenStream {
             )
         }
 
-        #[repr(C, align(32))]
         #[derive(Clone, Copy, Debug)]
-        pub struct FlatBiomeNode {
-            pub min: [i16; 7],
-            pub max: [i16; 7],
-            /// `< 0` for a leaf (`biome_id = (!child_or_leaf) as u8`); `>= 0` for a branch's first child index.
-            pub child_or_leaf: i16,
-            pub len: u16,
+        pub struct ExtraBiomeLeaf {
+            pub min: [i16; 6],
+            pub max: [i16; 6],
+            pub biome_id: u8,
+            pub dfs_idx: u16,
         }
 
-        impl FlatBiomeNode {
-            pub const fn new(min: [i16; 7], max: [i16; 7], child_or_leaf: i16, len: u16) -> Self {
+        impl ExtraBiomeLeaf {
+            pub const fn new(min: [i16; 6], max: [i16; 6], biome_id: u8, dfs_idx: u16) -> Self {
                 Self {
                     min,
                     max,
-                    child_or_leaf,
-                    len,
+                    biome_id,
+                    dfs_idx,
                 }
             }
         }
 
-        const _: () = assert!(std::mem::size_of::<FlatBiomeNode>() == 32);
-
         #[derive(Clone, Copy, Debug)]
-        pub struct StaticFlatBiomeTree {
-            pub nodes: &'static [FlatBiomeNode],
-            pub root_len: usize,
-            pub root_bounds: FlatBiomeNode,
+        pub struct OverworldBiomeGrid {
+            pub t_splits: &'static [i16],
+            pub h_splits: &'static [i16],
+            pub c_splits: &'static [i16],
+            pub e_splits: &'static [i16],
+            pub w_splits: &'static [i16],
+            pub surface_depths: [i16; 2],
+            pub surface_grid: &'static [u8],
+            pub surface_dfs_0: &'static [u16],
+            pub surface_dfs_1: &'static [u16],
+            pub extra_leaves: &'static [ExtraBiomeLeaf],
+            pub possible_biomes: &'static [u8],
         }
 
-        static OVERWORLD_FLAT_BIOME_NODES: [FlatBiomeNode; #overworld_node_count] =
-            [#(#overworld_flat_tokens),*];
-        pub const OVERWORLD_FLAT_BIOME_TREE: StaticFlatBiomeTree = StaticFlatBiomeTree {
-            nodes: &OVERWORLD_FLAT_BIOME_NODES,
-            root_len: #overworld_root_len,
-            root_bounds: #overworld_root_bounds,
+        static OVERWORLD_SURFACE_BIOMES: [u8; #ow_grid_len] = [#(#ow_surface_biomes),*];
+        static OVERWORLD_SURFACE_DFS_0: [u16; #ow_grid_len] = [#(#ow_surface_dfs_0),*];
+        static OVERWORLD_SURFACE_DFS_1: [u16; #ow_grid_len] = [#(#ow_surface_dfs_1),*];
+        static OVERWORLD_EXTRA_LEAVES: [ExtraBiomeLeaf; #ow_extra_len] = [#(#ow_extra_tokens),*];
+        pub const OVERWORLD_BIOME_GRID: OverworldBiomeGrid = OverworldBiomeGrid {
+            t_splits: &[#(#ow_t_splits),*],
+            h_splits: &[#(#ow_h_splits),*],
+            c_splits: &[#(#ow_c_splits),*],
+            e_splits: &[#(#ow_e_splits),*],
+            w_splits: &[#(#ow_w_splits),*],
+            surface_depths: [#(#ow_surface_depths),*],
+            surface_grid: &OVERWORLD_SURFACE_BIOMES,
+            surface_dfs_0: &OVERWORLD_SURFACE_DFS_0,
+            surface_dfs_1: &OVERWORLD_SURFACE_DFS_1,
+            extra_leaves: &OVERWORLD_EXTRA_LEAVES,
+            possible_biomes: &[#(#ow_possible_biomes),*],
         };
 
-        static NETHER_FLAT_BIOME_NODES: [FlatBiomeNode; #nether_node_count] =
-            [#(#nether_flat_tokens),*];
-        pub const NETHER_FLAT_BIOME_TREE: StaticFlatBiomeTree = StaticFlatBiomeTree {
-            nodes: &NETHER_FLAT_BIOME_NODES,
-            root_len: #nether_root_len,
-            root_bounds: #nether_root_bounds,
-        };
+        #[derive(Clone, Copy, Debug)]
+        pub struct FlatBiomeLeaf {
+            pub min: [i16; 7],
+            pub max: [i16; 7],
+            pub biome_id: u8,
+        }
+
+        impl FlatBiomeLeaf {
+            pub const fn new(min: [i16; 7], max: [i16; 7], biome_id: u8) -> Self {
+                Self { min, max, biome_id }
+            }
+        }
+
+        pub const NETHER_BIOME_LEAVES: &[FlatBiomeLeaf] = &[#(#nether_leaf_tokens),*];
     }
 }

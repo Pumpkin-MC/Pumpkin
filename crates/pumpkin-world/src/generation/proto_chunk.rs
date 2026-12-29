@@ -1599,7 +1599,6 @@ impl ProtoChunk {
         generator: &super::generator::VanillaGenerator,
         multi_noise_sampler: &mut MultiNoiseSampler,
     ) {
-        crate::biome::reset_last_biome_leaf();
         let start_block_x = start_block_x(self.x);
         let start_block_z = start_block_z(self.z);
 
@@ -1620,11 +1619,12 @@ impl ProtoChunk {
                 let top_section =
                     section_coords::block_to_section(min_y as i32 + self.height() as i32 - 1);
                 let min_biome_y = biome_coords::from_block(min_y as i32);
+                let biome_height = biome_coords::from_block(self.height() as i32) as usize;
 
                 let biome_step = biome_coords::to_block(1);
                 multi_noise_sampler.fill_volume(DensityVolume::new(
                     biome_coords::from_block(CHUNK_DIM as i32) as usize,
-                    biome_coords::from_block(self.height() as i32) as usize,
+                    biome_height,
                     biome_coords::from_block(CHUNK_DIM as i32) as usize,
                     start_block_x,
                     min_y as i32,
@@ -1636,17 +1636,12 @@ impl ProtoChunk {
 
                 let biomes_per_section = biome_coords::from_block(CHUNK_DIM as i32);
                 multi.fill_chunk_biomes(
-                    start_biome_x,
-                    start_biome_z,
-                    bottom_section,
-                    top_section,
-                    min_biome_y,
+                    Vector3::new(start_biome_x, min_biome_y, start_biome_z),
+                    bottom_section..=top_section,
+                    biome_height,
                     biomes_per_section,
                     multi_noise_sampler,
-                    |x, y, z, biome_id| {
-                        let index = self.local_biome_pos_to_biome_index(x, y, z);
-                        self.flat_biome_map[index] = biome_id;
-                    },
+                    &mut self.flat_biome_map,
                 );
             }
         }
