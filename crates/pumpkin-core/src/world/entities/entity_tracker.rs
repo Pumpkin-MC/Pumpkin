@@ -10,6 +10,7 @@ use crossbeam::atomic::AtomicCell;
 use dashmap::DashMap;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::bedrock::client::CSetActorMotion;
 use pumpkin_protocol::bedrock::client::level_event::CVibrationSignal;
@@ -1067,15 +1068,15 @@ impl TrackedEntity {
         if let Some(living) = self.entity.get_living_entity() {
             match player.client.as_ref() {
                 ClientPlatform::Java(client) => {
-                    // Acquire the viewer before equipment or effects on both platforms.
-                    let Some(_viewer) = lock_if_current() else {
-                        return;
-                    };
                     // A player's main hand is an inventory slot, which is locked before the equipment.
                     let main_hand = self
                         .entity
                         .get_player()
                         .map(|target| (EquipmentSlot::MAIN_HAND, target.inventory.held_item()));
+                    // Acquire the viewer before equipment or effects on both platforms.
+                    let Some(current_viewer) = lock_if_current() else {
+                        return;
+                    };
                     if let Ok(gear) = living.entity_equipment.try_lock() {
                         let equipment: Vec<_> = gear
                             .equipment
@@ -1110,6 +1111,10 @@ impl TrackedEntity {
                                 self.enqueue_java_pairing(client, viewer, data, None);
                             }
                         }
+                    }
+                    drop(current_viewer);
+                    if let Some((_, sent)) = main_hand {
+                        self.send_newer_held_item(client, viewer, sent);
                     }
                 }
                 ClientPlatform::Bedrock(client) => {
@@ -1336,13 +1341,41 @@ impl TrackedEntity {
         );
     }
 
+    /// A change of the held item can be queued before the pairing that still has the `sent` one.
+    fn send_newer_held_item(
+        &self,
+        client: &JavaClient,
+        viewer: &Arc<TrackingViewer>,
+        mut sent: ItemStack,
+    ) {
+        let Some(target) = self.entity.get_player() else {
+            return;
+        };
+        loop {
+            let held = target.inventory.held_item();
+            if held.are_equal(&sent) {
+                return;
+            }
+            if let Ok(data) = client.serialize_packet(&CSetEquipment::new(
+                self.entity_id.into(),
+                vec![(
+                    EquipmentSlot::MAIN_HAND.discriminant(),
+                    ItemStackSerializer::from(held.clone()),
+                )],
+            )) && let Some(_viewer) = self.lock_current_viewer(viewer)
+            {
+                self.enqueue_java_pairing(client, viewer, data, None);
+            }
+            sent = held;
+        }
+    }
+
     fn send_bedrock_equipment(
         &self,
         viewer: &Arc<TrackingViewer>,
         client: &crate::net::bedrock::BedrockClient,
         living: &crate::entity::living::LivingEntity,
     ) {
-        use pumpkin_data::item_stack::ItemStack;
         let Ok(guard) = living.entity_equipment.try_lock() else {
             return;
         };
@@ -2181,7 +2214,7 @@ mod tests {
         plugin::{BoxFuture, EventPriority, EventRwHandler, server::packet::PacketSentEvent},
         server::Server,
     };
-    use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+    use pumpkin_data::{dimension::Dimension, item::Item};
     use pumpkin_protocol::ServerPacket;
     use pumpkin_protocol::java::{
         client::play::{CBundleDelimiter, CEntityStatus, CKeepAlive, CSpawnEntity},
@@ -2776,6 +2809,35 @@ mod tests {
         Ok(())
     }
 
+    /// The items sent for the main hand of `target` before the next keep-alive.
+    async fn sent_main_hand(
+        viewer: &Player,
+        decoder: &mut TCPNetworkDecoder<BufReader<tokio::io::DuplexStream>>,
+        target: i32,
+    ) -> Result<Vec<u16>, Box<dyn std::error::Error>> {
+        let version = CURRENT_MC_VERSION;
+        let client = viewer.client.java().ok_or("Expected a Java client")?;
+        assert!(client.try_send_packet(&CKeepAlive::new(73)));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut held = Vec::new();
+            loop {
+                let packet = decoder.get_raw_packet().await?;
+                if packet.id == CKeepAlive::to_id(version) {
+                    return Ok(held);
+                }
+                if packet.id == CSetEquipment::to_id(version) {
+                    let update = CSetEquipment::read(&mut packet.payload.as_ref(), &version)?;
+                    assert_eq!(update.entity_id.0, target);
+                    for (slot, stack) in &update.equipment {
+                        assert_eq!(*slot, EquipmentSlot::MAIN_HAND.discriminant());
+                        held.push(stack.0.item.id);
+                    }
+                }
+            }
+        })
+        .await?
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pairing_sends_the_held_item_of_a_player() -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
@@ -2787,35 +2849,36 @@ mod tests {
             .inventory
             .set_held_item(ItemStack::new(1, &Item::IRON_SWORD));
         let target_id = target.entity_id();
-        TrackedEntity::new(target, 64, 1, true).add_pairing(&viewer);
-        let client = viewer.client.java().ok_or("Expected a Java client")?;
-        assert!(client.try_send_packet(&CKeepAlive::new(73)));
-
-        let version = CURRENT_MC_VERSION;
+        let tracked = TrackedEntity::new(target.clone(), 64, 1, true);
+        tracked.add_pairing(&viewer);
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
-        let held = tokio::time::timeout(Duration::from_secs(5), async {
-            let mut held = Vec::new();
-            loop {
-                let packet = decoder.get_raw_packet().await?;
-                if packet.id == CKeepAlive::to_id(version) {
-                    return Ok::<_, Box<dyn std::error::Error>>(held);
-                }
-                if packet.id == CSetEquipment::to_id(version) {
-                    let update = CSetEquipment::read(&mut packet.payload.as_ref(), &version)?;
-                    assert_eq!(update.entity_id.0, target_id);
-                    held.extend(
-                        update
-                            .equipment
-                            .iter()
-                            .map(|(id, stack)| (*id, stack.0.item.id)),
-                    );
-                }
-            }
-        })
-        .await??;
         assert_eq!(
-            held,
-            [(EquipmentSlot::MAIN_HAND.discriminant(), Item::IRON_SWORD.id)]
+            sent_main_hand(&viewer, &mut decoder, target_id).await?,
+            [Item::IRON_SWORD.id]
+        );
+
+        let client = viewer.client.java().ok_or("Expected a Java client")?;
+        let pairing = tracked
+            .seen_by
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&viewer.gameprofile.id)
+            .cloned()
+            .ok_or("Expected a pairing")?;
+        let sword = target.inventory.held_item();
+        tracked.send_newer_held_item(client, &pairing, sword.clone());
+        assert!(
+            sent_main_hand(&viewer, &mut decoder, target_id)
+                .await?
+                .is_empty()
+        );
+        target
+            .inventory
+            .set_held_item(ItemStack::new(1, &Item::BOW));
+        tracked.send_newer_held_item(client, &pairing, sword);
+        assert_eq!(
+            sent_main_hand(&viewer, &mut decoder, target_id).await?,
+            [Item::BOW.id]
         );
         server.shutdown().await;
         Ok(())
