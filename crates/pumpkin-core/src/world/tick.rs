@@ -298,6 +298,7 @@ struct EntityTicks {
     active_chunks: TickingChunks,
     islands: Option<entity_islands::Islands>,
     ordered_callbacks: bool,
+    passive_writers: Vec<usize>,
     allow_islands: bool,
     ticking: OnceLock<FxHashSet<i32>>,
     // A switch to Peaceful after planning skips the mob's tick. Keep the
@@ -1383,8 +1384,25 @@ impl World {
             })
         };
         let regional = server.advanced_config.world.region_tick_scheduler;
+        // Include idle protectors: a hit can change blocks near a distant heart.
+        let passive_writers: Vec<_> = if regional {
+            entities_to_tick
+                .iter()
+                .enumerate()
+                .filter_map(|(i, entity)| {
+                    entity.get_mob()?.passive_block_writes()?;
+                    Some(i)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let ordered_callbacks =
             entity_islands::plugins_observe_entity_ticks(&server.plugin_manager)
+                || (!passive_writers.is_empty()
+                    && entity_islands::plugins_observe_passive_block_writes(
+                        &server.plugin_manager,
+                    ))
                 || tickable.iter().any(|(i, _)| {
                     entities_to_tick[*i]
                         .get_mob()
@@ -1415,13 +1433,8 @@ impl World {
             active_chunks,
             islands,
             ordered_callbacks,
-            // A hit on a creaking can change blocks near its heart, even when
-            // the creaking itself isn't ticking.
-            allow_islands: regional
-                && !ordered
-                && !entities_to_tick
-                    .iter()
-                    .any(|entity| entity.get_entity().entity_type == &EntityType::CREAKING),
+            allow_islands: regional && !ordered && passive_writers.is_empty(),
+            passive_writers,
             entities: entities_to_tick,
             ticking: OnceLock::new(),
             deferred: defer_removals.then(Mutex::default),

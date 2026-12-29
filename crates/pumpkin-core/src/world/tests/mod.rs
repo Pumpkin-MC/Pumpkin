@@ -3980,6 +3980,11 @@ async fn portal_lookup_retains_an_unloaded_exit_until_the_transfer_finishes()
     world.drain_pending_portal_teleports().await?;
     assert_eq!(cow.get_entity().pos.load(), destination);
     assert!(world.pending_portal_teleports.is_empty());
+    // A successful crossing replaces the lookup ticket with a timed portal ticket.
+    assert!(world.has_portal_ticket(chunk));
+    world.level_time.lock().map_err(|_| "level time")?.world_age +=
+        super::World::PORTAL_TICKET_TIMEOUT;
+    world.collect_portal_chunks(&mut rustc_hash::FxHashSet::default());
     assert!(!world.level.is_chunk_retained(&chunk));
 
     // A newer teleport wins even if a previous lookup finished first.

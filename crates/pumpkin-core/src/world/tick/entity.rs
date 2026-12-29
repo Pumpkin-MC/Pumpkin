@@ -241,7 +241,7 @@ impl EntityTicks {
                     && !entity.get_entity().has_passengers();
                 if !planned
                     && world
-                        .entity_routes_except(entity, server, Some(context.route()))
+                        .entity_routes_except(self, entity, server, Some(context.route()))
                         .is_none_or(|routes| {
                             routes.iter().any(|&route| !context.contains_route(route))
                         })
@@ -319,7 +319,7 @@ impl EntityGroup {
                     if !world.can_tick_entity(&self.plan, entity) {
                         continue;
                     }
-                    let routes = world.entity_tick_regions(entity, &self.server)?;
+                    let routes = world.entity_tick_regions(&self.plan, entity, &self.server)?;
                     if routes.as_slice() != [route] {
                         shared.insert(route.id);
                         shared.extend(routes.into_iter().map(|other| other.id));
@@ -414,7 +414,7 @@ impl EntityGroup {
             // before each turn and keep the unstarted suffix in list order.
             if self.local
                 && world
-                    .entity_tick_regions(entity, &self.server)
+                    .entity_tick_regions(&self.plan, entity, &self.server)
                     .is_none_or(|routes| routes.iter().any(|&route| !context.contains_route(route)))
             {
                 return Ok(std::iter::once(index).chain(indices).collect());
@@ -549,7 +549,7 @@ impl World {
             if !self.can_tick_entity(plan, entity) {
                 continue;
             }
-            let regions = self.entity_tick_regions(entity, server);
+            let regions = self.entity_tick_regions(plan, entity, server);
             if let Some(previous) = batches.last_mut()
                 && previous.regions == regions
             {
@@ -576,10 +576,11 @@ impl World {
 
     pub(super) fn entity_tick_regions(
         &self,
+        plan: &EntityTicks,
         entity: &Arc<dyn EntityBase>,
         server: &Server,
     ) -> Option<Vec<RegionRoute>> {
-        self.entity_routes_except(entity, server, None)
+        self.entity_routes_except(plan, entity, server, None)
     }
 
     /// Finds the regions an entity and its passengers may affect.
@@ -589,6 +590,7 @@ impl World {
     /// means the caller cannot safely limit the turn to a set of nearby regions.
     pub(super) fn entity_routes_except(
         &self,
+        plan: &EntityTicks,
         entity: &Arc<dyn EntityBase>,
         server: &Server,
         local: Option<RegionRoute>,
@@ -596,10 +598,10 @@ impl World {
         let mut routes = Vec::new();
         if entity.get_entity().has_passengers() {
             for member in self_and_passengers(entity) {
-                self.collect_entity_regions(member.as_ref(), server, &mut routes, None)?;
+                self.collect_entity_regions(plan, member.as_ref(), server, &mut routes, None)?;
             }
         } else {
-            self.collect_entity_regions(entity.as_ref(), server, &mut routes, local)?;
+            self.collect_entity_regions(plan, entity.as_ref(), server, &mut routes, local)?;
         }
         routes.sort_unstable_by_key(|route| route.id);
         routes.dedup();
@@ -608,6 +610,7 @@ impl World {
 
     fn collect_entity_regions(
         &self,
+        plan: &EntityTicks,
         entity: &dyn EntityBase,
         server: &Server,
         routes: &mut Vec<RegionRoute>,
@@ -630,6 +633,19 @@ impl World {
         if let Some(writes) = reach.block_writes {
             area = area.minmax(&writes);
         }
+        for &index in &plan.passive_writers {
+            let target = &plan.entities[index];
+            let other = target.get_entity();
+            let body = other.bounding_box.load();
+            if (reach.entities.intersects(&body) || reach.links.contains(&other.entity_id))
+                && let Some(writes) = target
+                    .get_mob()
+                    .and_then(crate::entity::mob::Mob::passive_block_writes)
+            {
+                routes.extend(self.regions_in_box(writes.blocks));
+                routes.extend(self.regions_in_box(body.expand_all(writes.notification_radius)));
+            }
+        }
         let knot = match *base
             .delayed_leash
             .lock()
@@ -639,6 +655,7 @@ impl World {
             _ => None,
         };
         if let Some(route) = local
+            && routes.is_empty()
             && reach.links.is_empty()
             && knot.is_none()
             && directory.covers_member_area(
@@ -874,6 +891,51 @@ mod tests {
         );
         assert_eq!(counters.each_ref().map(|next| next.load(Relaxed)), [1, 32]);
         assert_eq!(other.get_entity().tick_count.load(Relaxed), 0);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hitting_an_idle_creaking_reserves_its_distant_heart()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::mob::creaking::CreakingEntity;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let here = Vector2::new(0, 0);
+        let home = BlockPos::new(4096, 64, 0);
+        for chunk in [here, home.chunk_position()] {
+            world
+                .level
+                .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        }
+        let pos = Vector3::new(4.0, 64.0, 8.0);
+        let arrow = Arc::new(Entity::new(world.clone(), pos, &EntityType::ARROW));
+        let protector = CreakingEntity::new(Entity::new(world.clone(), pos, &EntityType::CREAKING));
+        protector.set_transient(home);
+        assert!(world.add_entity_silent(arrow));
+        assert!(world.add_entity_silent(protector));
+        world
+            .level
+            .maintain_regions_for([here, home.chunk_position()])
+            .await?;
+        let heart = world
+            .regions()
+            .region_at(home.chunk_position())
+            .ok_or("missing heart region")?;
+        assert_ne!(world.regions().region_at(here), Some(heart));
+        let mut plan = world.prepare_entity_ticks(&server, &[], std::iter::once(here).collect());
+        plan.tickable.retain(|(index, _)| {
+            plan.entities[*index].get_entity().entity_type == &EntityType::ARROW
+        });
+        let batches = world.entity_batches(&plan, vec![0], &server);
+        assert!(
+            batches[0]
+                .regions
+                .as_ref()
+                .is_some_and(|routes| routes.contains(&heart))
+        );
         server.shutdown().await;
         Ok(())
     }
