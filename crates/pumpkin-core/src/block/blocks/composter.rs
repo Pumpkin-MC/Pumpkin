@@ -615,46 +615,77 @@ impl Inventory for ComposterOutputContainer {
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
-        if slot != 0 {
-            return ItemStack::EMPTY.clone();
-        }
-        let removed = {
-            let mut guard = self
-                .stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::replace(&mut *guard, ItemStack::EMPTY.clone())
-        };
-        self.mark_dirty();
-        removed
+        self.remove_stack_specific(slot, u8::MAX)
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
-        if slot != 0 || amount == 0 {
-            return ItemStack::EMPTY.clone();
+        let mut removed = ItemStack::EMPTY.clone();
+        if amount != 0
+            && self.update_stack(slot, &mut |stack| {
+                if stack.is_empty() {
+                    return false;
+                }
+                removed = stack.split(amount);
+                true
+            })
+        {
+            removed
+        } else {
+            ItemStack::EMPTY.clone()
         }
-        let res = {
-            let mut guard = self
+    }
+
+    fn set_stack(&self, slot: usize, mut stack: ItemStack) {
+        self.update_stack(slot, &mut |current| {
+            std::mem::swap(current, &mut stack);
+            true
+        });
+    }
+
+    fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        if slot != 0 {
+            return false;
+        }
+        let mut next = {
+            let mut current = self
                 .stack
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.is_empty() {
-                return ItemStack::EMPTY.clone();
+            if self.changed.load(Ordering::Relaxed) {
+                // A failed offer restores only the temporary slot, never the world block.
+                let mut restored = ItemStack::EMPTY.clone();
+                if !current.is_empty() || !update(&mut restored) {
+                    return false;
+                }
+                *current = restored;
+                return true;
             }
-            guard.split(amount)
+            current.clone()
         };
-        self.mark_dirty();
-        res
-    }
-
-    fn set_stack(&self, slot: usize, stack: ItemStack) {
-        if slot == 0 {
-            *self
-                .stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
-            self.mark_dirty();
+        // Run the inventory callback outside the chunk lock. Only publish its result
+        // if this one-shot output is still available and the composter resets.
+        if next.is_empty() || !update(&mut next) {
+            return false;
         }
+        ComposterBlock::set_level_with_source(
+            None,
+            &self.world,
+            &self.pos,
+            self.state_id,
+            0,
+            || {
+                let mut current = self
+                    .stack
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if current.is_empty() || self.changed.swap(true, Ordering::Relaxed) {
+                    return false;
+                }
+                *current = next;
+                true
+            },
+        )
+        .is_some()
     }
 
     fn get_max_count_per_stack(&self) -> u8 {
@@ -691,19 +722,6 @@ impl Inventory for ComposterOutputContainer {
         !self.changed.load(Ordering::Relaxed)
             && direction == BlockDirection::Down
             && stack.item.id == Item::BONE_MEAL.id
-    }
-
-    fn mark_dirty(&self) {
-        if !self.changed.swap(true, Ordering::Relaxed) {
-            let _ = ComposterBlock::set_level_with_source(
-                None,
-                &self.world,
-                &self.pos,
-                self.state_id,
-                0,
-                || true,
-            );
-        }
     }
 
     fn as_any(&self) -> &dyn Any {

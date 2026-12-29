@@ -549,6 +549,111 @@ async fn hopper_restores_rejected_composter_input_and_retries() -> TestResult {
     Ok(())
 }
 
+struct EmptyComposterOnPull(AtomicBool);
+
+impl EventRwHandler<InventoryMoveItemEvent> for EmptyComposterOnPull {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut InventoryMoveItemEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if self.0.swap(false, Ordering::Relaxed) {
+                assert_eq!((event.source_pos, event.target_pos), (TARGET, SUPPORT));
+                assert_eq!(event.item_id, Item::BONE_MEAL.registry_key);
+                event.world.set_block_state(
+                    &TARGET,
+                    Block::COMPOSTER.default_state.id,
+                    BlockFlags::NOTIFY_ALL,
+                );
+            }
+        })
+    }
+}
+
+fn ready_composter() -> BlockStateId {
+    let mut props = pumpkin_data::block_properties::ComposterLikeProperties::from_state_id(
+        Block::COMPOSTER.default_state.id,
+    );
+    props.level = 8;
+    props.to_state_id(&Block::COMPOSTER)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hopper_rejects_stale_composter_output_and_retries() -> TestResult {
+    use crate::block::entities::{BlockEntity, hopper::HopperBlockEntity};
+    use pumpkin_inventory::Inventory;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = placement_world(&server);
+    world.set_block_state(
+        &SUPPORT,
+        Block::HOPPER.default_state.id,
+        BlockFlags::empty(),
+    );
+    let hopper = Arc::new(HopperBlockEntity::new(SUPPORT));
+    world.add_block_entity(hopper.clone());
+    world.set_block_state(&TARGET, ready_composter(), BlockFlags::empty());
+    let listener = Arc::new(EmptyComposterOnPull(AtomicBool::new(true)));
+    server
+        .plugin_manager
+        .register_blocking(listener.clone(), EventPriority::Normal, None);
+    hopper.tick(&world);
+    assert!(!listener.0.load(Ordering::Relaxed));
+    assert_eq!(
+        world.get_block_state_id(&TARGET),
+        Block::COMPOSTER.default_state.id
+    );
+    assert!(hopper.is_empty());
+
+    world.set_block_state(&TARGET, ready_composter(), BlockFlags::empty());
+    hopper.tick(&world);
+    assert_eq!(
+        world.get_block_state_id(&TARGET),
+        Block::COMPOSTER.default_state.id
+    );
+    let received = hopper.get_stack(0);
+    assert_eq!((received.item, received.item_count), (&Item::BONE_MEAL, 1));
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_composter_output_preserves_the_stack_and_replacement() -> TestResult {
+    use crate::block::entities::hopper::HopperBlockEntity;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = placement_world(&server);
+    world.set_block_state(&TARGET, ready_composter(), BlockFlags::empty());
+    let source = HopperBlockEntity::get_container_at(&world, &TARGET).ok_or("missing output")?;
+    let approved = source.get_stack(0);
+    assert_eq!(approved.item, &Item::BONE_MEAL);
+    world.set_block_state(&TARGET, Block::STONE.default_state.id, BlockFlags::empty());
+    assert!(HopperBlockEntity::take_one(source.as_ref(), 0, &approved).is_none());
+    assert!(source.remove_stack(0).is_empty());
+    assert!(source.remove_stack_specific(0, 1).is_empty());
+    assert!(source.get_stack(0).are_equal(&approved));
+    assert_eq!(world.get_block(&TARGET), &Block::STONE);
+
+    world.set_block_state(&TARGET, ready_composter(), BlockFlags::empty());
+    let fresh = HopperBlockEntity::get_container_at(&world, &TARGET).ok_or("missing output")?;
+    let taken = HopperBlockEntity::take_one(fresh.as_ref(), 0, &approved).ok_or("failed take")?;
+    assert_eq!(
+        world.get_block_state_id(&TARGET),
+        Block::COMPOSTER.default_state.id
+    );
+    // A failed offer must not reset a newly refilled composter or reopen the old output.
+    world.set_block_state(&TARGET, ready_composter(), BlockFlags::empty());
+    assert!(HopperBlockEntity::put_back(fresh.as_ref(), 0, taken).is_none());
+    assert!(fresh.get_stack(0).are_equal(&approved));
+    assert!(HopperBlockEntity::take_one(fresh.as_ref(), 0, &approved).is_none());
+    assert_eq!(world.get_block_state_id(&TARGET), ready_composter());
+    server.shutdown().await;
+    Ok(())
+}
+
 struct CancelAfterSnow(AtomicBool);
 
 impl EventRwHandler<BlockPlaceEvent> for CancelAfterSnow {

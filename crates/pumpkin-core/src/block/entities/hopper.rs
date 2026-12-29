@@ -542,7 +542,7 @@ impl HopperBlockEntity {
         approved: &ItemStack,
     ) -> Option<ItemStack> {
         let mut one_item = None;
-        container.update_stack(slot, &mut |current| {
+        let committed = container.update_stack(slot, &mut |current| {
             let count = Self::take_count(container, current);
             if current.is_empty()
                 || !current.are_items_and_components_equal(approved)
@@ -553,6 +553,9 @@ impl HopperBlockEntity {
             one_item = Some(current.split(count));
             true
         });
+        if !committed {
+            return None;
+        }
         // Like vanilla (MC-175090) the composter empties on the take, even if the insert then fails.
         if one_item.is_some() {
             container.mark_dirty();
