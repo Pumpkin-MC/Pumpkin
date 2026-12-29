@@ -142,6 +142,11 @@ pub trait Slot: Send + Sync {
         true
     }
 
+    /// Whether the last take made progress towards exhausting this slot.
+    fn can_repeat_take(&self) -> bool {
+        true
+    }
+
     /// Checks if this slot can be modified by the player.
     ///
     /// Mojang name: `allowModification`

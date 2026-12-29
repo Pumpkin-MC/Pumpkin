@@ -8,6 +8,7 @@ use pumpkin_protocol::codec::recipe::{
     OwnedCraftingRecipe, OwnedCraftingRemainder, OwnedRecipeIngredient, OwnedRecipeResult,
     OwnedSmithingTransformRecipe, OwnedSmithingTrimRecipe, OwnedStonecutterRecipe,
 };
+use pumpkin_util::identifier::Identifier;
 use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -365,6 +366,30 @@ impl<'a> From<&'a Arc<pumpkin_core::server::RecipeManager>> for &'a RecipeManage
     }
 }
 
+fn with_registration(ctx: &HostContext<'_>, register: impl FnOnce() -> bool) -> bool {
+    match ctx.plugin_context {
+        Some(context) => context
+            .upgrade()
+            .is_some_and(|context| context.with_recipe_registration(register)),
+        None => register(),
+    }
+}
+
+impl RecipeManager {
+    fn add_and_sync(&self, ctx: &HostContext<'_>, recipe: DynamicRecipe) -> bool {
+        if !with_registration(ctx, || {
+            self.0
+                .add_plugin_recipe(ctx.name.map(str::to_owned), recipe)
+        }) {
+            return false;
+        }
+        if let Some(server) = ctx.server {
+            server.sync_dynamic_recipes_to_players();
+        }
+        true
+    }
+}
+
 #[api(resource, mapped)]
 impl RecipeManager {
     /// Registers any supported recipe type with host-side validation.
@@ -392,10 +417,10 @@ impl RecipeManager {
             Recipe::Transmute(transmute) => build_validated_transmute(id, transmute).await?,
         };
 
-        self.0
-            .add_plugin_recipe(ctx.name.map(str::to_owned), dynamic_recipe);
-        if let Some(server) = ctx.server {
-            server.sync_dynamic_recipes_to_players();
+        if !self.add_and_sync(ctx, dynamic_recipe) {
+            return Err(RecipeError::InvalidId(
+                "recipe ID is in use or the plugin is unloading".to_string(),
+            ));
         }
         Ok(())
     }
@@ -429,13 +454,7 @@ impl RecipeManager {
             permission: None,
         };
 
-        self.0.add_plugin_recipe(
-            ctx.name.map(str::to_owned),
-            DynamicRecipe::Crafting(owned_recipe),
-        );
-        if let Some(server) = ctx.server {
-            server.sync_dynamic_recipes_to_players();
-        }
+        self.add_and_sync(ctx, DynamicRecipe::Crafting(owned_recipe));
     }
 
     /// Registers a shapeless crafting recipe.
@@ -466,13 +485,7 @@ impl RecipeManager {
             permission: None,
         };
 
-        self.0.add_plugin_recipe(
-            ctx.name.map(str::to_owned),
-            DynamicRecipe::Crafting(owned_recipe),
-        );
-        if let Some(server) = ctx.server {
-            server.sync_dynamic_recipes_to_players();
-        }
+        self.add_and_sync(ctx, DynamicRecipe::Crafting(owned_recipe));
     }
 
     /// Registers a cooking recipe.
@@ -515,18 +528,14 @@ impl RecipeManager {
             }
         };
 
-        self.0
-            .add_plugin_recipe(ctx.name.map(str::to_owned), dynamic_recipe);
-        if let Some(server) = ctx.server {
-            server.sync_dynamic_recipes_to_players();
-        }
+        self.add_and_sync(ctx, dynamic_recipe);
     }
 
     /// Removes a dynamic recipe registered by this plugin.
     #[api(since = "0.3.0")]
     #[must_use]
     pub fn remove_recipe(&self, ctx: &HostContext<'_>, id: &str) -> bool {
-        let removed = self.0.remove_plugin_recipe(ctx.name, id);
+        let removed = with_registration(ctx, || self.0.remove_plugin_recipe(ctx.name, id));
         if removed && let Some(server) = ctx.server {
             server.sync_dynamic_recipes_to_players();
         }
@@ -550,14 +559,19 @@ impl RecipeManager {
                 u16::MAX
             )));
         }
-        self.0.add_plugin_fuel(
-            ctx.name.map(str::to_owned),
-            DynamicFuel {
-                id,
-                ingredient,
-                burn_ticks,
-            },
-        );
+        let fuel = DynamicFuel {
+            id,
+            ingredient,
+            burn_ticks,
+        };
+        if !with_registration(ctx, || {
+            self.0.add_plugin_fuel(ctx.name.map(str::to_owned), fuel);
+            true
+        }) {
+            return Err(RecipeError::InvalidParameter(
+                "plugin is unloading".to_string(),
+            ));
+        }
         Ok(())
     }
 
@@ -565,7 +579,7 @@ impl RecipeManager {
     #[api(since = "0.3.0")]
     #[must_use]
     pub fn remove_fuel(&self, ctx: &HostContext<'_>, id: &str) -> bool {
-        self.0.remove_plugin_fuel(ctx.name, id)
+        with_registration(ctx, || self.0.remove_plugin_fuel(ctx.name, id))
     }
 
     /// Looks up metadata for a registered dynamic recipe by its ID.
@@ -609,7 +623,7 @@ impl RecipeManager {
     #[api(since = "0.3.0")]
     #[must_use]
     pub fn disable_vanilla_recipe(&self, ctx: &HostContext<'_>, id: &str) -> bool {
-        let disabled = self.0.disable_vanilla_recipe(id);
+        let disabled = with_registration(ctx, || self.0.disable_vanilla_recipe(id));
         if disabled && let Some(server) = ctx.server {
             server.sync_dynamic_recipes_to_players();
         }
@@ -622,7 +636,7 @@ impl RecipeManager {
     #[api(since = "0.3.0")]
     #[must_use]
     pub fn enable_vanilla_recipe(&self, ctx: &HostContext<'_>, id: &str) -> bool {
-        let enabled = self.0.enable_vanilla_recipe(id);
+        let enabled = with_registration(ctx, || self.0.enable_vanilla_recipe(id));
         if enabled && let Some(server) = ctx.server {
             server.sync_dynamic_recipes_to_players();
         }
@@ -639,8 +653,11 @@ impl RecipeManager {
     /// Disables all vanilla recipes and clears all dynamic recipes and custom fuels.
     #[api(since = "0.3.0")]
     pub fn clear_recipes(&self, ctx: &HostContext<'_>) {
-        self.0.clear_all_recipes();
-        if let Some(server) = ctx.server {
+        if with_registration(ctx, || {
+            self.0.clear_all_recipes();
+            true
+        }) && let Some(server) = ctx.server
+        {
             server.sync_dynamic_recipes_to_players();
         }
     }
@@ -648,10 +665,12 @@ impl RecipeManager {
     /// Re-enables all vanilla recipes and reloads datapack recipes.
     #[api(blocking, since = "0.3.0")]
     pub fn reset_recipes(&self, ctx: &HostContext<'_>) {
-        if let Some(server) = ctx.server {
-            server.reset_recipes();
-        } else {
+        if with_registration(ctx, || {
             self.0.reset_vanilla_recipes();
+            true
+        }) && let Some(server) = ctx.server
+        {
+            server.sync_dynamic_recipes_to_players();
         }
     }
 }
@@ -685,29 +704,12 @@ fn validate_resource_id(id: &str) -> Result<(), RecipeError> {
             "recipe identifier cannot be empty".to_string(),
         ));
     }
-    let mut parts = id.split(':');
-    let first = parts.next().unwrap_or("");
-    let second = parts.next();
-    if parts.next().is_some() {
-        return Err(RecipeError::InvalidId(format!(
-            "recipe identifier '{id}' contains multiple ':' separators"
-        )));
-    }
-    let valid_ns = |s: &str| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.'))
-    };
-    let valid_path = |s: &str| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.' | b'/'))
-    };
-    let ok = second.map_or_else(
-        || valid_path(first),
-        |path| valid_ns(first) && valid_path(path),
-    );
-    if !ok {
+    let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
+    if namespace.is_empty()
+        || path.is_empty()
+        || !Identifier::is_valid_namespace(namespace)
+        || !Identifier::is_valid_path(path)
+    {
         return Err(RecipeError::InvalidId(format!(
             "recipe identifier '{id}' is not a valid resource key"
         )));
@@ -723,13 +725,12 @@ fn validate_item_key(key: &str) -> Result<String, RecipeError> {
             "item key cannot be empty".to_string(),
         ));
     }
-    let stripped = key.strip_prefix("minecraft:").unwrap_or(key);
-    if Item::from_registry_key(stripped).is_none() {
+    let Some(item) = Item::from_registry_key(key).filter(|item| item.id != Item::AIR.id) else {
         return Err(RecipeError::InvalidIngredient(format!(
             "unknown item key '{key}'"
         )));
-    }
-    Ok(format!("minecraft:{stripped}"))
+    };
+    Ok(format!("minecraft:{}", item.registry_key))
 }
 
 async fn resolve_recipe_ingredient(
@@ -1128,6 +1129,11 @@ async fn build_validated_smithing_trim(
     }))
 }
 
+fn potion_key(name: &str) -> Option<String> {
+    let potion = OwnedBrewingRecipe::potion(name)?;
+    Some(format!("minecraft:{}", potion.name))
+}
+
 async fn build_validated_brewing(
     id: String,
     recipe: BrewingRecipe,
@@ -1139,27 +1145,19 @@ async fn build_validated_brewing(
     })?;
     let input_potion = recipe
         .input_potion
-        .map(|potion| {
-            validate_resource_id(&potion).map_err(|_| {
-                RecipeError::InvalidIngredient(format!("invalid input potion '{potion}'"))
-            })?;
-            Ok(if potion.contains(':') {
-                potion
-            } else {
-                format!("minecraft:{potion}")
+        .as_deref()
+        .map(|name| {
+            potion_key(name).ok_or_else(|| {
+                RecipeError::InvalidIngredient(format!("unknown input potion '{name}'"))
             })
         })
         .transpose()?;
     let output_potion = recipe
         .output_potion
-        .map(|potion| {
-            validate_resource_id(&potion).map_err(|_| {
-                RecipeError::InvalidOutput(format!("invalid output potion '{potion}'"))
-            })?;
-            Ok(if potion.contains(':') {
-                potion
-            } else {
-                format!("minecraft:{potion}")
+        .as_deref()
+        .map(|name| {
+            potion_key(name).ok_or_else(|| {
+                RecipeError::InvalidOutput(format!("unknown output potion '{name}'"))
             })
         })
         .transpose()?;
@@ -1433,5 +1431,33 @@ mod tests {
             1
         );
         assert_eq!(manager.list_recipes().len(), 1);
+
+        let brewing = |output_potion| {
+            Recipe::Brewing(BrewingRecipe {
+                input_item: "potion".to_string(),
+                input_potion: None,
+                reagent: RecipeIngredient::Item("diamond".to_string()),
+                output_item: "splash_potion".to_string(),
+                output_potion,
+                permission: None,
+            })
+        };
+        let id = "test:change_bottle";
+        assert!(matches!(
+            manager
+                .register(&ctx, id.to_string(), brewing(Some("missing".to_string())))
+                .await,
+            Err(RecipeError::InvalidOutput(_))
+        ));
+        assert!(manager.get_recipe(id).is_none());
+        assert!(
+            manager
+                .register(&ctx, id.to_string(), brewing(None))
+                .await
+                .is_ok()
+        );
+        let bottle = shared_stack(CoreItemStack::new(1, &Item::SPLASH_POTION));
+        let matches = manager.get_recipes_for(&bottle).await;
+        assert_eq!(matches.first().map(|recipe| recipe.id.as_str()), Some(id));
     }
 }

@@ -488,6 +488,14 @@ pub const DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
 /// must apply the same gating.
 pub const MINE_BLOCK_EXHAUSTION: f32 = 0.005; // Vanilla: 0.005F
 
+const fn bedrock_slot_window(window: Option<WindowType>, window_id: u32) -> u32 {
+    if matches!(window, Some(WindowType::Smithing)) {
+        pumpkin_protocol::bedrock::server::inventory_transaction::WINDOW_ID_UI as u32
+    } else {
+        window_id
+    }
+}
+
 const fn bedrock_container_slot(
     window_type: Option<WindowType>,
     slot_idx: usize,
@@ -562,13 +570,9 @@ const fn bedrock_container_slot(
             3 => Some((ContainerName::LoomResultPreview, 3)),
             _ => None,
         },
-        Some(WindowType::Smithing) => match slot_idx {
-            0 => Some((ContainerName::SmithingTableTemplate, 0)),
-            1 => Some((ContainerName::SmithingTableInput, 1)),
-            2 => Some((ContainerName::SmithingTableMaterial, 2)),
-            3 => Some((ContainerName::SmithingTableResultPreview, 3)),
-            _ => None,
-        },
+        Some(WindowType::Smithing) => {
+            crate::net::bedrock::play::item_stack_request::smithing_ui_slot(slot_idx)
+        }
         Some(WindowType::Merchant) => match slot_idx {
             0 => Some((ContainerName::Trade2Ingredient1, 4)),
             1 => Some((ContainerName::Trade2Ingredient2, 5)),
@@ -780,7 +784,8 @@ pub struct Player {
     pub abilities: std::sync::Mutex<Abilities>,
     /// Player statistics
     pub stats: std::sync::Mutex<statistics::Statistics>,
-    /// Normalized (`"minecraft:<path>"` or `"<ns>:<path>"`) recipe IDs unlocked in this player's recipe book.
+    recipe_permissions_dirty: AtomicBool,
+    recipe_permissions: ArcSwap<rustc_hash::FxHashMap<String, bool>>,
     pub discovered_recipes: std::sync::Mutex<rustc_hash::FxHashSet<String>>,
     /// Preserved non-`recipes` keys from the player's `recipeBook` NBT compound (`isGuiOpen`, etc.).
     recipe_book_extra_nbt: std::sync::Mutex<Option<NbtCompound>>,
@@ -1037,13 +1042,17 @@ impl Player {
         if !server
             .recipe_manager
             .is_vanilla_recipe_disabled(normalized_id)
-            && pumpkin_data::recipes::is_vanilla_recipe_id(normalized_id)
+            && crate::server::recipe::is_learnable_vanilla_recipe(normalized_id)
         {
             return true;
         }
         let dynamic = server.recipe_manager.get_dynamic_recipes_internal();
         dynamic.iter().any(|recipe| {
-            recipe
+            !matches!(
+                recipe,
+                crate::server::recipe::DynamicRecipe::Brewing(_)
+                    | crate::server::recipe::DynamicRecipe::SpecialCrafting(_)
+            ) && recipe
                 .recipe_id()
                 .is_some_and(|id| crate::server::recipe::normalize_recipe_id(id) == normalized_id)
                 && crate::server::recipe::can_player_use_dynamic_recipe(recipe, server, self)
@@ -1436,6 +1445,8 @@ impl Player {
             delayed_tick_start: AtomicI32::new(0),
             abilities: std::sync::Mutex::new(abilities),
             stats: std::sync::Mutex::new(statistics::Statistics::default()),
+            recipe_permissions_dirty: AtomicBool::new(false),
+            recipe_permissions: ArcSwap::default(),
             discovered_recipes: std::sync::Mutex::new(rustc_hash::FxHashSet::default()),
             recipe_book_extra_nbt: std::sync::Mutex::new(None),
             scoreboard_values: AtomicCell::new(None),
@@ -4097,6 +4108,11 @@ impl Player {
             }
         }
 
+        if self.recipe_permissions_dirty.swap(false, Ordering::AcqRel)
+            && let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id)
+        {
+            server.sync_recipes_for_player(&player);
+        }
         self.close_pending_screen();
         if let Ok(current_screen_handler_guard) = self.current_screen_handler.try_lock() {
             let current_screen_handler = current_screen_handler_guard.clone();
@@ -5378,6 +5394,50 @@ impl Player {
     ) {
         self.send_permission_lvl_update();
         self.refresh_commands(server, command_dispatcher);
+        self.invalidate_recipe_permissions();
+    }
+
+    /// Defer permission events until the current plugin callback has returned.
+    pub fn invalidate_recipe_permissions(&self) {
+        self.recipe_permissions.store(Arc::default());
+        self.recipe_permissions_dirty.store(true, Ordering::Release);
+    }
+
+    // Permission callbacks may touch inventories. Resolve them before taking menu locks.
+    pub(crate) fn refresh_recipe_permissions(self: &Arc<Self>, server: &Server) {
+        if !server
+            .plugin_manager
+            .has_handlers::<PlayerPermissionCheckEvent>()
+        {
+            return;
+        }
+        let recipes = server.recipe_manager.get_dynamic_recipes_internal();
+        let mut decisions = rustc_hash::FxHashMap::default();
+        for node in recipes.iter().filter_map(|recipe| recipe.permission()) {
+            if !decisions.contains_key(node) {
+                decisions.insert(node.to_owned(), self.has_permission(server, node));
+            }
+        }
+        self.recipe_permissions.store(Arc::new(decisions));
+    }
+
+    pub(crate) fn can_use_recipe_permission(&self, server: &Server, node: &str) -> bool {
+        if server
+            .plugin_manager
+            .has_handlers::<PlayerPermissionCheckEvent>()
+        {
+            return self
+                .recipe_permissions
+                .load()
+                .get(node)
+                .copied()
+                .unwrap_or(false);
+        }
+        server.permission_manager.has_permission(
+            &self.gameprofile.id,
+            node,
+            self.permission_lvl.load(),
+        )
     }
 
     pub fn refresh_commands(
@@ -9097,10 +9157,8 @@ impl Player {
                         .set_item_name(&updated.rename_text, self.has_infinite_materials());
                 }
                 if updated.repair_cost != computed_cost {
-                    anvil_handler.repair_cost.store(
-                        i32::try_from(updated.repair_cost).unwrap_or(i32::MAX),
-                        Ordering::Relaxed,
-                    );
+                    anvil_handler
+                        .set_repair_cost(i32::try_from(updated.repair_cost).unwrap_or(i32::MAX));
                 }
                 if result_changed {
                     anvil_handler.inventory.set_stack(
@@ -9464,6 +9522,28 @@ impl Player {
                 handler.get_behaviour().view_id,
             )
         };
+        let virtual_position = if virtual_block.is_some()
+            && matches!(self.client.as_ref(), ClientPlatform::Bedrock(_))
+        {
+            let world = self.world();
+            let pos = self.living_entity.entity.block_pos.load();
+            // Restoring a block state alone cannot restore a sign's text or other block entity data.
+            let candidate = [3, -3].into_iter().find_map(|offset| {
+                let target = BlockPos::new(pos.0.x, pos.0.y.checked_add(offset)?, pos.0.z);
+                let state = world.get_block_state_id_if_loaded(&target)?;
+                (!Block::from_state_id(state).has_block_entity()).then_some(target)
+            });
+            let Some(target) = candidate else {
+                screen_handler
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .on_closed(self);
+                return None;
+            };
+            Some(target)
+        } else {
+            None
+        };
         let _transition = self.prepare_screen_open(screen_handler, block_pos)?;
         self.active_view_id.store(0, Ordering::Release);
         *self
@@ -9480,19 +9560,10 @@ impl Player {
         self.active_view_id.store(view_id, Ordering::Release);
 
         let java_packet = COpenScreen::new(sync_id.into(), (window_type as i32).into(), title);
-        let (bedrock_pos, bedrock_block) = if let Some(vblock) = virtual_block
+        let (bedrock_pos, bedrock_block) = if let (Some(vblock), Some(fake_pos)) =
+            (virtual_block, virtual_position)
             && let ClientPlatform::Bedrock(be) = self.client.as_ref()
         {
-            let world = self.world();
-            let pos = self.living_entity.entity.block_pos.load();
-            let min_y = world.dimension.min_y;
-            let max_y = min_y + world.dimension.height - 1;
-            let fake_y = if pos.0.y.saturating_add(3) <= max_y {
-                pos.0.y.saturating_add(3).clamp(min_y, max_y)
-            } else {
-                pos.0.y.saturating_sub(3).clamp(min_y, max_y)
-            };
-            let fake_pos = BlockPos::new(pos.0.x, fake_y, pos.0.z);
             be.try_enqueue_client_packet(&CUpdateBlock::new(
                 fake_pos,
                 BlockState::to_be_network_id(vblock.default_state.id),
@@ -9521,6 +9592,7 @@ impl Player {
     pub fn on_slot_click(self: &Arc<Self>, packet: SClickSlot, server: &Arc<Server>) {
         use crate::plugin::api::events::inventory::{
             InventoryChangeCause, InventoryContentsChangeEvent, InventoryDragType,
+            prepare_item_craft::PrepareItemCraftEvent, prepare_smithing::PrepareSmithingEvent,
         };
 
         self.update_last_action_time();
@@ -10026,7 +10098,15 @@ impl Player {
             return;
         }
         let before = InventoryContentsChangeEvent::snapshot(server, &*screen_handler);
-        let craft_preview_before = (!plugin_gui && crafting).then(|| {
+        let prepare_craft = !plugin_gui
+            && crafting
+            && server
+                .plugin_manager
+                .has_handlers::<PrepareItemCraftEvent>();
+        let prepare_smithing = !plugin_gui
+            && window_type == Some(WindowType::Smithing)
+            && server.plugin_manager.has_handlers::<PrepareSmithingEvent>();
+        let craft_preview_before = prepare_craft.then(|| {
             let result = screen_handler.get_behaviour().slots[0].get_cloned_stack();
             let grid_len = screen_handler
                 .as_any()
@@ -10044,8 +10124,8 @@ impl Player {
                 .collect();
             (result, matrix)
         });
-        let smithing_preview_before = (!plugin_gui && window_type == Some(WindowType::Smithing))
-            .then(|| screen_handler.get_behaviour().slots[3].get_cloned_stack());
+        let smithing_preview_before =
+            prepare_smithing.then(|| screen_handler.get_behaviour().slots[3].get_cloned_stack());
         let anvil_before = (!plugin_gui && window_type == Some(WindowType::Anvil)).then(|| {
             let cost = screen_handler
                 .as_any()
@@ -10071,41 +10151,34 @@ impl Player {
                 .revision
                 .load(Ordering::Relaxed) as i32);
 
-        let craft_quick_move_event_gated = !plugin_gui
-            && crafting
-            && packet.mode == SlotActionType::QuickMove
-            && slot == 0
-            && (packet.button == 0 || packet.button == 1)
-            && server
-                .plugin_manager
-                .has_handlers::<crate::plugin::api::events::inventory::prepare_item_craft::PrepareItemCraftEvent>(
-                );
-
-        let smithing_quick_move_event_gated = !plugin_gui
-            && window_type == Some(WindowType::Smithing)
-            && packet.mode == SlotActionType::QuickMove
-            && slot == 3
-            && (packet.button == 0 || packet.button == 1)
-            && server
-                .plugin_manager
-                .has_handlers::<crate::plugin::api::events::inventory::prepare_smithing::PrepareSmithingEvent>(
-                );
+        let throw_all = packet.mode == SlotActionType::Throw && packet.button == 1;
+        let repeat = throw_all
+            || (packet.mode == SlotActionType::QuickMove && matches!(packet.button, 0 | 1));
+        let repeat_craft = prepare_craft && slot == 0 && repeat;
+        let repeat_smithing = prepare_smithing && slot == 3 && repeat;
+        let take_result = |handler: &mut dyn ScreenHandler, index| {
+            if throw_all {
+                handler.throw_result(self.as_ref(), index)
+            } else {
+                handler.quick_move(self.as_ref(), index)
+            }
+        };
 
         screen_handler.disable_sync();
-        let (quick_move_first_crafted, quick_move_first_smithed) = if craft_quick_move_event_gated {
+        let (first_crafted, first_smithed) = if repeat_craft {
             let can_take = screen_handler.get_behaviour().can_grab_from_slot(0)
                 && screen_handler.get_behaviour().slots[0].can_take_items(self.as_ref());
             let moved = if can_take {
-                screen_handler.quick_move(self.as_ref(), 0)
+                take_result(&mut *screen_handler, 0)
             } else {
                 ItemStack::EMPTY.clone()
             };
             (Some(moved), None)
-        } else if smithing_quick_move_event_gated {
+        } else if repeat_smithing {
             let can_take = screen_handler.get_behaviour().can_grab_from_slot(3)
                 && screen_handler.get_behaviour().slots[3].can_take_items(self.as_ref());
             let moved = if can_take {
-                screen_handler.quick_move(self.as_ref(), 3)
+                take_result(&mut *screen_handler, 3)
             } else {
                 ItemStack::EMPTY.clone()
             };
@@ -10193,7 +10266,7 @@ impl Player {
                     !old.is_same_stack(new_stack)
                 });
             let force_fire = slot == 0
-                || quick_move_first_crafted
+                || first_crafted
                     .as_ref()
                     .is_some_and(|moved| !moved.is_empty());
             if !force_fire && !matrix_changed && prev_result.is_same_stack(&preview.1) {
@@ -10230,16 +10303,10 @@ impl Player {
             InventoryContentsChangeEvent::fire(server, change);
         }
         if let Some(mut next_preview) = craft_preview_after {
-            const MAX_QUICK_MOVE_CRAFT_ITERATIONS: usize = 64;
-            let mut last_quick_moved =
-                quick_move_first_crafted.unwrap_or_else(|| ItemStack::EMPTY.clone());
-            for _ in 0..MAX_QUICK_MOVE_CRAFT_ITERATIONS {
+            let mut last_taken = first_crafted.unwrap_or_else(|| ItemStack::EMPTY.clone());
+            for iteration in 1..=pumpkin_inventory::screen_handler::MAX_RECIPE_TAKES {
                 let (recipe_id, computed_result, matrix, is_repair) = next_preview;
-                let prep_craft_event =
-                    crate::plugin::api::events::inventory::prepare_item_craft::PrepareItemCraftEvent::new(
-                        self.clone(),
-                        recipe_id,
-                    )
+                let prep_craft_event = PrepareItemCraftEvent::new(self.clone(), recipe_id)
                     .with_details(Some(computed_result.clone()), matrix, is_repair);
                 let prep_craft = server
                     .plugin_manager
@@ -10266,13 +10333,10 @@ impl Player {
                         handler.send_content_updates();
                     }
                 }
-                if !craft_quick_move_event_gated
-                    || last_quick_moved.is_empty()
+                if !repeat_craft
+                    || last_taken.is_empty()
                     || post_event_stack.is_empty()
-                    || !ItemStack::are_items_and_components_equal(
-                        &post_event_stack,
-                        &last_quick_moved,
-                    )
+                    || post_event_stack.get_item().id != last_taken.get_item().id
                     || self.active_view_id() != view_id
                     || self.client.closed()
                 {
@@ -10283,6 +10347,8 @@ impl Player {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if handler.get_behaviour().view_id != view_id
+                        || iteration == pumpkin_inventory::screen_handler::MAX_RECIPE_TAKES
+                        || !handler.get_behaviour().slots[0].can_repeat_take()
                         || !handler.get_behaviour().can_grab_from_slot(0)
                         || !handler.get_behaviour().slots[0].can_take_items(self.as_ref())
                     {
@@ -10290,9 +10356,9 @@ impl Player {
                     }
                     let slot_inventories = handler.get_behaviour().inventories();
                     let _gates = begin_interaction(&slot_inventories);
-                    last_quick_moved = handler.quick_move(self.as_ref(), 0);
+                    last_taken = take_result(&mut *handler, 0);
                     handler.send_content_updates();
-                    if last_quick_moved.is_empty() {
+                    if last_taken.is_empty() {
                         break;
                     }
                     extract_craft_preview(&*handler)
@@ -10304,16 +10370,10 @@ impl Player {
             }
         }
         if let Some(mut next_smithing) = smithing_preview_after {
-            const MAX_QUICK_MOVE_SMITHING_ITERATIONS: usize = 64;
-            let mut last_quick_moved =
-                quick_move_first_smithed.unwrap_or_else(|| ItemStack::EMPTY.clone());
-            for _ in 0..MAX_QUICK_MOVE_SMITHING_ITERATIONS {
+            let mut last_taken = first_smithed.unwrap_or_else(|| ItemStack::EMPTY.clone());
+            for iteration in 1..=pumpkin_inventory::screen_handler::MAX_RECIPE_TAKES {
                 let computed_result = next_smithing;
-                let prep_smith_event =
-                    crate::plugin::api::events::inventory::prepare_smithing::PrepareSmithingEvent::new(
-                        self.clone(),
-                        None,
-                    )
+                let prep_smith_event = PrepareSmithingEvent::new(self.clone(), None)
                     .with_result(Some(computed_result.clone()));
                 let prep_smith = server
                     .plugin_manager
@@ -10340,13 +10400,10 @@ impl Player {
                         handler.send_content_updates();
                     }
                 }
-                if !smithing_quick_move_event_gated
-                    || last_quick_moved.is_empty()
+                if !repeat_smithing
+                    || last_taken.is_empty()
                     || post_event_stack.is_empty()
-                    || !ItemStack::are_items_and_components_equal(
-                        &post_event_stack,
-                        &last_quick_moved,
-                    )
+                    || post_event_stack.get_item().id != last_taken.get_item().id
                     || self.active_view_id() != view_id
                     || self.client.closed()
                 {
@@ -10357,6 +10414,8 @@ impl Player {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if handler.get_behaviour().view_id != view_id
+                        || iteration == pumpkin_inventory::screen_handler::MAX_RECIPE_TAKES
+                        || !handler.get_behaviour().slots[3].can_repeat_take()
                         || !handler.get_behaviour().can_grab_from_slot(3)
                         || !handler.get_behaviour().slots[3].can_take_items(self.as_ref())
                     {
@@ -10364,9 +10423,9 @@ impl Player {
                     }
                     let slot_inventories = handler.get_behaviour().inventories();
                     let _gates = begin_interaction(&slot_inventories);
-                    last_quick_moved = handler.quick_move(self.as_ref(), 3);
+                    last_taken = take_result(&mut *handler, 3);
                     handler.send_content_updates();
-                    if last_quick_moved.is_empty() {
+                    if last_taken.is_empty() {
                         break;
                     }
                     let preview = handler.get_behaviour().slots[3].get_cloned_stack();
@@ -10412,9 +10471,8 @@ impl Player {
                             .set_item_name(&updated.rename_text, self.has_infinite_materials());
                     }
                     if updated.repair_cost != computed_cost {
-                        anvil_handler.repair_cost.store(
+                        anvil_handler.set_repair_cost(
                             i32::try_from(updated.repair_cost).unwrap_or(i32::MAX),
-                            Ordering::Relaxed,
                         );
                     }
                     if result_changed {
@@ -12265,8 +12323,11 @@ impl InventoryPlayer for Player {
                             |equip_slot| bedrock_mount_slot(equip_slot, slot_idx),
                         );
                         if let Some((container_name, slot_id)) = bedrock_slot {
+                            if container_name == ContainerName::SmithingTableResultPreview {
+                                continue;
+                            }
                             let bedrock_packet = CInventorySlot {
-                                container_id: VarUInt(window_id),
+                                container_id: VarUInt(bedrock_slot_window(window_type, window_id)),
                                 slot: VarUInt(u32::from(slot_id)),
                                 full_container_name: Some(FullContainerName {
                                     container_name,
@@ -12329,7 +12390,11 @@ impl InventoryPlayer for Player {
                                     |equip_slot| bedrock_mount_slot(equip_slot, slot_idx),
                                 )
                                 .map(|(container_name, slot_id)| {
-                                    (window_id as u32, container_name, slot_id)
+                                    (
+                                        bedrock_slot_window(window_type, window_id as u32),
+                                        container_name,
+                                        slot_id,
+                                    )
                                 })
                         } else {
                             let inv_slot = slot_idx - container_slots;

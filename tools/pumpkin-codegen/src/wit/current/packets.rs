@@ -60,6 +60,30 @@ impl Packets {
                 if dir.starts_with("bedrock/") && !bedrock_v02(&mut item) {
                     continue;
                 }
+                // Keep the published plugin view separate from the wire's typed arrays.
+                if dir == "bedrock/client"
+                    && let Item::Struct(s) = &mut item
+                    && s.ident == "CCraftingData"
+                {
+                    self.items.push(Packet {
+                        item: syn::parse_quote! {
+                            pub enum BedrockRecipe {
+                                Shapeless(BedrockShapelessRecipe),
+                                Shaped(BedrockShapedRecipe),
+                            }
+                        },
+                        state,
+                        serverbound,
+                        name: "bedrock-recipe".into(),
+                        helper: true,
+                    });
+                    s.fields = syn::Fields::Named(syn::parse_quote!({
+                        /// Additional shaped and shapeless recipes (or incremental recipes when `clean_recipes` is false).
+                        recipes: Vec<BedrockRecipe>,
+                        /// Whether previous recipe entries should be cleared and replaced with the full static + dynamic set.
+                        clean_recipes: bool,
+                    }));
+                }
                 // Since 26.4.1 the protocol resolves registry IDs to GameRule.
                 // The published Java packet record still exposes the string key.
                 if dir == "java/server/play"
@@ -227,6 +251,26 @@ impl Packets {
 // of both emitters routes them to the host's Unknown case, keeping raw bytes.
 fn bedrock_v02(item: &mut Item) -> bool {
     match item {
+        Item::Struct(s) if s.ident == "RecipeUnlockRequirement" => {
+            s.fields = Fields::Named(syn::parse_quote!({ context: i32 }));
+            true
+        }
+        Item::Struct(s)
+            if s.ident == "BedrockShapedRecipe" || s.ident == "BedrockShapelessRecipe" =>
+        {
+            for field in &mut s.fields {
+                if let Some(id) = &field.ident {
+                    if id == "output" {
+                        field.ty = syn::parse_quote!(Vec<NetworkItemDescriptor>);
+                    } else if id == "uuid" {
+                        field.ty = syn::parse_quote!(Uuid);
+                    } else if id == "unlock_requirement" {
+                        field.ty = syn::parse_quote!(RecipeUnlockRequirement);
+                    }
+                }
+            }
+            true
+        }
         Item::Struct(s) => !matches!(
             s.ident.to_string().as_str(),
             "CCreakingHeartTrail"
@@ -234,6 +278,11 @@ fn bedrock_v02(item: &mut Item) -> bool {
                 | "CCreakingPropertySchema"
                 | "CSonicExplosion"
                 | "SShowCredits"
+                | "BedrockDynamicRecipes"
+                | "BedrockPotionMix"
+                | "BedrockContainerMix"
+                | "BedrockSmithingTransformRecipe"
+                | "BedrockSmithingTrimRecipe"
         ),
         Item::Enum(e) if e.ident == "CreakingState" || e.ident == "VibrationTarget" => false,
         Item::Enum(e) if e.ident == "LevelEvent" => {

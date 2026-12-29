@@ -64,7 +64,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 19;
+pub const PLUGIN_API_VERSION: u32 = 20;
 
 const PLUGIN_DIR: &str = "./plugins";
 // Older decisions were keyed by a declared name or a separate read of the path.
@@ -1259,6 +1259,7 @@ impl PluginManager {
                     context.unregister_permissions();
                     context.unregister_worldgen_overlays();
                     context.unregister_recipes();
+                    context.invalidate_recipe_permissions();
                     drop(recipe_batch);
                     self_ref_clone.pin_owner(&context, owner.as_deref());
                     // The instance's code lives in the library, so drop it before unloading

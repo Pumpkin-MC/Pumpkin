@@ -1,21 +1,20 @@
 use std::borrow::Cow;
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use pumpkin_data::{
     item::Item,
     item_stack::ItemStack,
+    potion_brewing::BREWING_RECIPES,
     recipes::{
         CookingRecipe, CookingRecipeKind, CookingRecipeType, RECIPES_COOKING, RECIPES_CRAFTING,
         RECIPES_SMITHING_TRANSFORM, RECIPES_SMITHING_TRIM, RECIPES_STONECUTTING,
-        is_vanilla_recipe_id,
     },
 };
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 pub use pumpkin_protocol::codec::recipe::{
     DynamicFuel, DynamicRecipe, OwnedCookingRecipe, OwnedCookingRecipeType, OwnedCraftingRecipe,
 };
-use pumpkin_util::PermissionLvl;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Normalizes a recipe identifier to `"minecraft:<path>"` when unqualified.
 #[must_use]
@@ -27,31 +26,18 @@ pub fn normalize_recipe_id(id: &str) -> String {
     }
 }
 
-/// Zero-clone snapshot of the disabled vanilla recipe mask.
-#[derive(Clone, Default)]
-pub struct DisabledVanillaRecipes {
-    pub all_disabled: bool,
-    pub disabled_ids: Arc<FxHashSet<String>>,
+pub use pumpkin_inventory::crafting::recipe_provider::DisabledVanillaRecipes;
+
+fn is_vanilla_recipe_id(id: &str) -> bool {
+    pumpkin_data::recipes::is_vanilla_recipe_id(id)
+        || BREWING_RECIPES.iter().any(|r| r.recipe_id == id)
 }
 
-impl DisabledVanillaRecipes {
-    /// Returns whether the normalized vanilla recipe ID (`"minecraft:<path>"`) is disabled.
-    #[must_use]
-    pub fn is_disabled(&self, recipe_id: &str) -> bool {
-        if self.all_disabled {
-            return true;
-        }
-        if self.disabled_ids.is_empty() {
-            return false;
-        }
-        self.disabled_ids.contains(recipe_id)
+pub(crate) fn is_learnable_vanilla_recipe(id: &str) -> bool {
+    if let Some(recipe) = RECIPES_CRAFTING.iter().find(|r| r.recipe_id() == id) {
+        return recipe.is_recipe_book_displayable();
     }
-
-    /// Returns whether any vanilla recipe is currently disabled.
-    #[must_use]
-    pub fn has_any_disabled(&self) -> bool {
-        self.all_disabled || !self.disabled_ids.is_empty()
-    }
+    pumpkin_data::recipes::is_vanilla_recipe_id(id)
 }
 
 /// Category/kind of a dynamic recipe for inspection queries.
@@ -170,15 +156,15 @@ impl RecipeProvider for PlayerRecipeProvider {
         let Some(server) = self.server.upgrade() else {
             return false;
         };
-        let level = self
-            .player
+        self.player
             .as_ref()
             .and_then(Weak::upgrade)
             .or_else(|| server.get_player_by_uuid(self.player_uuid))
-            .map_or(PermissionLvl::Zero, |p| p.permission_lvl.load());
-        server
-            .permission_manager
-            .has_permission(&self.player_uuid, permission, level)
+            .is_some_and(|player| player.can_use_recipe_permission(&server, permission))
+    }
+
+    fn get_disabled_vanilla_recipes(&self) -> DisabledVanillaRecipes {
+        self.recipe_manager.get_disabled_vanilla_recipes()
     }
 
     fn is_vanilla_recipe_disabled(&self, recipe_id: &str) -> bool {
@@ -193,13 +179,9 @@ pub fn can_player_use_dynamic_recipe(
     server: &crate::server::Server,
     player: &crate::entity::player::Player,
 ) -> bool {
-    recipe.permission().is_none_or(|perm| {
-        server.permission_manager.has_permission(
-            &player.gameprofile.id,
-            perm,
-            player.permission_lvl.load(),
-        )
-    })
+    recipe
+        .permission()
+        .is_none_or(|node| player.can_use_recipe_permission(server, node))
 }
 
 /// Returns a per-index visibility mask for `dynamic_recipes` when any recipe requires a permission,
@@ -213,17 +195,10 @@ pub fn dynamic_recipe_visibility_for_player(
     if !dynamic_recipes.iter().any(|r| r.permission().is_some()) {
         return None;
     }
-    let level = player.permission_lvl.load();
     Some(
         dynamic_recipes
             .iter()
-            .map(|r| {
-                r.permission().is_none_or(|perm| {
-                    server
-                        .permission_manager
-                        .has_permission(&player.gameprofile.id, perm, level)
-                })
-            })
+            .map(|recipe| can_player_use_dynamic_recipe(recipe, server, player))
             .collect(),
     )
 }
@@ -239,16 +214,9 @@ pub fn filter_dynamic_recipes_for_player<'a>(
     if !dynamic_recipes.iter().any(|r| r.permission().is_some()) {
         return Cow::Borrowed(dynamic_recipes);
     }
-    let level = player.permission_lvl.load();
     let filtered: Vec<DynamicRecipe> = dynamic_recipes
         .iter()
-        .filter(|r| {
-            r.permission().is_none_or(|perm| {
-                server
-                    .permission_manager
-                    .has_permission(&player.gameprofile.id, perm, level)
-            })
-        })
+        .filter(|recipe| can_player_use_dynamic_recipe(recipe, server, player))
         .cloned()
         .collect();
     Cow::Owned(filtered)
@@ -315,9 +283,10 @@ struct RecipeStore {
     loaded_datapack_recipes: Vec<DynamicRecipe>,
     datapack_recipes: Vec<DynamicRecipe>,
     plugin_recipes: Vec<PluginRecipeEntry>,
-    combined: Arc<[DynamicRecipe]>,
+    plugin_ids: FxHashMap<String, usize>,
+    combined: OnceLock<Arc<[DynamicRecipe]>>,
     plugin_fuels: Vec<PluginFuelEntry>,
-    combined_fuels: Arc<[DynamicFuel]>,
+    combined_fuels: OnceLock<Arc<[DynamicFuel]>>,
     disabled_vanilla: FxHashSet<String>,
     all_vanilla_disabled: bool,
     disabled_vanilla_snapshot: DisabledVanillaRecipes,
@@ -329,9 +298,10 @@ impl Default for RecipeStore {
             loaded_datapack_recipes: Vec::new(),
             datapack_recipes: Vec::new(),
             plugin_recipes: Vec::new(),
-            combined: Arc::from([]),
+            plugin_ids: FxHashMap::default(),
+            combined: OnceLock::new(),
             plugin_fuels: Vec::new(),
-            combined_fuels: Arc::from([]),
+            combined_fuels: OnceLock::new(),
             disabled_vanilla: FxHashSet::default(),
             all_vanilla_disabled: false,
             disabled_vanilla_snapshot: DisabledVanillaRecipes::default(),
@@ -340,21 +310,53 @@ impl Default for RecipeStore {
 }
 
 impl RecipeStore {
-    fn rebuild(&mut self) {
-        let mut combined =
-            Vec::with_capacity(self.datapack_recipes.len() + self.plugin_recipes.len());
-        combined.extend(self.datapack_recipes.iter().cloned());
-        combined.extend(self.plugin_recipes.iter().map(|entry| entry.recipe.clone()));
-        self.combined = Arc::from(combined);
+    // A batch of registrations only needs one combined snapshot, on its first read.
+    fn recipes(&self) -> &Arc<[DynamicRecipe]> {
+        self.combined.get_or_init(|| {
+            self.datapack_recipes
+                .iter()
+                .chain(self.plugin_recipes.iter().map(|entry| &entry.recipe))
+                .cloned()
+                .collect()
+        })
     }
 
-    fn rebuild_fuels(&mut self) {
-        let fuels: Vec<DynamicFuel> = self
-            .plugin_fuels
-            .iter()
-            .map(|entry| entry.fuel.clone())
-            .collect();
-        self.combined_fuels = Arc::from(fuels);
+    fn reindex_plugins(&mut self) {
+        self.plugin_ids.clear();
+        for (index, entry) in self.plugin_recipes.iter().enumerate() {
+            if let Some(id) = entry.recipe.recipe_id() {
+                self.plugin_ids.insert(normalize_recipe_id(id), index);
+            }
+        }
+        self.combined.take();
+    }
+
+    fn register(&mut self, owner: Option<String>, recipe: DynamicRecipe) -> bool {
+        if let Some(id) = recipe.recipe_id() {
+            let key = normalize_recipe_id(id);
+            if let Some(&index) = self.plugin_ids.get(&key) {
+                let existing = &mut self.plugin_recipes[index];
+                if existing.owner != owner {
+                    return false;
+                }
+                existing.recipe = recipe;
+                self.combined.take();
+                return true;
+            }
+            if is_vanilla_recipe_id(&key)
+                || self.loaded_datapack_recipes.iter().any(|r| {
+                    r.recipe_id()
+                        .is_some_and(|id| normalize_recipe_id(id) == key)
+                })
+            {
+                return false;
+            }
+            self.plugin_ids.insert(key, self.plugin_recipes.len());
+        }
+        self.plugin_recipes
+            .push(PluginRecipeEntry { owner, recipe });
+        self.combined.take();
+        true
     }
 
     fn rebuild_disabled_vanilla(&mut self) {
@@ -400,11 +402,7 @@ impl RecipeManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.0 = state.0.saturating_sub(1);
-        if state.0 == 0 {
-            std::mem::take(&mut state.1)
-        } else {
-            false
-        }
+        state.0 == 0 && std::mem::take(&mut state.1)
     }
 
     /// Marks a sync as pending and returns `true` if currently inside a sync batch.
@@ -425,27 +423,12 @@ impl RecipeManager {
         self.add_plugin_recipe(None, recipe);
     }
 
-    /// Registers a plugin-owned dynamic recipe, replacing any existing recipe with the same owner and ID.
-    pub fn add_plugin_recipe(&self, owner: Option<String>, recipe: DynamicRecipe) {
-        let mut store = self
-            .store
+    /// Returns false if another owner, datapack or vanilla recipe already owns the ID.
+    pub fn add_plugin_recipe(&self, owner: Option<String>, recipe: DynamicRecipe) -> bool {
+        self.store
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(new_id) = recipe.recipe_id().map(normalize_recipe_id)
-            && let Some(existing) = store.plugin_recipes.iter_mut().find(|entry| {
-                entry.owner == owner
-                    && entry.recipe.recipe_id().map(normalize_recipe_id).as_deref()
-                        == Some(new_id.as_str())
-            })
-        {
-            existing.recipe = recipe;
-            store.rebuild();
-            return;
-        }
-        store
-            .plugin_recipes
-            .push(PluginRecipeEntry { owner, recipe });
-        store.rebuild();
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .register(owner, recipe)
     }
 
     pub fn add_recipes(&self, new_recipes: impl IntoIterator<Item = DynamicRecipe>) {
@@ -453,13 +436,9 @@ impl RecipeManager {
             .store
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        store
-            .plugin_recipes
-            .extend(new_recipes.into_iter().map(|recipe| PluginRecipeEntry {
-                owner: None,
-                recipe,
-            }));
-        store.rebuild();
+        for recipe in new_recipes {
+            store.register(None, recipe);
+        }
     }
 
     /// Replaces datapack recipes while preserving plugin-registered recipes.
@@ -468,9 +447,20 @@ impl RecipeManager {
             .store
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // On reload, the datapack takes precedence over any newly conflicting plugin ID.
+        let ids: FxHashSet<_> = new_recipes
+            .iter()
+            .filter_map(|recipe| recipe.recipe_id().map(normalize_recipe_id))
+            .collect();
+        store.plugin_recipes.retain(|entry| {
+            entry
+                .recipe
+                .recipe_id()
+                .is_none_or(|id| !ids.contains(&normalize_recipe_id(id)))
+        });
+        store.reindex_plugins();
         store.loaded_datapack_recipes.clone_from(&new_recipes);
         store.datapack_recipes = new_recipes;
-        store.rebuild();
     }
 
     /// Replaces datapack recipes while preserving plugin-registered recipes.
@@ -497,7 +487,7 @@ impl RecipeManager {
         });
         let removed = store.plugin_recipes.len() != before;
         if removed {
-            store.rebuild();
+            store.reindex_plugins();
         }
         removed
     }
@@ -514,11 +504,11 @@ impl RecipeManager {
             .find(|entry| entry.owner == owner && entry.fuel.id == fuel.id)
         {
             existing.fuel = fuel;
-            store.rebuild_fuels();
+            store.combined_fuels.take();
             return;
         }
         store.plugin_fuels.push(PluginFuelEntry { owner, fuel });
-        store.rebuild_fuels();
+        store.combined_fuels.take();
     }
 
     /// Removes a single custom furnace fuel matching `fuel_id` and `owner`.
@@ -536,7 +526,7 @@ impl RecipeManager {
         });
         let removed = store.plugin_fuels.len() != before;
         if removed {
-            store.rebuild_fuels();
+            store.combined_fuels.take();
         }
         removed
     }
@@ -554,7 +544,7 @@ impl RecipeManager {
             .retain(|entry| entry.owner.as_deref() != Some(owner));
         let removed_recipes = before_recipes - store.plugin_recipes.len();
         if removed_recipes > 0 {
-            store.rebuild();
+            store.reindex_plugins();
         }
 
         let before_fuels = store.plugin_fuels.len();
@@ -563,7 +553,7 @@ impl RecipeManager {
             .retain(|entry| entry.owner.as_deref() != Some(owner));
         let removed_fuels = before_fuels - store.plugin_fuels.len();
         if removed_fuels > 0 {
-            store.rebuild_fuels();
+            store.combined_fuels.take();
         }
 
         removed_recipes + removed_fuels
@@ -576,9 +566,10 @@ impl RecipeManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         store.datapack_recipes.clear();
         store.plugin_recipes.clear();
-        store.combined = Arc::from([]);
+        store.plugin_ids.clear();
+        store.combined.take();
         store.plugin_fuels.clear();
-        store.combined_fuels = Arc::from([]);
+        store.combined_fuels.take();
     }
 
     /// Returns a zero-clone snapshot of the disabled vanilla recipe mask.
@@ -662,6 +653,11 @@ impl RecipeManager {
                     store.disabled_vanilla.insert(r.recipe_id.to_string());
                 }
             }
+            for r in &BREWING_RECIPES {
+                if r.recipe_id != normalized {
+                    store.disabled_vanilla.insert(r.recipe_id.to_string());
+                }
+            }
             store.all_vanilla_disabled = false;
             store.rebuild_disabled_vanilla();
             return true;
@@ -682,9 +678,10 @@ impl RecipeManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         store.datapack_recipes.clear();
         store.plugin_recipes.clear();
-        store.combined = Arc::from([]);
+        store.plugin_ids.clear();
+        store.combined.take();
         store.plugin_fuels.clear();
-        store.combined_fuels = Arc::from([]);
+        store.combined_fuels.take();
         store.disabled_vanilla.clear();
         store.all_vanilla_disabled = true;
         store.rebuild_disabled_vanilla();
@@ -702,7 +699,7 @@ impl RecipeManager {
             .clone_from(&store.loaded_datapack_recipes);
         store.disabled_vanilla.clear();
         store.all_vanilla_disabled = false;
-        store.rebuild();
+        store.combined.take();
         store.rebuild_disabled_vanilla();
     }
 
@@ -718,7 +715,7 @@ impl RecipeManager {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             (
                 store.disabled_vanilla_snapshot.clone(),
-                Arc::clone(&store.combined),
+                Arc::clone(store.recipes()),
             )
         };
         if !disabled.is_disabled(&normalized) && is_vanilla_recipe_id(&normalized) {
@@ -732,24 +729,26 @@ impl RecipeManager {
 
     #[must_use]
     pub fn get_dynamic_recipes_internal(&self) -> Arc<[DynamicRecipe]> {
-        Arc::clone(
-            &self
-                .store
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .combined,
-        )
+        let store = self
+            .store
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(store.recipes())
     }
 
     #[must_use]
     pub fn get_dynamic_fuels_internal(&self) -> Arc<[DynamicFuel]> {
-        Arc::clone(
-            &self
-                .store
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .combined_fuels,
-        )
+        let store = self
+            .store
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(store.combined_fuels.get_or_init(|| {
+            store
+                .plugin_fuels
+                .iter()
+                .map(|entry| entry.fuel.clone())
+                .collect()
+        }))
     }
 
     /// Looks up a single registered dynamic recipe by its ID.
@@ -946,6 +945,10 @@ impl RecipeProvider for RecipeManager {
         self.get_dynamic_fuels_internal()
     }
 
+    fn get_disabled_vanilla_recipes(&self) -> DisabledVanillaRecipes {
+        Self::get_disabled_vanilla_recipes(self)
+    }
+
     fn is_vanilla_recipe_disabled(&self, recipe_id: &str) -> bool {
         Self::is_vanilla_recipe_disabled(self, recipe_id)
     }
@@ -1008,6 +1011,9 @@ mod tests {
 
         // Re-registering the same ID from the same plugin replaces in place without duplicating.
         manager.add_plugin_recipe(Some("plugin_a".to_string()), shapeless("a:first"));
+
+        assert!(!manager.add_plugin_recipe(Some("plugin_b".to_string()), shapeless("a:first")));
+        assert!(!manager.add_plugin_recipe(Some("plugin_b".to_string()), shapeless("dp:one")));
 
         // Snapshot reads share the same Arc allocation without cloning.
         let snap1 = manager.get_dynamic_recipes();

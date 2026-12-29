@@ -17,7 +17,7 @@
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::DataComponentImpl;
 use std::any::Any;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::recipe_provider::{GenericRecipe, RecipeProvider};
@@ -54,10 +54,17 @@ pub struct ResultSlot {
     pub inventory: Arc<dyn RecipeInputInventory>,
     /// Protocol ID for this slot (assigned by screen handler).
     pub id: AtomicU8,
-    /// The cached result item stack.
-    pub result: Arc<Mutex<ItemStack>>,
+    preview: Mutex<CraftingPreview>,
+    made_progress: AtomicBool,
     /// Provider for dynamic recipes.
     pub recipe_provider: Option<Arc<dyn RecipeProvider>>,
+}
+
+struct CraftingPreview {
+    inputs: Vec<ItemStack>,
+    recipe: Option<RecipeResult>,
+    // The prepare event may replace the displayed stack without changing the recipe.
+    output: ItemStack,
 }
 
 pub struct RecipeResult {
@@ -1248,8 +1255,12 @@ pub fn match_crafting_recipe(
         }
     }
 
+    let disabled = provider.map(RecipeProvider::get_disabled_vanilla_recipes);
     for recipe in RECIPES_CRAFTING {
-        if provider.is_some_and(|p| p.is_vanilla_recipe_disabled(recipe.recipe_id())) {
+        if disabled
+            .as_ref()
+            .is_some_and(|mask| mask.is_disabled(recipe.recipe_id()))
+        {
             continue;
         }
         if let Some(mut result) = recipe_matches(
@@ -1299,7 +1310,12 @@ impl ResultSlot {
         Self {
             inventory,
             id: AtomicU8::new(0),
-            result: Arc::new(Mutex::new(ItemStack::EMPTY.clone())),
+            preview: Mutex::new(CraftingPreview {
+                inputs: Vec::new(),
+                recipe: None,
+                output: ItemStack::EMPTY.clone(),
+            }),
+            made_progress: AtomicBool::new(false),
             recipe_provider: provider,
         }
     }
@@ -1311,22 +1327,61 @@ impl ResultSlot {
 
     /// Overrides the cached preview output stack (used by `PrepareItemCraftEvent`).
     pub fn set_preview_result(&self, stack: ItemStack) {
-        *self
-            .result
+        self.preview
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .output = stack;
     }
 
     pub fn refill_output(&self) -> ItemStack {
-        let result = self.match_recipe().map_or_else(
-            || ItemStack::EMPTY.clone(),
-            |matched| matched.to_item_stack(),
-        );
+        let recipe = self.match_recipe();
+        let output = recipe
+            .as_ref()
+            .map_or_else(|| ItemStack::EMPTY.clone(), RecipeResult::to_item_stack);
+        let inputs = if recipe.is_some() {
+            (0..self.inventory.size())
+                .map(|i| self.inventory.get_stack(i))
+                .collect()
+        } else {
+            Vec::new()
+        };
         *self
-            .result
+            .preview
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = result.clone();
-        result
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = CraftingPreview {
+            inputs,
+            recipe,
+            output: output.clone(),
+        };
+        output
+    }
+
+    fn matches_preview(&self, current: &RecipeResult, preview: &CraftingPreview) -> bool {
+        let Some(previous) = &preview.recipe else {
+            return false;
+        };
+        previous.recipe_id == current.recipe_id
+            && previous
+                .to_item_stack()
+                .is_same_stack(&current.to_item_stack())
+            && preview.inputs.iter().enumerate().all(|(i, old)| {
+                if !old.is_same_stack(&self.inventory.get_stack(i)) {
+                    return false;
+                }
+                if old.is_empty()
+                    || (previous.custom_remainders.is_none() && current.custom_remainders.is_none())
+                {
+                    return true;
+                }
+                match (
+                    previous.remaining_item_for_slot(i, old),
+                    current.remaining_item_for_slot(i, old),
+                ) {
+                    (Some(a), Some(b)) => a.is_same_stack(&b),
+                    (None, None) => true,
+                    _ => false,
+                }
+            })
     }
 }
 
@@ -1340,8 +1395,26 @@ impl Slot for ResultSlot {
     fn set_id(&self, id: usize) {
         self.id.store(id as u8, Ordering::Relaxed);
     }
-    fn on_quick_move_crafted(&self, _stack: ItemStack, _stack_prev: ItemStack) {
-        self.refill_output();
+    fn can_take_items(&self, _player: &dyn InventoryPlayer) -> bool {
+        if !self.has_stack() {
+            return false;
+        }
+        let current = self.match_recipe();
+        let mut preview = self
+            .preview
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if current
+            .as_ref()
+            .is_some_and(|r| self.matches_preview(r, &preview))
+        {
+            return true;
+        }
+        preview.output = ItemStack::EMPTY.clone();
+        false
+    }
+    fn can_repeat_take(&self) -> bool {
+        self.made_progress.load(Ordering::Relaxed)
     }
     fn on_take_item(&self, player: &dyn InventoryPlayer, stack: &ItemStack) {
         player.increment_stat(
@@ -1350,7 +1423,13 @@ impl Slot for ResultSlot {
             stack.item_count as i32,
         );
         player.on_recipe_crafted(stack);
-        let matched_recipe = self.match_recipe();
+        let (matched_recipe, inputs) = {
+            let mut preview = self
+                .preview
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (preview.recipe.take(), std::mem::take(&mut preview.inputs))
+        };
         for i in 0..self.inventory.size() {
             let ingredient = self.inventory.get_stack(i);
             if ingredient.is_empty() {
@@ -1393,6 +1472,11 @@ impl Slot for ResultSlot {
                 }
             }
         }
+        let progressed = inputs.iter().enumerate().any(|(i, old)| {
+            let new = self.inventory.get_stack(i);
+            old.item_count > new.item_count || !old.are_items_and_components_equal(&new)
+        });
+        self.made_progress.store(progressed, Ordering::Relaxed);
         self.refill_output();
         self.mark_dirty();
     }
@@ -1400,22 +1484,18 @@ impl Slot for ResultSlot {
         false
     }
     fn get_stack(&self) -> ItemStack {
-        self.result
+        self.preview
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-    fn get_cloned_stack(&self) -> ItemStack {
-        self.result
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .output
             .clone()
     }
     fn has_stack(&self) -> bool {
         !self
-            .result
+            .preview
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .output
             .is_empty()
     }
     fn set_stack(&self, _stack: ItemStack) {
@@ -1438,14 +1518,7 @@ impl Slot for ResultSlot {
         count
     }
     fn take_stack(&self, _amount: u8) -> ItemStack {
-        if self.has_stack() {
-            self.result
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        } else {
-            ItemStack::EMPTY.clone()
-        }
+        self.get_stack()
     }
 }
 
@@ -1537,7 +1610,7 @@ impl ScreenHandler for CraftingTableScreenHandler {
     }
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
         let slot = self.get_behaviour().slots[slot_index as usize].clone();
-        if slot.has_stack() {
+        if slot.has_stack() && slot.can_take_items(player) {
             let mut slot_stack = slot.get_stack();
             let stack_prev = slot_stack.clone();
             if slot_index == 0 {
@@ -1561,12 +1634,13 @@ impl ScreenHandler for CraftingTableScreenHandler {
             } else if !self.insert_item(&mut slot_stack, 10, 46, false) {
                 return ItemStack::EMPTY.clone();
             }
-            let stack = slot_stack.clone();
-            drop(slot_stack);
-            if stack.is_empty() {
-                slot.set_stack_prev(ItemStack::EMPTY.clone(), stack_prev.clone());
-            } else {
-                slot.set_stack(stack.clone());
+            let stack = slot_stack;
+            if slot_index != 0 {
+                if stack.is_empty() {
+                    slot.set_stack_prev(ItemStack::EMPTY.clone(), stack_prev.clone());
+                } else {
+                    slot.set_stack(stack.clone());
+                }
             }
             if stack.item_count == stack_prev.item_count {
                 return ItemStack::EMPTY.clone();
@@ -1604,6 +1678,14 @@ mod tests {
 
     use crate::entity_equipment::EntityEquipment;
     use crate::screen_handler::InventoryPlayer;
+
+    struct StaticProvider(Vec<DynamicRecipe>);
+
+    impl RecipeProvider for StaticProvider {
+        fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
+            Arc::from(self.0.as_slice())
+        }
+    }
 
     struct TestPlayer {
         inventory: Arc<PlayerInventory>,
@@ -2127,13 +2209,6 @@ mod tests {
         use pumpkin_data::data_component_impl::CustomNameImpl;
         use pumpkin_protocol::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
 
-        struct StaticProvider(Vec<DynamicRecipe>);
-        impl RecipeProvider for StaticProvider {
-            fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
-                Arc::from(self.0.as_slice())
-            }
-        }
-
         let mut expected = ItemStack::new(1, &Item::DIAMOND_SWORD);
         expected.set_data_component(CustomNameImpl {
             name: pumpkin_util::text::TextComponent::text("Relic"),
@@ -2178,13 +2253,6 @@ mod tests {
         use pumpkin_data::data_component_impl::CustomNameImpl;
         use pumpkin_protocol::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
 
-        struct StaticProvider(Vec<DynamicRecipe>);
-        impl RecipeProvider for StaticProvider {
-            fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
-                Arc::from(self.0.as_slice())
-            }
-        }
-
         let provider: Arc<dyn RecipeProvider> =
             Arc::new(StaticProvider(vec![DynamicRecipe::Crafting(
                 OwnedCraftingRecipe::Transmute {
@@ -2226,19 +2294,19 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_recipe_permission_gates_crafting_and_automation() {
+    fn revoking_permission_invalidates_a_prepared_craft() {
         use pumpkin_protocol::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
 
         struct PermProvider {
             recipes: Vec<DynamicRecipe>,
-            allowed: bool,
+            allowed: AtomicBool,
         }
         impl RecipeProvider for PermProvider {
             fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
                 Arc::from(self.recipes.as_slice())
             }
             fn has_permission(&self, permission: &str) -> bool {
-                self.allowed && permission == "vip.craft"
+                self.allowed.load(Ordering::Relaxed) && permission == "vip.craft"
             }
         }
 
@@ -2253,39 +2321,68 @@ mod tests {
             permission: Some("vip.craft".to_string()),
         })];
 
-        let (_, player_inventory, _) = test_handler();
-
-        // Unauthorized viewer (and default RecipeProvider / Crafter) cannot craft it.
-        let denied: Arc<dyn RecipeProvider> = Arc::new(PermProvider {
-            recipes: recipes.clone(),
-            allowed: false,
-        });
-        let handler_denied = CraftingTableScreenHandler::new(1, &player_inventory, Some(denied));
-        set_slot(&handler_denied, 1, ItemStack::new(1, &Item::DIRT));
-        refresh_result(&handler_denied);
-        assert!(grid_stack(&handler_denied, 0).is_empty());
-
-        // Authorized viewer can craft it.
-        let allowed: Arc<dyn RecipeProvider> = Arc::new(PermProvider {
+        let (_, player_inventory, player) = test_handler();
+        let provider = Arc::new(PermProvider {
             recipes,
-            allowed: true,
+            allowed: AtomicBool::new(false),
         });
-        let handler_allowed = CraftingTableScreenHandler::new(1, &player_inventory, Some(allowed));
-        set_slot(&handler_allowed, 1, ItemStack::new(1, &Item::DIRT));
-        refresh_result(&handler_allowed);
-        assert_eq!(grid_stack(&handler_allowed, 0).item.id, Item::DIAMOND.id);
+        let mut table =
+            CraftingTableScreenHandler::new(1, &player_inventory, Some(provider.clone()));
+        set_slot(&table, 1, ItemStack::new(1, &Item::DIRT));
+        refresh_result(&table);
+        assert!(grid_stack(&table, 0).is_empty());
+
+        provider.allowed.store(true, Ordering::Relaxed);
+        refresh_result(&table);
+        assert_eq!(grid_stack(&table, 0).item.id, Item::DIAMOND.id);
+
+        provider.allowed.store(false, Ordering::Relaxed);
+        assert!(table.quick_move(&player, 0).is_empty());
+        assert_eq!(grid_stack(&table, 1).item.id, Item::DIRT.id);
+        assert!(grid_stack(&table, 0).is_empty());
+    }
+
+    #[test]
+    fn throw_all_stops_when_a_remainder_restores_the_grid() {
+        use pumpkin_protocol::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
+
+        let catalyst = ItemStack::new(1, &Item::DIRT);
+        let recipe = DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
+            recipe_id: Some("test:catalyst".into()),
+            category: pumpkin_data::recipes::RecipeCategoryTypes::Misc,
+            group: None,
+            show_notification: true,
+            ingredients: vec![OwnedRecipeIngredient::Exact(catalyst.clone())],
+            result: OwnedRecipeResult::from_id_count("minecraft:diamond".into(), 1),
+            remainders: vec![Some(OwnedCraftingRemainder::Item(catalyst.clone()))],
+            permission: None,
+        });
+        let (_, inventory, player) = test_handler();
+        let drops = || {
+            player
+                .drops
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len()
+        };
+        let provider = Arc::new(StaticProvider(vec![recipe]));
+        let mut table = CraftingTableScreenHandler::new(1, &inventory, Some(provider));
+        set_slot(&table, 1, catalyst.clone());
+        refresh_result(&table);
+        table.on_slot_click(0, 1, SlotActionType::Throw, &player);
+        assert_eq!(drops(), 1);
+        assert!(grid_stack(&table, 1).is_same_stack(&catalyst));
+
+        set_slot(&table, 1, ItemStack::new(3, &Item::OAK_LOG));
+        refresh_result(&table);
+        table.on_slot_click(0, 1, SlotActionType::Throw, &player);
+        assert_eq!(drops(), 4);
+        assert!(grid_stack(&table, 1).is_empty());
     }
 
     #[test]
     fn dynamic_crafting_remainder_and_tool_damage_consumption() {
         use pumpkin_protocol::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
-
-        struct StaticProvider(Vec<DynamicRecipe>);
-        impl RecipeProvider for StaticProvider {
-            fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
-                Arc::from(self.0.as_slice())
-            }
-        }
 
         let provider: Arc<dyn RecipeProvider> =
             Arc::new(StaticProvider(vec![DynamicRecipe::Crafting(

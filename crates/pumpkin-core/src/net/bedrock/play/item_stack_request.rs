@@ -56,11 +56,14 @@ fn take_crafted_output(
     let mut crafted = 0;
     for _ in 0..repetitions {
         let current = output_slot.get_cloned_stack();
-        if current.is_empty() || !current.are_items_and_components_equal(output_stack) {
+        if !current.is_same_stack(output_stack) || !output_slot.can_take_items(player) {
             break;
         }
         output_slot.on_take_item(player, output_stack);
         crafted += 1;
+        if !output_slot.can_repeat_take() {
+            break;
+        }
     }
     crafted
 }
@@ -356,6 +359,132 @@ fn bedrock_request_snapshot(
     (cursor, slots)
 }
 
+pub(crate) const fn smithing_ui_slot(index: usize) -> Option<(ContainerName, u8)> {
+    match index {
+        0 => Some((ContainerName::SmithingTableTemplate, 53)),
+        1 => Some((ContainerName::SmithingTableInput, 51)),
+        2 => Some((ContainerName::SmithingTableMaterial, 52)),
+        3 => Some((ContainerName::SmithingTableResultPreview, 50)),
+        _ => None,
+    }
+}
+
+fn record_smithing_slot(updates: &mut Vec<SlotUpdate>, index: usize, stack: &ItemStack) {
+    if let Some((container_name, slot)) = smithing_ui_slot(index) {
+        record_update(
+            updates,
+            FullContainerName {
+                container_name,
+                dynamic_id: None,
+            },
+            slot,
+            stack,
+        );
+    }
+}
+
+// Smithing consumes its three inputs in on_take_item. Bedrock's Consume actions
+// describe the same payment, so validate the entire delivery before charging it.
+fn take_smithing_result(
+    player: &Player,
+    handler: &mut SmithingTableScreenHandler,
+    actions: &[pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction],
+    updates: &mut Vec<SlotUpdate>,
+) -> Option<()> {
+    use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction as A;
+
+    let (A::CraftRecipe { repetitions, .. } | A::CraftRecipeAuto { repetitions, .. }) =
+        actions.first()?
+    else {
+        return None;
+    };
+    let output_slot = handler.get_behaviour().slots[3].clone();
+    let output = output_slot.get_cloned_stack();
+    if output.is_empty() || !output_slot.can_take_items(player) {
+        return None;
+    }
+    let crafts = (*repetitions).max(1);
+    let mut remaining = output.item_count.checked_mul(crafts)?;
+    if (0..3).any(|index| handler.input_inventory.get_stack(index).item_count < crafts) {
+        return None;
+    }
+
+    let mut deliveries = Vec::new();
+    let mut consumed = [false; 3];
+    for action in &actions[1..] {
+        match action {
+            A::CraftResultsDeprecated { .. } => {}
+            A::Consume { source, count } => {
+                let name = source.container_name.container_name;
+                let index = (0..3).find(|&i| smithing_ui_slot(i).is_some_and(|s| s.0 == name))?;
+                if *count != crafts || consumed[index] {
+                    return None;
+                }
+                consumed[index] = true;
+            }
+            A::Take {
+                source,
+                destination,
+                count,
+            }
+            | A::Place {
+                source,
+                destination,
+                count,
+            } => {
+                if !matches!(
+                    source.container_name.container_name,
+                    ContainerName::CreatedOutput | ContainerName::SmithingTableResultPreview
+                ) || *count == 0
+                {
+                    return None;
+                }
+                remaining = remaining.checked_sub(*count)?;
+                let name = destination.container_name.container_name;
+                let index = map_bedrock_container_slot(handler, name, destination.slot_id);
+                if (name != ContainerName::Cursor && index.is_none_or(|i| i < 4))
+                    || deliveries.iter().any(|(slot, _, _)| *slot == index)
+                {
+                    return None;
+                }
+                let mut target = get_slot_stack(handler, destination, None);
+                if target.is_empty() {
+                    target = output.copy_with_count(*count);
+                } else if target.are_items_and_components_equal(&output) {
+                    target.item_count = target.item_count.checked_add(*count)?;
+                } else {
+                    return None;
+                }
+                if target.item_count > target.get_max_stack_size()
+                    || index.is_some_and(|i| !can_insert_stack(handler, i, &target))
+                {
+                    return None;
+                }
+                deliveries.push((index, destination, target));
+            }
+            _ => return None,
+        }
+    }
+    if remaining != 0 {
+        return None;
+    }
+
+    for _ in 0..crafts {
+        output_slot.on_take_item(player, &output);
+    }
+    for (_, destination, stack) in deliveries {
+        record_update(
+            updates,
+            destination.container_name.clone(),
+            destination.slot_id,
+            &stack,
+        );
+        update_slot_stack(player, handler, destination, stack);
+    }
+    record_specialized_container_input_updates(handler, updates);
+    Some(())
+}
+
 #[allow(clippy::too_many_lines)]
 fn execute_bedrock_request(
     player: &Arc<Player>,
@@ -381,6 +510,23 @@ fn execute_bedrock_request(
     {
         tracing::debug!("Item stack request targets an unavailable or locked slot");
         result = 1;
+        request.actions.clear();
+    }
+
+    if let Some(handler) = screen_handler
+        .as_any_mut()
+        .downcast_mut::<SmithingTableScreenHandler>()
+        && request.actions.iter().any(|action| {
+            matches!(
+                action,
+                ItemStackRequestAction::CraftRecipe { .. }
+                    | ItemStackRequestAction::CraftRecipeAuto { .. }
+            )
+        })
+    {
+        if take_smithing_result(player, handler, &request.actions, &mut updates).is_none() {
+            result = 1;
+        }
         request.actions.clear();
     }
 
@@ -876,59 +1022,6 @@ fn execute_bedrock_request(
                         result = 1;
                         break;
                     }
-                    continue;
-                }
-
-                if screen_handler.window_type() == Some(pumpkin_data::screen::WindowType::Smithing)
-                {
-                    let Some(handler) = screen_handler
-                        .as_any_mut()
-                        .downcast_mut::<SmithingTableScreenHandler>()
-                    else {
-                        result = 1;
-                        break;
-                    };
-                    handler.update_output();
-                    let output_slot = handler.get_behaviour().slots[3].clone();
-                    let output_stack = output_slot.get_cloned_stack();
-                    if output_stack.is_empty() || !output_slot.can_take_items(player.as_ref()) {
-                        result = 1;
-                        break;
-                    }
-
-                    let max_crafts = repetitions.max(1).min(
-                        (output_stack.get_max_stack_size() / output_stack.item_count.max(1)).max(1),
-                    );
-                    let mut crafted = 0u8;
-                    for _ in 0..max_crafts {
-                        let current = output_slot.get_cloned_stack();
-                        if current.is_empty()
-                            || !current.are_items_and_components_equal(&output_stack)
-                            || !output_slot.can_take_items(player.as_ref())
-                        {
-                            break;
-                        }
-                        output_slot.on_take_item(player.as_ref(), &output_stack);
-                        handler.update_output();
-                        crafted += 1;
-                    }
-                    if crafted == 0 {
-                        result = 1;
-                        break;
-                    }
-                    let mut total_crafted = output_stack;
-                    total_crafted.item_count = total_crafted.item_count.saturating_mul(crafted);
-                    created_item = Some(total_crafted);
-                    crafting_inputs_consumed = true;
-
-                    let next_preview = handler.output_inventory.get_stack(0);
-                    record_specialized_container_input_updates(&*screen_handler, &mut updates);
-                    record_preview_update(
-                        &mut updates,
-                        ContainerName::SmithingTableResultPreview,
-                        3,
-                        &next_preview,
-                    );
                     continue;
                 }
 
@@ -1932,37 +2025,9 @@ fn record_specialized_container_input_updates(
             }
         }
         WindowType::Smithing => {
-            let slot0 = screen_handler.get_behaviour().slots[0].get_cloned_stack();
-            let slot1 = screen_handler.get_behaviour().slots[1].get_cloned_stack();
-            let slot2 = screen_handler.get_behaviour().slots[2].get_cloned_stack();
-            for slot_id in [0, 1, 2] {
-                record_update(
-                    updates,
-                    FullContainerName {
-                        container_name: ContainerName::SmithingTableTemplate,
-                        dynamic_id: None,
-                    },
-                    slot_id,
-                    &slot0,
-                );
-                record_update(
-                    updates,
-                    FullContainerName {
-                        container_name: ContainerName::SmithingTableInput,
-                        dynamic_id: None,
-                    },
-                    slot_id,
-                    &slot1,
-                );
-                record_update(
-                    updates,
-                    FullContainerName {
-                        container_name: ContainerName::SmithingTableMaterial,
-                        dynamic_id: None,
-                    },
-                    slot_id,
-                    &slot2,
-                );
+            for index in 0..3 {
+                let stack = screen_handler.get_behaviour().slots[index].get_cloned_stack();
+                record_smithing_slot(updates, index, &stack);
             }
         }
         WindowType::CartographyTable => {
@@ -2088,12 +2153,7 @@ fn refresh_specialized_screen_results(
             {
                 smithing.update_output();
                 let result_stack = smithing.output_inventory.get_stack(0);
-                record_preview_update(
-                    updates,
-                    ContainerName::SmithingTableResultPreview,
-                    3,
-                    &result_stack,
-                );
+                record_smithing_slot(updates, 3, &result_stack);
             }
         }
         WindowType::CartographyTable => {

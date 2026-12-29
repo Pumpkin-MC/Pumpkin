@@ -244,10 +244,12 @@ impl ScreenHandler for PlayerScreenHandler {
 
             let stack = slot_stack.clone();
 
-            if stack.is_empty() {
-                slot.set_stack_prev(ItemStack::EMPTY.clone(), stack_prev.clone());
-            } else {
-                slot.set_stack(stack.clone());
+            if slot_index != 0 {
+                if stack.is_empty() {
+                    slot.set_stack_prev(ItemStack::EMPTY.clone(), stack_prev.clone());
+                } else {
+                    slot.set_stack(stack.clone());
+                }
             }
 
             if stack.item_count == stack_prev.item_count {
@@ -259,8 +261,6 @@ impl ScreenHandler for PlayerScreenHandler {
             slot.on_take_item(player, &taken_stack);
 
             if slot_index == 0 {
-                // From crafting result slot (0)
-                // Notify the result slot to refill
                 slot.on_quick_move_crafted(stack.clone(), stack_prev.clone());
                 // For crafting result slot, drop any remaining items
                 if !stack.is_empty() {

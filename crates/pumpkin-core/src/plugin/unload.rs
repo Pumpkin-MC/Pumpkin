@@ -431,6 +431,7 @@ impl PluginManager {
         context.unregister_permissions();
         context.unregister_worldgen_overlays();
         context.unregister_recipes();
+        context.invalidate_recipe_permissions();
         self.pin_owner(&context, owner.as_deref());
 
         // The loader keeps the library, so the record stays as an inactive copy until restart

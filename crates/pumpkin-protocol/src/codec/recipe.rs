@@ -1,5 +1,6 @@
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::potion::Potion;
 use pumpkin_data::recipes::RecipeCategoryTypes;
 use pumpkin_data::tag::Taggable;
 use pumpkin_nbt::tag::NbtTag;
@@ -294,6 +295,21 @@ pub struct OwnedBrewingRecipe {
     pub permission: Option<String>,
 }
 
+impl OwnedBrewingRecipe {
+    #[must_use]
+    pub fn potion(name: &str) -> Option<&'static Potion> {
+        Potion::from_name(name.strip_prefix("minecraft:").unwrap_or(name))
+    }
+
+    #[must_use]
+    pub fn matches_input_item(&self, item: &Item) -> bool {
+        self.input_item
+            .strip_prefix("minecraft:")
+            .unwrap_or(&self.input_item)
+            == item.registry_key
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct OwnedStonecutterRecipe {
     pub recipe_id: String,
@@ -420,17 +436,11 @@ impl DynamicRecipe {
             Self::Stonecutting(r) => Some(r.result.to_item_stack()),
             Self::SmithingTransform(r) => Some(r.result.to_item_stack()),
             Self::Brewing(r) => {
-                let potion_name = r.output_potion.as_deref().or(r.input_potion.as_deref())?;
-                let key = r
-                    .output_item
-                    .strip_prefix("minecraft:")
-                    .unwrap_or(&r.output_item);
-                let item = Item::from_registry_key(key)?;
+                let item = Item::from_registry_key(&r.output_item)?;
                 let mut stack = ItemStack::new(1, item);
-                let pot_key = potion_name
-                    .strip_prefix("minecraft:")
-                    .unwrap_or(potion_name);
-                if let Some(potion) = pumpkin_data::potion::Potion::from_name(pot_key) {
+                if let Some(name) = r.output_potion.as_deref().or(r.input_potion.as_deref())
+                    && let Some(potion) = OwnedBrewingRecipe::potion(name)
+                {
                     stack.set_data_component(
                         pumpkin_data::data_component_impl::PotionContentsImpl {
                             potion_id: Some(i32::from(potion.id)),

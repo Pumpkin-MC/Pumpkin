@@ -12,6 +12,7 @@ use crate::{
 use pumpkin_data::{
     item::Item,
     packet::clientbound::play::UPDATE_RECIPES,
+    potion_brewing::BREWING_RECIPES,
     recipes::{
         CookingRecipeType, RECIPES_COOKING, RECIPES_SMITHING_TRANSFORM, RECIPES_SMITHING_TRIM,
         RECIPES_STONECUTTING, RecipeIngredientTypes,
@@ -27,6 +28,8 @@ const PROPERTY_SET_FURNACE_INPUT: &str = "minecraft:furnace_input";
 const PROPERTY_SET_BLAST_FURNACE_INPUT: &str = "minecraft:blast_furnace_input";
 const PROPERTY_SET_SMOKER_INPUT: &str = "minecraft:smoker_input";
 const PROPERTY_SET_CAMPFIRE_INPUT: &str = "minecraft:campfire_input";
+const PROPERTY_SET_BREWING_INPUT: &str = "minecraft:brewing_input";
+const PROPERTY_SET_BREWING_REAGENT: &str = "minecraft:brewing_reagent";
 
 #[java_packet(UPDATE_RECIPES)]
 pub struct CUpdateRecipes<'a> {
@@ -40,7 +43,7 @@ impl<'a> CUpdateRecipes<'a> {
     }
 
     /// Encodes the Java 1.21.2+ `ClientboundUpdateRecipesPacket` payload containing vanilla and
-    /// dynamic recipe property sets (smithing & cooking inputs) and stonecutter recipes.
+    /// dynamic recipe property sets (smithing, cooking and brewing inputs) and stonecutter recipes.
     pub fn encode_payload(
         dynamic_recipes: &[DynamicRecipe],
         version: JavaMinecraftVersion,
@@ -52,7 +55,7 @@ impl<'a> CUpdateRecipes<'a> {
     /// recipes for which `is_vanilla_disabled(recipe_id)` returns `true`.
     #[expect(
         clippy::too_many_lines,
-        reason = "encodes all 7 vanilla recipe property sets and stonecutter recipes in one pass"
+        reason = "encodes recipe property sets and stonecutter recipes in one pass"
     )]
     pub fn encode_payload_filtered(
         dynamic_recipes: &[DynamicRecipe],
@@ -103,6 +106,16 @@ impl<'a> CUpdateRecipes<'a> {
             }
         }
 
+        let mut brewing_input = BTreeSet::new();
+        let mut brewing_reagent = BTreeSet::new();
+        for recipe in &BREWING_RECIPES {
+            if is_vanilla_disabled(recipe.recipe_id) {
+                continue;
+            }
+            brewing_input.insert(recipe.from_item().id);
+            brewing_reagent.insert(recipe.ingredient().id);
+        }
+
         let mut dynamic_stonecutting = Vec::new();
         for recipe in dynamic_recipes {
             match recipe {
@@ -129,13 +142,15 @@ impl<'a> CUpdateRecipes<'a> {
                 DynamicRecipe::Cooking(OwnedCookingRecipeType::CampfireCooking(r)) => {
                     collect_dynamic_ingredient(&r.ingredient, &mut campfire_input);
                 }
-                DynamicRecipe::Crafting(_)
-                | DynamicRecipe::Brewing(_)
-                | DynamicRecipe::SpecialCrafting(_) => {}
+                DynamicRecipe::Brewing(r) => {
+                    collect_item(&r.input_item, &mut brewing_input);
+                    collect_dynamic_ingredient(&r.reagent, &mut brewing_reagent);
+                }
+                DynamicRecipe::Crafting(_) | DynamicRecipe::SpecialCrafting(_) => {}
             }
         }
 
-        let property_sets: [(&str, &BTreeSet<u16>); 7] = [
+        let property_sets = [
             (PROPERTY_SET_SMITHING_BASE, &smithing_base),
             (PROPERTY_SET_SMITHING_TEMPLATE, &smithing_template),
             (PROPERTY_SET_SMITHING_ADDITION, &smithing_addition),
@@ -143,6 +158,8 @@ impl<'a> CUpdateRecipes<'a> {
             (PROPERTY_SET_BLAST_FURNACE_INPUT, &blast_furnace_input),
             (PROPERTY_SET_SMOKER_INPUT, &smoker_input),
             (PROPERTY_SET_CAMPFIRE_INPUT, &campfire_input),
+            (PROPERTY_SET_BREWING_INPUT, &brewing_input),
+            (PROPERTY_SET_BREWING_REAGENT, &brewing_reagent),
         ];
 
         let mut buf = Vec::new();
@@ -177,13 +194,16 @@ impl<'a> CUpdateRecipes<'a> {
     }
 }
 
+fn collect_item(id: &str, out: &mut BTreeSet<u16>) {
+    if let Some(item) = Item::from_registry_key(id) {
+        out.insert(item.id);
+    }
+}
+
 fn collect_static_ingredient(ingredient: &RecipeIngredientTypes, out: &mut BTreeSet<u16>) {
     match ingredient {
         RecipeIngredientTypes::Simple(id) => {
-            let key = id.strip_prefix("minecraft:").unwrap_or(id);
-            if let Some(item) = Item::from_registry_key(key) {
-                out.insert(item.id);
-            }
+            collect_item(id, out);
         }
         RecipeIngredientTypes::Tagged(tag) => {
             if let Some(items) = resolve_item_tag(tag) {
@@ -194,10 +214,7 @@ fn collect_static_ingredient(ingredient: &RecipeIngredientTypes, out: &mut BTree
         }
         RecipeIngredientTypes::OneOf(ids) => {
             for id in *ids {
-                let key = id.strip_prefix("minecraft:").unwrap_or(id);
-                if let Some(item) = Item::from_registry_key(key) {
-                    out.insert(item.id);
-                }
+                collect_item(id, out);
             }
         }
     }
@@ -206,10 +223,7 @@ fn collect_static_ingredient(ingredient: &RecipeIngredientTypes, out: &mut BTree
 fn collect_dynamic_ingredient(ingredient: &OwnedRecipeIngredient, out: &mut BTreeSet<u16>) {
     match ingredient {
         OwnedRecipeIngredient::Simple(id) | OwnedRecipeIngredient::CustomData { item: id, .. } => {
-            let key = id.strip_prefix("minecraft:").unwrap_or(id);
-            if let Some(item) = Item::from_registry_key(key) {
-                out.insert(item.id);
-            }
+            collect_item(id, out);
         }
         OwnedRecipeIngredient::Tagged(tag) => {
             if let Some(items) = resolve_item_tag(tag) {
@@ -220,10 +234,7 @@ fn collect_dynamic_ingredient(ingredient: &OwnedRecipeIngredient, out: &mut BTre
         }
         OwnedRecipeIngredient::OneOf(ids) => {
             for id in ids {
-                let key = id.strip_prefix("minecraft:").unwrap_or(id);
-                if let Some(item) = Item::from_registry_key(key) {
-                    out.insert(item.id);
-                }
+                collect_item(id, out);
             }
         }
         OwnedRecipeIngredient::Exact(stack) => {
@@ -263,13 +274,25 @@ impl<'a> ServerPacket<'a> for CUpdateRecipes<'a> {
 mod tests {
     use super::*;
     use crate::codec::recipe::{
-        OwnedRecipeResult, OwnedSmithingTransformRecipe, OwnedStonecutterRecipe,
+        OwnedBrewingRecipe, OwnedRecipeResult, OwnedSmithingTransformRecipe, OwnedStonecutterRecipe,
     };
     use crate::ser::NetworkReadExt;
 
     #[test]
-    fn encode_payload_includes_dynamic_stonecutting_and_smithing_property_sets() {
+    fn encode_payload_includes_dynamic_stonecutting_and_recipe_property_sets() {
         let dynamic = vec![
+            DynamicRecipe::Brewing(OwnedBrewingRecipe {
+                recipe_id: "test:brew".to_string(),
+                input_item: "minecraft:apple".to_string(),
+                input_potion: None,
+                reagent: OwnedRecipeIngredient::Exact(pumpkin_data::item_stack::ItemStack::new(
+                    1,
+                    &Item::DIAMOND,
+                )),
+                output_item: "minecraft:golden_apple".to_string(),
+                output_potion: None,
+                permission: None,
+            }),
             DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
                 recipe_id: "test:dirt_to_diamond".to_string(),
                 group: None,
@@ -291,11 +314,10 @@ mod tests {
             .expect("payload should encode");
         let mut cursor: &[u8] = &payload;
 
-        // 7 vanilla property sets
         let set_count = cursor.get_var_int().expect("set count").0;
-        assert_eq!(set_count, 7);
-
         let mut smithing_base_ids = Vec::new();
+        let mut brewing_inputs = Vec::new();
+        let mut brewing_reagents = Vec::new();
         for _ in 0..set_count {
             let key = cursor.get_str().expect("property set key");
             let count = cursor.get_var_int().expect("item count").0 as usize;
@@ -303,10 +325,15 @@ mod tests {
             for _ in 0..count {
                 ids.push(cursor.get_var_int().expect("item id").0 as u16);
             }
-            if key.as_ref() == PROPERTY_SET_SMITHING_BASE {
-                smithing_base_ids = ids;
+            match key.as_ref() {
+                PROPERTY_SET_SMITHING_BASE => smithing_base_ids = ids,
+                PROPERTY_SET_BREWING_INPUT => brewing_inputs = ids,
+                PROPERTY_SET_BREWING_REAGENT => brewing_reagents = ids,
+                _ => {}
             }
         }
+        assert!(brewing_inputs.contains(&Item::APPLE.id));
+        assert!(brewing_reagents.contains(&Item::DIAMOND.id));
         assert!(
             smithing_base_ids.contains(&Item::STICK.id),
             "dynamic smithing base item should be present in smithing_base property set"

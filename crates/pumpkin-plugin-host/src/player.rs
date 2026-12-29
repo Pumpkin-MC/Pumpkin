@@ -1494,6 +1494,7 @@ impl Player {
         ctx.require_server()?
             .permission_manager
             .set_permission(self.0.gameprofile.id, node, value);
+        self.0.invalidate_recipe_permissions();
         Ok(())
     }
 
@@ -1502,6 +1503,7 @@ impl Player {
         ctx.require_server()?
             .permission_manager
             .unset_permission(&self.0.gameprofile.id, node);
+        self.0.invalidate_recipe_permissions();
         Ok(())
     }
 

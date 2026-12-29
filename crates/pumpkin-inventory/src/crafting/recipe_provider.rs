@@ -2,9 +2,41 @@ use std::sync::Arc;
 
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_protocol::codec::recipe::{DynamicFuel, DynamicRecipe};
+use rustc_hash::FxHashSet;
+
+/// Zero-clone snapshot of the disabled vanilla recipe mask.
+#[derive(Clone, Default)]
+pub struct DisabledVanillaRecipes {
+    pub all_disabled: bool,
+    pub disabled_ids: Arc<FxHashSet<String>>,
+}
+
+impl DisabledVanillaRecipes {
+    /// Returns whether the normalized vanilla recipe ID (`"minecraft:<path>"`) is disabled.
+    #[must_use]
+    pub fn is_disabled(&self, recipe_id: &str) -> bool {
+        if self.all_disabled {
+            return true;
+        }
+        if self.disabled_ids.is_empty() {
+            return false;
+        }
+        self.disabled_ids.contains(recipe_id)
+    }
+
+    /// Returns whether any vanilla recipe is currently disabled.
+    #[must_use]
+    pub fn has_any_disabled(&self) -> bool {
+        self.all_disabled || !self.disabled_ids.is_empty()
+    }
+}
 
 pub trait RecipeProvider: Send + Sync {
     fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]>;
+
+    fn get_disabled_vanilla_recipes(&self) -> DisabledVanillaRecipes {
+        DisabledVanillaRecipes::default()
+    }
 
     fn get_dynamic_fuels(&self) -> Arc<[DynamicFuel]> {
         Arc::from([])

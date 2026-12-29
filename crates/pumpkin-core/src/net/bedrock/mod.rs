@@ -245,6 +245,7 @@ pub struct BedrockClient {
     /// Separate from normal vitals caching so the first rejected use always gets corrected.
     last_food_rejection_tick: AtomicCell<Option<i32>>,
     pub client_cache_supported: AtomicBool,
+    pub(crate) next_recipe_network_id: std::sync::Mutex<u32>,
     /// Dynamic stonecutter entries last sent to this client, preserving recipe identity across reloads.
     pub(crate) sent_stonecutter_recipes:
         ArcSwap<Vec<crate::net::bedrock::recipe::SentBedrockStonecutterEntry>>,
@@ -311,6 +312,9 @@ impl BedrockClient {
             teleport_unconfirmed_inputs: AtomicU32::new(0),
             last_food_rejection_tick: AtomicCell::new(None),
             client_cache_supported: AtomicBool::new(false),
+            next_recipe_network_id: std::sync::Mutex::new(
+                pumpkin_data::bedrock_recipe::NEXT_RECIPE_NETWORK_ID,
+            ),
             sent_stonecutter_recipes: ArcSwap::default(),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
@@ -378,6 +382,9 @@ impl BedrockClient {
             teleport_unconfirmed_inputs: AtomicU32::new(0),
             last_food_rejection_tick: AtomicCell::new(None),
             client_cache_supported: AtomicBool::new(false),
+            next_recipe_network_id: std::sync::Mutex::new(
+                pumpkin_data::bedrock_recipe::NEXT_RECIPE_NETWORK_ID,
+            ),
             sent_stonecutter_recipes: ArcSwap::default(),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),

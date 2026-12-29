@@ -1,6 +1,6 @@
 use std::any::Any;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::crafting::recipe_provider::RecipeProvider;
 use crate::player::player_inventory::PlayerInventory;
@@ -30,154 +30,14 @@ pub enum SmithingInputSlotKind {
     Addition,
 }
 
-#[must_use]
-pub fn is_smithing_template_stack(
-    stack: &ItemStack,
-    provider: Option<&dyn RecipeProvider>,
-) -> bool {
-    if stack.is_empty() {
-        return false;
+impl SmithingInputSlotKind {
+    const fn ingredient<'a, T>(self, template: &'a T, base: &'a T, addition: &'a T) -> &'a T {
+        match self {
+            Self::Template => template,
+            Self::Base => base,
+            Self::Addition => addition,
+        }
     }
-    let item = stack.item;
-    let is_disabled = |id: &str| provider.is_some_and(|p| p.is_vanilla_recipe_disabled(id));
-    RECIPES_SMITHING_TRANSFORM
-        .iter()
-        .any(|r| !is_disabled(r.recipe_id) && r.template.match_item(item))
-        || RECIPES_SMITHING_TRIM
-            .iter()
-            .any(|r| !is_disabled(r.recipe_id) && r.template.match_item(item))
-        || provider.is_some_and(|p| {
-            p.get_dynamic_recipes().iter().any(|d| match d {
-                DynamicRecipe::SmithingTransform(r) => {
-                    p.can_use_recipe(r.permission.as_deref()) && r.template.match_stack(stack)
-                }
-                DynamicRecipe::SmithingTrim(r) => {
-                    p.can_use_recipe(r.permission.as_deref()) && r.template.match_stack(stack)
-                }
-                _ => false,
-            })
-        })
-}
-
-#[must_use]
-pub fn is_smithing_base_stack(stack: &ItemStack, provider: Option<&dyn RecipeProvider>) -> bool {
-    if stack.is_empty() {
-        return false;
-    }
-    let item = stack.item;
-    let is_disabled = |id: &str| provider.is_some_and(|p| p.is_vanilla_recipe_disabled(id));
-    RECIPES_SMITHING_TRANSFORM
-        .iter()
-        .any(|r| !is_disabled(r.recipe_id) && r.base.match_item(item))
-        || RECIPES_SMITHING_TRIM
-            .iter()
-            .any(|r| !is_disabled(r.recipe_id) && r.base.match_item(item))
-        || provider.is_some_and(|p| {
-            p.get_dynamic_recipes().iter().any(|d| match d {
-                DynamicRecipe::SmithingTransform(r) => {
-                    p.can_use_recipe(r.permission.as_deref()) && r.base.match_stack(stack)
-                }
-                DynamicRecipe::SmithingTrim(r) => {
-                    p.can_use_recipe(r.permission.as_deref()) && r.base.match_stack(stack)
-                }
-                _ => false,
-            })
-        })
-}
-
-#[must_use]
-pub fn is_smithing_addition_stack(
-    stack: &ItemStack,
-    provider: Option<&dyn RecipeProvider>,
-) -> bool {
-    if stack.is_empty() {
-        return false;
-    }
-    let item = stack.item;
-    let is_disabled = |id: &str| provider.is_some_and(|p| p.is_vanilla_recipe_disabled(id));
-    RECIPES_SMITHING_TRANSFORM
-        .iter()
-        .any(|r| !is_disabled(r.recipe_id) && r.addition.match_item(item))
-        || RECIPES_SMITHING_TRIM
-            .iter()
-            .any(|r| !is_disabled(r.recipe_id) && r.addition.match_item(item))
-        || provider.is_some_and(|p| {
-            p.get_dynamic_recipes().iter().any(|d| match d {
-                DynamicRecipe::SmithingTransform(r) => {
-                    p.can_use_recipe(r.permission.as_deref()) && r.addition.match_stack(stack)
-                }
-                DynamicRecipe::SmithingTrim(r) => {
-                    p.can_use_recipe(r.permission.as_deref()) && r.addition.match_stack(stack)
-                }
-                _ => false,
-            })
-        })
-}
-
-#[must_use]
-pub fn is_smithing_template_item(item: &Item, provider: Option<&dyn RecipeProvider>) -> bool {
-    let is_disabled = |id: &str| provider.is_some_and(|p| p.is_vanilla_recipe_disabled(id));
-    RECIPES_SMITHING_TRANSFORM
-        .iter()
-        .any(|r| !is_disabled(r.recipe_id) && r.template.match_item(item))
-        || RECIPES_SMITHING_TRIM
-            .iter()
-            .any(|r| !is_disabled(r.recipe_id) && r.template.match_item(item))
-        || provider.is_some_and(|p| {
-            p.get_dynamic_recipes().iter().any(|d| match d {
-                DynamicRecipe::SmithingTransform(r) => {
-                    p.can_use_recipe(r.permission.as_deref()) && r.template.match_item(item)
-                }
-                DynamicRecipe::SmithingTrim(r) => {
-                    p.can_use_recipe(r.permission.as_deref()) && r.template.match_item(item)
-                }
-                _ => false,
-            })
-        })
-}
-
-#[must_use]
-pub fn is_smithing_base_item(item: &Item, provider: Option<&dyn RecipeProvider>) -> bool {
-    let is_disabled = |id: &str| provider.is_some_and(|p| p.is_vanilla_recipe_disabled(id));
-    RECIPES_SMITHING_TRANSFORM
-        .iter()
-        .any(|r| !is_disabled(r.recipe_id) && r.base.match_item(item))
-        || RECIPES_SMITHING_TRIM
-            .iter()
-            .any(|r| !is_disabled(r.recipe_id) && r.base.match_item(item))
-        || provider.is_some_and(|p| {
-            p.get_dynamic_recipes().iter().any(|d| match d {
-                DynamicRecipe::SmithingTransform(r) => {
-                    p.can_use_recipe(r.permission.as_deref()) && r.base.match_item(item)
-                }
-                DynamicRecipe::SmithingTrim(r) => {
-                    p.can_use_recipe(r.permission.as_deref()) && r.base.match_item(item)
-                }
-                _ => false,
-            })
-        })
-}
-
-#[must_use]
-pub fn is_smithing_addition_item(item: &Item, provider: Option<&dyn RecipeProvider>) -> bool {
-    let is_disabled = |id: &str| provider.is_some_and(|p| p.is_vanilla_recipe_disabled(id));
-    RECIPES_SMITHING_TRANSFORM
-        .iter()
-        .any(|r| !is_disabled(r.recipe_id) && r.addition.match_item(item))
-        || RECIPES_SMITHING_TRIM
-            .iter()
-            .any(|r| !is_disabled(r.recipe_id) && r.addition.match_item(item))
-        || provider.is_some_and(|p| {
-            p.get_dynamic_recipes().iter().any(|d| match d {
-                DynamicRecipe::SmithingTransform(r) => {
-                    p.can_use_recipe(r.permission.as_deref()) && r.addition.match_item(item)
-                }
-                DynamicRecipe::SmithingTrim(r) => {
-                    p.can_use_recipe(r.permission.as_deref()) && r.addition.match_item(item)
-                }
-                _ => false,
-            })
-        })
 }
 
 pub struct SmithingErrorDelegate(Arc<AtomicI32>);
@@ -241,12 +101,38 @@ impl Slot for SmithingInputSlot {
     }
 
     fn can_insert(&self, stack: &ItemStack) -> bool {
-        let provider = self.recipe_provider.as_deref();
-        match self.kind {
-            SmithingInputSlotKind::Template => is_smithing_template_stack(stack, provider),
-            SmithingInputSlotKind::Base => is_smithing_base_stack(stack, provider),
-            SmithingInputSlotKind::Addition => is_smithing_addition_stack(stack, provider),
+        if stack.is_empty() {
+            return false;
         }
+        let provider = self.recipe_provider.as_deref();
+        let disabled = provider.map(RecipeProvider::get_disabled_vanilla_recipes);
+        let enabled = |id: &str| !disabled.as_ref().is_some_and(|mask| mask.is_disabled(id));
+        RECIPES_SMITHING_TRANSFORM.iter().any(|r| {
+            enabled(r.recipe_id)
+                && self
+                    .kind
+                    .ingredient(&r.template, &r.base, &r.addition)
+                    .match_item(stack.item)
+        }) || RECIPES_SMITHING_TRIM.iter().any(|r| {
+            enabled(r.recipe_id)
+                && self
+                    .kind
+                    .ingredient(&r.template, &r.base, &r.addition)
+                    .match_item(stack.item)
+        }) || provider.is_some_and(|p| {
+            p.get_dynamic_recipes().iter().any(|recipe| {
+                let ingredient = match recipe {
+                    DynamicRecipe::SmithingTransform(r) => {
+                        self.kind.ingredient(&r.template, &r.base, &r.addition)
+                    }
+                    DynamicRecipe::SmithingTrim(r) => {
+                        self.kind.ingredient(&r.template, &r.base, &r.addition)
+                    }
+                    _ => return false,
+                };
+                ingredient.match_stack(stack) && p.can_use_recipe(recipe.permission())
+            })
+        })
     }
 
     fn mark_dirty(&self) {
@@ -259,7 +145,7 @@ pub struct SmithingTableScreenHandler {
     pub input_inventory: Arc<SimpleInventory>,
     pub output_inventory: Arc<SimpleInventory>,
     pub has_recipe_error: Arc<AtomicI32>,
-    pub recipe_provider: Option<Arc<dyn RecipeProvider>>,
+    result_slot: Arc<SmithingOutputSlot>,
 }
 
 impl SmithingTableScreenHandler {
@@ -273,12 +159,21 @@ impl SmithingTableScreenHandler {
         let output_inventory = Arc::new(SimpleInventory::new(1));
         let has_recipe_error = Arc::new(AtomicI32::new(0));
 
+        let result_slot = Arc::new(SmithingOutputSlot {
+            inventory: output_inventory.clone(),
+            input_inventory: input_inventory.clone(),
+            index: 0,
+            id: AtomicU8::new(0),
+            recipe_provider: recipe_provider.clone(),
+            has_recipe_error: has_recipe_error.clone(),
+            preview: Mutex::new(None),
+        });
         let mut handler = Self {
             behaviour,
+            result_slot: result_slot.clone(),
             input_inventory,
             output_inventory,
             has_recipe_error: has_recipe_error.clone(),
-            recipe_provider: recipe_provider.clone(),
         };
 
         handler.add_slot(Arc::new(SmithingInputSlot::new(
@@ -299,11 +194,7 @@ impl SmithingTableScreenHandler {
             SmithingInputSlotKind::Addition,
             recipe_provider,
         )));
-        handler.add_slot(Arc::new(SmithingOutputSlot::new(
-            handler.output_inventory.clone(),
-            handler.input_inventory.clone(),
-            0,
-        )));
+        handler.add_slot(result_slot);
 
         let player_inventory: Arc<dyn Inventory> = player_inventory.clone();
         handler.add_player_slots(&player_inventory);
@@ -315,13 +206,41 @@ impl SmithingTableScreenHandler {
         handler
     }
 
+    fn can_move_into_input_slots(&self, stack: &ItemStack) -> bool {
+        self.behaviour.slots[..self.input_inventory.size()]
+            .iter()
+            .any(|slot| !slot.has_stack() && slot.can_insert(stack))
+    }
+
+    pub fn update_output(&self) {
+        self.result_slot.update_output();
+    }
+}
+
+struct SmithingPreview {
+    inputs: [ItemStack; 3],
+    recipe_id: String,
+    output: ItemStack,
+}
+
+pub struct SmithingOutputSlot {
+    pub inventory: Arc<dyn Inventory>,
+    pub input_inventory: Arc<dyn Inventory>,
+    pub index: usize,
+    pub id: AtomicU8,
+    recipe_provider: Option<Arc<dyn RecipeProvider>>,
+    has_recipe_error: Arc<AtomicI32>,
+    preview: Mutex<Option<SmithingPreview>>,
+}
+
+impl SmithingOutputSlot {
     fn find_transform_result(
         &self,
         template: &ItemStack,
         base: &ItemStack,
         addition: &ItemStack,
-    ) -> Option<ItemStack> {
-        let match_dynamic = |component_only: bool| -> Option<ItemStack> {
+    ) -> Option<(String, ItemStack)> {
+        let match_dynamic = |component_only: bool| -> Option<(String, ItemStack)> {
             let provider = self.recipe_provider.as_ref()?;
             for dynamic in provider.get_dynamic_recipes().iter() {
                 if let DynamicRecipe::SmithingTransform(recipe) = dynamic
@@ -352,7 +271,7 @@ impl SmithingTableScreenHandler {
                                 }
                             }
                         }
-                        return Some(result);
+                        return Some((recipe.recipe_id.clone(), result));
                     }
                 }
             }
@@ -363,11 +282,14 @@ impl SmithingTableScreenHandler {
             return Some(result);
         }
 
+        let disabled = self
+            .recipe_provider
+            .as_deref()
+            .map(RecipeProvider::get_disabled_vanilla_recipes);
         if let Some(recipe) = RECIPES_SMITHING_TRANSFORM.iter().find(|r| {
-            !self
-                .recipe_provider
+            !disabled
                 .as_ref()
-                .is_some_and(|p| p.is_vanilla_recipe_disabled(r.recipe_id))
+                .is_some_and(|mask| mask.is_disabled(r.recipe_id))
                 && r.matches(template.item, base.item, addition.item)
         }) {
             let res_key = recipe
@@ -385,7 +307,7 @@ impl SmithingTableScreenHandler {
                         result.patch.push((*component, boxed));
                     }
                 }
-                return Some(result);
+                return Some((recipe.recipe_id.to_string(), result));
             }
         }
 
@@ -397,8 +319,8 @@ impl SmithingTableScreenHandler {
         template: &ItemStack,
         base: &ItemStack,
         addition: &ItemStack,
-    ) -> Option<String> {
-        let match_dynamic = |component_only: bool| -> Option<String> {
+    ) -> Option<(String, String)> {
+        let match_dynamic = |component_only: bool| -> Option<(String, String)> {
             let provider = self.recipe_provider.as_ref()?;
             provider.get_dynamic_recipes().iter().find_map(|d| {
                 if let DynamicRecipe::SmithingTrim(recipe) = d
@@ -421,7 +343,7 @@ impl SmithingTableScreenHandler {
                     } else {
                         recipe.pattern.clone()
                     };
-                    Some(pattern)
+                    Some((recipe.recipe_id.clone(), pattern))
                 } else {
                     None
                 }
@@ -431,51 +353,30 @@ impl SmithingTableScreenHandler {
         if let Some(pattern) = match_dynamic(true) {
             return Some(pattern);
         }
+        let disabled = self
+            .recipe_provider
+            .as_deref()
+            .map(RecipeProvider::get_disabled_vanilla_recipes);
         if let Some(recipe) = RECIPES_SMITHING_TRIM.iter().find(|r| {
-            !self
-                .recipe_provider
+            !disabled
                 .as_ref()
-                .is_some_and(|p| p.is_vanilla_recipe_disabled(r.recipe_id))
+                .is_some_and(|mask| mask.is_disabled(r.recipe_id))
                 && r.matches(template.item, base.item, addition.item)
         }) {
-            return Some(recipe.pattern.to_string());
+            return Some((recipe.recipe_id.to_string(), recipe.pattern.to_string()));
         }
         match_dynamic(false)
     }
 
-    fn can_move_into_input_slots(&self, stack: &ItemStack) -> bool {
-        let provider = self.recipe_provider.as_deref();
-        (is_smithing_template_stack(stack, provider)
-            && self.input_inventory.get_stack(0).is_empty())
-            || (is_smithing_base_stack(stack, provider)
-                && self.input_inventory.get_stack(1).is_empty())
-            || (is_smithing_addition_stack(stack, provider)
-                && self.input_inventory.get_stack(2).is_empty())
-    }
-
-    pub fn update_output(&self) {
-        let template_stack = self.input_inventory.get_stack(0);
-        let base_stack = self.input_inventory.get_stack(1);
-        let addition_stack = self.input_inventory.get_stack(2);
-
-        let all_inputs_present =
-            !template_stack.is_empty() && !base_stack.is_empty() && !addition_stack.is_empty();
-        if !all_inputs_present {
-            self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
-            self.has_recipe_error.store(0, Ordering::Relaxed);
-            return;
-        }
-
-        if let Some(result) =
-            self.find_transform_result(&template_stack, &base_stack, &addition_stack)
+    fn assemble(&self, inputs: &[ItemStack; 3]) -> Option<(String, ItemStack)> {
+        let [template_stack, base_stack, addition_stack] = inputs;
+        if let Some(result) = self.find_transform_result(template_stack, base_stack, addition_stack)
         {
-            let err = i32::from(result.is_empty());
-            self.output_inventory.set_stack(0, result);
-            self.has_recipe_error.store(err, Ordering::Relaxed);
-            return;
+            return Some(result);
         }
 
-        if let Some(pattern) = self.find_trim_pattern(&template_stack, &base_stack, &addition_stack)
+        if let Some((id, pattern)) =
+            self.find_trim_pattern(template_stack, base_stack, addition_stack)
             && let Some(provides) = addition_stack.get_data_component::<ProvidesTrimMaterialImpl>()
         {
             let material = provides.material.as_ref();
@@ -491,9 +392,7 @@ impl SmithingTableScreenHandler {
                     _ => "",
                 };
                 if curr_mat == norm_mat && curr_pat == norm_pat {
-                    self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
-                    self.has_recipe_error.store(1, Ordering::Relaxed);
-                    return;
+                    return None;
                 }
             }
 
@@ -503,13 +402,28 @@ impl SmithingTableScreenHandler {
                 pattern: NbtTag::String(pattern.into()),
             });
 
-            self.output_inventory.set_stack(0, result);
-            self.has_recipe_error.store(0, Ordering::Relaxed);
-            return;
+            return Some((id, result));
         }
+        None
+    }
 
-        self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
-        self.has_recipe_error.store(1, Ordering::Relaxed);
+    fn update_output(&self) {
+        let inputs = std::array::from_fn(|i| self.input_inventory.get_stack(i));
+        let complete = inputs.iter().all(|s| !s.is_empty());
+        let mut preview = None;
+        let mut result = ItemStack::EMPTY.clone();
+        if complete && let Some((recipe_id, output)) = self.assemble(&inputs) {
+            result = output.clone();
+            preview = Some(SmithingPreview {
+                inputs,
+                recipe_id,
+                output,
+            });
+        }
+        self.has_recipe_error
+            .store(i32::from(complete && result.is_empty()), Ordering::Relaxed);
+        *self.preview.lock().unwrap_or_else(PoisonError::into_inner) = preview;
+        self.inventory.set_stack(self.index, result);
     }
 }
 
@@ -545,7 +459,7 @@ impl ScreenHandler for SmithingTableScreenHandler {
         let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
             return ItemStack::EMPTY.clone();
         };
-        if !slot.has_stack() {
+        if !slot.has_stack() || !slot.can_take_items(player) {
             return ItemStack::EMPTY.clone();
         }
 
@@ -586,42 +500,26 @@ impl ScreenHandler for SmithingTableScreenHandler {
             stack.clone()
         });
         slot.mark_dirty();
-        self.update_output();
 
         if stack.item_count == clicked.item_count {
             return ItemStack::EMPTY.clone();
         }
 
-        slot.on_take_item(player, &stack);
-        self.update_output();
+        if slot_index == 3 {
+            slot.on_take_item(player, &clicked);
+            if !stack.is_empty() {
+                player.drop_item(stack, false);
+            }
+        } else {
+            slot.on_take_item(player, &stack);
+            self.update_output();
+        }
 
         clicked
     }
 
     fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
         self.take_close_items(self.input_inventory.as_ref(), self.input_inventory.size())
-    }
-}
-
-pub struct SmithingOutputSlot {
-    pub inventory: Arc<dyn Inventory>,
-    pub input_inventory: Arc<dyn Inventory>,
-    pub index: usize,
-    pub id: AtomicU8,
-}
-
-impl SmithingOutputSlot {
-    pub fn new(
-        inventory: Arc<dyn Inventory>,
-        input_inventory: Arc<dyn Inventory>,
-        index: usize,
-    ) -> Self {
-        Self {
-            inventory,
-            input_inventory,
-            index,
-            id: AtomicU8::new(0),
-        }
     }
 }
 
@@ -638,6 +536,33 @@ impl Slot for SmithingOutputSlot {
         self.id.store(id as u8, Ordering::Relaxed);
     }
 
+    fn can_take_items(&self, _player: &dyn InventoryPlayer) -> bool {
+        if !self.has_stack() {
+            return false;
+        }
+        let preview = self.preview.lock().unwrap_or_else(PoisonError::into_inner);
+        let valid = preview.as_ref().is_some_and(|previous| {
+            previous
+                .inputs
+                .iter()
+                .enumerate()
+                .all(|(i, input)| input.is_same_stack(&self.input_inventory.get_stack(i)))
+                && self.assemble(&previous.inputs).is_some_and(|(id, output)| {
+                    id == previous.recipe_id && output.is_same_stack(&previous.output)
+                })
+        });
+        if !valid {
+            self.inventory
+                .set_stack(self.index, ItemStack::EMPTY.clone());
+        }
+        valid
+    }
+
+    // ResultContainer removes the whole output even for a right-click or single drop.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
+    }
+
     fn on_take_item(&self, player: &dyn InventoryPlayer, stack: &ItemStack) {
         player.increment_stat(
             StatisticCategory::Crafted,
@@ -648,6 +573,7 @@ impl Slot for SmithingOutputSlot {
         self.input_inventory.remove_stack_specific(0, 1);
         self.input_inventory.remove_stack_specific(1, 1);
         self.input_inventory.remove_stack_specific(2, 1);
+        self.update_output();
         player.sync_container_world_event(WorldEvent::SoundSmithingTableUsed);
         self.mark_dirty();
     }

@@ -9,17 +9,16 @@ impl JavaClient {
         player: &Arc<Player>,
         packet: &SPlaceRecipe,
     ) {
-        use crate::net::java::recipe_helper::{
-            GenericIngredient, compute_biggest_craftable, plan_recipe_assignment,
-            take_n_ingredient, take_n_matching_stack,
-        };
+        use crate::net::java::recipe_helper::{can_clear_grid, plan_recipe_assignment};
         use crate::server::recipe::DynamicRecipe;
         use pumpkin_data::recipes::{
             CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING,
         };
         use pumpkin_data::screen::WindowType;
         use pumpkin_inventory::{
-            Inventory, crafting::recipe_provider::RecipeProvider, transaction::begin_interaction,
+            Inventory,
+            crafting::recipe_provider::{IngredientRef, RecipeProvider},
+            transaction::begin_interaction,
         };
 
         let target_id = packet.recipe_display_id.0 as usize;
@@ -94,7 +93,7 @@ impl JavaClient {
         } else {
             grid_width * grid_width
         };
-        let mut ingredient_slots: Vec<Option<GenericIngredient<'_>>> = vec![None; grid_size];
+        let mut ingredient_slots: Vec<Option<IngredientRef<'_>>> = vec![None; grid_size];
 
         if is_cooking_window {
             if target_id < crafting_display_count {
@@ -114,7 +113,7 @@ impl JavaClient {
                     | (Some(WindowType::Smoker), CookingRecipeType::Smoking(r)) => &r.ingredient,
                     _ => return,
                 };
-                ingredient_slots[0] = Some(GenericIngredient::Vanilla(ingredient));
+                ingredient_slots[0] = Some(IngredientRef::Vanilla(ingredient));
             } else {
                 let dynamic_offset = target_id - crafting_display_count - cooking_display_count;
                 let Some(recipe) =
@@ -146,7 +145,7 @@ impl JavaClient {
                     ) => &r.ingredient,
                     _ => return,
                 };
-                ingredient_slots[0] = Some(GenericIngredient::Dynamic(ingredient));
+                ingredient_slots[0] = Some(IngredientRef::Dynamic(ingredient));
             }
         } else if target_id < crafting_display_count {
             // Crafting recipe
@@ -169,6 +168,11 @@ impl JavaClient {
 
             match recipe {
                 CraftingRecipeTypes::CraftingShaped { pattern, key, .. } => {
+                    if pattern.len() > grid_width
+                        || pattern.iter().any(|row| row.chars().count() > grid_width)
+                    {
+                        return;
+                    }
                     for (row, row_str) in pattern.iter().enumerate() {
                         for (col, ch) in row_str.chars().enumerate() {
                             if ch != ' '
@@ -177,14 +181,17 @@ impl JavaClient {
                                 && row * grid_width + col < grid_size
                             {
                                 ingredient_slots[row * grid_width + col] =
-                                    Some(GenericIngredient::Vanilla(ing));
+                                    Some(IngredientRef::Vanilla(ing));
                             }
                         }
                     }
                 }
                 CraftingRecipeTypes::CraftingShapeless { ingredients, .. } => {
-                    for (i, ing) in ingredients.iter().enumerate().take(grid_size) {
-                        ingredient_slots[i] = Some(GenericIngredient::Vanilla(ing));
+                    if ingredients.len() > grid_size {
+                        return;
+                    }
+                    for (i, ing) in ingredients.iter().enumerate() {
+                        ingredient_slots[i] = Some(IngredientRef::Vanilla(ing));
                     }
                 }
                 CraftingRecipeTypes::CraftingTransmute {
@@ -195,9 +202,9 @@ impl JavaClient {
                 } => {
                     let needed_materials = usize::from(material_count.0.max(1));
                     if grid_size > needed_materials {
-                        ingredient_slots[0] = Some(GenericIngredient::Vanilla(input));
+                        ingredient_slots[0] = Some(IngredientRef::Vanilla(input));
                         for slot in ingredient_slots.iter_mut().skip(1).take(needed_materials) {
-                            *slot = Some(GenericIngredient::Vanilla(material));
+                            *slot = Some(IngredientRef::Vanilla(material));
                         }
                     }
                 }
@@ -229,6 +236,11 @@ impl JavaClient {
                     key,
                     ..
                 } => {
+                    if pattern.len() > grid_width
+                        || pattern.iter().any(|row| row.chars().count() > grid_width)
+                    {
+                        return;
+                    }
                     for (row, row_str) in pattern.iter().enumerate() {
                         for (col, ch) in row_str.chars().enumerate() {
                             if ch != ' '
@@ -236,7 +248,7 @@ impl JavaClient {
                                 && row * grid_width + col < grid_size
                             {
                                 ingredient_slots[row * grid_width + col] =
-                                    Some(GenericIngredient::Dynamic(ing));
+                                    Some(IngredientRef::Dynamic(ing));
                             }
                         }
                     }
@@ -246,8 +258,11 @@ impl JavaClient {
                     ingredients,
                     ..
                 } => {
-                    for (i, ing) in ingredients.iter().enumerate().take(grid_size) {
-                        ingredient_slots[i] = Some(GenericIngredient::Dynamic(ing));
+                    if ingredients.len() > grid_size {
+                        return;
+                    }
+                    for (i, ing) in ingredients.iter().enumerate() {
+                        ingredient_slots[i] = Some(IngredientRef::Dynamic(ing));
                     }
                 }
                 pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Transmute {
@@ -256,8 +271,8 @@ impl JavaClient {
                     ..
                 } => {
                     if grid_size >= 2 {
-                        ingredient_slots[0] = Some(GenericIngredient::Dynamic(input));
-                        ingredient_slots[1] = Some(GenericIngredient::Dynamic(material));
+                        ingredient_slots[0] = Some(IngredientRef::Dynamic(input));
+                        ingredient_slots[1] = Some(IngredientRef::Dynamic(material));
                     }
                 }
             }
@@ -319,48 +334,38 @@ impl JavaClient {
             0
         };
 
-        // Always clear the grid first, returning items to inventory.
-        let mut overflow = Vec::new();
-        for i in 0..grid_size {
-            let mut stack = crafting_inv.remove_stack(i);
-            player.inventory.insert_stack_anywhere(&mut stack);
-            if !stack.is_empty() {
-                overflow.push(stack);
-            }
+        let mut grid: Vec<_> = (0..grid_size).map(|i| crafting_inv.get_stack(i)).collect();
+        let active: Vec<_> = ingredient_slots.iter().flatten().copied().collect();
+        let requested = (!use_max).then_some(current_min.saturating_add(1));
+        let mut inventory = player
+            .inventory
+            .main_inventory
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !player.is_creative() && !can_clear_grid(&grid, &*inventory) {
+            return;
         }
-
-        // Determine how many of each ingredient to place per slot.
-        let active_ingredients: Vec<GenericIngredient<'_>> =
-            ingredient_slots.iter().flatten().copied().collect();
-        let amount_to_craft = if use_max {
-            compute_biggest_craftable(&active_ingredients, &player.inventory)
-        } else if recipe_matches {
-            current_min.saturating_add(1)
-        } else {
-            1
+        let Some(planned) = plan_recipe_assignment(&active, &mut grid, &mut *inventory, requested)
+        else {
+            return;
         };
-
-        if amount_to_craft > 0 {
-            let planned =
-                plan_recipe_assignment(&active_ingredients, &player.inventory, amount_to_craft);
-            let mut active_idx = 0usize;
-            // Fill each grid slot with exactly `amount_to_craft` matching items.
-            for (idx, ing) in ingredient_slots.iter().enumerate() {
-                let Some(ingredient) = ing else { continue };
-                let taken = planned
-                    .as_ref()
-                    .and_then(|p| p.get(active_idx))
-                    .map_or_else(
-                        || take_n_ingredient(&player.inventory, ingredient, amount_to_craft),
-                        |prototype| {
-                            take_n_matching_stack(&player.inventory, prototype, amount_to_craft)
-                        },
-                    );
-                active_idx += 1;
-                if !taken.is_empty() {
-                    crafting_inv.set_stack(idx, taken);
+        drop(inventory);
+        let mut overflow = Vec::new();
+        for (i, mut stack) in grid.into_iter().enumerate() {
+            crafting_inv.remove_stack(i);
+            if !stack.is_empty() {
+                player.inventory.insert_stack_anywhere(&mut stack);
+                if !stack.is_empty() {
+                    overflow.push(stack);
                 }
             }
+        }
+        let slots = ingredient_slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, ing)| ing.map(|_| i));
+        for (idx, stack) in slots.zip(planned) {
+            crafting_inv.set_stack(idx, stack);
         }
         let prep_craft = {
             let mut handler = screen_handler_arc
@@ -490,9 +495,17 @@ mod tests {
             .plugin_manager
             .register_blocking(listener.clone(), EventPriority::Normal, None);
         let client = player.client.java().ok_or("missing Java client")?;
+        let display = pumpkin_protocol::java::client::play::resolve_recipe_book_display_id(
+            "minecraft:oak_planks",
+            &[],
+        )
+        .ok_or("missing oak planks display")?;
+        player
+            .inventory
+            .set_held_item(ItemStack::new(1, &Item::OAK_LOG));
         let mut packet = SPlaceRecipe {
             container_id: 1,
-            recipe_display_id: 0.into(),
+            recipe_display_id: display.into(),
             use_max_items: false,
         };
         let slot = player
@@ -507,7 +520,7 @@ mod tests {
         client.handle_place_recipe(&server, &player, &packet);
         assert_eq!(slot.get_stack().item.id, Item::BEDROCK.id);
         client.handle_place_recipe(&server, &player, &packet);
-        assert!(slot.get_stack().is_empty());
+        assert_eq!(slot.get_stack().item.id, Item::OAK_LOG.id);
         server.shutdown().await;
         Ok(())
     }

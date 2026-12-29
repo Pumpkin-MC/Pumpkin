@@ -133,6 +133,10 @@ impl FurnaceLikeScreenHandler {
             WindowType::Smoker => CookingRecipeKind::Smoking,
             _ => return false,
         };
+        let disabled = self
+            .recipe_provider
+            .as_deref()
+            .map(RecipeProvider::get_disabled_vanilla_recipes);
         let vanilla_matches =
             pumpkin_data::recipes::RECIPES_COOKING
                 .iter()
@@ -140,10 +144,9 @@ impl FurnaceLikeScreenHandler {
                     (CookingRecipeType::Smelting(r), CookingRecipeKind::Smelting)
                     | (CookingRecipeType::Blasting(r), CookingRecipeKind::Blasting)
                     | (CookingRecipeType::Smoking(r), CookingRecipeKind::Smoking) => {
-                        !self
-                            .recipe_provider
+                        !disabled
                             .as_ref()
-                            .is_some_and(|p| p.is_vanilla_recipe_disabled(r.recipe_id))
+                            .is_some_and(|mask| mask.is_disabled(r.recipe_id))
                             && r.ingredient.match_item(item_stack.item)
                     }
                     _ => false,

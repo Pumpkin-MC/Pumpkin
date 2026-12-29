@@ -394,6 +394,18 @@ impl Context {
         }
     }
 
+    pub(crate) fn invalidate_recipe_permissions(&self) {
+        for player in self.server.player_list() {
+            player.invalidate_recipe_permissions();
+        }
+    }
+
+    /// Keep recipe mutations inside the same unload boundary as permission registration.
+    pub fn with_recipe_registration(&self, register: impl FnOnce() -> bool) -> bool {
+        let sealed = self.sealed.read().unwrap_or_else(PoisonError::into_inner);
+        !*sealed && register()
+    }
+
     /// Removes every dynamic recipe this plugin registered and refreshes online recipe books.
     pub(crate) fn unregister_recipes(&self) {
         if self
@@ -442,7 +454,10 @@ impl Context {
         if *sealed {
             return Err(format!("Plugin {} is unloading", self.metadata.name));
         }
-        self.permission_manager.register_permission(permission)
+        self.permission_manager.register_permission(permission)?;
+        drop(sealed);
+        self.invalidate_recipe_permissions();
+        Ok(())
     }
 
     /// Check if a player has a permission
@@ -534,7 +549,7 @@ impl Context {
     /// # Constraints
     /// The handler must implement the `DynEventHandler` trait.
     pub fn register_event_dyn(&self, event_type: &'static str, handler: &Arc<dyn DynEventHandler>) {
-        use super::events::player::PlayerInventorySlotChangeEvent;
+        use super::events::player::{PlayerInventorySlotChangeEvent, PlayerPermissionCheckEvent};
 
         // A late subscriber needs the state before the first interaction.
         let registration =
@@ -556,6 +571,9 @@ impl Context {
         }
         self.plugin_manager
             .register_dyn_if(event_type, handler, || !self.is_closed());
+        if event_type == PlayerPermissionCheckEvent::get_name_static() {
+            self.invalidate_recipe_permissions();
+        }
     }
 
     /// Registers a custom plugin loader that can load additional plugin types.

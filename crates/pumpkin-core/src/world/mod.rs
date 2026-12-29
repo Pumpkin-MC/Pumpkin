@@ -103,7 +103,6 @@ use pumpkin_data::{
 };
 use pumpkin_data::{BlockDirection, BlockId, BlockState, translation};
 use pumpkin_inventory::Clearable;
-use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::screen_handler::InventoryPlayer;
 use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
 use pumpkin_protocol::bedrock::client::set_actor_data::{
@@ -115,9 +114,7 @@ use pumpkin_protocol::bedrock::client::start_game::{
 use pumpkin_protocol::java::client::play::{
     CBlockUpdate, CRespawn, CSetBlockDestroyStage, CWorldEvent, PlayerSpawnData,
 };
-use pumpkin_protocol::java::client::play::{
-    CPlayerSpawnPosition, CRecipeBookAdd, CRecipeBookSettings, CSystemChatMessage,
-};
+use pumpkin_protocol::java::client::play::{CPlayerSpawnPosition, CSystemChatMessage};
 use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
 use pumpkin_protocol::{
     bedrock::client::{
@@ -2907,6 +2904,7 @@ impl World {
             client.send_game_packet(data).await;
         }
 
+        player.refresh_recipe_permissions(server);
         if server.advanced_config.recipe.send_recipes
             && let Some(data) = server.serialize_bedrock_crafting_data_for_player(client, &player)
         {
@@ -3448,74 +3446,12 @@ impl World {
             .living_entity
             .send_current_equipment_attribute_modifiers();
 
-        // TODO: send `CUpdateRecipes` here and on a reload, like vanilla `PlayerList`: the client
-        // lists the stonecutter recipes from it.
+        player.refresh_recipe_permissions(server);
         if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
             && server.advanced_config.recipe.send_recipes
-            && java_client.version.load() >= JavaMinecraftVersion::V_1_21_2
         {
-            let version = java_client.version.load();
-            let all_dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
-            let disabled_vanilla = server.recipe_manager.get_disabled_vanilla_recipes();
-            let dynamic_recipes = crate::server::recipe::filter_dynamic_recipes_for_player(
-                &all_dynamic_recipes,
-                server,
-                player,
-            );
-            if let Ok(payload) =
-                pumpkin_protocol::java::client::play::CUpdateRecipes::encode_payload_filtered(
-                    dynamic_recipes.as_ref(),
-                    |id| disabled_vanilla.is_disabled(id),
-                    version,
-                )
-            {
-                let update_packet =
-                    pumpkin_protocol::java::client::play::CUpdateRecipes::new(&payload);
-                if let Ok(data) = java_client.serialize_packet(&update_packet) {
-                    java_client.send_packet_now(data).await;
-                }
-            }
-            let settings_packet = CRecipeBookSettings::default_closed();
-            if let Ok(data) = java_client.serialize_packet(&settings_packet) {
-                java_client.send_packet_now(data).await;
-            }
-            let vanilla_mask = disabled_vanilla.has_any_disabled().then(|| {
-                pumpkin_protocol::java::client::play::build_vanilla_visibility_mask(|id| {
-                    !disabled_vanilla.is_disabled(id)
-                })
-            });
-            let visibility = crate::server::recipe::dynamic_recipe_visibility_for_player(
-                &all_dynamic_recipes,
-                server,
-                player,
-            );
-            let serialized = match (vanilla_mask.as_deref(), visibility.as_deref()) {
-                (None, None) => {
-                    let add_packet = CRecipeBookAdd::new(true, &all_dynamic_recipes);
-                    java_client.serialize_packet(&add_packet)
-                }
-                (vanilla_vis, dyn_vis) => {
-                    let all_dynamic_visible;
-                    let dyn_mask = if let Some(mask) = dyn_vis {
-                        mask
-                    } else {
-                        all_dynamic_visible = vec![true; all_dynamic_recipes.len()];
-                        &all_dynamic_visible
-                    };
-                    let mut add_packet =
-                        pumpkin_protocol::java::client::play::CRecipeBookAddFiltered::new(
-                            true,
-                            &all_dynamic_recipes,
-                            dyn_mask,
-                        );
-                    if let Some(v_mask) = vanilla_vis {
-                        add_packet = add_packet.with_vanilla_visibility(v_mask);
-                    }
-                    java_client.serialize_packet(&add_packet)
-                }
-            };
-            if let Ok(data) = serialized {
-                java_client.send_packet_now(data).await;
+            for packet in server.java_recipe_packets(java_client, player, true) {
+                java_client.send_packet_now(packet).await;
             }
         }
         if client.is_closed() || server.stop_token.is_cancelled() {
