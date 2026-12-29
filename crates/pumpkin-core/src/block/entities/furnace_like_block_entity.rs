@@ -43,7 +43,7 @@ pub trait CookingBlockEntityBase:
         recipe: Option<&ResolvedCookingRecipe>,
         max_count: u8,
     ) -> bool;
-    fn craft_recipe(&self, recipe: Option<&ResolvedCookingRecipe>) -> bool;
+    fn craft_recipe(&self, recipe: &ResolvedCookingRecipe, input: &ItemStack) -> bool;
 }
 
 #[macro_export]
@@ -176,64 +176,44 @@ macro_rules! impl_cooking_block_entity_base {
                 max_count: u8,
             ) -> bool {
                 let Some(recipe) = recipe else { return false };
-                if recipe.result.is_empty() {
-                    return false;
-                }
                 let Ok(items) = self.items.try_read() else {
                     return false;
                 };
-
-                let is_top_items_empty = items[0].is_empty();
-                let side_item_stack = &items[2];
-
-                if side_item_stack.is_empty() {
-                    let limit = max_count.min(recipe.result.get_max_stack_size());
-                    return !is_top_items_empty && recipe.result.item_count <= limit;
-                }
-
-                let limit = max_count.min(side_item_stack.get_max_stack_size());
-                !is_top_items_empty
-                    && side_item_stack.are_items_and_components_equal(&recipe.result)
-                    && side_item_stack
-                        .item_count
-                        .checked_add(recipe.result.item_count)
-                        .is_some_and(|total| total <= limit)
+                !items[0].is_empty() && recipe.fits_output(&items[2], max_count)
             }
+
             fn craft_recipe(
                 &self,
-                recipe: Option<&$crate::server::ResolvedCookingRecipe>,
+                recipe: &$crate::server::ResolvedCookingRecipe,
+                input: &ItemStack,
             ) -> bool {
-                let can_accept_output =
-                    self.can_accept_recipe_output(recipe, self.get_max_count_per_stack());
-                if let Some(recipe) = recipe {
-                    if can_accept_output {
-                        let Ok(mut items) = self.items.try_write() else {
-                            return false;
-                        };
-                        let output_item_stack = recipe.result.clone();
+                let max_count = self.get_max_count_per_stack();
+                let Ok(mut items) = self.items.try_write() else {
+                    return false;
+                };
+                // Smelt listeners can replace either slot while the inventory is unlocked.
+                if items[0].is_empty()
+                    || !items[0].are_items_and_components_equal(input)
+                    || !recipe.fits_output(&items[2], max_count)
+                {
+                    return false;
+                }
+                if items[2].is_empty() {
+                    items[2] = recipe.result.clone();
+                } else {
+                    items[2].increment(recipe.result.item_count);
+                }
+                self.add_recipe_used(recipe);
 
-                        if items[2].is_empty() {
-                            items[2] = output_item_stack;
-                        } else if items[2].are_items_and_components_equal(&output_item_stack) {
-                            items[2].increment(output_item_stack.item_count);
-                        }
-
-                        // Track recipe usage for XP calculation (vanilla RecipesUsed format)
-                        self.add_recipe_used(recipe);
-
-                        if items[0].item.id == pumpkin_data::item::Item::WET_SPONGE.id
-                            && !items[1].is_empty()
-                            && items[1].item.id == pumpkin_data::item::Item::BUCKET.id
-                        {
-                            items[1] = ItemStack::new(1, &pumpkin_data::item::Item::WATER_BUCKET);
-                        }
-
-                        items[0].decrement(1);
-                        return true;
-                    }
+                if items[0].item.id == pumpkin_data::item::Item::WET_SPONGE.id
+                    && !items[1].is_empty()
+                    && items[1].item.id == pumpkin_data::item::Item::BUCKET.id
+                {
+                    items[1] = ItemStack::new(1, &pumpkin_data::item::Item::WATER_BUCKET);
                 }
 
-                false
+                items[0].decrement(1);
+                true
             }
         }
     };
@@ -685,7 +665,7 @@ macro_rules! impl_block_entity_for_cooking {
                                         }
                                     }
                                     if !smelt_cancelled {
-                                        self.craft_recipe(Some(cooking_recipe));
+                                        self.craft_recipe(cooking_recipe, &top_item);
                                         is_dirty = true;
                                     }
                                 }

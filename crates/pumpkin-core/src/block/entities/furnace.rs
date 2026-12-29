@@ -128,8 +128,21 @@ mod tests {
         let resolved = manager
             .find_cooking_recipe(&Item::DIRT, &CookingRecipeKind::Smelting)
             .expect("dynamic recipe should resolve");
-        assert!(furnace.craft_recipe(Some(&resolved)));
-        assert!(furnace.craft_recipe(Some(&resolved)));
+        let input = furnace.get_input_item();
+        let mut replacement = input.clone();
+        replacement.set_data_component(custom_name.clone());
+        furnace.set_stack(0, replacement.clone());
+        assert!(!furnace.craft_recipe(&resolved, &input));
+        assert!(furnace.get_input_item().is_same_stack(&replacement));
+        assert!(furnace.get_output_item().is_empty());
+
+        furnace.set_stack(0, input.clone());
+        furnace.set_stack(2, resolved.result.copy_with_count(63));
+        assert!(!furnace.craft_recipe(&resolved, &input));
+        assert!(furnace.get_input_item().is_same_stack(&input));
+        furnace.set_stack(2, ItemStack::EMPTY.clone());
+        assert!(furnace.craft_recipe(&resolved, &input));
+        assert!(furnace.craft_recipe(&resolved, &input));
 
         let out = furnace.get_output_item();
         assert_eq!(out.item.id, Item::GOLD_INGOT.id);

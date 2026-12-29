@@ -1494,35 +1494,36 @@ impl Slot for ResultSlot {
                 |m| m.remaining_item_for_slot(i, &ingredient),
             );
             self.inventory.remove_stack_specific(i, 1);
-            let Some(remainder) = remainder else {
+            let Some(mut remainder) = remainder else {
                 continue;
             };
 
-            let remaining = self.inventory.get_stack(i);
+            let mut remaining = self.inventory.get_stack(i);
+            let limit = remainder.get_max_stack_size().max(1);
             if remaining.is_empty() {
-                self.inventory.set_stack(i, remainder);
+                if remainder.item_count <= limit {
+                    self.inventory.set_stack(i, remainder);
+                    continue;
+                }
+                self.inventory.set_stack(i, remainder.split(limit));
             } else if remaining.are_items_and_components_equal(&remainder) {
-                let mut merged = remaining;
-                let max_stack = merged.get_max_stack_size();
-                let room = max_stack.saturating_sub(merged.item_count);
+                let room = remaining
+                    .get_max_stack_size()
+                    .saturating_sub(remaining.item_count);
                 let added = room.min(remainder.item_count);
                 if added > 0 {
-                    merged.increment(added);
-                    self.inventory.set_stack(i, merged);
+                    remaining.increment(added);
+                    self.inventory.set_stack(i, remaining);
+                    remainder.decrement(added);
                 }
-                let overflow = remainder.item_count.saturating_sub(added);
-                if overflow > 0 {
-                    let mut leftover = remainder.copy_with_count(overflow);
-                    player.get_inventory().insert_stack_anywhere(&mut leftover);
-                    if !leftover.is_empty() {
-                        player.drop_item(leftover, false);
-                    }
+            }
+            if !remainder.is_empty() {
+                player.get_inventory().insert_stack_anywhere(&mut remainder);
+                while remainder.item_count > limit {
+                    player.drop_item(remainder.split(limit), false);
                 }
-            } else {
-                let mut leftover = remainder;
-                player.get_inventory().insert_stack_anywhere(&mut leftover);
-                if !leftover.is_empty() {
-                    player.drop_item(leftover, false);
+                if !remainder.is_empty() {
+                    player.drop_item(remainder, false);
                 }
             }
         }
@@ -2461,7 +2462,7 @@ mod tests {
                         ('H', OwnedCraftingRemainder::Damage(1)),
                         (
                             'C',
-                            OwnedCraftingRemainder::Item(ItemStack::new(1, &Item::FLINT)),
+                            OwnedCraftingRemainder::Item(ItemStack::new(129, &Item::FLINT)),
                         ),
                     ],
                     permission: None,
@@ -2488,6 +2489,12 @@ mod tests {
         assert_eq!(remaining_axe.get_damage(), max_damage - 1);
         assert_eq!(grid_stack(&handler, 2).item.id, Item::FLINT.id);
 
+        assert_eq!(grid_stack(&handler, 2).item_count, 64);
+        assert_eq!(player_inventory.count_item(&Item::FLINT), 65);
+        for slot in 0..player_inventory.size() {
+            player_inventory.set_stack(slot, ItemStack::new(64, &Item::DIRT));
+        }
+
         // Put another cobblestone in slot 2 and craft again: axe reaches max_damage and breaks.
         set_slot(&handler, 2, ItemStack::new(1, &Item::COBBLESTONE));
         refresh_result(&handler);
@@ -2497,6 +2504,13 @@ mod tests {
         assert!(grid_stack(&handler, 1).is_empty());
         assert_eq!(grid_stack(&handler, 2).item.id, Item::FLINT.id);
         assert!(grid_stack(&handler, 0).is_empty());
+        let drops = player
+            .drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(drops.len(), 2);
+        assert_eq!(drops[0].item_count, 64);
+        assert_eq!(drops[1].item_count, 1);
     }
 
     #[test]

@@ -1185,49 +1185,21 @@ impl Player {
 
     /// Removes a recipe from this player's discovered recipe book and sends `CRecipeBookRemove`.
     pub fn undiscover_recipe(&self, server: &Arc<Server>, id: &str) -> bool {
-        let normalized = crate::server::recipe::normalize_recipe_id(id);
-        let removed = self
-            .discovered_recipes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&normalized);
-        if !removed {
-            return false;
-        }
-
-        if server.advanced_config.recipe.send_recipes {
-            let all_dynamic = server.recipe_manager.get_dynamic_recipes_internal();
-            let display_ids: Vec<pumpkin_protocol::codec::var_int::VarInt> =
-                pumpkin_protocol::java::client::play::resolve_recipe_book_display_ids(
-                    &normalized,
-                    &all_dynamic,
-                )
-                .into_iter()
-                .map(pumpkin_protocol::codec::var_int::VarInt)
-                .collect();
-            if !display_ids.is_empty() {
-                let packet =
-                    pumpkin_protocol::java::client::play::CRecipeBookRemove::new(&display_ids);
-                self.try_send_client_packet(&packet);
-            }
-        }
-        true
+        self.undiscover_recipes(server, &[id.to_owned()]) != 0
     }
 
     /// Removes multiple recipes from this player's discovered recipe book and sends one batched
     /// `CRecipeBookRemove` packet.
     pub fn undiscover_recipes(&self, server: &Arc<Server>, ids: &[String]) -> u32 {
+        let mut discovered = self
+            .discovered_recipes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut removed = Vec::new();
-        {
-            let mut discovered = self
-                .discovered_recipes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for raw_id in ids {
-                let normalized = crate::server::recipe::normalize_recipe_id(raw_id);
-                if discovered.remove(&normalized) {
-                    removed.push(normalized);
-                }
+        for raw_id in ids {
+            let normalized = crate::server::recipe::normalize_recipe_id(raw_id);
+            if discovered.remove(&normalized) {
+                removed.push(normalized);
             }
         }
 
@@ -1285,19 +1257,18 @@ impl Player {
         server: &Server,
         all_dynamic: &[crate::server::recipe::DynamicRecipe],
         disabled_vanilla: &crate::server::recipe::DisabledVanillaRecipes,
-        ids: &[String],
+        contains: impl Fn(&str) -> bool,
     ) -> (Vec<bool>, Vec<bool>) {
-        let target_set: rustc_hash::FxHashSet<&str> = ids.iter().map(String::as_str).collect();
         let vanilla_mask =
             pumpkin_protocol::java::client::play::build_vanilla_visibility_mask(|id| {
-                !disabled_vanilla.is_disabled(id) && target_set.contains(id)
+                !disabled_vanilla.is_disabled(id) && contains(id)
             });
         let dynamic_mask: Vec<bool> = all_dynamic
             .iter()
             .map(|r| {
                 r.recipe_id().is_some_and(|id| {
                     let normalized = crate::server::recipe::normalize_recipe_id(id);
-                    target_set.contains(normalized.as_str())
+                    contains(&normalized)
                         && crate::server::recipe::can_player_use_dynamic_recipe(r, server, self)
                 })
             })
@@ -1307,10 +1278,22 @@ impl Player {
     }
 
     fn send_recipe_book_discover_batch(&self, server: &Server, newly_discovered: &[String]) {
+        // Advancement callbacks may have removed some of the newly discovered recipes.
+        let discovered = self
+            .discovered_recipes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let all_dynamic = server.recipe_manager.get_dynamic_recipes_internal();
         let disabled_vanilla = server.recipe_manager.get_disabled_vanilla_recipes();
+        let pending: rustc_hash::FxHashSet<&str> = newly_discovered
+            .iter()
+            .map(String::as_str)
+            .filter(|id| discovered.contains(*id))
+            .collect();
         let (vanilla_mask, dynamic_mask) =
-            self.recipe_book_visibility(server, &all_dynamic, &disabled_vanilla, newly_discovered);
+            self.recipe_book_visibility(server, &all_dynamic, &disabled_vanilla, |id| {
+                pending.contains(id)
+            });
 
         if !vanilla_mask.iter().any(|&v| v) && !dynamic_mask.iter().any(|&v| v) {
             return;
@@ -9105,6 +9088,8 @@ impl Player {
     }
 
     pub fn on_rename_item(self: &Arc<Self>, packet: &SRenameItem<'_>) {
+        use crate::plugin::api::events::inventory::prepare_anvil::PrepareAnvilEvent;
+
         self.update_last_action_time();
         if self.client.closed()
             || self.gamemode.load() == GameMode::Spectator
@@ -9118,7 +9103,12 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let (view_id, computed_cost, computed_result, is_vanilla_anvil) = {
+        let server = self
+            .world()
+            .server
+            .upgrade()
+            .filter(|server| server.plugin_manager.has_handlers::<PrepareAnvilEvent>());
+        let (view_id, preview) = {
             let mut screen_handler = screen_handler_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -9134,67 +9124,94 @@ impl Player {
                 .downcast_mut::<pumpkin_inventory::anvil::AnvilScreenHandler>(
             ) {
                 anvil_handler.set_item_name(packet.item_name, self.has_infinite_materials());
-                let cost =
-                    u32::try_from(anvil_handler.repair_cost.load(Ordering::Relaxed)).unwrap_or(0);
-                let out = anvil_handler.inventory.get_stack(2);
-                let result = (!out.is_empty()).then_some(out);
-                (view_id, cost, result, true)
+                (
+                    view_id,
+                    server
+                        .as_ref()
+                        .map(|_| AnvilPreview::capture(anvil_handler)),
+                )
             } else if screen_handler.as_any().is::<PluginScreenHandler>() {
-                (view_id, 0, None, false)
+                (view_id, None)
             } else {
                 return;
             }
         };
 
-        let Some(server) = self.world().server.upgrade() else {
+        if let Some(server) = server {
+            self.prepare_anvil(
+                &server,
+                &screen_handler_arc,
+                view_id,
+                packet.item_name,
+                preview.as_ref(),
+            );
+        }
+    }
+
+    fn prepare_anvil(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        screen: &SharedScreenHandler,
+        view_id: u64,
+        rename_text: &str,
+        preview: Option<&AnvilPreview>,
+    ) {
+        use crate::plugin::api::events::inventory::prepare_anvil::PrepareAnvilEvent;
+
+        let cost = preview
+            .and_then(|p| u32::try_from(p.cost).ok())
+            .unwrap_or(0);
+        let result = preview
+            .map(|p| &p.stacks[2])
+            .filter(|stack| !stack.is_empty());
+        let event = PrepareAnvilEvent::new(self.clone(), rename_text.to_owned(), cost)
+            .with_result(result.cloned());
+        let updated = server.plugin_manager.fire_blocking(server, event);
+        let Some(preview) = preview else {
             return;
         };
-        let mut prepare_event =
-            crate::plugin::api::events::inventory::prepare_anvil::PrepareAnvilEvent::new(
-                self.clone(),
-                packet.item_name.to_string(),
-                computed_cost,
-            );
-        prepare_event.result.clone_from(&computed_result);
-        let updated = server.plugin_manager.fire_blocking(&server, prepare_event);
-        if !is_vanilla_anvil || self.active_view_id() != view_id {
-            return;
-        }
-        let result_changed = match (&computed_result, &updated.result) {
+        let result_changed = match (result, &updated.result) {
             (None, None) => false,
             (Some(a), Some(b)) => !a.is_same_stack(b),
             _ => true,
         };
-        if updated.rename_text != packet.item_name
-            || updated.repair_cost != computed_cost
-            || result_changed
+        if self.active_view_id() != view_id
+            || (updated.rename_text == rename_text
+                && updated.repair_cost == cost
+                && !result_changed)
         {
-            let mut screen_handler = screen_handler_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if screen_handler.get_behaviour().view_id == view_id
-                && let Some(anvil_handler) = screen_handler
-                    .as_any_mut()
-                    .downcast_mut::<pumpkin_inventory::anvil::AnvilScreenHandler>(
-                )
-            {
-                if updated.rename_text != packet.item_name {
-                    anvil_handler
-                        .set_item_name(&updated.rename_text, self.has_infinite_materials());
-                }
-                if updated.repair_cost != computed_cost {
-                    anvil_handler
-                        .set_repair_cost(i32::try_from(updated.repair_cost).unwrap_or(i32::MAX));
-                }
-                if result_changed {
-                    anvil_handler.inventory.set_stack(
-                        2,
-                        updated.result.unwrap_or_else(|| ItemStack::EMPTY.clone()),
-                    );
-                }
-                screen_handler.send_content_updates();
-            }
+            return;
         }
+        let mut handler = screen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if handler.get_behaviour().view_id != view_id {
+            return;
+        }
+        let inventories = handler.get_behaviour().inventories();
+        let _gates = begin_interaction(&inventories);
+        let Some(anvil) = handler
+            .as_any_mut()
+            .downcast_mut::<pumpkin_inventory::anvil::AnvilScreenHandler>()
+        else {
+            return;
+        };
+        if !preview.matches(anvil) {
+            return;
+        }
+        if updated.rename_text != rename_text {
+            anvil.set_item_name(&updated.rename_text, self.has_infinite_materials());
+        }
+        if updated.repair_cost != cost {
+            anvil.set_repair_cost(i32::try_from(updated.repair_cost).unwrap_or(i32::MAX));
+        }
+        if result_changed {
+            anvil.inventory.set_stack(
+                2,
+                updated.result.unwrap_or_else(|| ItemStack::EMPTY.clone()),
+            );
+        }
+        handler.send_content_updates();
     }
 
     pub(crate) fn return_screen_items(&self, items: Vec<ItemStack>) {
@@ -9618,7 +9635,8 @@ impl Player {
     pub fn on_slot_click(self: &Arc<Self>, packet: SClickSlot, server: &Arc<Server>) {
         use crate::plugin::api::events::inventory::{
             InventoryChangeCause, InventoryContentsChangeEvent, InventoryDragType,
-            prepare_item_craft::PrepareItemCraftEvent, prepare_smithing::PrepareSmithingEvent,
+            prepare_anvil::PrepareAnvilEvent, prepare_item_craft::PrepareItemCraftEvent,
+            prepare_smithing::PrepareSmithingEvent,
         };
 
         self.update_last_action_time();
@@ -10141,18 +10159,22 @@ impl Player {
                 .collect();
             (result, matrix)
         });
-        let smithing_preview_before =
-            prepare_smithing.then(|| screen_handler.get_behaviour().slots[3].get_cloned_stack());
-        let anvil_before = (!plugin_gui && window_type == Some(WindowType::Anvil)).then(|| {
-            let cost = screen_handler
+        let smithing_preview_before = prepare_smithing.then(|| {
+            let slots = &screen_handler.get_behaviour().slots;
+            let inputs: [ItemStack; 3] = std::array::from_fn(|i| slots[i].get_cloned_stack());
+            (inputs, slots[3].get_cloned_stack())
+        });
+        let anvil_before = if !plugin_gui
+            && window_type == Some(WindowType::Anvil)
+            && server.plugin_manager.has_handlers::<PrepareAnvilEvent>()
+        {
+            screen_handler
                 .as_any()
                 .downcast_ref::<pumpkin_inventory::anvil::AnvilScreenHandler>()
-                .map_or(0, |a| a.repair_cost.load(Ordering::Relaxed));
-            (
-                screen_handler.get_behaviour().slots[2].get_cloned_stack(),
-                cost,
-            )
-        });
+                .map(AnvilPreview::capture)
+        } else {
+            None
+        };
         let furnace_output = (!plugin_gui
             && matches!(
                 window_type,
@@ -10279,25 +10301,24 @@ impl Player {
             let next = table.output_inventory.get_stack(0);
             (!next.is_empty()).then(|| (next, table.preview_revision()))
         };
-        let smithing_preview_after = smithing_preview_before.and_then(|prev| {
-            extract_smithing_preview(&*screen_handler)
-                .filter(|(next, _)| slot == 3 || !prev.is_same_stack(next))
+        let smithing_preview_after = smithing_preview_before.and_then(|(inputs, prev)| {
+            let slots = &screen_handler.get_behaviour().slots;
+            extract_smithing_preview(&*screen_handler).filter(|(next, _)| {
+                slot == 3
+                    || !prev.is_same_stack(next)
+                    || inputs
+                        .iter()
+                        .enumerate()
+                        .any(|(i, old)| !old.is_same_stack(&slots[i].get_cloned_stack()))
+            })
         });
-        let anvil_after = anvil_before.and_then(|(prev_stack, prev_cost)| {
+        let anvil_after = anvil_before.and_then(|before| {
             let anvil = screen_handler
                 .as_any()
                 .downcast_ref::<pumpkin_inventory::anvil::AnvilScreenHandler>()?;
-            let next_stack = screen_handler.get_behaviour().slots[2].get_cloned_stack();
-            let next_cost = anvil.repair_cost.load(Ordering::Relaxed);
-            (!next_stack.is_empty()
-                && (!prev_stack.is_same_stack(&next_stack) || prev_cost != next_cost))
-                .then(|| {
-                    (
-                        anvil.item_name.clone().unwrap_or_default(),
-                        u32::try_from(next_cost).unwrap_or(0),
-                        next_stack,
-                    )
-                })
+            (!before.matches(anvil))
+                .then(|| AnvilPreview::capture(anvil))
+                .filter(|preview| !preview.stacks[2].is_empty())
         });
         let change = InventoryContentsChangeEvent::changes(self, &*screen_handler, cause, before);
         let furnace_pos = self.open_container_pos.load().unwrap_or(BlockPos::ZERO);
@@ -10444,53 +10465,14 @@ impl Player {
                 next_smithing = preview;
             }
         }
-        if let Some((rename_text, computed_cost, computed_result)) = anvil_after {
-            let prep_anvil_event =
-                crate::plugin::api::events::inventory::prepare_anvil::PrepareAnvilEvent::new(
-                    self.clone(),
-                    rename_text.clone(),
-                    computed_cost,
-                )
-                .with_result(Some(computed_result.clone()));
-            let updated = server
-                .plugin_manager
-                .fire_blocking(server, prep_anvil_event);
-            let result_changed = updated
-                .result
-                .as_ref()
-                .is_none_or(|stack| !stack.is_same_stack(&computed_result));
-            if (updated.rename_text != rename_text
-                || updated.repair_cost != computed_cost
-                || result_changed)
-                && self.active_view_id() == view_id
-            {
-                let mut handler = screen_handler_arc
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if handler.get_behaviour().view_id == view_id
-                    && let Some(anvil_handler) = handler
-                        .as_any_mut()
-                        .downcast_mut::<pumpkin_inventory::anvil::AnvilScreenHandler>(
-                    )
-                {
-                    if updated.rename_text != rename_text {
-                        anvil_handler
-                            .set_item_name(&updated.rename_text, self.has_infinite_materials());
-                    }
-                    if updated.repair_cost != computed_cost {
-                        anvil_handler.set_repair_cost(
-                            i32::try_from(updated.repair_cost).unwrap_or(i32::MAX),
-                        );
-                    }
-                    if result_changed {
-                        anvil_handler.inventory.set_stack(
-                            2,
-                            updated.result.unwrap_or_else(|| ItemStack::EMPTY.clone()),
-                        );
-                    }
-                    handler.send_content_updates();
-                }
-            }
+        if let Some(preview) = anvil_after {
+            self.prepare_anvil(
+                server,
+                &screen_handler_arc,
+                view_id,
+                preview.name.as_deref().unwrap_or_default(),
+                Some(&preview),
+            );
         }
         if let Some((item, count)) = extracted {
             server.plugin_manager.fire_blocking(
@@ -10843,6 +10825,33 @@ impl Player {
                 crate::entity::player::advancement::trigger::AdvancementTrigger::InventoryChanged,
             );
         }
+    }
+}
+
+// A prepare listener can replace either input without changing the visible result.
+struct AnvilPreview {
+    name: Option<String>,
+    cost: i32,
+    stacks: [ItemStack; 3],
+}
+
+impl AnvilPreview {
+    fn capture(anvil: &pumpkin_inventory::anvil::AnvilScreenHandler) -> Self {
+        Self {
+            name: anvil.item_name.clone(),
+            cost: anvil.get_cost(),
+            stacks: std::array::from_fn(|i| anvil.inventory.get_stack(i)),
+        }
+    }
+
+    fn matches(&self, anvil: &pumpkin_inventory::anvil::AnvilScreenHandler) -> bool {
+        self.name == anvil.item_name
+            && self.cost == anvil.get_cost()
+            && self
+                .stacks
+                .iter()
+                .enumerate()
+                .all(|(i, old)| old.is_same_stack(&anvil.inventory.get_stack(i)))
     }
 }
 
@@ -13516,6 +13525,69 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn discovery_does_not_announce_a_recipe_revoked_by_an_advancement()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use crate::plugin::{
+            BoxFuture, EventPriority, EventRwHandler,
+            player::player_advancement_done::PlayerAdvancementDoneEvent,
+        };
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_protocol::{
+            java::{
+                client::play::{CKeepAlive, CRecipeBookAdd},
+                packet_decoder::TCPNetworkDecoder,
+            },
+            ser::NetworkReadExt,
+        };
+
+        struct RevokePlanks;
+        impl EventRwHandler<PlayerAdvancementDoneEvent> for RevokePlanks {
+            fn handle<'a>(
+                &'a self,
+                server: &'a Arc<Server>,
+                event: &'a mut PlayerAdvancementDoneEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.advancement_id == "minecraft:recipes/misc/stick" {
+                        event.player.undiscover_recipe(server, "oak_planks");
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "Crafter")?;
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_player(&player);
+        server.plugin_manager.register_blocking(
+            Arc::new(RevokePlanks),
+            EventPriority::Normal,
+            None,
+        );
+        player.discover_recipes(&server, &["oak_planks", "stick"]);
+        assert!(!player.has_discovered_recipe("oak_planks"));
+
+        player.try_send_client_packet(&CKeepAlive::new(1));
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packets =
+            test_support::read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 1)
+                .await?;
+        let add = packets
+            .iter()
+            .find(|p| p.id == CRecipeBookAdd::to_id(CURRENT_MC_VERSION))
+            .ok_or("missing recipe add")?;
+        assert_eq!(add.payload.as_ref().get_var_int()?.0, 1);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn player_recipe_book_discovery_event_and_nbt_round_trip()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::{
@@ -13616,7 +13688,8 @@ mod tests {
         );
         let client = player.client.java().ok_or("missing Java client")?;
         for joining in [true, false] {
-            let packets = server.java_recipe_packets(client, &player, joining);
+            let mut packets = Vec::new();
+            server.enqueue_java_recipes(client, &player, joining, |packet| packets.push(packet));
             let mut book = packets.last().ok_or("missing recipe book")?.as_ref();
             assert_eq!(
                 book.get_var_int()?.0,

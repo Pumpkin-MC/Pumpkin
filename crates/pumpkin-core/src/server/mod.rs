@@ -1125,9 +1125,9 @@ impl Server {
         }
         match player.client.as_ref() {
             ClientPlatform::Java(client) => {
-                for packet in self.java_recipe_packets(client, player, false) {
+                self.enqueue_java_recipes(client, player, false, |packet| {
                     client.try_enqueue_packet(packet);
-                }
+                });
             }
             ClientPlatform::Bedrock(client) => {
                 if let Some(data) = self.serialize_bedrock_crafting_data_for_player(client, player)
@@ -1139,47 +1139,48 @@ impl Server {
         }
     }
 
-    pub(crate) fn java_recipe_packets(
+    pub(crate) fn enqueue_java_recipes(
         &self,
         client: &JavaClient,
         player: &Player,
         joining: bool,
-    ) -> Vec<bytes::Bytes> {
+        mut enqueue: impl FnMut(bytes::Bytes),
+    ) {
         use pumpkin_protocol::java::client::play::{
             CRecipeBookAddFiltered, CRecipeBookSettings, CUpdateRecipes,
         };
         let version = client.version.load();
         if version < pumpkin_util::version::JavaMinecraftVersion::V_1_21_2 {
-            return Vec::new();
+            return;
         }
+        // Order the snapshot and its enqueue with incremental adds and removes.
+        // Enqueue never invokes packet callbacks inline or waits for the Java writer.
+        let discovered = player
+            .discovered_recipes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let recipes = self.recipe_manager.get_dynamic_recipes_internal();
         let disabled = self.recipe_manager.get_disabled_vanilla_recipes();
         let visible = recipe::filter_dynamic_recipes_for_player(&recipes, self, player);
-        let mut packets = Vec::with_capacity(3);
         if let Ok(payload) = CUpdateRecipes::encode_payload_filtered(
             visible.as_ref(),
             |id| disabled.is_disabled(id),
             version,
         ) && let Ok(data) = client.serialize_packet(&CUpdateRecipes::new(&payload))
         {
-            packets.push(data);
+            enqueue(data);
         }
         if joining && let Ok(data) = client.serialize_packet(&CRecipeBookSettings::default_closed())
         {
-            packets.push(data);
+            enqueue(data);
         }
-        let (vanilla_mask, visibility) = player.recipe_book_visibility(
-            self,
-            &recipes,
-            &disabled,
-            &player.get_discovered_recipes(),
-        );
+        let (vanilla_mask, visibility) =
+            player.recipe_book_visibility(self, &recipes, &disabled, |id| discovered.contains(id));
         let add = CRecipeBookAddFiltered::new(true, &recipes, &visibility)
             .with_vanilla_visibility(&vanilla_mask);
         if let Ok(data) = client.serialize_packet(&add) {
-            packets.push(data);
+            enqueue(data);
         }
-        packets
     }
 
     /// The registries and tags a client is configured with, both of the same load: the tags

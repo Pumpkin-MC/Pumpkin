@@ -332,6 +332,35 @@ fn crafting_recipe_id(
     let by_count = candidates
         .iter()
         .filter_map(|&(recipe, n)| (n == count).then_some(recipe));
+    // Bedrock dyes a batch of carpets where Java dyes one. When no output count
+    // matches, require the same ingredients in both directions, ignoring repeats.
+    if by_count.clone().next().is_none() {
+        let matches = |ingredient: &RecipeIngredientTypes, input: &(&str, &str)| {
+            let is_item = |id: &str| {
+                bedrock_item(id)
+                    .is_some_and(|item| *input == ("name", item.bedrock_item.registry_key))
+            };
+            match ingredient {
+                RecipeIngredientTypes::Simple(id) => is_item(id),
+                RecipeIngredientTypes::OneOf(ids) => ids.iter().any(|id| is_item(id)),
+                RecipeIngredientTypes::Tagged(_) => false,
+            }
+        };
+        return unique(candidates.iter().filter_map(|&(recipe, _)| {
+            let CraftingRecipeTypes::CraftingShapeless { ingredients, .. } = recipe else {
+                return None;
+            };
+            let same_items = ingredients
+                .iter()
+                .all(|ingredient| inputs.iter().any(|input| matches(ingredient, input)))
+                && inputs.iter().all(|input| {
+                    ingredients
+                        .iter()
+                        .any(|ingredient| matches(ingredient, input))
+                });
+            same_items.then_some(recipe)
+        }));
+    }
     if let Some(id) = unique(by_count.clone()) {
         return Some(id);
     }
@@ -1126,6 +1155,7 @@ mod tests {
                     | "minecraft:tripwire_hook"
                     | "minecraft:charcoal"
                     | "minecraft:white_wool_from_string"
+                    | "minecraft:dye_black_carpet"
                     | "minecraft:copper_ingot"
             )
         };
@@ -1149,6 +1179,11 @@ mod tests {
                 .iter()
                 .any(|raw| read_str(&mut Cursor::new(*raw)) == "minecraft:furnace_log")
         );
+        assert!(
+            !ids.iter()
+                .any(|id| id == "minecraft:black_carpet_from_white")
+        );
+        assert!(ids.iter().any(|id| id == "minecraft:black_carpet"));
         assert!(!ids.iter().any(|id| id == "minecraft:string_to_wool"));
         assert!(!ids.iter().any(|id| id == "minecraft:ingots_from_copper"));
         assert!(

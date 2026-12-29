@@ -3451,9 +3451,11 @@ impl World {
         if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
             && server.advanced_config.recipe.send_recipes
         {
-            for packet in server.java_recipe_packets(java_client, player, true) {
-                java_client.send_packet_now(packet).await;
-            }
+            java_client
+                .send_packet_batch_now(|enqueue| {
+                    server.enqueue_java_recipes(java_client, player, true, enqueue);
+                })
+                .await;
         }
         if client.is_closed() || server.stop_token.is_cancelled() {
             return false;

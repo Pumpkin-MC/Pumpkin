@@ -216,6 +216,21 @@ pub struct ResolvedCookingRecipe {
 
 impl ResolvedCookingRecipe {
     #[must_use]
+    pub fn fits_output(&self, output: &ItemStack, max_count: u8) -> bool {
+        if self.result.is_empty() {
+            return false;
+        }
+        if output.is_empty() {
+            return self.result.item_count <= max_count.min(self.result.get_max_stack_size());
+        }
+        output.are_items_and_components_equal(&self.result)
+            && output
+                .item_count
+                .checked_add(self.result.item_count)
+                .is_some_and(|total| total <= max_count.min(output.get_max_stack_size()))
+    }
+
+    #[must_use]
     pub fn from_vanilla(recipe: &CookingRecipe) -> Option<Self> {
         let key = recipe
             .result

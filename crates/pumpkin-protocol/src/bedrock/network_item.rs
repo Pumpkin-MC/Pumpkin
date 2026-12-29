@@ -174,14 +174,16 @@ pub fn potion_aux_value(mapping: &JavaToBedrockItemMapping, potion_id: u8) -> u3
     }
 }
 
-fn item_aux_value(stack: &ItemStack, mapping: &JavaToBedrockItemMapping) -> VarUInt {
+/// Bedrock metadata for a stack used as a network item or an exact recipe ingredient.
+#[must_use]
+pub fn item_aux_value(stack: &ItemStack, mapping: &JavaToBedrockItemMapping) -> u32 {
     if let Some(contents) = stack.get_data_component::<PotionContentsImpl>()
         && let Some(id) = contents.potion_id.and_then(|id| u8::try_from(id).ok())
         && let Some(potion) = pumpkin_data::potion::Potion::from_id(id)
     {
-        return VarUInt(potion_aux_value(mapping, potion.bedrock_id));
+        return potion_aux_value(mapping, potion.bedrock_id);
     }
-    VarUInt(mapping.bedrock_data)
+    mapping.bedrock_data
 }
 
 fn item_display_text(mut text: String) -> String {
@@ -240,7 +242,7 @@ impl From<&ItemStack> for NetworkItemDescriptor {
                 |mapping| Self {
                     id: VarInt::from(mapping.bedrock_item.id),
                     stack_size: stack.item_count as u16,
-                    aux_value: item_aux_value(stack, mapping),
+                    aux_value: VarUInt(item_aux_value(stack, mapping)),
                     block_runtime_id: VarInt::from(mapping.bedrock_block_state),
                     nbt_data: item_display_nbt(stack),
                     place_on_blocks: Vec::default(),

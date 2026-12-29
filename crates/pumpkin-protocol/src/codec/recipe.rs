@@ -114,6 +114,8 @@ impl OwnedRecipeIngredient {
                     NbtTag::Short(v) => v.to_string() == *expected,
                     NbtTag::Int(v) => v.to_string() == *expected,
                     NbtTag::Long(v) => v.to_string() == *expected,
+                    NbtTag::Float(v) => v.to_string() == *expected,
+                    NbtTag::Double(v) => v.to_string() == *expected,
                     _ => false,
                 }
             }
@@ -528,5 +530,16 @@ mod tests {
             value: Some("sapphire".to_string()),
         };
         assert!(!wrong_value.match_stack(&ruby));
+
+        let numeric = OwnedRecipeIngredient::CustomData {
+            item: "minecraft:diamond".into(),
+            key: "my_plugin:item_id".into(),
+            value: Some("1.5".into()),
+        };
+        for tag in [NbtTag::Float(1.5), NbtTag::Double(1.5)] {
+            ruby.set_custom_data("my_plugin", "item_id", tag);
+            assert!(numeric.match_stack(&ruby));
+            assert!(!custom_data_val.match_stack(&ruby));
+        }
     }
 }

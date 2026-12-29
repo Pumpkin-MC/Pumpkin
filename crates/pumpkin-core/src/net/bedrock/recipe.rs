@@ -1,6 +1,7 @@
 use super::{BedrockClient, OutgoingPacket};
 use bytes::Bytes;
-use pumpkin_data::item::{Item, JavaToBedrockItemMapping};
+use pumpkin_data::item::{BedrockItem, Item, JavaToBedrockItemMapping};
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::loaded_tags;
 use pumpkin_data::potion::Potion;
 use pumpkin_data::tag::RegistryKey;
@@ -12,7 +13,7 @@ use pumpkin_protocol::{
             CCraftingData, ItemDescriptorCount, RecipeUnlockRequirement,
             static_stonecutter_recipe_info,
         },
-        network_item::{NetworkItemDescriptor, potion_aux_value},
+        network_item::{NetworkItemDescriptor, item_aux_value, potion_aux_value},
     },
     codec::{
         recipe::{
@@ -287,23 +288,61 @@ fn resolve_stonecutter_choice(
     None
 }
 
-fn item_descriptor(identifier: &str) -> Option<ItemDescriptorCount> {
-    let item = Item::from_registry_key(identifier)?;
-    let mapping = JavaToBedrockItemMapping::from_java_item_id(item.id)?;
-    Some(ItemDescriptorCount::item(
-        mapping.bedrock_item.registry_key.to_string(),
-        mapping.bedrock_data.cast_signed(),
-    ))
-}
-
-fn push_unique(
-    mut options: Vec<ItemDescriptorCount>,
-    option: ItemDescriptorCount,
-) -> Vec<ItemDescriptorCount> {
-    if !options.contains(&option) {
-        options.push(option);
+// Deduplicate after conversion: potion mixes carry metadata, container mixes only the ID.
+fn ingredient_items<T: PartialEq>(
+    ingredient: &OwnedRecipeIngredient,
+    convert: impl Fn(&BedrockItem, i32) -> T,
+) -> Vec<T> {
+    let mut items = Vec::new();
+    let mut push = |item: &Item, stack: Option<&ItemStack>| {
+        let Some(mapping) = JavaToBedrockItemMapping::from_java_item_id(item.id) else {
+            return;
+        };
+        let aux = stack.map_or(mapping.bedrock_data, |stack| item_aux_value(stack, mapping));
+        let value = convert(mapping.bedrock_item, aux.cast_signed());
+        if !items.contains(&value) {
+            items.push(value);
+        }
+    };
+    match ingredient {
+        OwnedRecipeIngredient::Simple(identifier)
+        | OwnedRecipeIngredient::CustomData {
+            item: identifier, ..
+        } => {
+            if let Some(item) = Item::from_registry_key(identifier) {
+                push(item, None);
+            }
+        }
+        OwnedRecipeIngredient::Tagged(tag) => {
+            let tag = tag.strip_prefix('#').unwrap_or(tag);
+            for &id in loaded_tags::ids(RegistryKey::Item, tag)
+                .unwrap_or_default()
+                .iter()
+            {
+                if let Some(item) = Item::from_id(id) {
+                    push(item, None);
+                }
+            }
+        }
+        OwnedRecipeIngredient::OneOf(identifiers) => {
+            for identifier in identifiers {
+                if let Some(item) = Item::from_registry_key(identifier) {
+                    push(item, None);
+                }
+            }
+        }
+        OwnedRecipeIngredient::Exact(stack) => {
+            if !stack.is_empty() {
+                push(stack.item, Some(stack));
+            }
+        }
+        OwnedRecipeIngredient::ExactOneOf(stacks) => {
+            for stack in stacks.iter().filter(|stack| !stack.is_empty()) {
+                push(stack.item, Some(stack));
+            }
+        }
     }
-    options
+    items
 }
 
 /// Expands the per-slot option lists of a recipe into the variants Bedrock
@@ -358,42 +397,16 @@ fn ingredient_variants(options: &[Vec<ItemDescriptorCount>]) -> Vec<Vec<ItemDesc
 }
 
 fn owned_ingredient_options(ingredient: &OwnedRecipeIngredient) -> Vec<ItemDescriptorCount> {
-    match ingredient {
-        OwnedRecipeIngredient::Simple(identifier)
-        | OwnedRecipeIngredient::CustomData {
-            item: identifier, ..
-        } => item_descriptor(identifier).into_iter().collect(),
-        OwnedRecipeIngredient::Tagged(tag) => {
-            let tag = tag.strip_prefix('#').unwrap_or(tag);
-            // Bedrock's own tags do not follow a data pack.
-            if NATIVE_BEDROCK_TAGS.contains(&tag)
-                && !loaded_tags::is_changed(RegistryKey::Item, tag)
-            {
-                return vec![ItemDescriptorCount::tag(tag.to_string())];
-            }
-
-            loaded_tags::ids(RegistryKey::Item, tag)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|&id| Item::from_id(id))
-                .filter_map(|item| item_descriptor(item.registry_key))
-                .fold(Vec::new(), push_unique)
+    if let OwnedRecipeIngredient::Tagged(tag) = ingredient {
+        let tag = tag.strip_prefix('#').unwrap_or(tag);
+        // Bedrock's own tags do not follow a data pack.
+        if NATIVE_BEDROCK_TAGS.contains(&tag) && !loaded_tags::is_changed(RegistryKey::Item, tag) {
+            return vec![ItemDescriptorCount::tag(tag.to_string())];
         }
-        OwnedRecipeIngredient::OneOf(identifiers) => identifiers
-            .iter()
-            .filter_map(|identifier| item_descriptor(identifier))
-            .fold(Vec::new(), push_unique),
-        OwnedRecipeIngredient::Exact(stack) => (!stack.is_empty())
-            .then(|| item_descriptor(stack.item.registry_key))
-            .flatten()
-            .into_iter()
-            .collect(),
-        OwnedRecipeIngredient::ExactOneOf(stacks) => stacks
-            .iter()
-            .filter(|stack| !stack.is_empty())
-            .filter_map(|stack| item_descriptor(stack.item.registry_key))
-            .fold(Vec::new(), push_unique),
     }
+    ingredient_items(ingredient, |item, aux| {
+        ItemDescriptorCount::item(item.registry_key.to_string(), aux)
+    })
 }
 
 fn owned_output_descriptor(result: &OwnedRecipeResult) -> Option<NetworkItemDescriptor> {
@@ -695,70 +708,6 @@ fn bedrock_mapping(identifier: &str) -> Option<&'static JavaToBedrockItemMapping
     JavaToBedrockItemMapping::from_java_item_id(Item::from_registry_key(identifier)?.id)
 }
 
-fn bedrock_item_id_meta(identifier: &str) -> Option<(i32, i32)> {
-    let mapping = bedrock_mapping(identifier)?;
-    Some((
-        i32::from(mapping.bedrock_item.id),
-        mapping.bedrock_data.cast_signed(),
-    ))
-}
-
-fn expand_brewing_reagents(ingredient: &OwnedRecipeIngredient) -> Vec<(i32, i32)> {
-    let mut out = Vec::new();
-    let mut push = |pair: (i32, i32)| {
-        if !out.contains(&pair) {
-            out.push(pair);
-        }
-    };
-    match ingredient {
-        OwnedRecipeIngredient::Simple(identifier)
-        | OwnedRecipeIngredient::CustomData {
-            item: identifier, ..
-        } => {
-            if let Some(pair) = bedrock_item_id_meta(identifier) {
-                push(pair);
-            }
-        }
-        OwnedRecipeIngredient::Tagged(tag) => {
-            let tag = tag.strip_prefix('#').unwrap_or(tag);
-            for &id in loaded_tags::ids(RegistryKey::Item, tag)
-                .unwrap_or_default()
-                .iter()
-            {
-                if let Some(item) = Item::from_id(id)
-                    && let Some(pair) = bedrock_item_id_meta(item.registry_key)
-                {
-                    push(pair);
-                }
-            }
-        }
-        OwnedRecipeIngredient::OneOf(identifiers) => {
-            for identifier in identifiers {
-                if let Some(pair) = bedrock_item_id_meta(identifier) {
-                    push(pair);
-                }
-            }
-        }
-        OwnedRecipeIngredient::Exact(stack) => {
-            if !stack.is_empty()
-                && let Some(pair) = bedrock_item_id_meta(stack.item.registry_key)
-            {
-                push(pair);
-            }
-        }
-        OwnedRecipeIngredient::ExactOneOf(stacks) => {
-            for stack in stacks {
-                if !stack.is_empty()
-                    && let Some(pair) = bedrock_item_id_meta(stack.item.registry_key)
-                {
-                    push(pair);
-                }
-            }
-        }
-    }
-    out
-}
-
 fn append_dynamic_brewing_recipe(out: &mut BedrockDynamicRecipes, recipe: &OwnedBrewingRecipe) {
     let Some(input) = bedrock_mapping(&recipe.input_item) else {
         return;
@@ -768,22 +717,21 @@ fn append_dynamic_brewing_recipe(out: &mut BedrockDynamicRecipes, recipe: &Owned
     };
     let input_id = i32::from(input.bedrock_item.id);
     let output_id = i32::from(output.bedrock_item.id);
-    let reagents = expand_brewing_reagents(&recipe.reagent);
-    if reagents.is_empty() {
-        return;
-    }
-
     if recipe.input_potion.is_none() && recipe.output_potion.is_none() {
-        for (reagent_id, _) in reagents {
+        for reagent_id in ingredient_items(&recipe.reagent, |item, _| item.id) {
             out.container_mixes.push(BedrockContainerMix {
                 input_id: VarInt(input_id),
-                reagent_id: VarInt(reagent_id),
+                reagent_id: VarInt::from(reagent_id),
                 output_id: VarInt(output_id),
             });
         }
         return;
     }
 
+    let reagents = ingredient_items(&recipe.reagent, |item, aux| (item.id, aux));
+    if reagents.is_empty() {
+        return;
+    }
     let input_ids = match recipe.input_potion.as_deref() {
         Some(name) => {
             let Some(potion) = OwnedBrewingRecipe::potion(name) else {
@@ -807,7 +755,7 @@ fn append_dynamic_brewing_recipe(out: &mut BedrockDynamicRecipes, recipe: &Owned
             out.potion_mixes.push(BedrockPotionMix {
                 input_id: VarInt(input_id),
                 input_meta: VarInt(potion_aux_value(input, input_meta).cast_signed()),
-                reagent_id: VarInt(reagent_id),
+                reagent_id: VarInt::from(reagent_id),
                 reagent_meta: VarInt(reagent_meta),
                 output_id: VarInt(output_id),
                 output_meta: VarInt(
@@ -841,6 +789,43 @@ mod tests {
                 other => panic!("expected an item descriptor, got {other:?}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn exact_potions_keep_their_metadata_before_deduplication() {
+        use pumpkin_data::{
+            data_component_impl::PotionContentsImpl, item::Item, item_stack::ItemStack,
+            potion::Potion,
+        };
+
+        let potion = |kind: &Potion| {
+            let mut stack = ItemStack::new(1, &Item::POTION);
+            stack.set_data_component(PotionContentsImpl {
+                potion_id: Some(i32::from(kind.id)),
+                custom_color: None,
+                custom_effects: Vec::new(),
+                custom_name: None,
+            });
+            stack
+        };
+        let healing = potion(&Potion::HEALING);
+        let expected = ItemDescriptorCount::item("minecraft:potion".into(), 21);
+        assert_eq!(
+            owned_ingredient_options(&OwnedRecipeIngredient::Exact(healing.clone())),
+            std::slice::from_ref(&expected)
+        );
+        let choices = OwnedRecipeIngredient::ExactOneOf(vec![
+            healing.clone(),
+            potion(&Potion::STRONG_HEALING),
+            healing,
+        ]);
+        assert_eq!(
+            owned_ingredient_options(&choices),
+            [
+                expected,
+                ItemDescriptorCount::item("minecraft:potion".into(), 22)
+            ]
+        );
     }
 
     #[test]
