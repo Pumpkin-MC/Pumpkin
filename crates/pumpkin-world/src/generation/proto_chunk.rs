@@ -1599,6 +1599,7 @@ impl ProtoChunk {
         generator: &super::generator::VanillaGenerator,
         multi_noise_sampler: &mut MultiNoiseSampler,
     ) {
+        crate::biome::reset_last_biome_leaf();
         let start_block_x = start_block_x(self.x);
         let start_block_z = start_block_z(self.z);
 
