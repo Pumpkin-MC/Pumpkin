@@ -39,6 +39,7 @@ pub enum RecvChunk {
     },
     MissingCustomBiome(Box<str>),
     Generation(Cache, Arc<GeneratorSnapshot>),
+    CallbackUnavailable(Cache, StagedChunkEnum),
     NoiseFailed(
         Cache,
         std::sync::Weak<crate::generation::generator::WorldGenerator>,
