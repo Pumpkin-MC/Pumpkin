@@ -165,6 +165,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:redstone_torch_inverter", redstone_gates::test_redstone_torch_inverter);
         register_test_function("pumpkin:redstone_repeater_delay", redstone_gates::test_redstone_repeater_delay);
         register_test_function("pumpkin:redstone_comparator_modes", redstone_gates::test_redstone_comparator_modes);
+        register_test_function("pumpkin:repeater_removal_updates_block_in_front", redstone_gates::test_repeater_removal_updates_block_in_front);
         register_test_function("pumpkin:composter_and_cauldron_comparators", composter_and_cauldron::test_composter_and_cauldron_comparators);
         register_test_function("pumpkin:end_portal_frame_and_respawn_anchor_comparators", note_and_comparators::test_end_portal_frame_and_respawn_anchor_comparators);
         register_test_function("pumpkin:note_block_instrument_and_power", note_and_comparators::test_note_block_instrument_and_power);

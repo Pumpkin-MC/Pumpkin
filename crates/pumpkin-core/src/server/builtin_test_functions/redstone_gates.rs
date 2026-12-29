@@ -9,6 +9,8 @@ use pumpkin_data::{
 use pumpkin_gametest::{GameTestContext, GameTestResult};
 use pumpkin_util::math::position::BlockPos;
 
+use super::redstone_parity::rotated;
+
 pub(super) async fn test_redstone_torch_inverter(test: GameTestContext) -> GameTestResult<()> {
     test.set_dimensions(5, 5, 5).await?;
     test.build_floor(5, 5, &Block::STONE).await?;
@@ -192,6 +194,49 @@ pub(super) async fn test_redstone_comparator_modes(test: GameTestContext) -> Gam
             test.assert_true(
                 wire_power == 4,
                 format!("Expected subtract-mode wire power 4 (7 - 3), got {wire_power}"),
+            )
+        })
+        .then_succeed();
+    Ok(())
+}
+
+pub(super) async fn test_repeater_removal_updates_block_in_front(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 4, 3).await?;
+    test.build_floor(5, 3, &Block::STONE).await?;
+
+    let input_pos = BlockPos::new(0, 1, 1);
+    let repeater_pos = BlockPos::new(1, 1, 1);
+    let powered_pos = BlockPos::new(2, 1, 1);
+    // Out of reach of the removal's own neighbor updates.
+    let lamp_pos = BlockPos::new(3, 1, 1);
+
+    let mut repeater_props = RepeaterLikeProperties::default(&Block::REPEATER);
+    repeater_props.facing = HorizontalFacing::West;
+    let repeater = rotated(&test, repeater_props.to_state_id(&Block::REPEATER)).await?;
+    test.set_block(&repeater_pos, repeater).await?;
+    test.set_block_default(&powered_pos, &Block::STONE).await?;
+    test.set_block_default(&lamp_pos, &Block::REDSTONE_LAMP)
+        .await?;
+    test.set_block_default(&input_pos, &Block::REDSTONE_BLOCK)
+        .await?;
+
+    test.start_sequence()
+        .then_wait_until(move |test| async move {
+            let lamp =
+                RedstoneOreLikeProperties::from_state_id(test.block_state_id(&lamp_pos).await);
+            test.assert_true(lamp.lit, "Expected the lamp to be lit through the stone")
+        })
+        .then_execute(move |test| async move {
+            test.set_block_default(&repeater_pos, &Block::AIR).await
+        })
+        .then_wait_until(move |test| async move {
+            let lamp =
+                RedstoneOreLikeProperties::from_state_id(test.block_state_id(&lamp_pos).await);
+            test.assert_false(
+                lamp.lit,
+                "Expected the lamp to turn off without the repeater",
             )
         })
         .then_succeed();
