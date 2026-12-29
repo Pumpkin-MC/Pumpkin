@@ -291,9 +291,14 @@ impl EntityBase for CushionEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::java_sound_recipient;
+    use crate::entity::ai::test_support::{java_sound_recipient, read_java_packets_through_marker};
     use crate::test_support::TestServer;
+    use pumpkin_data::packet::CURRENT_MC_VERSION;
     use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_protocol::MultiVersionJavaPacket;
+    use pumpkin_protocol::java::client::play::{CEntityPositionSync, CKeepAlive};
+    use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
+    use pumpkin_protocol::ser::NetworkReadExt;
     use pumpkin_util::GameMode;
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
@@ -430,6 +435,59 @@ mod tests {
             placed_in_fire.destroy_if_in_fire();
             assert!(placed_in_fire.entity.is_removed());
         }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dismount_sends_observers_the_riders_position() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (rider, _rider_peer) = java_sound_recipient(&server, &world, "Rider")?;
+        let (observer, observer_peer) = java_sound_recipient(&server, &world, "Observer")?;
+        let rider_entity: Arc<dyn EntityBase> = rider.clone();
+        world.entity_tracker.add_entity(&rider_entity, &world);
+        world
+            .entity_tracker
+            .get_tracked_entity(rider.entity_id())
+            .ok_or("rider is not tracked")?
+            .add_pairing(&observer);
+        let cushion = Arc::new(CushionEntity::new(
+            Entity::new(
+                world.clone(),
+                Vector3::new(0.5, 64.0, 0.5),
+                &EntityType::CUSHION,
+            ),
+            0,
+        ));
+        assert!(world.spawn_entity(cushion.clone()));
+        assert!(
+            cushion
+                .entity
+                .add_passenger(cushion.clone(), rider_entity.clone())
+        );
+
+        assert!(cushion.entity.remove_passenger(rider.entity_id()));
+
+        let client = observer.client.java().ok_or("Expected Java client")?;
+        let marker = client.serialize_packet(&CKeepAlive::new(1))?;
+        assert!(client.try_enqueue_packet_data_unobserved(marker));
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(observer_peer));
+        let mut synced = None;
+        for packet in read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 1).await? {
+            let mut data = packet.payload.as_ref();
+            if packet.id == CEntityPositionSync::to_id(CURRENT_MC_VERSION)
+                && data.get_var_int()?.0 == rider.entity_id()
+            {
+                data.get_var_int()?; // Path type, then the end position.
+                synced = Some(Vector3::new(
+                    data.get_f64_be()?,
+                    data.get_f64_be()?,
+                    data.get_f64_be()?,
+                ));
+            }
+        }
+        assert_eq!(synced, Some(rider.position()));
         Ok(())
     }
 

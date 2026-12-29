@@ -3015,7 +3015,7 @@ impl Player {
     }
 
     /// Sends observers the absolute position, so their following relative moves start from it.
-    fn sync_position_to_trackers(&self) {
+    pub(crate) fn sync_position_to_trackers(&self) {
         let entity = self.get_entity();
         self.world().send_to_tracking_players(
             entity,
