@@ -175,6 +175,13 @@ mod view_tests {
     fn java_player_in(
         dimension: &Dimension,
     ) -> TestResult<(TestServer, Arc<World>, Arc<Player>, Peer)> {
+        java_player_in_with_nether(dimension, *dimension == Dimension::THE_NETHER)
+    }
+
+    fn java_player_in_with_nether(
+        dimension: &Dimension,
+        allow_nether: bool,
+    ) -> TestResult<(TestServer, Arc<World>, Arc<Player>, Peer)> {
         let directory = tempfile::tempdir()?;
         let basic = BasicConfiguration {
             default_level_name: directory
@@ -182,7 +189,7 @@ mod view_tests {
                 .join("world")
                 .to_string_lossy()
                 .into_owned(),
-            allow_nether: *dimension == Dimension::THE_NETHER,
+            allow_nether,
             allow_end: *dimension == Dimension::THE_END,
             ..Default::default()
         };
@@ -536,6 +543,160 @@ mod view_tests {
         packets.extend(received_packets(&player, &mut decoder).await?);
         assert_eq!(win_game(&packets), 0);
         assert_eq!(respawns(&packets), 1);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_nether_entry_rule_blocks_the_end_exit_but_allows_the_credits_respawn()
+    -> TestResult<()> {
+        use crate::{
+            entity::Entity, plugin::api::events::player::player_teleport::TeleportCause,
+            world::portal::PortalType,
+        };
+        use pumpkin_data::block_properties::RespawnAnchorLikeProperties as Anchor;
+
+        let (server, end, credits, _peer) = java_player_in_with_nether(&Dimension::THE_END, true)?;
+        let ordinary = server
+            .spawn_simulated_player(&end, "OrdinaryExit", PORTAL.to_f64(), GameMode::Creative)
+            .await?;
+        let ordinary = ordinary.player();
+        let nether = server.get_world_from_dimension(&Dimension::THE_NETHER);
+        let anchor = BlockPos::new(8, 64, 8);
+        nether
+            .level
+            .loaded_chunks
+            .insert(anchor.chunk_position(), ChunkData::empty_sync(0, 0));
+        nether.set_block_state(
+            &anchor.add(0, -1, -1),
+            Block::STONE.default_state.id,
+            BlockFlags::empty(),
+        );
+        nether.set_block_state(
+            &anchor,
+            Anchor { charges: 1 }.to_state_id(&Block::RESPAWN_ANCHOR),
+            BlockFlags::empty(),
+        );
+        for player in [ordinary, &credits] {
+            player.set_respawn_point(nether.dimension.clone(), anchor, 45.0, 0.0, false);
+        }
+        end.set_game_rule(
+            &GameRule::AllowEnteringNetherUsingPortals,
+            GameRuleValue::Bool(false),
+        );
+
+        ordinary.seen_credits.store(true, Ordering::Relaxed);
+        let exit =
+            PortalType::end_destination(&end, server.find_respawn_dimension(), ordinary.as_ref())
+                .await
+                .ok_or("missing return destination")?;
+        assert!(Arc::ptr_eq(&exit.new_world, &nether));
+        let ordinary_entity: Arc<dyn EntityBase> = ordinary.clone();
+        Entity::complete_portal_teleport(&end, &ordinary_entity, TeleportCause::EndPortal, exit);
+
+        enter_exit_portal(&server, &credits);
+        assert!(in_list(&end.players_in_credits.load(), &credits));
+        perform_respawn(&credits)?;
+        wait_for(|| in_list(&nether.players.load(), &credits)).await?;
+        // Wait for an incorrectly accepted ordinary transfer too, before checking its world.
+        server.shutdown().await;
+        assert!(Arc::ptr_eq(&ordinary.world(), &end));
+        assert_eq!(
+            credits.get_entity().pos.load(),
+            Vector3::new(8.5, 64.0, 7.5)
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_nether_portal_takes_a_player_after_the_full_delay() -> TestResult<()> {
+        use crate::world::portal::{PortalProcessor, PortalType};
+
+        let (server, overworld, player, _peer) = java_player_in(&Dimension::OVERWORLD)?;
+        let nether = server.get_world_from_dimension(&Dimension::THE_NETHER);
+        let ticks_until_teleport = || {
+            let mut portal = PortalProcessor::new(PortalType::Nether, PORTAL, nether.clone());
+            (1..10).find(|_| {
+                portal.inside_portal_this_tick = true;
+                portal.process_portal_teleportation(&overworld, player.as_ref(), true)
+            })
+        };
+        overworld.set_game_rule(
+            &GameRule::PlayersNetherPortalCreativeDelay,
+            GameRuleValue::Int(0),
+        );
+        overworld.set_game_rule(
+            &GameRule::PlayersNetherPortalDefaultDelay,
+            GameRuleValue::Int(3),
+        );
+
+        player.set_invulnerable(false);
+        assert_eq!(ticks_until_teleport(), Some(4));
+        player.set_invulnerable(true);
+        assert_eq!(ticks_until_teleport(), Some(1));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nether_rider_keeps_the_portal_ticket_and_relative_turn() -> TestResult<()> {
+        use crate::entity::{Entity, r#type::from_type};
+        use crate::plugin::player::player_teleport::TeleportCause;
+        use crate::world::portal::TeleportTransition;
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_protocol::PositionFlag;
+
+        let (server, world, player, peer) =
+            java_player_in_with_nether(&Dimension::OVERWORLD, true)?;
+        let nether = server.get_world_from_dimension(&Dimension::THE_NETHER);
+        nether
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(1, 0), ChunkData::empty_sync(1, 0));
+        let rider = player.get_entity();
+        rider.set_rotation(30.0, 0.0);
+        let boat = from_type(
+            &EntityType::OAK_BOAT,
+            rider.pos.load(),
+            &world,
+            Uuid::new_v4(),
+        );
+        assert!(world.add_entity_silent(boat.clone()));
+        boat.get_entity()
+            .add_passenger_silently(boat.clone(), player.clone());
+        let mut transition = TeleportTransition::absolute(
+            nether.clone(),
+            Vector3::new(16.5, 64.0, 8.0),
+            Some(90.0),
+            None,
+        );
+        transition.relative_rotation = true;
+        transition.portal_ticket = Some(BlockPos::new(15, 64, 8));
+        Entity::complete_portal_teleport(&world, &boat, TeleportCause::NetherPortal, transition);
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packets =
+            packets_through(&mut decoder, CPlayerPosition::to_id(CURRENT_MC_VERSION)).await?;
+        let (_, bytes) = packets.last().ok_or("missing passenger teleport")?;
+        let mut payload = bytes.as_slice();
+        payload.get_var_int()?;
+        for _ in 0..6 {
+            payload.get_f64_be()?;
+        }
+        assert_eq!(payload.get_f32_be()?, 90.0);
+        assert_eq!(payload.get_f32_be()?, 0.0);
+        assert_eq!(
+            payload.get_i32_be()?,
+            PositionFlag::get_bitfield(&[
+                PositionFlag::YRot,
+                PositionFlag::XRot,
+                PositionFlag::DeltaX,
+                PositionFlag::DeltaY,
+                PositionFlag::DeltaZ,
+                PositionFlag::RotateDelta,
+            ])
+        );
+        assert_eq!(rider.yaw.load(), 120.0);
+        // Only the POI in chunk zero should keep its 3x3 neighborhood loaded.
+        assert!(nether.has_portal_ticket(Vector2::new(-1, 0)));
+        assert!(!nether.has_portal_ticket(Vector2::new(2, 0)));
         Ok(())
     }
 
