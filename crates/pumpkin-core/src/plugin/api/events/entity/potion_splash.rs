@@ -4,7 +4,7 @@ use pumpkin_util::math::position::BlockPos;
 /// An event that occurs when a splash potion impacts and applies effects.
 #[cancellable]
 #[derive(Event, Clone)]
-#[event(cancel_only)]
+#[event(writeback = "selective")]
 pub struct PotionSplashEvent {
     /// Potion entity ID.
     pub entity_id: i32,
@@ -13,6 +13,7 @@ pub struct PotionSplashEvent {
     /// Potion item name.
     pub potion_item: String,
     /// Affected entity IDs.
+    #[event(writable)]
     pub affected_entities: Vec<i32>,
 }
 

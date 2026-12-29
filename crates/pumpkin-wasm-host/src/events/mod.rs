@@ -116,7 +116,7 @@ fn get_event_inner<E: Payload + 'static, W: CleanupEvent>(
     result
 }
 
-fn set_event_inner<E: Payload + 'static, W: CleanupEvent>(
+pub(crate) fn set_event_inner<E: Payload + 'static, W: CleanupEvent>(
     state: &mut PluginHostState,
     event: &Resource<WasmEvent>,
     data: W,
@@ -409,11 +409,17 @@ mod tests {
     use super::{CleanupEvent, PluginHostState, ToFromWasmEvent};
     use crate::pumpkin::plugin::event::{LoginDecision as WitLoginDecision, LoginIdentity};
     use pumpkin_core::plugin::{
+        entity::{
+            area_effect_cloud_apply::AreaEffectCloudApplyEvent, potion_splash::PotionSplashEvent,
+        },
         events::player::{LoginDecision, LoginQueryAnswer, PlayerAuthenticationFailedEvent},
         server::server_broadcast::ServerBroadcastEvent,
         vehicle::vehicle_move::VehicleMoveEvent,
     };
-    use pumpkin_util::{math::vector3::Vector3, text::TextComponent};
+    use pumpkin_util::{
+        math::{position::BlockPos, vector3::Vector3},
+        text::TextComponent,
+    };
 
     #[test]
     fn failed_broadcast_allocation_releases_the_first_handle() {
@@ -525,6 +531,29 @@ mod tests {
         assert_eq!(event.vehicle_id, 7);
         assert_eq!(event.to, Vector3::new(9., 10., 11.));
         assert!(event.cancelled);
+        Ok(())
+    }
+
+    #[test]
+    fn plugins_can_spare_entities_from_potions_and_clouds() -> wasmtime::Result<()> {
+        let mut state = PluginHostState::new();
+
+        let mut potion = PotionSplashEvent::new(
+            1,
+            BlockPos::new(0, 64, 0),
+            "splash_potion".into(),
+            vec![2, 3],
+        );
+        let mut data = potion.to_wasm_event(&mut state)?;
+        data.affected_entities.retain(|id| *id != 2);
+        potion.apply_wasm_event(data, &mut state)?;
+        assert_eq!(potion.affected_entities, [3]);
+
+        let mut cloud = AreaEffectCloudApplyEvent::new(1, vec![2, 3]);
+        let mut data = cloud.to_wasm_event(&mut state)?;
+        data.affected_entities.retain(|id| *id != 2);
+        cloud.apply_wasm_event(data, &mut state)?;
+        assert_eq!(cloud.affected_entities, [3]);
         Ok(())
     }
 }
