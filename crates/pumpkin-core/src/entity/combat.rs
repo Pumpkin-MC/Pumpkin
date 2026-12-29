@@ -489,7 +489,7 @@ impl FallLocation {
         };
         let block = world.get_block(&pos);
         if block == &pumpkin_data::Block::LADDER
-            || block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_TRAPDOORS)
+            || block.has_built_in_tag(&pumpkin_data::tag::Block::MINECRAFT_TRAPDOORS)
         {
             Self::Ladder
         } else if block == &pumpkin_data::Block::VINE {

@@ -295,11 +295,7 @@ impl MapData {
         world_gen.sample_biome_ids_grid(start_x, start_z, scale, sea_level, 128, &mut biome_ids);
         let watery: Vec<bool> = biome_ids
             .iter()
-            .map(|&id| {
-                WorldgenBiome::MINECRAFT_WATER_ON_MAP_OUTLINES
-                    .1
-                    .contains(&u16::from(id))
-            })
+            .map(|&id| WorldgenBiome::MINECRAFT_WATER_ON_MAP_OUTLINES.contains(u16::from(id)))
             .collect();
 
         for x in 1..127 {
@@ -726,7 +722,7 @@ pub fn find_nearest_structure_for_destination(
         };
         tag::get_tag_values(RegistryKey::WorldgenStructure, &tag_key)?
             .iter()
-            .filter_map(|name| StructureKeys::from_name(name))
+            .filter_map(StructureKeys::from_name)
             .collect()
     } else {
         let key_name = destination
