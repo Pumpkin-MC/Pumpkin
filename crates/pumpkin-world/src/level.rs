@@ -173,7 +173,7 @@ pub struct Level {
 
     pub chunk_saver: Arc<ChunkSaver>,
     entity_saver: Arc<EntitySaver>,
-    generation_saves: Mutex<FxHashSet<Vector2<i32>>>,
+    generation_saves: Mutex<generation_saves::PendingBatches>,
 
     pub(crate) coordinator: WorldCoordinator,
     region_tick_scheduler: Option<RegionTickScheduler>,
@@ -220,6 +220,7 @@ pub struct TickData {
     scheduled_chunks: Vec<Vector2<i32>>,
     entity_tick_updates: FxHashSet<Vector2<i32>>,
     merge: ChunkTickMerge,
+    pub(crate) sources: Option<Vec<Weak<ChunkData>>>,
     pub(crate) delivery: Option<Arc<crate::tick::delivery::Delivery>>,
 }
 
@@ -1188,6 +1189,7 @@ impl Level {
             },
             &mut ticks.block_ticks,
             &mut ticks.merge,
+            ticks.sources.as_mut(),
         );
     }
 
@@ -1222,6 +1224,7 @@ impl Level {
             |chunk, _| &chunk.fluid_ticks,
             &mut ticks.fluid_ticks,
             &mut ticks.merge,
+            ticks.sources.as_mut(),
         );
 
         // Forget chunks without ticks. Enqueue releases the queue lock before registering the
@@ -1269,6 +1272,7 @@ impl Level {
     /// while its entities are live too (`tickCheck`); otherwise they wait and run overdue
     /// later. `queue` receives the clock only on the first visit. `merge` orders ticks across chunks like
     /// `drainContainers`.
+    #[expect(clippy::too_many_arguments)]
     fn collect_due<T: Hash + Eq + 'static>(
         &self,
         in_range: impl Fn(Vector2<i32>) -> bool,
@@ -1277,6 +1281,7 @@ impl Level {
         queue: fn(&ChunkData, Option<i64>) -> &ChunkTickScheduler<&'static T>,
         out: &mut Vec<OrderedTick<&'static T>>,
         merge: &mut ChunkTickMerge,
+        mut sources: Option<&mut Vec<Weak<ChunkData>>>,
     ) {
         let now = self.tick_clock.load(Ordering::Relaxed);
         let entity_ready = self.lock_entity_ready_chunks();
@@ -1304,7 +1309,20 @@ impl Level {
         drop(entity_ready);
         merge.merge(out, |index, next, ticks| {
             let chunk = self.loaded_chunks.get(&chunks[index])?;
-            queue(chunk.value(), None).drain_due(now, next, ticks)
+            let before = ticks.len();
+            let (head, saved) = queue(chunk.value(), None).drain_due(now, next, ticks);
+            if saved {
+                chunk.mark_dirty(true);
+            }
+            if ticks.len() > before
+                && let Some(sources) = &mut sources
+            {
+                sources.extend(std::iter::repeat_n(
+                    Arc::downgrade(chunk.value()),
+                    ticks.len() - before,
+                ));
+            }
+            head
         });
     }
 
@@ -1515,6 +1533,10 @@ impl Level {
             .await?;
         if deleted {
             self.coordinator.replace_partial(generator, None);
+            self.generation_saves
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&pos);
         }
         Ok(deleted)
     }
@@ -2603,6 +2625,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelled_ticks_do_not_overwrite_a_regenerated_chunks_queue() {
+        let folder = TempDir::new().unwrap();
+        let block = BlockPos::new(1, 64, 1);
+        let pos = block.chunk_position();
+        let level = tick_test_level(&folder, &[pos]);
+        let active = Arc::new(std::iter::once(pos).collect());
+        level.schedule_block_tick(&Block::REPEATER, block, 0, TickPriority::High);
+        let ticks =
+            level.collect_chunk_ticks(&active, 0, &crate::region::DeferredRegions::default());
+        assert_eq!(ticks.block_ticks.len(), 1);
+
+        let replacement = ChunkData::empty_sync(pos.x, pos.y);
+        level.insert_loaded_chunk(pos, replacement.clone());
+        level.schedule_block_tick(&Block::REPEATER, block, 20, TickPriority::Low);
+        drop(ticks);
+        assert_eq!(replacement.block_ticks.to_vec()[0].delay, 20);
+        assert!(!level.unload_gate().defers(pos));
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn only_unstarted_updates_return_to_the_queue_after_cancellation()
     -> Result<(), Box<dyn std::error::Error>> {
         for regional in [true, false] {
@@ -2633,6 +2676,8 @@ mod tests {
             let first_claim = ticks.block_claim(0).ok_or("no block claim")?;
             let fluids =
                 level.collect_chunk_fluids(&active, &crate::region::DeferredRegions::default());
+            assert!(fluids.block_claim(0).is_none());
+            assert!(fluids.fluid_claim(1).is_none());
             let pending = fluids.fluid_claim(0).ok_or("no fluid claim")?;
             drop(fluids);
             level.schedule_block_tick(&Block::REPEATER, next, 20, TickPriority::Low);
@@ -3206,6 +3251,31 @@ mod tests {
             .read_chunk_sync(&pos, |chunk| chunk.fluid_ticks.to_vec())
             .unwrap();
         assert_eq!(saved[0].delay, 4);
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn draining_a_fluid_tick_saved_during_block_ticks_dirties_the_chunk() {
+        let folder = TempDir::new().unwrap();
+        let pos = Vector2::new(0, 0);
+        let level = tick_test_level(&folder, &[pos]);
+        let active = std::iter::once(pos).collect();
+        level.schedule_fluid_tick(
+            &Fluid::WATER,
+            BlockPos::new(1, 64, 1),
+            1,
+            TickPriority::Normal,
+        );
+
+        let mut ticks = TickData::default();
+        level.get_tick_data(&mut ticks, &active, 0);
+        let chunk = level.loaded_chunks.get(&pos).unwrap().value().clone();
+        chunk.mark_dirty(false);
+        assert_eq!(chunk.fluid_ticks.to_vec()[0].delay, 0);
+
+        level.collect_fluid_ticks(&mut ticks, &active);
+        assert_eq!(ticks.fluid_ticks.len(), 1);
+        assert!(chunk.is_dirty());
         level.shutdown().await;
     }
 

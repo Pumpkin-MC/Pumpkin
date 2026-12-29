@@ -193,7 +193,7 @@ pub(super) fn valid_target(
     target: &Arc<dyn EntityBase>,
 ) -> bool {
     let entity = target.get_entity();
-    if entity.is_removed() {
+    if entity.is_removed() || !player.can_interact_with_entity(target.as_ref(), 1.0) {
         return false;
     }
     if entity.entity_id == original_id {
@@ -208,7 +208,6 @@ pub(super) fn valid_target(
         && target
             .get_living_entity()
             .is_none_or(crate::entity::living::LivingEntity::is_alive)
-        && player.can_interact_with_entity(target.as_ref(), 1.0)
 }
 
 #[cfg(test)]

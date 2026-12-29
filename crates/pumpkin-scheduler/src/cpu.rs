@@ -80,6 +80,11 @@ impl WorkerPools {
     }
 
     fn reserve_install(self: &Arc<Self>) -> RunningJobGuard {
+        // An unrelated simulation may need the last generation slot to finish.
+        assert!(
+            self.generation.current_thread_index().is_none(),
+            "generation workers cannot block on simulation"
+        );
         self.queues
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -332,6 +337,7 @@ impl CpuExecutor {
     ///
     /// # Panics
     ///
+    /// Panics if called from a generation worker, since simulation can wait for generation.
     /// Panics if called on an executor other than [`CpuWorkClass::Simulation`].
     pub fn install<T: Send>(&self, job: impl FnOnce() -> T + Send) -> Result<T, SchedulerError> {
         assert_eq!(self.class, CpuWorkClass::Simulation);
@@ -787,6 +793,21 @@ mod tests {
         });
         result.recv_timeout(timeout).unwrap();
         drop(release);
+    }
+
+    #[tokio::test]
+    async fn generation_cannot_block_on_simulation() {
+        let pools = CpuExecutor::build(3).unwrap();
+        let simulation = CpuExecutor {
+            pools: pools.clone(),
+            class: CpuWorkClass::Simulation,
+        };
+        let generation = CpuExecutor {
+            pools,
+            class: CpuWorkClass::Generation,
+        };
+        let result = generation.run(move || simulation.install(|| ())).await;
+        assert!(matches!(result, Err(SchedulerError::Backend(_))));
     }
 
     #[test]

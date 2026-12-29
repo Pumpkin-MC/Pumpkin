@@ -5034,18 +5034,19 @@ impl LivingEntity {
         };
         self.last_damage_taken.store(amount);
 
-        // Record the source once the hit is confirmed.
-        *self
+        let attacker = cause
+            .or(source)
+            .map_or(0, |attacker| attacker.get_entity().entity_id);
+        let stamp = world.get_world_age();
+        // Readers must see the type, attacker and timestamp of the same hit.
+        let mut last = self
             .last_damage_type
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(damage_type);
-        self.last_damage_attacker.store(
-            cause
-                .or(source)
-                .map_or(0, |attacker| attacker.get_entity().entity_id),
-            Relaxed,
-        );
-        self.last_damage_stamp.store(world.get_world_age(), Relaxed);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.last_damage_attacker.store(attacker, Relaxed);
+        self.last_damage_stamp.store(stamp, Relaxed);
+        *last = Some(damage_type);
+        drop(last);
 
         let Some(server) = world.server.upgrade() else {
             return false;
@@ -6548,26 +6549,29 @@ mod ai_step_tests {
         use pumpkin_data::damage::DamageType;
 
         let folder = tempfile::tempdir()?;
-        let world = world(&folder);
-        let mob = MobEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::COW,
-        ));
-        let living = &mob.living_entity;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let hit_time = 100;
+        world.set_world_age(hit_time)?;
+        let mob = ProbeMob {
+            mob: MobEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(0.5, 64.0, 0.5),
+                &EntityType::COW,
+            )),
+            immobile: false,
+        };
+        let living = &mob.mob.living_entity;
         assert!(living.get_last_damage_source().is_none());
-        *living.last_damage_type.lock().unwrap() = Some(DamageType::DROWN);
-        living.last_damage_attacker.store(7, Ordering::Relaxed);
-        let now = world.get_world_age();
-        living.last_damage_stamp.store(now - 40, Ordering::Relaxed);
+        assert!(living.damage(&mob, 1.0, DamageType::DROWN));
+        world.set_world_age(hit_time + 40)?;
         assert_eq!(
             living.get_last_damage_source(),
-            Some((DamageType::DROWN, 7))
+            Some((DamageType::DROWN, 0))
         );
-        living.last_damage_stamp.store(now - 41, Ordering::Relaxed);
+        world.set_world_age(hit_time + 41)?;
         assert!(living.get_last_damage_source().is_none());
-        assert!(living.last_damage_type.lock().unwrap().is_none());
-        world.level.shutdown().await;
+        server.shutdown().await;
         Ok(())
     }
 

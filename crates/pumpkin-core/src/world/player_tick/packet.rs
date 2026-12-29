@@ -253,9 +253,11 @@ mod tests {
         let context = session.context();
         let mut regions = PacketRegions::new(&world, &context);
         player.last_attacked_ticks.store(20, Relaxed);
-        JavaClient::finish_attack(&player, original_id, pending.clone(), &server, &mut regions);
-        assert!(regions.pending_interaction.is_none());
-        assert_eq!(player.last_attacked_ticks.load(Relaxed), 20);
+        for id in [original_id, pending.get_entity().entity_id] {
+            JavaClient::finish_attack(&player, id, pending.clone(), &server, &mut regions);
+            assert!(regions.pending_interaction.is_none());
+            assert_eq!(player.last_attacked_ticks.load(Relaxed), 20);
+        }
         BedrockClient::finish_entity_interaction(
             &player,
             &server,

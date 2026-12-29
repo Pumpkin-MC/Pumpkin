@@ -863,8 +863,33 @@ async fn player_packet_turn_runs_for_block_acknowledgements_resyncs_and_input()
     load_player_regions(&world, &[Vector2::new(0, 0)]).await?;
     assert!(!player.needs_packet_processing());
 
+    player
+        .watched_section
+        .store(pumpkin_world::cylindrical_chunk_iterator::Cylindrical::new(
+            Vector2::new(0, 0),
+            super::chunks::chunker::get_view_distance(&player),
+        ));
     client.packet_sequence.store(0, Relaxed);
     assert!(player.needs_packet_processing());
+    let route = world
+        .regions()
+        .region_at(Vector2::new(0, 0))
+        .ok_or("missing region")?;
+    let held = world.regions().owner(route)?.begin(route).await?;
+    world.register_block_change(
+        BlockPos::new(0, 64, 0),
+        pumpkin_data::Block::STONE.default_state.id,
+    );
+    world.flush_tick_blocks().await?;
+    drop(held);
+    world.process_player_packets(&server).await?;
+    assert_eq!(client.packet_sequence.load(Relaxed), 0);
+    world.flush_tick_blocks().await?;
+    // A later change in another visible chunk must not delay the first ACK.
+    world.register_block_change(
+        BlockPos::new(16, 64, 0),
+        pumpkin_data::Block::STONE.default_state.id,
+    );
     world.process_player_packets(&server).await?;
     assert_eq!(client.packet_sequence.load(Relaxed), -1);
     assert!(!player.needs_packet_processing());

@@ -94,6 +94,7 @@ impl Ord for TaskHeapNode {
 }
 
 enum BlockedStage {
+    CallbackUnavailable(Instant),
     MissingBiome(Box<str>),
     FailedNoise(std::sync::Weak<crate::generation::generator::WorldGenerator>),
 }
@@ -1260,6 +1261,9 @@ impl GenerationSchedule {
                 return false;
             };
             let blocked = match reason {
+                BlockedStage::CallbackUnavailable(since) => {
+                    since.elapsed() < Duration::from_secs(1)
+                }
                 BlockedStage::MissingBiome(name) => crate::biome::custom::id(name).is_none(),
                 BlockedStage::FailedNoise(generator) => {
                     let current = level.world_gen_snapshot();
@@ -1292,6 +1296,10 @@ impl GenerationSchedule {
             false
         });
 
+        self.cancel_blocked_requests();
+    }
+
+    fn cancel_blocked_requests(&self) {
         if self.blocked_stages.is_empty() || !self.listener.has_pending_requests() {
             return;
         }
@@ -1428,6 +1436,31 @@ impl GenerationSchedule {
                     BlockedStage::MissingBiome(name),
                     None,
                 );
+            }
+            RecvChunk::CallbackUnavailable(cache, stage) => {
+                // The stage never ran. Restore its entire write area before retrying.
+                self.running_gen_count -= 1;
+                let mut center = None;
+                for (index, chunk) in (0..).zip(cache.chunks) {
+                    let x = cache.x + index / cache.size;
+                    let z = cache.z + index % cache.size;
+                    let neighbor = ChunkPos::new(x, z);
+                    if neighbor == pos {
+                        center = Some(chunk);
+                        continue;
+                    }
+                    let holder = self.chunk_map.get_mut(&neighbor).expect("holder exists");
+                    holder.chunk = Some(chunk);
+                    holder.occupied = NodeKey::null();
+                }
+                self.park_stage(
+                    pos,
+                    stage,
+                    BlockedStage::CallbackUnavailable(Instant::now()),
+                    center,
+                );
+                self.cancel_blocked_requests();
+                self.check_waiting_tasks();
             }
             RecvChunk::NoiseFailed(mut cache, generator) => {
                 // Noise owns only the center. Retrying a fuel-exhausted worker immediately
@@ -2076,7 +2109,8 @@ impl GenerationSchedule {
                                             )
                                         }
                                         Err(error) => {
-                                            RecvChunk::GenerationFailure { pos, stage, error }
+                                            error!("{error}");
+                                            RecvChunk::CallbackUnavailable(cache, stage)
                                         }
                                     };
                                     let _ = send_chunk.send((pos, result));

@@ -3005,6 +3005,44 @@ async fn shutdown_persists_unvisited_spawns_as_normal_entities()
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unvisited_structure_spawn_can_be_cancelled_after_reopening()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::plugin::api::events::{EventPriority, entity::entity_spawn::EntitySpawnEvent};
+    use pumpkin_data::dimension::Dimension;
+
+    struct Cancel;
+    impl EventRwHandler<EntitySpawnEvent> for Cancel {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut EntitySpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            event.cancelled = true;
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.create_world("arena".into(), Dimension::OVERWORLD);
+    let pos = Vector2::new(0, 0);
+    world
+        .level
+        .write_chunks(vec![(pos, Arc::new(terrain_with_pending_spawns()))])
+        .await;
+    server.unload_world("arena").await?;
+    server
+        .plugin_manager
+        .register_blocking(Arc::new(Cancel), EventPriority::Normal, None);
+    let reopened = server.create_world("arena".into(), Dimension::OVERWORLD);
+    let chunk = reopened.level.load_entity_chunk(pos).await?;
+    let loaded = reopened.activate_entity_chunk(&chunk).unwrap();
+    assert!(matches!(&loaded[..], [mob] if mob.get_entity().entity_uuid == Uuid::from_u128(1)));
+    server.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn shutdown_retires_saved_spawns_before_an_older_server_drops_the_receipt()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -3033,12 +3071,13 @@ async fn shutdown_retires_saved_spawns_before_an_older_server_drops_the_receipt(
 }
 
 #[tokio::test]
-async fn shutdown_keeps_pending_spawns_when_the_entity_file_is_unreadable()
+async fn unload_keeps_pending_spawns_when_the_entity_file_is_unreadable()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::entity::ai::test_support::world as test_world;
+    use pumpkin_data::dimension::Dimension;
 
     let folder = tempfile::tempdir()?;
-    let world = test_world(&folder);
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.create_world("arena".into(), Dimension::OVERWORLD);
     let pos = Vector2::new(0, 0);
     let path = unsupported_entity_file(&world, pos)?;
     let original = std::fs::read(&path)?;
@@ -3046,12 +3085,14 @@ async fn shutdown_keeps_pending_spawns_when_the_entity_file_is_unreadable()
         .level
         .write_chunks(vec![(pos, Arc::new(terrain_with_pending_spawns()))])
         .await;
-    assert!(world.shutdown().await.is_err());
+    assert!(server.unload_world("arena").await.is_err());
+    assert!(server.get_world_by_name("arena").is_none());
+    assert!(world.level.world_portal.load().is_none());
     assert_eq!(std::fs::read(path)?, original);
 
-    let reopened = test_world(&folder);
+    let reopened = server.create_world("arena".into(), Dimension::OVERWORLD);
     assert!(has_replayable_batch(&reopened, pos).await?);
-    reopened.shutdown().await?;
+    server.shutdown().await;
     Ok(())
 }
 

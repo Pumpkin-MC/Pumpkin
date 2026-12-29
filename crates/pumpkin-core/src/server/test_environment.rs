@@ -264,15 +264,16 @@ impl Environment {
                 SavedEnvironment::ClockTime(previous)
             }
             Self::GameRules(rules) => {
-                let previous = rules
-                    .into_iter()
-                    .map(|(rule, value)| {
-                        let previous = world.get_game_rule(&rule);
-                        world.set_game_rule(&rule, value);
-                        (rule, previous)
-                    })
-                    .collect();
-                SavedEnvironment::GameRules(previous)
+                let mut applied = Vec::with_capacity(rules.len());
+                for (rule, value) in rules {
+                    let previous = world.get_game_rule(&rule);
+                    if !world.set_game_rule(&rule, value) {
+                        SavedEnvironment::GameRules(applied).teardown(server, world);
+                        return Err(invalid(format!("Failed to set test game rule '{rule}'")));
+                    }
+                    applied.push((rule, previous));
+                }
+                SavedEnvironment::GameRules(applied)
             }
             Self::Weather(weather) => {
                 let previous = WeatherKind::current(world);
@@ -306,8 +307,10 @@ impl SavedEnvironment {
                 }
             }
             Self::GameRules(rules) => {
-                for (rule, value) in rules {
-                    world.set_game_rule(&rule, value);
+                for (rule, value) in rules.into_iter().rev() {
+                    if !world.set_game_rule(&rule, value) {
+                        error!(target: "pumpkin::gametest", "Failed to restore test game rule '{rule}'");
+                    }
                 }
             }
             Self::Weather(previous) => {
@@ -344,5 +347,33 @@ pub(super) fn teardown(
 ) {
     if let Ok(saved) = saved.downcast::<SavedEnvironment>() {
         saved.teardown(server, world);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rejected_rule_restores_earlier_rules_and_environment()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let time = world.get_time_of_day();
+        let advance = world.level_info.load().game_rules.advance_time;
+        let environment = serde_json::json!({
+            "type": "all_of",
+            "definitions": [
+                {"type": "time_of_day", "time": time + 1},
+                {"type": "game_rules", "rules": {"advance_time": !advance, "random_tick_speed": -1}}
+            ]
+        });
+
+        assert!(activate(&server, &world, &environment).is_err());
+        assert_eq!(world.level_info.load().game_rules.advance_time, advance);
+        assert_eq!(world.get_time_of_day(), time);
+        server.shutdown().await;
+        Ok(())
     }
 }

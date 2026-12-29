@@ -67,6 +67,7 @@ impl GeneratorSnapshot {
     fn publish(
         self: &Arc<Self>,
         current: &ArcSwap<Self>,
+        saved: &Mutex<HashMapType<Uuid, SavedGenerator>>,
         generator: Arc<WorldGenerator>,
     ) -> Result<(), String> {
         if Arc::ptr_eq(&generator, &self.generator) {
@@ -86,12 +87,23 @@ impl GeneratorSnapshot {
         } else {
             self.last_worker_update.clone()
         };
-        current.store(Arc::new(Self {
+        let next = Arc::new(Self {
             id: Uuid::new_v4(),
             revision,
             generator,
             last_worker_update,
-        }));
+        });
+        current.store(next.clone());
+        if matches!(next.last_worker_update, WorkerUpdate::Current) {
+            // Keep the IDs written to disk, but release workers that can no longer run.
+            for entry in saved
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .values_mut()
+            {
+                entry.snapshot = next.clone();
+            }
+        }
         Ok(())
     }
 
@@ -122,7 +134,7 @@ struct SavedGenerator {
 /// gameplay regions separately.
 pub(crate) struct WorldCoordinator {
     generator_snapshot: Arc<ArcSwap<GeneratorSnapshot>>,
-    saved_generators: Mutex<HashMapType<Uuid, SavedGenerator>>,
+    saved_generators: Arc<Mutex<HashMapType<Uuid, SavedGenerator>>>,
     // Holding this lock prevents unloading while a world setting or generator update is applied.
     active: Arc<Mutex<bool>>,
     update_slots: Arc<Semaphore>,
@@ -151,7 +163,7 @@ impl WorldCoordinator {
                 last_worker_update: WorkerUpdate::None,
                 generator,
             })),
-            saved_generators: Mutex::default(),
+            saved_generators: Arc::default(),
             active: Arc::new(Mutex::new(true)),
             update_slots: Arc::new(Semaphore::new(MAXIMUM_COORDINATION_TASKS)),
             scheduler: Mutex::new(None),
@@ -195,8 +207,9 @@ impl WorldCoordinator {
         if let Some(snapshot) = new {
             saved
                 .entry(snapshot.id)
-                .or_insert(SavedGenerator {
-                    snapshot,
+                .or_insert_with(|| SavedGenerator {
+                    // A save can finish after its worker was replaced.
+                    snapshot: self.generator_snapshot.load().for_stage(snapshot),
                     chunks: 0,
                 })
                 .chunks += 1;
@@ -301,6 +314,7 @@ impl WorldCoordinator {
         {
             previous.publish(
                 &self.generator_snapshot,
+                &self.saved_generators,
                 Arc::new(WorldGenerator::Hybrid(Box::new(next))),
             )?;
         }
@@ -367,6 +381,7 @@ impl WorldCoordinator {
                 .ok_or_else(|| "world scheduler did not start".to_string())?
         };
         let current = self.generator_snapshot.clone();
+        let saved = self.saved_generators.clone();
         let active = self.active.clone();
         let task = scheduler
             .submit(TaskRequest::new(scheduler.domain(), move |_| async move {
@@ -382,7 +397,7 @@ impl WorldCoordinator {
                             )
                         } else {
                             update(&previous.generator).and_then(|(generator, value)| {
-                                previous.publish(&current, generator)?;
+                                previous.publish(&current, &saved, generator)?;
                                 Ok(value)
                             })
                         }
@@ -487,6 +502,9 @@ mod tests {
         let coordination =
             WorldCoordinator::new(Arc::new(WorldGenerator::Hybrid(Box::new(hybrid))));
         let pinned = coordination.snapshot();
+        let id_on_disk = Some(pinned.id);
+        let retired = Arc::downgrade(&pinned);
+        coordination.replace_partial(None, Some(pinned.clone()));
         coordination
             .update(&Handle::current(), None, move |current| {
                 let WorldGenerator::Hybrid(hybrid) = current.as_ref() else {
@@ -507,12 +525,21 @@ mod tests {
 
         coordination.stop();
         coordination.remove_overlays("second").unwrap();
+        let late = Arc::downgrade(&current);
+        let revision = current.revision;
+        coordination.replace_partial(None, Some(current));
+        assert!(late.upgrade().is_none());
         let cleaned = coordination.snapshot().for_stage(pinned);
+        assert!(retired.upgrade().is_none());
+        assert!(Arc::ptr_eq(
+            &cleaned,
+            &coordination.generator_for_load(id_on_disk)
+        ));
         let WorldGenerator::Hybrid(hybrid) = cleaned.generator.as_ref() else {
             unreachable!()
         };
         assert!(hybrid.overlays.is_empty());
-        assert_eq!(cleaned.revision, current.revision + 1);
+        assert_eq!(cleaned.revision, revision + 1);
         coordination.remove_overlays("second").unwrap();
         assert_eq!(coordination.snapshot().revision, cleaned.revision);
         assert!(

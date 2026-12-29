@@ -146,9 +146,6 @@ impl PlayerTurn {
         use crate::plugin::server::packet::PacketReceivedEvent;
 
         let player = &self.player;
-        if self.remaining == Player::MAX_PACKETS_PER_TICK {
-            player.acknowledge_block_changes();
-        }
         if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             return TurnResult::Done;
         }
@@ -332,12 +329,25 @@ impl World {
             return self
                 .run_player_batches(players, move |world, player| {
                     if !player.client.closed() {
+                        player.acknowledge_block_changes(&rustc_hash::FxHashSet::default());
                         PlayerTurn::new(0, player).process_packets(world, &server, None);
                     }
                 })
                 .await;
         }
+        // A busy region can leave last tick's changes unsent. Ignore new changes
+        // from this batch so they don't keep delaying earlier acknowledgements.
+        let pending: rustc_hash::FxHashSet<_> = self
+            .unsent_block_changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .map(pumpkin_util::math::position::BlockPos::chunk_position)
+            .collect();
         self.run_player_turns(players, true, move |world, turn, context| {
+            if turn.remaining == Player::MAX_PACKETS_PER_TICK {
+                turn.player.acknowledge_block_changes(&pending);
+            }
             turn.process_packets(world, &server, Some(context))
         })
         .await

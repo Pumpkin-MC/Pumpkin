@@ -390,6 +390,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn group_reentry_limit_is_checked_before_waiting() -> Result<(), SchedulerError> {
+        let caller = owner(1);
+        let session = caller.begin(caller.route()).await?;
+        let mut context = session.context();
+        for _ in 0..crate::region::MAXIMUM_REGION_DEPTH {
+            context.set_parent(Some(context.clone()))?;
+        }
+        let a = owner(2);
+        let b = owner(3);
+        let _first = a.begin(a.route()).await?;
+        let _second = b.begin(b.route()).await?;
+        let group = RegionOwner::run_group(vec![a, b], |_| async { Ok(()) });
+        assert!(matches!(
+            futures::poll!(std::pin::pin!(context.scope(group))),
+            Poll::Ready(Err(SchedulerError::RegionReentryLimit))
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_blocked_group_tracks_every_held_owner_until_it_resumes() -> Result<(), SchedulerError>
     {
         // Skip sorting so the group locks both free regions before it has to wait.

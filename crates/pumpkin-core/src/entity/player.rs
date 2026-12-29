@@ -695,6 +695,12 @@ struct ScoreboardPlayerValues {
     level: i32,
 }
 
+struct DeferredBlockAck {
+    sequence: i32,
+    chunks: Vec<Vector2<i32>>,
+    resync_count: usize,
+}
+
 #[repr(C)]
 pub struct Player {
     /// The underlying living entity object that represents the player.
@@ -871,6 +877,7 @@ pub struct Player {
     /// Inbound packets waiting to be processed during player tick.
     pub inbound_packets: SegQueue<RawPacket>,
     shoulders: Mutex<shoulders::Shoulders>,
+    deferred_block_ack: Mutex<Option<DeferredBlockAck>>,
 }
 
 use base64::prelude::*;
@@ -1120,6 +1127,7 @@ impl Player {
             last_input: AtomicI8::new(0),
             carried_item: Mutex::new(None),
             experience_pick_up_delay: Mutex::new(0),
+            deferred_block_ack: Mutex::new(None),
             teleport_id_count: AtomicI32::new(0),
             teleport_issued_tick: AtomicI32::new(0),
             is_changing_dimension: AtomicBool::new(false),
@@ -3572,17 +3580,65 @@ impl Player {
     /// Sends the pending block-change ACK, then re-sends block entity data queued by a rejected
     /// break. The data must follow the ACK: before it the client still predicts the position as
     /// air and drops the block entity packet.
-    fn send_block_change_ack(&self, client: &crate::net::java::JavaClient) {
-        let seq = client.packet_sequence.swap(-1, Ordering::Relaxed);
-        if seq != -1 {
-            client.try_send_packet(&CAcknowledgeBlockChange::new(seq.into()));
+    pub(crate) fn acknowledge_block_changes(&self, pending: &rustc_hash::FxHashSet<Vector2<i32>>) {
+        let ClientPlatform::Java(client) = self.client.as_ref() else {
+            return;
+        };
+        let mut sequence = client.packet_sequence.load(Ordering::Relaxed);
+        let mut queue = client
+            .pending_block_entity_resync
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if sequence == -1 && queue.is_empty() {
+            return;
         }
-        let resync = std::mem::take(
-            &mut *client
-                .pending_block_entity_resync
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let mut deferred = self
+            .deferred_block_ack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let watched = self.watched_section.load();
+        let visible = |pos: &Vector2<i32>| watched.is_within_distance(pos.x, pos.y);
+        // Only the chunks outstanding on the first attempt can hold up this ACK.
+        // New predictions and their block entities belong to the next one.
+        let mut count = queue.len();
+        if let Some(ack) = deferred.as_mut() {
+            ack.chunks
+                .retain(|pos| visible(pos) && pending.contains(pos));
+            if !ack.chunks.is_empty() {
+                return;
+            }
+            if !pending.is_empty() && ack.sequence != sequence {
+                sequence = ack.sequence;
+                count = ack.resync_count;
+            }
+            *deferred = None;
+        } else if sequence != -1 && !pending.is_empty() {
+            let chunks: Vec<_> = pending.iter().copied().filter(visible).collect();
+            if !chunks.is_empty() {
+                *deferred = Some(DeferredBlockAck {
+                    sequence,
+                    chunks,
+                    resync_count: count,
+                });
+                return;
+            }
+        }
+        drop(deferred);
+        let resync = if count == queue.len() {
+            std::mem::take(&mut *queue)
+        } else {
+            queue.drain(..count).collect()
+        };
+        drop(queue);
+        if sequence != -1 {
+            let _ = client.packet_sequence.compare_exchange(
+                sequence,
+                -1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+            client.try_send_packet(&CAcknowledgeBlockChange::new(sequence.into()));
+        }
         if resync.is_empty() {
             return;
         }
@@ -3610,14 +3666,6 @@ impl Player {
     }
 
     pub(crate) const MAX_PACKETS_PER_TICK: usize = 64;
-
-    pub(crate) fn acknowledge_block_changes(&self) {
-        // Flush block updates before acknowledging last tick's predictions. An earlier
-        // acknowledgement can briefly revert predicted blocks on the client.
-        if let ClientPlatform::Java(client) = self.client.as_ref() {
-            self.send_block_change_ack(client);
-        }
-    }
 
     /// Run packet handlers once, before choosing regions for the packet they return.
     pub(crate) fn filter_inbound_packet(
@@ -5730,29 +5778,22 @@ impl Player {
         .await
     }
 
-    /// Moves the player to another world as the passenger of a vehicle that changed
-    /// world, and mounts it on `vehicle_id` there.
-    pub(crate) fn teleport_world_and_mount(
+    /// Schedules a world change, optionally remounting the player on arrival.
+    pub(crate) fn schedule_world_teleport(
         &self,
-        new_world: Arc<World>,
-        position: Vector3<f64>,
-        yaw: Option<f32>,
-        pitch: Option<f32>,
+        transition: TeleportTransition,
         cause: TeleportCause,
-        vehicle_id: i32,
+        vehicle_id: Option<i32>,
+        ticket: Option<Arc<pumpkin_world::level::FetchTicket>>,
+        revision: u64,
     ) {
         let source = self.world();
         if let Some(player_arc) = source.get_player_by_uuid(self.gameprofile.id) {
-            let revision = self.get_entity().invalidate_pending_teleports();
             self.spawn_task(async move {
+                // Keep the exit loaded while the player waits for both regions.
+                let _ticket = ticket;
                 player_arc
-                    .teleport_world_from(
-                        TeleportTransition::absolute(new_world, position, yaw, pitch),
-                        cause,
-                        Some(vehicle_id),
-                        Some(source),
-                        revision,
-                    )
+                    .teleport_world_from(transition, cause, vehicle_id, Some(source), revision)
                     .await;
             });
         }
@@ -5991,30 +6032,30 @@ impl Player {
                 }
                 continue;
             };
-            let invocation = owner.clone();
-            let request = &transition;
-            let source_check = source.clone();
+            let mut preparing = false;
             let result = owner
-                .run(route, move |context| async move {
-                    let _invocation = invocation.enter(&context)?;
+                .run(route, async |context| {
+                    let _invocation = owner.enter(&context)?;
                     if self.get_entity().teleport_revision() != revision
-                        || !Arc::ptr_eq(&self.world(), &source_check)
-                        || !source_check
+                        || !Arc::ptr_eq(&self.world(), &source)
+                        || !source
                             .regions()
                             .published_region_for_member(member)
-                            .or_else(|| source_check.regions().region_for_member(member))
+                            .or_else(|| source.regions().region_for_member(member))
                             .is_some_and(|route| context.contains_route(route))
                     {
                         return Ok(None);
                     }
-                    Ok(Some(self.prepare_world_change(request, cause).await))
+                    preparing = true;
+                    Ok(Some(self.prepare_world_change(&transition, cause).await))
                 })
                 .await;
             match result {
                 Ok(None) => (),
                 Ok(Some(prepared)) => break (source, prepared),
                 Err(error) => {
-                    if source.regions().is_closed() {
+                    // Only retry acquisition. A stopped handler may already have run plugin code.
+                    if preparing || source.regions().is_closed() {
                         return false;
                     }
                     if matches!(
@@ -6081,7 +6122,8 @@ impl Player {
             yaw,
             pitch,
             missing_respawn_block,
-            ..
+            portal_ticket,
+            relative_rotation,
         } = *transition;
         let new_world = new_world.clone();
         let current_world = self.living_entity.entity.world.load_full();
@@ -6089,9 +6131,17 @@ impl Player {
         // rotation and stays relative unless a plugin changes it.
         let entity = &self.living_entity.entity;
         let (current_yaw, current_pitch) = (entity.yaw.load(), entity.pitch.load());
-        let (requested_yaw, requested_pitch) = (yaw, pitch);
-        let yaw = yaw.unwrap_or(current_yaw);
-        let pitch = pitch.unwrap_or(current_pitch);
+        let yaw_turn = yaw.filter(|_| relative_rotation);
+        let (requested_yaw, requested_pitch) = if relative_rotation {
+            (
+                yaw.map(|turn| current_yaw + turn),
+                pitch.map(|turn| current_pitch + turn),
+            )
+        } else {
+            (yaw, pitch)
+        };
+        let yaw = requested_yaw.unwrap_or(current_yaw);
+        let pitch = requested_pitch.unwrap_or(current_pitch);
 
         let server = new_world.server.upgrade()?;
 
@@ -6123,8 +6173,12 @@ impl Player {
                 } else {
                     (position, yaw, pitch)
                 };
+                let yaw_turn = yaw_turn.filter(|_| yaw == requested_yaw);
                 return Some(TeleportTransition {
-                    new_world, position, yaw, pitch, missing_respawn_block, relative_rotation: false,
+                    new_world, position,
+                    yaw: yaw_turn.or(yaw),
+                    pitch, missing_respawn_block, portal_ticket,
+                    relative_rotation: yaw_turn.is_some(),
                 });
             }
         }}
@@ -6147,7 +6201,8 @@ impl Player {
             yaw: event_yaw,
             pitch: event_pitch,
             missing_respawn_block,
-            ..
+            portal_ticket,
+            relative_rotation,
         } = transition;
         let Some(server) = new_world.server.upgrade() else {
             return false;
@@ -6161,6 +6216,7 @@ impl Player {
         let target = new_world.clone();
         let block_pos = pumpkin_util::math::position::BlockPos::floored_v(position);
         let regional = server.advanced_config.world.region_tick_scheduler;
+        let mut committed = false;
         let transfer = || async {
             if !self.can_finish_world_change()
                 || self.get_entity().teleport_revision() != revision
@@ -6180,7 +6236,10 @@ impl Player {
             if self.get_entity().teleport_revision() != revision {
                 return false;
             }
-            let yaw = event_yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
+            let entity = self.get_entity();
+            let yaw_turn = event_yaw.filter(|_| relative_rotation);
+            let event_yaw = yaw_turn.map(|turn| entity.yaw.load() + turn).or(event_yaw);
+            let yaw = event_yaw.unwrap_or_else(|| entity.yaw.load());
             let pitch = event_pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
             self.reset_mining();
             self.set_client_loaded(false);
@@ -6231,17 +6290,13 @@ impl Player {
             if cause == TeleportCause::EndPortal && current_world.dimension == Dimension::THE_END {
                 self.living_entity.entity.velocity.store(Vector3::default());
             }
-            new_world.insert_transferred_player(&player, position, yaw, pitch);
-
-            if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
-                self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                        dimension: "the_nether".to_string(),
-                    });
-            } else if new_world.dimension == pumpkin_data::dimension::Dimension::THE_END {
-                self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                        dimension: "the_end".to_string(),
-                    });
+            if cause == TeleportCause::NetherPortal {
+                entity
+                    .velocity
+                    .store(entity.nether_portal_velocity(self.known_movement(), event_yaw));
             }
+            let prior_teleport = self.teleport_id_count.load(Ordering::Relaxed);
+            new_world.insert_transferred_player(&player, position, yaw, pitch);
 
             let last_death_location = self
                 .last_death_location
@@ -6295,7 +6350,11 @@ impl Player {
                         loading_screen_id: None,
                     };
                     if let Ok(data) = bedrock.serialize_packet(&change_dim_packet) {
-                        bedrock.enqueue_packet(data).await;
+                        if regional {
+                            bedrock.try_enqueue_packet(data);
+                        } else {
+                            bedrock.enqueue_packet(data).await;
+                        }
                     }
                     self.bedrock_spawned.store(false, Ordering::Relaxed);
                 }
@@ -6308,8 +6367,23 @@ impl Player {
             if self.client.closed() || !Arc::ptr_eq(&self.world(), &new_world) {
                 return false;
             }
+            // A respawn packet handler may have sent a newer teleport. A queued
+            // world change alone can still be cancelled, so compare issued IDs.
+            if self.teleport_id_count.load(Ordering::Relaxed) == prior_teleport {
+                player.send_committed_teleport(position, event_yaw, event_pitch, cause, yaw_turn);
+            }
             new_world.add_arriving_player(&player);
             drop(transfer);
+
+            if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
+                self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
+                        dimension: "the_nether".to_string(),
+                    });
+            } else if new_world.dimension == pumpkin_data::dimension::Dimension::THE_END {
+                self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
+                        dimension: "the_end".to_string(),
+                    });
+            }
 
             self.send_abilities_update();
 
@@ -6321,7 +6395,6 @@ impl Player {
 
             new_world.send_world_info(&player);
             // Regional transfers leave the center chunk to the regular sender.
-            // Once the player has moved, a cancelled kick still needs the teleport.
             if !regional
                 && !new_world.send_center_chunk(&player).await
                 && (self.client.closed() || !Arc::ptr_eq(&self.world(), &new_world))
@@ -6329,12 +6402,10 @@ impl Player {
                 return false;
             }
 
-            // TODO: a world change fires both `PlayerChangeWorldEvent` and
-            // `PlayerTeleportEvent`, so plugins see two events for one teleport.
-            // The transfer took its revision before dispatch. A request made
-            // by an arrival handler already belongs to the destination.
-            player.send_committed_teleport(position, event_yaw, event_pitch, cause);
-            if cause == TeleportCause::EndPortal && current_world.dimension != Dimension::THE_END {
+            if cause == TeleportCause::NetherPortal
+                || (cause == TeleportCause::EndPortal
+                    && current_world.dimension != Dimension::THE_END)
+            {
                 if let Some(client) = player.client.java() {
                     client.try_send_packet(
                         &pumpkin_protocol::java::client::play::CWorldEvent::new(
@@ -6345,13 +6416,16 @@ impl Player {
                         ),
                     );
                 }
-                new_world.place_portal_ticket(BlockPos::floored_v(position));
+                new_world.place_portal_ticket(
+                    portal_ticket.unwrap_or_else(|| BlockPos::floored_v(position)),
+                );
             }
 
             if let Some(vehicle_id) = mount_vehicle_id {
                 new_world.queue_pending_mount(vehicle_id, self);
             }
 
+            committed = true;
             let changed_world_event =
                 crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
                     player: player.clone(),
@@ -6379,8 +6453,10 @@ impl Player {
                 transfer().await
             },
         );
-        match Box::pin(transfer).await {
+        let result = Box::pin(transfer).await;
+        match result {
             Ok(moved) => moved.unwrap_or(false),
+            Err(_) if committed => true,
             Err(error) => {
                 if !error.is_owner_unavailable() {
                     warn!(
@@ -6619,7 +6695,7 @@ impl Player {
         cause: TeleportCause,
     ) {
         self.get_entity().invalidate_pending_teleports();
-        self.send_committed_teleport(position, yaw, pitch, cause);
+        self.send_committed_teleport(position, yaw, pitch, cause, None);
     }
 
     fn send_committed_teleport(
@@ -6628,6 +6704,7 @@ impl Player {
         yaw: Option<f32>,
         pitch: Option<f32>,
         cause: TeleportCause,
+        yaw_turn: Option<f32>,
     ) {
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
         self.living_entity.entity.cancel_gateway();
@@ -6642,20 +6719,23 @@ impl Player {
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
                 client.reset_flying_ticks();
-                let keep_delta = cause == TeleportCause::EndGateway
-                    || (cause == TeleportCause::EndPortal
-                        && self.world().dimension == Dimension::THE_END);
+                let keep_delta = matches!(
+                    cause,
+                    TeleportCause::EndGateway | TeleportCause::NetherPortal
+                ) || (cause == TeleportCause::EndPortal
+                    && self.world().dimension == Dimension::THE_END);
                 let packet = CPlayerPosition::new(
                     teleport_id.into(),
                     position,
                     Vector3::new(0.0, 0.0, 0.0),
-                    yaw.unwrap_or(0.0),
+                    yaw_turn.or(yaw).unwrap_or(0.0),
                     pitch.unwrap_or(0.0),
                     [
                         keep_delta.then_some(PositionFlag::DeltaX),
                         keep_delta.then_some(PositionFlag::DeltaY),
                         keep_delta.then_some(PositionFlag::DeltaZ),
-                        yaw.is_none().then_some(PositionFlag::YRot),
+                        (cause == TeleportCause::NetherPortal).then_some(PositionFlag::RotateDelta),
+                        (yaw_turn.is_some() || yaw.is_none()).then_some(PositionFlag::YRot),
                         pitch.is_none().then_some(PositionFlag::XRot),
                     ]
                     .into_iter()

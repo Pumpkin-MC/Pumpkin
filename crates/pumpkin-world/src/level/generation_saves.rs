@@ -1,16 +1,19 @@
 use super::{Level, SyncChunk, SyncEntityChunk};
 use crate::chunk::{
     ChunkData, ChunkEntityData, ChunkWritingError,
-    io::{FileIO, LoadedData},
+    io::{Dirtiable, FileIO, LoadedData},
 };
+use crate::generation::entity::GenerationBatch;
 use pumpkin_util::math::vector2::Vector2;
 use std::{
     io,
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, Mutex, Weak, atomic::Ordering},
 };
 
+pub(super) type PendingBatches = rustc_hash::FxHashMap<Vector2<i32>, Weak<Mutex<GenerationBatch>>>;
+
 impl Level {
-    pub(crate) fn note_generation_batch(&self, chunk: &ChunkData) {
+    pub(crate) fn note_generation_batch(&self, chunk: &ChunkData) -> bool {
         if !chunk
             .generation_entities
             .lock()
@@ -21,20 +24,39 @@ impl Level {
             self.generation_saves
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(Vector2::new(chunk.x, chunk.z));
+                .insert(
+                    Vector2::new(chunk.x, chunk.z),
+                    Arc::downgrade(&chunk.generation_entities),
+                );
+            return true;
         }
+        false
     }
 
     pub(crate) async fn save_terrain_chunks(
         &self,
         chunks: Vec<(Vector2<i32>, SyncChunk)>,
     ) -> Result<(), ChunkWritingError> {
-        for (_, chunk) in &chunks {
-            self.note_generation_batch(chunk);
+        let mut cleared = Vec::new();
+        for (pos, chunk) in &chunks {
+            if !self.note_generation_batch(chunk) && chunk.is_dirty() {
+                cleared.push((*pos, Arc::downgrade(&chunk.generation_entities)));
+            }
         }
         self.chunk_saver
             .save_chunks(&self.level_folder, chunks)
-            .await
+            .await?;
+        // A later load or regeneration can already own the same coordinates.
+        let mut pending = self
+            .generation_saves
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (pos, batch) in cleared {
+            if pending.get(&pos).is_some_and(|saved| saved.ptr_eq(&batch)) {
+                pending.remove(&pos);
+            }
+        }
+        Ok(())
     }
 
     /// Stop the writers before converting pending spawns to ordinary entity records.
@@ -45,7 +67,7 @@ impl Level {
             .generation_saves
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
+            .keys()
             .copied()
             .collect();
         if positions.is_empty() {
