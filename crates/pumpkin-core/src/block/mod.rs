@@ -9,6 +9,7 @@ use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::entity::player::Player;
 use crate::world::World;
 use crate::world::loot::LootContextParameters;
+use std::cmp::Reverse;
 use std::sync::Arc;
 
 pub mod blocks;
@@ -709,6 +710,14 @@ struct BlockData {
     ids: Vec<DataComponent>,
 }
 
+#[derive(Clone, Copy)]
+struct DropOrigin {
+    is_new: bool,
+    exact: bool,
+    held_count: usize,
+    fresh: bool,
+}
+
 impl BlockData {
     fn new(
         plain: ItemStack,
@@ -737,15 +746,17 @@ impl BlockData {
         }
     }
 
-    /// Whether `stack` carries a value the listeners were given.
-    fn held_by(&self, stack: &ItemStack) -> bool {
-        self.ids.iter().any(|&id| {
-            patch_entry(&self.shown, id).is_some_and(Option::is_some)
-                && same_entry(stack, &self.shown, id)
-        })
+    /// Whether `stack` carries the value listeners were given for `id`.
+    fn holds(&self, stack: &ItemStack, id: DataComponent) -> bool {
+        patch_entry(&self.shown, id).is_some_and(Option::is_some)
+            && same_entry(stack, &self.shown, id)
     }
 
-    /// Updates the data listeners left alone, on at most `budget` items.
+    fn held_count(&self, stack: &ItemStack) -> usize {
+        self.ids.iter().filter(|&&id| self.holds(stack, id)).count()
+    }
+
+    /// Updates the data listeners left alone, on at most `budget` items per component.
     fn settle(
         &self,
         items: &mut Vec<ItemStack>,
@@ -753,70 +764,102 @@ impl BlockData {
         given: &[ItemStack],
         takes_data: impl Fn(&ItemStack) -> bool,
     ) {
+        if self.ids.is_empty() {
+            return;
+        }
         let is_new = |stack: &ItemStack| !given.iter().any(|drop| drop.uid == stack.uid);
         // A listener that swapped out every drop for fresh stacks did not choose to remove
         // their data, so those still get it. A copy of a drop holds what it was given.
         let replaced = !items
             .iter()
             .any(|stack| takes_data(stack) && !is_new(stack));
-        let untouched = |stack: &ItemStack, fresh: bool, id| {
+        let mut origins: Vec<DropOrigin> = items
+            .iter()
+            .map(|stack| {
+                let stack_is_new = is_new(stack);
+                let held_count = self.held_count(stack);
+                DropOrigin {
+                    is_new: stack_is_new,
+                    exact: given
+                        .iter()
+                        .any(|drop| drop.are_items_and_components_equal(stack)),
+                    held_count,
+                    fresh: replaced && stack_is_new && held_count == 0,
+                }
+            })
+            .collect();
+
+        for &id in &self.ids {
+            self.settle_component(items, &mut origins, budget, id, &takes_data);
+        }
+    }
+
+    fn settle_component(
+        &self,
+        items: &mut Vec<ItemStack>,
+        origins: &mut Vec<DropOrigin>,
+        budget: u32,
+        id: DataComponent,
+        takes_data: &impl Fn(&ItemStack) -> bool,
+    ) {
+        let untouched = |stack: &ItemStack, fresh: bool| {
             same_entry(stack, &self.shown, id) || (fresh && patch_entry(stack, id).is_none())
         };
 
-        // Stacks that carry the data come first, and unedited ones before changed ones.
+        // Stacks that carry this component come first, preferring unedited originals.
         let mut order: Vec<usize> = (0..items.len()).collect();
         order.sort_by_key(|&index| {
             let stack = &items[index];
+            let origin = origins[index];
             (
-                !self.held_by(stack),
-                !given
-                    .iter()
-                    .any(|drop| drop.are_items_and_components_equal(stack)),
+                !self.holds(stack, id),
+                !origin.exact,
+                origin.is_new,
+                Reverse(origin.held_count),
             )
         });
 
         let mut remaining = budget;
         let mut uncopied = Vec::new();
+        let mut uncopied_origins = Vec::new();
         for index in order {
             let stack = &mut items[index];
-            let held = self.held_by(stack);
-            // Read before the loop below gives the stack any of the data.
-            let fresh = replaced && is_new(stack) && !held;
-            if !(held
-                || takes_data(stack) && self.ids.iter().any(|&id| untouched(stack, fresh, id)))
-            {
+            let origin = origins[index];
+            let held = self.holds(stack, id);
+            if !(held || takes_data(stack) && untouched(stack, origin.fresh)) {
                 continue;
             }
             let count =
                 u8::try_from(remaining).map_or(stack.item_count, |rest| rest.min(stack.item_count));
             if count == 0 {
-                self.strip(stack);
+                self.strip_component(stack, id);
                 continue;
             }
             remaining -= u32::from(count);
             if count < stack.item_count {
                 let mut rest = stack.copy_with_count(stack.item_count - count);
-                self.strip(&mut rest);
+                self.strip_component(&mut rest, id);
                 uncopied.push(rest);
+                uncopied_origins.push(DropOrigin {
+                    is_new: true,
+                    exact: false,
+                    held_count: origin.held_count.saturating_sub(usize::from(held)),
+                    fresh: origin.fresh,
+                });
                 stack.item_count = count;
             }
-            for &id in &self.ids {
-                if untouched(stack, fresh, id) {
-                    set_entry(stack, &self.live, id);
-                }
+            if untouched(stack, origin.fresh) {
+                set_entry(stack, &self.live, id);
             }
         }
         items.extend(uncopied);
+        origins.extend(uncopied_origins);
     }
 
-    /// Takes the values listeners were given back off a stack over the budget.
-    fn strip(&self, stack: &mut ItemStack) {
-        for &id in &self.ids {
-            if patch_entry(&self.shown, id).is_some_and(Option::is_some)
-                && same_entry(stack, &self.shown, id)
-            {
-                set_entry(stack, &self.plain, id);
-            }
+    /// Takes the value listeners were given for `id` back off a stack over the budget.
+    fn strip_component(&self, stack: &mut ItemStack, id: DataComponent) {
+        if self.holds(stack, id) {
+            set_entry(stack, &self.plain, id);
         }
     }
 }

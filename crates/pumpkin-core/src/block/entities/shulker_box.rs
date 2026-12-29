@@ -643,4 +643,30 @@ mod tests {
         assert_eq!(contents(drop), [Item::DIAMOND.id, Item::EMERALD.id]);
         Ok(())
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn name_only_bonus_does_not_strip_inventory_from_edited_drop()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let drops = drops_with_listener(Box::new(|_, items| {
+            items[0].set_custom_name("Renamed".to_string());
+            let mut bonus = ItemStack::new(1, &Item::SHULKER_BOX);
+            bonus.set_custom_name("Box".to_string());
+            items.insert(0, bonus);
+        }))
+        .await?;
+        let filled: Vec<_> = drops
+            .iter()
+            .filter(|stack| !contents(stack).is_empty())
+            .map(|stack| (stack.item_count, name(stack), contents(stack)))
+            .collect();
+        assert_eq!(
+            filled,
+            [(
+                1,
+                Some("Renamed".to_string()),
+                vec![Item::DIAMOND.id, Item::EMERALD.id],
+            )]
+        );
+        Ok(())
+    }
 }
