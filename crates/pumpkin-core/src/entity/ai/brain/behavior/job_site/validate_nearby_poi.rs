@@ -1,4 +1,4 @@
-use pumpkin_data::block_properties::WhiteBedLikeProperties as BedProperties;
+use crate::block::blocks::bed::BedBlock;
 use pumpkin_data::entity::EntityPose;
 use pumpkin_data::poi_type::PoiType;
 use pumpkin_data::tag::{Block as BlockTag, Taggable};
@@ -76,7 +76,7 @@ pub(super) fn closer_to_center_than(pos: BlockPos, point: Vector3<f64>, distance
 fn bed_is_occupied(poi_level: &World, poi_pos: BlockPos, body: &dyn Mob) -> bool {
     let (block, state) = poi_level.get_block_and_state(&poi_pos);
     block.has_tag(&BlockTag::MINECRAFT_VILLAGERS_CAN_SLEEP_ON_BED)
-        && BedProperties::from_state_id(state.id).occupied
+        && BedBlock::is_occupied(block, state.id)
         && body.get_entity().pose.load() != EntityPose::Sleeping
 }
 

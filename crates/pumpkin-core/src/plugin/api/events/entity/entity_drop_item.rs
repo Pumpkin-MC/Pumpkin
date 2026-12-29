@@ -3,6 +3,7 @@ use pumpkin_macros::{Event, cancellable};
 /// An event that occurs when an entity drops an item.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct EntityDropItemEvent {
     /// The ID of the entity.
     pub entity_id: i32,

@@ -185,17 +185,27 @@ impl BlockBehaviour for DropperBlock {
                     else {
                         return;
                     };
-                    if !HopperBlockEntity::add_item(
+                    let leftover = HopperBlockEntity::add_item(
                         Some(dropper),
                         container.as_ref(),
-                        one_item.clone(),
+                        one_item,
                         Some(direction.opposite()),
-                    )
-                    .is_empty()
-                        && let Some(leftover) =
-                            HopperBlockEntity::put_back(dropper, slot_index, one_item)
+                    );
+                    if leftover.is_empty() {
+                        return;
+                    }
+                    // A destination's loot listener can remove or replace the source.
+                    let unclaimed = if args
+                        .world
+                        .get_live_block_entity(args.position)
+                        .is_some_and(|live| Arc::ptr_eq(&live, &block_entity))
                     {
-                        args.world.drop_stack(args.position, leftover);
+                        HopperBlockEntity::put_back(dropper, slot_index, leftover)
+                    } else {
+                        Some(leftover)
+                    };
+                    if let Some(stack) = unclaimed {
+                        args.world.drop_stack(args.position, stack);
                     }
                     return;
                 }

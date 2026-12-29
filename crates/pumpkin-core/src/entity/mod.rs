@@ -653,6 +653,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if let Some(player) = self.get_player() {
             return player.get_team();
         }
+        self.get_shared_team()
+    }
+
+    /// The team on the server's scoreboard, ignoring any scoreboard a plugin gave the player.
+    fn get_shared_team(&self) -> Option<crate::world::scoreboard::Team> {
         let world = self.get_entity().world.load();
         let scoreboard = world
             .scoreboard
@@ -673,6 +678,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if let Some(player) = self.get_player() {
             return player.get_team_name();
         }
+        self.get_shared_team_name()
+    }
+
+    fn get_shared_team_name(&self) -> Option<String> {
         let world = self.get_entity().world.load();
         let scoreboard = world
             .scoreboard
@@ -1535,32 +1544,33 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             .load()
             .as_ref()
             .clone()
-            .unwrap_or(TextComponent::translate_cross(
-                format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                [],
-            ))
+            .unwrap_or_else(|| self.get_type_name())
+    }
+
+    /// The name of an entity without a custom name.
+    fn get_type_name(&self) -> TextComponent {
+        let key = format!(
+            "entity.minecraft.{}",
+            self.get_entity().entity_type.resource_name
+        );
+        TextComponent::translate_cross(key.clone(), key, [])
     }
 
     fn get_display_name(&self) -> TextComponent {
-        // TODO: team color
+        self.get_display_name_with_team(self.get_team().as_ref())
+    }
+
+    fn get_display_name_with_team(
+        &self,
+        team: Option<&crate::world::scoreboard::Team>,
+    ) -> TextComponent {
         let entity = self.get_entity();
-        let mut name =
-            entity
-                .custom_name
-                .load()
-                .as_ref()
-                .clone()
-                .unwrap_or(TextComponent::translate_cross(
-                    format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                    format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                    [],
-                ));
-        let name_clone = name.clone();
+        let raw_name = self.get_name();
+        let mut name = crate::world::scoreboard::Team::format_member_name(team, raw_name.clone());
         name = name.hover_event(HoverEvent::show_entity(
             entity.entity_uuid.to_string(),
             entity.entity_type.resource_name.into(),
-            Some(name_clone),
+            Some(raw_name),
         ));
         name = name.insertion(entity.entity_uuid.to_string());
         name
@@ -3680,7 +3690,7 @@ impl Entity {
             let below = self.world.load().get_block(&supporting);
             if (offset <= 0.5 && below.has_tag(&tag::Block::MINECRAFT_FENCES))
                 || below.has_tag(&tag::Block::MINECRAFT_WALLS)
-                || below.has_tag(&tag::Block::MINECRAFT_FENCE_GATES)
+                || below.has_built_in_tag(&tag::Block::MINECRAFT_FENCE_GATES)
             {
                 return supporting;
             }
@@ -4129,11 +4139,9 @@ impl Entity {
 
     /// Vanilla `gameEvent(event)`: at the entity, with itself as the source.
     pub(crate) fn emit_own_game_event(&self, caller: &dyn EntityBase, event: GameEvent) {
-        self.world.load().emit_game_event_with_context(
-            event.name(),
-            self.pos.load(),
-            &crate::world::game_event::GameEventContext::new(Some(caller), None),
-        );
+        self.world
+            .load()
+            .game_event(Some(caller), event, self.pos.load());
     }
 
     pub fn push_out_of_blocks(&self, center_pos: Vector3<f64>) {
@@ -7135,6 +7143,11 @@ impl Entity {
         );
 
         vehicle.on_passenger_added(passenger.as_ref(), is_first_passenger);
+        world.game_event(
+            Some(passenger.as_ref()),
+            GameEvent::EntityMount,
+            vehicle_entity.pos.load(),
+        );
         true
     }
 
@@ -7319,7 +7332,12 @@ impl Entity {
 
             // Vanilla: ridingCooldown = 60 (prevents immediate re-mount)
             passenger_entity.riding_cooldown.store(60, Relaxed);
-            // TODO: world.emitGameEvent(passenger, GameEvent.ENTITY_DISMOUNT, vehicle.pos)
+            let world = self.world.load();
+            world.game_event(
+                Some(passenger.as_ref()),
+                GameEvent::EntityDismount,
+                self.pos.load(),
+            );
 
             passenger_entity
                 .bedrock_flags
@@ -7332,7 +7350,6 @@ impl Entity {
             passenger_entity.send_bedrock_actor_data(&rider_meta);
 
             // Send CSetPassengers directly to the dismounting player before broadcasting it.
-            let world = self.world.load();
             let passengers_packet = CSetPassengers::new(VarInt(self.entity_id), &passenger_ids);
             let be_unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
                 link: pumpkin_protocol::bedrock::client::common::ActorLink {

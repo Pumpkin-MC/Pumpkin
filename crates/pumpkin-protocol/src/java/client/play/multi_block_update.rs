@@ -122,11 +122,8 @@ impl<'a> ServerPacket<'a> for CMultiBlockUpdate<'_> {
             let encoded_pos = bytebuf.get_i64_be()?;
             let chunk_section = vector3::unpacked_chunk_pos(encoded_pos);
 
-            let suppress_light_updates = if *version <= JavaMinecraftVersion::V_1_19_4 {
-                bytebuf.get_bool()?
-            } else {
-                false
-            };
+            let suppress_light_updates =
+                *version <= JavaMinecraftVersion::V_1_19_4 && bytebuf.get_bool()?;
 
             let count = bytebuf.get_var_int()?.0 as usize;
             let mut updates = Vec::with_capacity(count);
@@ -234,17 +231,24 @@ mod tests {
     #[test]
     fn borrowed_updates_roundtrip_in_every_layout() {
         let updates = updates();
-        for version in [
-            JavaMinecraftVersion::V_26_4,
-            JavaMinecraftVersion::V_1_12_2,
-            JavaMinecraftVersion::V_1_7_6,
+        for (version, suppress_light) in [
+            (JavaMinecraftVersion::V_26_4, false),
+            (JavaMinecraftVersion::V_1_20, false),
+            (JavaMinecraftVersion::V_1_19_4, true),
+            (JavaMinecraftVersion::V_1_16, true),
+            (JavaMinecraftVersion::V_1_12_2, false),
+            (JavaMinecraftVersion::V_1_7_6, false),
         ] {
-            let packet = CMultiBlockUpdate::new(&updates);
+            let mut packet = CMultiBlockUpdate::new(&updates);
+            packet.suppress_light_updates = true;
             assert!(matches!(packet.updates, Cow::Borrowed(_)));
             let mut buf = Vec::new();
             packet.write_packet_data(&mut buf, &version).unwrap();
 
-            let read = CMultiBlockUpdate::read(&mut buf.as_slice(), &version).unwrap();
+            let mut input = buf.as_slice();
+            let read = CMultiBlockUpdate::read(&mut input, &version).unwrap();
+            assert!(input.is_empty(), "{version}");
+            assert_eq!(read.suppress_light_updates, suppress_light, "{version}");
             assert!(matches!(read.updates, Cow::Owned(_)));
             assert_eq!(read.updates.as_ref(), updates.as_slice(), "{version}");
             assert_eq!(read.chunk_section, Vector3::new(1, 4, -2), "{version}");

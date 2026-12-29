@@ -2,7 +2,10 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use crossbeam::atomic::AtomicCell;
+use pumpkin_data::data_component_impl::{CanBreakImpl, DataComponentImpl};
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_util::math::position::BlockPos;
 use uuid::Uuid;
 
 use crate::entity::player::Player;
@@ -111,6 +114,7 @@ impl EntityReference {
 #[derive(Default)]
 pub struct ProjectileOwner {
     owner: EntityReference,
+    can_break: Mutex<Option<CanBreakImpl>>,
     left_owner: AtomicBool,
     has_been_shot: AtomicBool,
     /// Not saved, so a reload can deflect off the same entity again.
@@ -122,6 +126,7 @@ impl ProjectileOwner {
     pub const fn none() -> Self {
         Self {
             owner: EntityReference::none(),
+            can_break: Mutex::new(None),
             left_owner: AtomicBool::new(false),
             has_been_shot: AtomicBool::new(false),
             last_deflected_by: AtomicCell::new(None),
@@ -132,10 +137,25 @@ impl ProjectileOwner {
     pub fn new(owner: Option<&Entity>) -> Self {
         Self {
             owner: EntityReference::new(owner),
-            left_owner: AtomicBool::new(false),
-            has_been_shot: AtomicBool::new(false),
-            last_deflected_by: AtomicCell::new(None),
+            ..Self::none()
         }
+    }
+
+    pub(super) fn with_pickup_item(mut self, stack: &ItemStack) -> Self {
+        self.can_break = Mutex::new(stack.get_data_component::<CanBreakImpl>().cloned());
+        self
+    }
+
+    pub(super) fn can_break(&self, world: &World, pos: &BlockPos) -> bool {
+        self.can_break
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|predicate| {
+                predicate.matches_state(world.get_block_state_id(pos), || {
+                    world.get_block_entity_nbt(pos)
+                })
+            })
     }
 
     /// Start of every projectile tick: announces the shot once, then checks the owner.
@@ -213,6 +233,14 @@ impl ProjectileOwner {
 
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.owner.write_nbt(nbt, "Owner");
+        if let Some(predicate) = self
+            .can_break
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            nbt.put("can_break", predicate.write_data());
+        }
         if self.left_owner.load(Relaxed) {
             nbt.put_bool("LeftOwner", true);
         }
@@ -222,6 +250,12 @@ impl ProjectileOwner {
     /// Updates only the keys present, so a partial read keeps the rest.
     pub fn read_nbt(&self, nbt: &NbtCompound) {
         self.owner.read_nbt(nbt, "Owner");
+        if let Some(tag) = nbt.get("can_break") {
+            *self
+                .can_break
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = CanBreakImpl::read_data(tag);
+        }
         if nbt.has("LeftOwner") {
             self.left_owner
                 .store(nbt.get_bool("LeftOwner").unwrap_or(false), Relaxed);
@@ -237,6 +271,12 @@ impl ProjectileOwner {
         for key in removed {
             match &**key {
                 "Owner" => self.owner.clear(),
+                "can_break" => {
+                    *self
+                        .can_break
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = None;
+                }
                 "LeftOwner" => self.left_owner.store(false, Relaxed),
                 "HasBeenShot" => self.has_been_shot.store(false, Relaxed),
                 _ => {}

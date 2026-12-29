@@ -378,6 +378,18 @@ pub struct OnPlaceArgs<'a> {
     pub place_context: &'a BlockPlaceContext,
 }
 
+impl OnPlaceArgs<'_> {
+    fn replaces_water_source(&self) -> bool {
+        if matches!(self.replacing, BlockIsReplacing::Other) {
+            let (fluid, state) = pumpkin_data::fluid::Fluid::fluid_state_of(
+                self.world.get_block_state_id(self.position),
+            );
+            return *fluid == pumpkin_data::fluid::Fluid::WATER && state.is_source;
+        }
+        self.replacing.water_source()
+    }
+}
+
 pub struct RandomTickArgs<'a> {
     pub world: &'a Arc<World>,
     pub block: &'a Block,
@@ -592,6 +604,17 @@ pub(crate) fn finish_loot(
     }
     // A drop listener can replace the block entity at this position.
     let block_entity = world.get_block_entity(pos);
+    finish_loot_with_entity(world, block, pos, tool, items, block_entity.as_deref())
+}
+
+pub(crate) fn finish_loot_with_entity(
+    world: &Arc<World>,
+    block: &Block,
+    pos: &BlockPos,
+    tool: Option<&ItemStack>,
+    items: Vec<ItemStack>,
+    block_entity: Option<&dyn entities::BlockEntity>,
+) -> Vec<ItemStack> {
     let mut items = fire_block_drop_event(world, pos, items);
     if let Some(block_entity) = block_entity {
         for stack in &mut items {
@@ -653,17 +676,12 @@ pub(crate) fn drop_rolled_loot(
         return;
     }
 
-    let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
-        pumpkin_data::Enchantment::from_name("silk_touch")
-            .is_some_and(|e| tool.get_enchantment_level(e) > 0)
-    });
-
-    if experience
-        && !has_silk_touch
-        && let Some(experience) = &block.experience
-    {
+    if experience && let Some(experience) = &block.experience {
         let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
-        let amount = experience.experience.get(&mut random);
+        let base = experience.experience.get(&mut random);
+        let amount = params.tool.as_ref().map_or(base, |tool| {
+            crate::enchantment::helper::EnchantmentHelper::modify_block_experience(tool, base)
+        });
         pop_experience(world, pos, pos.to_f64(), amount);
     }
 }
@@ -721,7 +739,7 @@ impl BlockIsReplacing {
 /// Vanilla `Block.isExceptionForConnection`.
 #[must_use]
 pub fn is_exception_for_connection(block: &Block) -> bool {
-    block.has_tag(&tag::Block::MINECRAFT_LEAVES)
+    block.has_built_in_tag(&tag::Block::MINECRAFT_LEAVES)
         || block == &Block::BARRIER
         || block == &Block::CARVED_PUMPKIN
         || block == &Block::JACK_O_LANTERN
@@ -763,22 +781,18 @@ pub fn calculate_comparator_output(inventory: &dyn pumpkin_inventory::Inventory)
         return 0;
     }
     let mut fill_sum = 0.0;
-    let mut non_empty_count = 0;
     for i in 0..size {
         let stack = inventory.get_stack(i);
         if !stack.is_empty() {
-            let max_stack = stack.get_max_stack_size() as f32;
-            let count = stack.item_count as f32;
-            fill_sum += count / max_stack;
-            non_empty_count += 1;
+            let max_stack = stack
+                .get_max_stack_size()
+                .min(inventory.get_max_count_per_stack());
+            fill_sum += f32::from(stack.item_count) / f32::from(max_stack);
         }
     }
-    if non_empty_count == 0 {
-        return 0;
-    }
-    let percentage = fill_sum / (size as f32);
-    let output = 1.0 + percentage * 14.0;
-    output.floor() as u8
+    // Mth.lerpDiscrete floors before adding the non-empty bonus.
+    let percentage = fill_sum / size as f32;
+    ((percentage * 14.0).floor() as u8).saturating_add(u8::from(percentage > 0.0))
 }
 
 pub fn push_entities_up(

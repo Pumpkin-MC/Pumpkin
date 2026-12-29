@@ -353,11 +353,9 @@ impl EntitySelectorOption {
             Self::Team => {
                 let start = parser.reader.cursor();
                 let invert = parser.consume_inverted_start();
-                if parser.has_flag(if invert {
-                    Flags::TEAM_NOT_EQUALS_SET
-                } else {
-                    Flags::TEAM_EQUALS_SET
-                }) {
+                if parser.has_flag(Flags::TEAM_EQUALS_SET)
+                    || (!invert && parser.has_flag(Flags::TEAM_NOT_EQUALS_SET))
+                {
                     parser.reader.set_cursor(start);
                     return Err(self.inapplicable_error(parser.reader));
                 }

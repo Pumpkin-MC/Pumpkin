@@ -75,10 +75,16 @@ pub trait BlockEntity: Any + Send + Sync {
     fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self
     where
         Self: Sized;
+    fn viewer_tracker(&self) -> Option<&crate::block::viewer::ViewerCountTracker> {
+        None
+    }
     fn is_ticking(&self) -> bool {
         false
     }
     fn tick(&self, _world: &Arc<World>) {}
+    fn requires_serial_tick(&self) -> bool {
+        self.game_event_listener().is_some()
+    }
     fn game_event_listener(&self) -> Option<&dyn crate::world::game_event::GameEventListener> {
         None
     }
@@ -911,7 +917,9 @@ mod test {
             "jukebox",
             "mob_spawner",
             "trial_spawner",
+            "vault",
             "potent_sulfur",
+            "sculk_catalyst",
             "sculk_sensor",
             "calibrated_sculk_sensor",
             "sculk_shrieker",

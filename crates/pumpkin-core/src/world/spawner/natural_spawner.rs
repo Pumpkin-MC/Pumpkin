@@ -1,4 +1,5 @@
 use crate::block::PathComputationType;
+use crate::block::blocks::campfire::CampfireBlock;
 use crate::entity::EntityBase;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnRuleLevel, finalize_spawn};
 use crate::entity::r#type::{check_spawn_rules, from_type};
@@ -6,13 +7,10 @@ use crate::world::World;
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use pumpkin_data::biome::Spawner;
-use pumpkin_data::block_properties::CampfireLikeProperties;
 use pumpkin_data::chunk::Biome;
 use pumpkin_data::entity::{EntityType, MobCategory, SpawnLocation};
 use pumpkin_data::fluid::Fluid;
-use pumpkin_data::tag::Block::{
-    MINECRAFT_CAMPFIRES, MINECRAFT_FIRE, MINECRAFT_PREVENT_MOB_SPAWNING_INSIDE,
-};
+use pumpkin_data::tag::Block::{MINECRAFT_FIRE, MINECRAFT_PREVENT_MOB_SPAWNING_INSIDE};
 use pumpkin_data::tag::Fluid::{MINECRAFT_LAVA, MINECRAFT_WATER};
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::tag::WorldgenBiome::MINECRAFT_REDUCE_WATER_AMBIENT_SPAWNS;
@@ -1178,21 +1176,19 @@ pub fn is_spawn_position_ok(
             let cur = world.get_block_state(block_pos);
             let is_valid_spawn_below = is_valid_spawn_floor(down, entity_type);
 
-            if is_valid_spawn_below {
-                is_valid_empty_spawn_block(
+            is_valid_spawn_below
+                && is_valid_empty_spawn_block(
                     world.as_ref(),
                     cur,
                     Fluid::of_block_state(cur.id),
                     entity_type,
-                ) && is_valid_empty_spawn_block(
+                )
+                && is_valid_empty_spawn_block(
                     world.as_ref(),
                     up,
                     Fluid::of_block_state(up.id),
                     entity_type,
                 )
-            } else {
-                false
-            }
         }
         SpawnLocation::Unrestricted => true,
     }
@@ -1239,21 +1235,14 @@ pub fn is_spawn_position_ok_cache(
 
             let is_valid_spawn_below = is_valid_spawn_floor(down, entity_type);
 
-            if is_valid_spawn_below {
-                is_valid_empty_spawn_block(
+            is_valid_spawn_below
+                && is_valid_empty_spawn_block(
                     world,
                     state,
                     Fluid::of_block_state(state.id),
                     entity_type,
-                ) && is_valid_empty_spawn_block(
-                    world,
-                    up,
-                    Fluid::of_block_state(up.id),
-                    entity_type,
                 )
-            } else {
-                false
-            }
+                && is_valid_empty_spawn_block(world, up, Fluid::of_block_state(up.id), entity_type)
         }
         SpawnLocation::Unrestricted => true,
     }
@@ -1321,13 +1310,32 @@ fn is_burning_block(block: &Block, state: &BlockState) -> bool {
         || block.id == Block::LAVA.id
         || block.id == Block::MAGMA_BLOCK.id
         || block.id == Block::LAVA_CAULDRON.id
-        || (block.has_tag(&MINECRAFT_CAMPFIRES)
-            && CampfireLikeProperties::from_state_id(state.id).lit)
+        || CampfireBlock::is_lit_campfire(block, state.id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{ChangedTags, runs_alone};
+    use pumpkin_data::block_properties::CampfireLikeProperties;
+    use pumpkin_data::tag::{self, RegistryKey};
+
+    #[test]
+    fn a_tagged_campfire_that_cannot_be_lit_does_not_burn() {
+        if !runs_alone() {
+            return;
+        }
+        let ids = [Block::STONE.id.as_u16(), Block::CAMPFIRE.id.as_u16()];
+        let _tags = ChangedTags::load(
+            RegistryKey::Block,
+            &[(&tag::Block::MINECRAFT_CAMPFIRES, &ids)],
+        );
+        assert!(!is_burning_block(&Block::STONE, Block::STONE.default_state));
+        assert!(is_burning_block(
+            &Block::CAMPFIRE,
+            Block::CAMPFIRE.default_state
+        ));
+    }
 
     #[tokio::test]
     async fn wolf_pack_uses_first_spawn_biome_before_chunk_load()

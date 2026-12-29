@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use pumpkin_data::block_properties::WhiteBedLikeProperties;
 use pumpkin_data::entity::{EntityPose, EntityType};
 use pumpkin_data::tag::{Block as BlockTag, Taggable};
 use pumpkin_data::tracked_data;
@@ -58,7 +57,7 @@ impl VillagerEntity {
             && let Some(state_id) = world.get_block_state_id_if_loaded(&bed_pos)
         {
             let block = Block::from_state_id(state_id);
-            if block.has_tag(&BlockTag::MINECRAFT_BEDS) {
+            if block.has_built_in_tag(&BlockTag::MINECRAFT_BEDS) {
                 self.release_bed(&world, block, &bed_pos, state_id);
 
                 BedBlock::stand_up(self.get_entity(), &world, &bed_pos, state_id);
@@ -85,7 +84,7 @@ impl VillagerEntity {
             && let Some(state_id) = world.get_block_state_id_if_loaded(&previous)
         {
             let block = Block::from_state_id(state_id);
-            if block.has_tag(&BlockTag::MINECRAFT_BEDS) {
+            if block.has_built_in_tag(&BlockTag::MINECRAFT_BEDS) {
                 self.release_bed(&world, block, &previous, state_id);
             }
         }
@@ -106,7 +105,7 @@ impl VillagerEntity {
         match lying_pos(bed_pos, block, BlockState::from_id(state_id)) {
             Some(lying) => {
                 self.get_entity().set_pos(lying);
-                if !WhiteBedLikeProperties::from_state_id(state_id).occupied {
+                if !BedBlock::is_occupied(block, state_id) {
                     BedBlock::set_occupied(true, &world, block, &bed_pos, state_id);
                 }
             }
@@ -189,7 +188,7 @@ impl VillagerEntity {
 
 /// Where a villager lies on the bed at `bed_pos`, or `None` if it can't sleep on that block.
 fn lying_pos(bed_pos: BlockPos, block: &Block, state: &BlockState) -> Option<Vector3<f64>> {
-    if !block.has_tag(&BlockTag::MINECRAFT_BEDS) {
+    if !block.has_built_in_tag(&BlockTag::MINECRAFT_BEDS) {
         return None;
     }
     BedBlock::get_sleep_height(state)
@@ -198,7 +197,9 @@ fn lying_pos(bed_pos: BlockPos, block: &Block, state: &BlockState) -> Option<Vec
 
 #[cfg(test)]
 mod tests {
+    use pumpkin_data::block_properties::WhiteBedLikeProperties;
     use pumpkin_data::dimension::Dimension;
+    use pumpkin_data::tag::RegistryKey;
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::chunk::ChunkData;
@@ -209,6 +210,7 @@ mod tests {
     use crate::entity::ai::brain::memory::codec::block_pos_to_tag;
     use crate::entity::ai::test_support::server;
     use crate::entity::mob::Mob;
+    use crate::test_support::{ChangedTags, TestWorld, runs_alone};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn waking_from_a_restored_bed_keeps_it_occupied_for_its_sleeper()
@@ -297,5 +299,29 @@ mod tests {
         );
         server.shutdown().await;
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_villager_keeps_sleeping_in_a_bed_no_tag_lists() {
+        if !runs_alone() {
+            return;
+        }
+        let world = TestWorld::new();
+        let bed = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(bed.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(&bed, Block::WHITE_BED.default_state.id, BlockFlags::empty());
+        let _tags = ChangedTags::load(RegistryKey::Block, &[(&BlockTag::MINECRAFT_BEDS, &[])]);
+        let villager = VillagerEntity::new(Entity::new(
+            world.clone(),
+            bed.to_f64(),
+            &EntityType::VILLAGER,
+        ));
+        assert!(villager.start_sleeping(bed));
+        assert!(villager.check_bed_exists());
+        world.set_block_state(&bed, Block::STONE.default_state.id, BlockFlags::empty());
+        assert!(!villager.check_bed_exists());
     }
 }

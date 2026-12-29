@@ -1,13 +1,13 @@
-use rustc_hash::FxHashSet;
+use crate::block::blocks::vine::get_nearest_looking_directions;
+use pumpkin_world::generation::feature::features::sculk::vein::VeinRules;
 
 use crate::block::{
     BlockBehaviour, BlockIsReplacing, BlockMetadata, BonemealArgs, CanPlaceAtArgs, CanUpdateAtArgs,
     GetStateForNeighborUpdateArgs, OnPlaceArgs,
 };
-use crate::entity::{EntityBase, player::Player};
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::{
-    Block, BlockDirection, BlockId, BlockState, BlockStateId, FacingExt,
+    Block, BlockDirection, BlockId, BlockState, BlockStateId,
     block_properties::GlowLichenLikeProperties,
 };
 use pumpkin_util::math::position::BlockPos;
@@ -29,61 +29,53 @@ impl BlockMetadata for MultifaceBlock {
 
 impl BlockBehaviour for MultifaceBlock {
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
-        if let BlockIsReplacing::Itself(state_id) = args.replacing {
-            let (Some(direction), _) = get_attach_direction(
-                args.world,
-                args.position,
-                args.block,
-                Some(args.player),
-                args.direction,
-                true,
-            ) else {
-                return Block::AIR.default_state.id;
-            };
-            let mut props = GlowLichenLikeProperties::from_state_id(state_id);
-            set_face(&mut props, direction);
-            return props.to_state_id(args.block);
-        }
-        let (Some(direction), _) = get_attach_direction(
-            args.world,
-            args.position,
-            args.block,
-            Some(args.player),
-            args.direction,
-            false,
-        ) else {
-            return Block::AIR.default_state.id;
+        let directions = get_nearest_looking_directions(
+            args.player,
+            *args.position == args.place_context.clicked_pos,
+            args.place_context.clicked_face,
+        );
+        let Some(direction) = attach_direction(args.world, args.position, args.block, directions)
+        else {
+            return BlockStateId::AIR;
         };
-        let mut props = GlowLichenLikeProperties::default(args.block);
-        set_face(&mut props, direction);
-        props.waterlogged = args.replacing.water_source();
+        let mut props = if let BlockIsReplacing::Itself(state) = args.replacing {
+            GlowLichenLikeProperties::from_state_id(state)
+        } else {
+            let mut props = GlowLichenLikeProperties::default(args.block);
+            props.waterlogged = args.replaces_water_source();
+            props
+        };
+        set_face(&mut props, direction, true);
         props.to_state_id(args.block)
     }
 
     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
-        get_attach_direction(
-            args.block_accessor,
-            args.position,
-            args.block,
-            args.player,
-            args.direction.unwrap_or(BlockDirection::Down),
-            false,
-        )
-        .0
-        .is_some()
+        if args.place_context.is_some() {
+            return attach_direction(
+                args.block_accessor,
+                args.position,
+                args.block,
+                BlockDirection::all(),
+            )
+            .is_some();
+        }
+        let props = GlowLichenLikeProperties::from_state_id(args.state.id);
+        has_any_face(props)
+            && BlockDirection::all().into_iter().all(|dir| {
+                !has_face(props, dir)
+                    || VeinRules::supports_face(
+                        args.block_accessor
+                            .get_block_state(&args.position.offset(dir.to_offset())),
+                        dir,
+                    )
+            })
     }
 
     fn can_update_at(&self, args: CanUpdateAtArgs<'_>) -> bool {
-        get_attach_direction(
-            args.world,
-            args.position,
-            args.block,
-            Some(args.player),
-            args.direction,
-            true,
-        )
-        .0
-        .is_some()
+        let props = GlowLichenLikeProperties::from_state_id(args.state_id);
+        BlockDirection::all()
+            .into_iter()
+            .any(|dir| !has_face(props, dir))
     }
 
     fn get_state_for_neighbor_update(
@@ -100,21 +92,20 @@ impl BlockBehaviour for MultifaceBlock {
             );
         }
 
-        let mut new_directions = active_directions(old_props);
-        let support_state = BlockState::from_id(args.neighbor_state_id);
-        if !can_attach_to(support_state, args.direction) {
-            new_directions.remove(&args.direction);
+        let mut props = old_props;
+        if has_face(props, args.direction)
+            && !VeinRules::supports_face(
+                BlockState::from_id(args.neighbor_state_id),
+                args.direction,
+            )
+        {
+            set_face(&mut props, args.direction, false);
         }
-
-        if new_directions.is_empty() {
-            return Block::AIR.default_state.id;
+        if has_any_face(props) {
+            props.to_state_id(args.block)
+        } else {
+            BlockStateId::AIR
         }
-        let mut new_props = GlowLichenLikeProperties::default(args.block);
-        for dir in new_directions {
-            set_face(&mut new_props, dir);
-        }
-        new_props.waterlogged = old_props.waterlogged;
-        new_props.to_state_id(args.block)
     }
 
     fn is_valid_bonemeal_target(&self, args: BonemealArgs<'_>) -> bool {
@@ -122,8 +113,9 @@ impl BlockBehaviour for MultifaceBlock {
             return false;
         }
         let props = GlowLichenLikeProperties::from_state_id(args.state_id);
-        let active = active_directions(props);
-        active.len() < 6
+        BlockDirection::all()
+            .into_iter()
+            .any(|dir| !has_face(props, dir))
     }
 
     fn perform_bonemeal(&self, args: BonemealArgs<'_>) {
@@ -135,8 +127,8 @@ impl BlockBehaviour for MultifaceBlock {
             let support_state = args
                 .world
                 .get_block_state(&args.position.offset(dir.to_offset()));
-            if can_attach_to(support_state, dir) {
-                set_face(&mut props, dir);
+            if VeinRules::supports_face(support_state, dir) {
+                set_face(&mut props, dir, true);
             }
         }
         args.world.set_block_state(
@@ -147,91 +139,94 @@ impl BlockBehaviour for MultifaceBlock {
     }
 }
 
-fn get_attach_direction(
-    block_accessor: &dyn BlockAccessor,
-    block_pos: &BlockPos,
-    target_block: &Block,
-    player_wrapper: Option<&Player>,
-    click_direction: BlockDirection,
-    replacing: bool,
-) -> (Option<BlockDirection>, bool) {
-    let (clicked_block, clicked_state) =
-        block_accessor.get_block_and_state(&block_pos.offset(click_direction.to_offset()));
-
-    if !replacing && clicked_block == target_block {
-        return (None, false);
-    }
-
-    if can_attach_to(clicked_state, click_direction) {
-        return (Some(click_direction), false);
-    }
-
-    let (replacing_block, replacing_block_state) = block_accessor.get_block_and_state(block_pos);
-    let already_active = if replacing_block == target_block {
-        active_directions(GlowLichenLikeProperties::from_state_id(
-            replacing_block_state.id,
-        ))
-    } else {
-        FxHashSet::default()
-    };
-
-    if let Some(player) = player_wrapper {
-        let fs = player.get_entity().get_entity_facing_order();
-        let directions = [
-            fs[0].to_block_direction(),
-            fs[1].to_block_direction(),
-            fs[2].to_block_direction(),
-            fs[3].to_block_direction(),
-            fs[4].to_block_direction(),
-            fs[5].to_block_direction(),
-        ];
-        for dir in directions {
-            if !already_active.contains(&dir) {
-                let support_state =
-                    block_accessor.get_block_state(&block_pos.offset(dir.to_offset()));
-                if can_attach_to(support_state, dir) {
-                    return (Some(dir), false);
-                }
-            }
-        }
-    }
-    (None, false)
+fn attach_direction(
+    accessor: &dyn BlockAccessor,
+    pos: &BlockPos,
+    block: &Block,
+    directions: [BlockDirection; 6],
+) -> Option<BlockDirection> {
+    let (old, state) = accessor.get_block_and_state(pos);
+    let existing = (old == block).then(|| GlowLichenLikeProperties::from_state_id(state.id));
+    directions.into_iter().find(|&dir| {
+        !existing.is_some_and(|props| has_face(props, dir))
+            && VeinRules::supports_face(accessor.get_block_state(&pos.offset(dir.to_offset())), dir)
+    })
 }
 
-const fn can_attach_to(support_state: &BlockState, direction: BlockDirection) -> bool {
-    support_state.is_side_solid(direction.opposite())
+const fn has_any_face(props: GlowLichenLikeProperties) -> bool {
+    props.up || props.down || props.north || props.south || props.east || props.west
 }
 
-fn active_directions(props: GlowLichenLikeProperties) -> FxHashSet<BlockDirection> {
-    let mut set = FxHashSet::default();
-    if props.down {
-        set.insert(BlockDirection::Down);
-    }
-    if props.up {
-        set.insert(BlockDirection::Up);
-    }
-    if props.north {
-        set.insert(BlockDirection::North);
-    }
-    if props.south {
-        set.insert(BlockDirection::South);
-    }
-    if props.east {
-        set.insert(BlockDirection::East);
-    }
-    if props.west {
-        set.insert(BlockDirection::West);
-    }
-    set
-}
-
-const fn set_face(props: &mut GlowLichenLikeProperties, direction: BlockDirection) {
+const fn has_face(props: GlowLichenLikeProperties, direction: BlockDirection) -> bool {
     match direction {
-        BlockDirection::Down => props.down = true,
-        BlockDirection::Up => props.up = true,
-        BlockDirection::North => props.north = true,
-        BlockDirection::South => props.south = true,
-        BlockDirection::West => props.west = true,
-        BlockDirection::East => props.east = true,
+        BlockDirection::Down => props.down,
+        BlockDirection::Up => props.up,
+        BlockDirection::North => props.north,
+        BlockDirection::South => props.south,
+        BlockDirection::East => props.east,
+        BlockDirection::West => props.west,
+    }
+}
+
+const fn set_face(props: &mut GlowLichenLikeProperties, direction: BlockDirection, value: bool) {
+    match direction {
+        BlockDirection::Down => props.down = value,
+        BlockDirection::Up => props.up = value,
+        BlockDirection::North => props.north = value,
+        BlockDirection::South => props.south = value,
+        BlockDirection::West => props.west = value,
+        BlockDirection::East => props.east = value,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{block::roll_loot, test_support::TestWorld, world::loot::LootContextParameters};
+    use pumpkin_data::{Enchantment, item::Item, item_stack::ItemStack};
+    use pumpkin_world::chunk::ChunkData;
+
+    #[tokio::test]
+    async fn sculk_vein_uses_free_supported_faces_and_drops_one_per_face() {
+        let world = TestWorld::new();
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        let vein = &Block::SCULK_VEIN;
+        world.set_block_state(
+            &pos.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(
+            &pos.north(),
+            Block::AZALEA_LEAVES.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let down = VeinRules::with_face(vein.default_state.id, BlockDirection::Down, true);
+        world.set_block_state(&pos, down, BlockFlags::NOTIFY_ALL);
+        assert_eq!(
+            attach_direction(world.as_ref(), &pos, vein, BlockDirection::all()),
+            Some(BlockDirection::North)
+        );
+        let state = VeinRules::with_face(down, BlockDirection::North, true);
+        world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+        let mut params = LootContextParameters {
+            block_state: Some(state.to_state()),
+            ..Default::default()
+        };
+        assert!(roll_loot(&world, vein, &params).is_empty());
+        let mut tool = ItemStack::new(1, &Item::DIAMOND_HOE);
+        tool.add_enchantment(&Enchantment::SILK_TOUCH, 1);
+        params.tool = Some(tool);
+        let drops = roll_loot(&world, vein, &params);
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops[0].item_count, 2);
+        world.set_block_state(&pos.north(), BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+        assert_eq!(world.get_block_state_id(&pos), down);
+        world.set_block_state(&pos.down(), BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+        assert_eq!(world.get_block_state_id(&pos), BlockStateId::AIR);
     }
 }

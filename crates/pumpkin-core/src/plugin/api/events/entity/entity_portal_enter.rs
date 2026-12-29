@@ -4,6 +4,7 @@ use pumpkin_util::math::position::BlockPos;
 /// An event that occurs when an entity enters a portal.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct EntityPortalEnterEvent {
     /// Entity ID.
     pub entity_id: i32,

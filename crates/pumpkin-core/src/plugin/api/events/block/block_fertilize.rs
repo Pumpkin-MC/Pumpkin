@@ -8,6 +8,7 @@ use crate::{entity::player::Player, world::World};
 /// An event that occurs when a block is fertilized.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct BlockFertilizeEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,

@@ -5,12 +5,15 @@ use crate::{Error, Nbt, NbtCompound};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use std::io::{Cursor, Read, Seek, Write};
 
+/// Maximum uncompressed size of a saved compound, in bytes.
+pub const MAX_COMPOUND_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Reads a gzip-compressed, named NBT compound from a seekable reader.
 ///
 /// Decompressed data is limited to 64 MiB.
 pub fn read_gzip_compound_tag(input: impl Read + Seek) -> Result<NbtCompound, Error> {
     // Create a GZip decoder and directly chain it to the NBT reader
-    let mut decoder = GzDecoder::new(input).take(64 * 1024 * 1024); // 64 MB limit
+    let mut decoder = GzDecoder::new(input).take(MAX_COMPOUND_BYTES);
     let mut buf = Vec::new();
     decoder.read_to_end(&mut buf).map_err(Error::Incomplete)?;
     let mut reader = NbtReadHelperJava::new(Cursor::new(buf));

@@ -58,6 +58,7 @@ pub type SyncEntityChunk = Arc<ChunkEntityData>;
 /// immediately before it is persisted or unloaded.
 pub trait ChunkSaveHook: Send + Sync {
     fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool);
+    fn before_world_save(&self) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1491,7 +1492,7 @@ impl Level {
         }
     }
 
-    pub fn read_chunk_sync<R, F: Fn(&SyncChunk) -> R>(
+    pub fn read_chunk_sync<R, F: FnOnce(&SyncChunk) -> R>(
         &self,
         coordinates: &Vector2<i32>,
         f: F,
@@ -2252,6 +2253,7 @@ mod tests {
         assert_eq!(cached.data.lock().unwrap().len(), 1);
     }
 
+    // TODO: this fails at times, in full runs more often than alone: a chunk fetch times out.
     #[tokio::test]
     async fn saved_pump_chunk_waits_for_its_custom_biome() {
         use crate::biome::custom;
