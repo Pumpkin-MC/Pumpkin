@@ -13,7 +13,9 @@
 //! must still check that the world is loaded and the configuration has not changed.
 //!
 //! For gameplay, use the region's [`RegionOwner`] directly. An operation confined to one
-//! region can start with [`RegionOwner::try_run`].
+//! region can start with [`RegionOwner::try_run`]. If the region is busy, the worker can
+//! move on to another region while the caller waits asynchronously. Operations that need
+//! several regions can reserve them together with [`RegionOwner::run_group`].
 //!
 //! # CPU workers
 //!
